@@ -1,0 +1,13 @@
+{
+  "itemGroup.ba_crust": "Example Mod Tab",
+  "block.ba_crust.example_block": "Example Block",
+  "item.ba_crust.example_item": "Example Item",
+
+  "ba_crust.configuration.title": "Crust Configs",
+  "ba_crust.configuration.section.ba_crust.common.toml": "Crust Configs",
+  "ba_crust.configuration.section.ba_crust.common.toml.title": "Crust Configs",
+  "ba_crust.configuration.items": "Item List",
+  "ba_crust.configuration.logDirtBlock": "Log Dirt Block",
+  "ba_crust.configuration.magicNumberIntroduction": "Magic Number Text",
+  "ba_crust.configuration.magicNumber": "Magic Number"
+}

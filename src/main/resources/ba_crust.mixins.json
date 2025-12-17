@@ -1,0 +1,21 @@
+{
+  "required": true,
+  "package": "com.beyondtheapex.crust.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "LevelMixin",
+    "LevelChunkMixin",
+    "ProtoChunkMixin",
+    "ChunkSerializerMixin",
+    "FlatLevelSourceMixin",
+    "LevelChunkSectionMixin",
+    "ChunkAccessMixin",
+    "ServerLevelMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "overwrites": {
+    "requireAnnotations": true
+  }
+}

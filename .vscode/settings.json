@@ -1,0 +1,32 @@
+{
+    "java.compile.nullAnalysis.mode": "automatic",
+    "java.format.settings.url": ".vscode/java-formatter.xml",
+    "[java]": {
+        "editor.tabSize": 2,
+        "editor.insertSpaces": false,
+        "editor.detectIndentation": true
+    },
+    "cmake.sourceDirectory": "F:/code/mc/crust/native",
+    "java.configuration.updateBuildConfiguration": "interactive",
+    "terminal.integrated.defaultProfile.windows": "PowerShell",
+    "terminal.integrated.profiles.windows": {
+        "PowerShell": {
+            "source": "PowerShell",
+            "args": [
+                "-NoExit",
+                "-Command",
+                "chcp 65001"
+            ]
+        }
+    },
+    "logViewer.watch": [
+        {
+            "title": "debug Log",
+            "pattern": "run\\logs\\debug.log"
+        },
+        {
+            "title": "latest Log",
+            "pattern": "run\\logs\\latest.log"
+        }
+    ]
+}

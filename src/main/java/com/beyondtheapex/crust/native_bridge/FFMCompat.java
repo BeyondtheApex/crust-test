@@ -1,0 +1,223 @@
+package com.beyondtheapex.crust.native_bridge;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+
+/**
+ * FFM (Foreign Function & Memory) API 兼容层
+ * 
+ * 用于处理 Java 21 (preview) 和 Java 22+ (finalized) 之间的 API 差异。
+ * 
+ * 主要差异:
+ * - Java 21: getUtf8String(long) / setUtf8String(long, String)
+ * - Java 22+: getString(long) / setString(long, String)
+ * 
+ * 此类在运行时检测 Java 版本并使用正确的方法。
+ */
+@SuppressWarnings("preview")
+public class FFMCompat {
+    
+    private static final int JAVA_VERSION;
+    private static final boolean IS_JAVA_22_OR_LATER;
+    
+    // 方法句柄缓存
+    private static MethodHandle getStringHandle;
+    private static MethodHandle setStringHandle;
+    
+    static {
+        // 获取 Java 版本
+        String version = System.getProperty("java.version");
+        JAVA_VERSION = parseJavaVersion(version);
+        IS_JAVA_22_OR_LATER = JAVA_VERSION >= 22;
+        
+        // 初始化方法句柄
+        initMethodHandles();
+    }
+    
+    /**
+     * 解析 Java 版本号
+     */
+    private static int parseJavaVersion(String version) {
+        try {
+            // 处理类似 "21", "21.0.1", "22-ea" 等格式
+            String[] parts = version.split("[.\\-+]");
+            return Integer.parseInt(parts[0]);
+        } catch (Exception e) {
+            // 默认假设是 Java 21
+            return 21;
+        }
+    }
+    
+    /**
+     * 初始化方法句柄
+     */
+    private static void initMethodHandles() {
+        try {
+            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+            
+            if (IS_JAVA_22_OR_LATER) {
+                // Java 22+: getString(long) 和 setString(long, String)
+                getStringHandle = lookup.findVirtual(
+                    MemorySegment.class, 
+                    "getString", 
+                    MethodType.methodType(String.class, long.class)
+                );
+                setStringHandle = lookup.findVirtual(
+                    MemorySegment.class, 
+                    "setString", 
+                    MethodType.methodType(void.class, long.class, String.class)
+                );
+            } else {
+                // Java 21: getUtf8String(long) 和 setUtf8String(long, String)
+                getStringHandle = lookup.findVirtual(
+                    MemorySegment.class, 
+                    "getUtf8String", 
+                    MethodType.methodType(String.class, long.class)
+                );
+                setStringHandle = lookup.findVirtual(
+                    MemorySegment.class, 
+                    "setUtf8String", 
+                    MethodType.methodType(void.class, long.class, String.class)
+                );
+            }
+        } catch (NoSuchMethodException | IllegalAccessException e) {
+            throw new RuntimeException("Failed to initialize FFM compatibility layer", e);
+        }
+    }
+    
+    /**
+     * 从 MemorySegment 读取 UTF-8 字符串
+     * 
+     * @param segment 内存段
+     * @param offset 偏移量
+     * @return 读取的字符串
+     */
+    public static String getString(MemorySegment segment, long offset) {
+        try {
+            return (String) getStringHandle.invokeExact(segment, offset);
+        } catch (Throwable e) {
+            throw new RuntimeException("Failed to get string from segment", e);
+        }
+    }
+    
+    /**
+     * 向 MemorySegment 写入 UTF-8 字符串
+     * 
+     * @param segment 内存段
+     * @param offset 偏移量
+     * @param value 要写入的字符串
+     */
+    public static void setString(MemorySegment segment, long offset, String value) {
+        try {
+            setStringHandle.invokeExact(segment, offset, value);
+        } catch (Throwable e) {
+            throw new RuntimeException("Failed to set string to segment", e);
+        }
+    }
+    
+    /**
+     * 获取检测到的 Java 版本
+     */
+    public static int getJavaVersion() {
+        return JAVA_VERSION;
+    }
+    
+    /**
+     * 是否为 Java 22 或更高版本
+     */
+    public static boolean isJava22OrLater() {
+        return IS_JAVA_22_OR_LATER;
+    }
+    
+    /**
+     * 获取兼容层状态信息
+     */
+    public static String getStatus() {
+        return String.format(
+            "FFMCompat: Java %d, using %s API",
+            JAVA_VERSION,
+            IS_JAVA_22_OR_LATER ? "Java 22+ (getString/setString)" : "Java 21 (getUtf8String/setUtf8String)"
+        );
+    }
+    
+    // ========================================================================
+    // 数组分配和访问的兼容方法
+    // ========================================================================
+    
+    /**
+     * 分配 short 数组
+     * 在 Java 21 和 22 中 API 相同，但作为统一入口点
+     */
+    public static MemorySegment allocateShortArray(Arena arena, int count) {
+        return arena.allocate(MemoryLayout.sequenceLayout(count, ValueLayout.JAVA_SHORT));
+    }
+    
+    /**
+     * 分配 int 数组
+     */
+    public static MemorySegment allocateIntArray(Arena arena, int count) {
+        return arena.allocate(MemoryLayout.sequenceLayout(count, ValueLayout.JAVA_INT));
+    }
+    
+    /**
+     * 分配 long 数组
+     */
+    public static MemorySegment allocateLongArray(Arena arena, int count) {
+        return arena.allocate(MemoryLayout.sequenceLayout(count, ValueLayout.JAVA_LONG));
+    }
+    
+    /**
+     * 设置 short 数组元素
+     */
+    public static void setShortAt(MemorySegment segment, long index, short value) {
+        segment.setAtIndex(ValueLayout.JAVA_SHORT, index, value);
+    }
+    
+    /**
+     * 获取 short 数组元素
+     */
+    public static short getShortAt(MemorySegment segment, long index) {
+        return segment.getAtIndex(ValueLayout.JAVA_SHORT, index);
+    }
+    
+    /**
+     * 设置 int 数组元素
+     */
+    public static void setIntAt(MemorySegment segment, long index, int value) {
+        segment.setAtIndex(ValueLayout.JAVA_INT, index, value);
+    }
+    
+    /**
+     * 获取 int 数组元素
+     */
+    public static int getIntAt(MemorySegment segment, long index) {
+        return segment.getAtIndex(ValueLayout.JAVA_INT, index);
+    }
+    
+    /**
+     * 设置 long 数组元素
+     */
+    public static void setLongAt(MemorySegment segment, long index, long value) {
+        segment.setAtIndex(ValueLayout.JAVA_LONG, index, value);
+    }
+    
+    /**
+     * 获取 long 数组元素
+     */
+    public static long getLongAt(MemorySegment segment, long index) {
+        return segment.getAtIndex(ValueLayout.JAVA_LONG, index);
+    }
+    
+    /**
+     * 重新解释内存段大小
+     * Java 21 和 22 API 相同，但作为统一入口点
+     */
+    public static MemorySegment reinterpret(MemorySegment segment, long newSize) {
+        return segment.reinterpret(newSize);
+    }
+}
