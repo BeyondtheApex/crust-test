@@ -15,7 +15,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 
  * 管理 Minecraft Level 与 C++ 核心 worldId 的映射
  * 
- * 世界注册后自动启用 C++ 核心接管
+ * 核心功能：
+ * 1. Level 注册/注销
+ * 2. worldId 查询
+ * 3. 线程局部世界上下文（用于世界生成）
  */
 public class CrustWorldManager {
     
@@ -24,8 +27,68 @@ public class CrustWorldManager {
     // Level -> worldId 映射
     private static final Map<Level, Integer> levelToWorldId = new ConcurrentHashMap<>();
     
+    // worldId -> Level 反向映射（快速查询）
+    private static final Map<Integer, Level> worldIdToLevel = new ConcurrentHashMap<>();
+    
     // worldId 生成器
     private static final AtomicInteger nextWorldId = new AtomicInteger(0);
+    
+    // ========================================================================
+    // 线程局部世界上下文
+    // ========================================================================
+    
+    /**
+     * 当前线程正在处理的世界
+     * 
+     * 用于世界生成阶段，当无法直接获取 Level 引用时，
+     * 可以通过此 ThreadLocal 获取当前正在生成的世界。
+     * 
+     * 使用方式：
+     * 1. ServerLevelMixin 在处理区块时设置
+     * 2. ChunkAccessMixin/FlatLevelSourceMixin 读取
+     * 3. 处理完成后清除
+     */
+    private static final ThreadLocal<Level> currentThreadLevel = new ThreadLocal<>();
+    
+    /**
+     * 设置当前线程的世界上下文
+     */
+    public static void setCurrentThreadLevel(Level level) {
+        currentThreadLevel.set(level);
+    }
+    
+    /**
+     * 获取当前线程的世界上下文
+     */
+    public static Level getCurrentThreadLevel() {
+        return currentThreadLevel.get();
+    }
+    
+    /**
+     * 清除当前线程的世界上下文
+     */
+    public static void clearCurrentThreadLevel() {
+        currentThreadLevel.remove();
+    }
+    
+    /**
+     * 获取当前线程的世界 ID
+     * 
+     * 这是获取世界 ID 的推荐方式！
+     * 
+     * @return 当前线程世界的 worldId，如果没有设置返回 -1
+     */
+    public static int getCurrentThreadWorldId() {
+        Level level = currentThreadLevel.get();
+        if (level != null) {
+            return getWorldId(level);
+        }
+        return -1;
+    }
+    
+    // ========================================================================
+    // 世界注册/查询
+    // ========================================================================
     
     /**
      * 检查是否启用（只要有注册的世界就是启用状态）
@@ -62,6 +125,7 @@ public class CrustWorldManager {
         }
         
         levelToWorldId.put(level, worldId);
+        worldIdToLevel.put(worldId, level);
         LOGGER.info("[Crust] Registered world: {} -> worldId={} (client={})", 
             level.dimension().location(), worldId, isClient);
         
@@ -75,6 +139,7 @@ public class CrustWorldManager {
     public static void unregisterWorld(Level level) {
         Integer worldId = levelToWorldId.remove(level);
         if (worldId != null) {
+            worldIdToLevel.remove(worldId);
             CrustNative.destroyWorld(worldId);
             LOGGER.info("[Crust] Unregistered world: {} (worldId={})", 
                 level.dimension().location(), worldId);
@@ -86,7 +151,7 @@ public class CrustWorldManager {
      * @return worldId，如果未注册返回 -1
      */
     public static int getWorldId(Level level) {
-        if (!CrustNative.isInitialized()) {
+        if (!CrustNative.isInitialized() || level == null) {
             return -1;
         }
         Integer worldId = levelToWorldId.get(level);
@@ -94,21 +159,11 @@ public class CrustWorldManager {
     }
     
     /**
-     * 获取当前活动的服务器世界 ID（用于生成器）
-     * 返回第一个注册的服务器世界
+     * 根据 worldId 获取 Level
+     * @return Level，如果不存在返回 null
      */
-    public static int getActiveServerWorldId() {
-        if (!CrustNative.isInitialized()) {
-            return -1;
-        }
-        
-        for (Map.Entry<Level, Integer> entry : levelToWorldId.entrySet()) {
-            if (entry.getKey() instanceof ServerLevel) {
-                return entry.getValue();
-            }
-        }
-        
-        return -1;
+    public static Level getLevelById(int worldId) {
+        return worldIdToLevel.get(worldId);
     }
     
     /**
@@ -123,6 +178,8 @@ public class CrustWorldManager {
      */
     public static void cleanup() {
         levelToWorldId.clear();
+        worldIdToLevel.clear();
+        currentThreadLevel.remove();
         CrustNative.destroyAllWorlds();
         nextWorldId.set(0);
         LOGGER.info("[Crust] World manager cleanup complete");

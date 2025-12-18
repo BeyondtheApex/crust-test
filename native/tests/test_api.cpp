@@ -135,7 +135,7 @@ TEST_F(ApiTest, MemoryStats) {
     
     // 全局统计
     int64_t totalAlloc = crust_getTotalSectionsAllocated();
-    EXPECT_GT(totalAlloc, 0);
+    EXPECT_GT(totalAlloc, 0);  // 应该有已分配的Section
 }
 
 // 高度图 API 测试

@@ -8,9 +8,15 @@ import com.mojang.brigadier.context.CommandContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
+
+import java.util.HashSet;
+import java.util.Set;
+import java.util.UUID;
 
 /**
  * Crust 命令 - 简化版
@@ -18,9 +24,13 @@ import net.neoforged.neoforge.event.RegisterCommandsEvent;
  * /crust          - 查看简要状态
  * /crust status   - 查看详细状态
  * /crust stats    - 查看内存统计
+ * /crust watcher  - 切换实时统计监控（Action Bar）
  */
 @EventBusSubscriber(modid = Crust.MODID)
 public class CrustCommand {
+    
+    // 正在监控的玩家 UUID 集合
+    private static final Set<UUID> watchingPlayers = new HashSet<>();
     
     @SubscribeEvent
     public static void onRegisterCommands(RegisterCommandsEvent event) {
@@ -33,9 +43,47 @@ public class CrustCommand {
                     .executes(CrustCommand::status))
                 .then(Commands.literal("stats")
                     .executes(CrustCommand::memStats))
+                .then(Commands.literal("watcher")
+                    .executes(CrustCommand::toggleWatcher))
         );
         
         Crust.LOGGER.info("[Crust] Commands registered");
+    }
+    
+    /**
+     * 服务器 Tick 事件 - 每秒更新一次监控显示
+     */
+    @SubscribeEvent
+    public static void onServerTick(ServerTickEvent.Post event) {
+        // 每 20 tick (1秒) 更新一次
+        if (event.getServer().getTickCount() % 20 != 0) return;
+        if (watchingPlayers.isEmpty()) return;
+        if (!CrustNative.isInitialized()) return;
+        
+        // 获取统计快照
+        CrustNative.CrustStats stats = CrustNative.getStats();
+        
+        // 格式化统计信息
+        String message = String.format(
+            "§6Crust §7| §fMem: %.1fMB §7| §fSec: %d §7(I:%d) §7| §fCoW: %d §7| §fInf: %d Def: %d",
+            stats.memoryTotal / (1024.0 * 1024.0),
+            stats.sectionsTotal,
+            stats.sectionsInflated,
+            stats.cowTriggers,
+            stats.totalInflates,
+            stats.totalDeflates
+        );
+        
+        // 发送给所有监控中的玩家
+        for (UUID uuid : new HashSet<>(watchingPlayers)) {
+            ServerPlayer player = event.getServer().getPlayerList().getPlayer(uuid);
+            if (player != null) {
+                player.displayClientMessage(Component.literal(message), true);
+            } else {
+                // 玩家已离线，移除
+                watchingPlayers.remove(uuid);
+            }
+        }
     }
     
     /**
@@ -105,16 +153,72 @@ public class CrustCommand {
             return 0;
         }
         
-        long memoryUsage = CrustNative.getMemoryUsage();
-        long totalAllocated = CrustNative.getTotalSectionsAllocated();
+        // 获取完整统计快照
+        CrustNative.CrustStats stats = CrustNative.getStats();
         
         source.sendSystemMessage(Component.literal("§6===== Crust 内存统计 ====="));
+        
+        // 内存使用
         source.sendSystemMessage(Component.literal(
-            String.format("§7内存占用: §f%.2f MB", memoryUsage / (1024.0 * 1024.0))
+            String.format("§7总内存: §f%.2f MB §7(句柄: %.2f KB, 数据: %.2f MB)",
+                stats.memoryTotal / (1024.0 * 1024.0),
+                stats.memoryHandles / 1024.0,
+                stats.memorySectionData / (1024.0 * 1024.0))
         ));
+        
+        // Section 状态分布
         source.sendSystemMessage(Component.literal(
-            "§7已分配 Section: §f" + totalAllocated
+            String.format("§7Section 总数: §f%d §7(EMPTY=%d, UNIFORM=%d, LOD=%d, INFLATED=%d)",
+                stats.sectionsTotal, stats.sectionsEmpty, stats.sectionsUniform,
+                stats.sectionsLodOnly, stats.sectionsInflated)
         ));
+        
+        // SectionData 分配
+        source.sendSystemMessage(Component.literal(
+            String.format("§7SectionData: §f%d §7个 (累计分配=%d, 释放=%d)",
+                stats.sectionDataAllocated, stats.sectionDataCumulative, stats.sectionDataReleased)
+        ));
+        
+        // 操作统计
+        source.sendSystemMessage(Component.literal(
+            String.format("§7操作统计: §fInflate=%d, Deflate=%d, CoW=%d",
+                stats.totalInflates, stats.totalDeflates, stats.cowTriggers)
+        ));
+        
+        // 当前世界
+        if (stats.worldCount > 0) {
+            source.sendSystemMessage(Component.literal(
+                String.format("§7活动世界: §f%d 个", stats.worldCount)
+            ));
+        }
+        
+        return 1;
+    }
+    
+    /**
+     * /crust watcher - 切换实时监控
+     */
+    private static int toggleWatcher(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        
+        if (!CrustNative.isInitialized()) {
+            source.sendSystemMessage(Component.literal("§c[Crust] 原生库未加载"));
+            return 0;
+        }
+        
+        if (source.getEntity() instanceof ServerPlayer player) {
+            UUID uuid = player.getUUID();
+            if (watchingPlayers.contains(uuid)) {
+                watchingPlayers.remove(uuid);
+                source.sendSystemMessage(Component.literal("§6[Crust] §7实时监控 §c已关闭"));
+            } else {
+                watchingPlayers.add(uuid);
+                source.sendSystemMessage(Component.literal("§6[Crust] §7实时监控 §a已开启 §7(每秒更新)"));
+            }
+        } else {
+            source.sendSystemMessage(Component.literal("§c[Crust] 该命令只能由玩家执行"));
+            return 0;
+        }
         
         return 1;
     }

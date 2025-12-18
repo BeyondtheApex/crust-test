@@ -4,7 +4,8 @@
 
 #include "crust_api.h"
 #include "world/World.h"
-#include "memory/MemoryPool.h"
+#include "memory/GlobalStats.h"
+#include "BlockStateRegistry.h"
 
 using namespace crust;
 
@@ -41,7 +42,7 @@ CRUST_API void crust_markSectionDirty(int worldId, int sx, int sy, int sz) {
 }
 
 // ============================================================================
-// 内存统计
+// 内存统计（基础）
 // ============================================================================
 
 CRUST_API int64_t crust_getMemoryUsage(int worldId) {
@@ -51,13 +52,68 @@ CRUST_API int64_t crust_getMemoryUsage(int worldId) {
 }
 
 CRUST_API int64_t crust_getTotalSectionsAllocated() {
-    auto stats = MemoryManager::getInstance().getStats();
-    return static_cast<int64_t>(stats.sectionsAllocated);
+    return GlobalStats::getInstance().getTotalSectionsAllocated();
 }
 
 CRUST_API int64_t crust_getSectionsFree() {
-    auto stats = MemoryManager::getInstance().getStats();
-    return static_cast<int64_t>(stats.sectionsFree);
+    // 简化版无池管理,始终为0
+    return 0;
+}
+
+// ============================================================================
+// 增强统计 API
+// ============================================================================
+
+CRUST_API void crust_getStats(CrustStatsFFM* outStats) {
+    if (!outStats) return;
+    
+    CrustStats stats = GlobalStats::getInstance().getSnapshot();
+    
+    outStats->sectionsTotal = stats.sectionsTotal;
+    outStats->sectionsEmpty = stats.sectionsEmpty;
+    outStats->sectionsUniform = stats.sectionsUniform;
+    outStats->sectionsLodOnly = stats.sectionsLodOnly;
+    outStats->sectionsInflated = stats.sectionsInflated;
+    
+    outStats->sectionDataAllocated = stats.sectionDataAllocated;
+    outStats->sectionDataCumulative = stats.sectionDataCumulative;
+    outStats->sectionDataReleased = stats.sectionDataReleased;
+    
+    outStats->totalInflates = stats.totalInflates;
+    outStats->totalDeflates = stats.totalDeflates;
+    outStats->cowTriggers = stats.cowTriggers;
+    
+    outStats->memoryHandles = stats.memoryHandles;
+    outStats->memorySectionData = stats.memorySectionData;
+    outStats->memoryTotal = stats.memoryTotal;
+    
+    outStats->worldCount = stats.worldCount;
+    outStats->padding = 0;
+}
+
+CRUST_API int64_t crust_getSectionsByState(int state) {
+    if (state < 0 || state > 3) return 0;
+    return GlobalStats::getInstance().getSectionsByState(static_cast<SectionState>(state));
+}
+
+CRUST_API int64_t crust_getSectionDataCount() {
+    return GlobalStats::getInstance().getCurrentSectionDataCount();
+}
+
+CRUST_API int64_t crust_getInflateCount() {
+    return GlobalStats::getInstance().getTotalInflates();
+}
+
+CRUST_API int64_t crust_getDeflateCount() {
+    return GlobalStats::getInstance().getTotalDeflates();
+}
+
+CRUST_API int64_t crust_getCowCount() {
+    return GlobalStats::getInstance().getTotalCowTriggers();
+}
+
+CRUST_API void crust_resetStats() {
+    GlobalStats::getInstance().reset();
 }
 
 // ============================================================================
@@ -73,4 +129,23 @@ CRUST_API int crust_getVersion() {
 
 CRUST_API const char* crust_getVersionString() {
     return CRUST_VERSION_STRING;
+}
+
+// ============================================================================
+// 方块属性注册 (BlockStateRegistry)
+// ============================================================================
+
+CRUST_API void crust_initBlockStateRegistry(int maxStateId) {
+    BlockStateRegistry::instance().initialize(maxStateId);
+}
+
+CRUST_API void crust_setBlockFlags(uint16_t stateId, uint8_t flags) {
+    BlockStateRegistry::instance().setBlockFlags(stateId, static_cast<BlockFlags>(flags));
+}
+
+CRUST_API void crust_setBlockFlagsBulk(uint16_t* stateIds, uint8_t* flags, int count) {
+    auto& registry = BlockStateRegistry::instance();
+    for (int i = 0; i < count; i++) {
+        registry.setBlockFlags(stateIds[i], static_cast<BlockFlags>(flags[i]));
+    }
 }

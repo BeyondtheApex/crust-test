@@ -88,6 +88,10 @@ public abstract class LevelChunkSectionMixin implements ICrustSection {
     @Unique
     private int ba_crust$sectionZ;
     
+    /** C++ Section 句柄（用于 setBlock 调用，自动更新 C++ 计数器）*/
+    @Unique
+    private int ba_crust$sectionHandle = -1;
+    
     // ========================================================================
     // 绑定方法 - 由 ChunkAccessMixin 调用
     // ========================================================================
@@ -107,16 +111,16 @@ public abstract class LevelChunkSectionMixin implements ICrustSection {
         this.ba_crust$sectionY = sectionY;
         this.ba_crust$sectionZ = sectionZ;
         
-        // 获取 C++ Section 的数据指针
-        this.ba_crust$dataPtr = CrustNative.getSectionDataPtr(worldId, sectionX, sectionY, sectionZ);
+        // 获取 C++ SectionData 指针（返回完整 12KB 结构）
+        // 新 API: getSectionData 返回 MemorySegment
+        this.ba_crust$dataSegment = CrustNative.getSectionData(worldId, sectionX, sectionY, sectionZ);
+        this.ba_crust$dataPtr = (this.ba_crust$dataSegment != null) ? this.ba_crust$dataSegment.address() : 0L;
         
-        // 创建 MemorySegment 用于直接访问
-        if (this.ba_crust$dataPtr != 0L) {
-            this.ba_crust$dataSegment = CrustMemory.fromAddress(this.ba_crust$dataPtr);
-        }
+        // sectionObject 现在指向同一个 SectionData（不再需要单独调用）
+        this.ba_crust$sectionObject = this.ba_crust$dataSegment;
         
-        // 获取 Section 对象指针（用于 FFM 直接读取计数器）
-        this.ba_crust$sectionObject = CrustNative.getSectionObject(worldId, sectionX, sectionY, sectionZ);
+        // 获取 Section 句柄（用于 setBlock，会触发 C++ 计数器更新）
+        this.ba_crust$sectionHandle = CrustNative.getSectionHandle(worldId, sectionX, sectionY, sectionZ);
         
         // 重置释放标记
         this.ba_crust$released = false;
@@ -168,21 +172,45 @@ public abstract class LevelChunkSectionMixin implements ICrustSection {
         cir.setReturnValue(state);
     }
     
+    /**
+     * 拦截 getFluidState - 直接从 C++ 内存读取
+     * 
+     * 【关键修复】原版 getFluidState 直接访问 this.states，绕过了 getBlockState()
+     * 必须同时拦截此方法，否则流体 tick 系统会读到旧数据导致流动失效
+     */
+    @Inject(method = "getFluidState", at = @At("HEAD"), cancellable = true)
+    private void onGetFluidState(int x, int y, int z, CallbackInfoReturnable<net.minecraft.world.level.material.FluidState> cir) {
+        if (!ba_crust$isBound()) {
+            return;
+        }
+        
+        // 直接从 C++ 内存读取方块状态，然后获取流体状态
+        int blockStateId = CrustMemory.readBlockId(ba_crust$dataSegment, x, y, z);
+        BlockState state = Block.stateById(blockStateId);
+        
+        cir.setReturnValue(state.getFluidState());
+    }
+    
     // ========================================================================
-    // 方块写入拦截 - 写入 C++ 核心，维护计数器
+    // 方块写入拦截 - 调用 C++ setBlock（自动更新计数器）
     // ========================================================================
     
     /**
-     * 拦截 setBlockState - 写入 C++ 内存，同时更新计数器
+     * 拦截 setBlockState - 直接写入 C++ 内存 + 增量更新计数器
      * 
-     * 【重要】必须手动更新 nonEmptyBlockCount、tickingBlockCount、tickingFluidCount
-     * 否则 hasOnlyAir() 会返回错误结果，导致世界生成跳过某些区块
+     * - 直接通过 FFM 写入 C++ Section 内存
+     * - 调用轻量级 C API 增量更新 LODHeader 计数器
+     * - 跳过完整 C++ setBlock() 调用的开销
+     * 
+     * 设计理念：C++ 是唯一数据源
+     * - 数据存储在 C++ Section 内存中
+     * - LODHeader 计数器由 C++ BlockStateRegistry 属性决定
      */
     @Inject(method = "setBlockState(IIILnet/minecraft/world/level/block/state/BlockState;Z)Lnet/minecraft/world/level/block/state/BlockState;", 
             at = @At("HEAD"), cancellable = true)
     private void onSetBlockState(int x, int y, int z, BlockState state, boolean useLocks,
                                   CallbackInfoReturnable<BlockState> cir) {
-        if (!ba_crust$isBound()) {
+        if (!ba_crust$isBound() || ba_crust$sectionHandle < 0) {
             return;
         }
         
@@ -190,32 +218,21 @@ public abstract class LevelChunkSectionMixin implements ICrustSection {
         int oldBlockStateId = CrustMemory.readBlockId(ba_crust$dataSegment, x, y, z);
         BlockState oldState = Block.stateById(oldBlockStateId);
         
-        // 写入新状态到 C++ 内存
+        // 如果状态相同，跳过写入
         int newBlockStateId = Block.getId(state);
+        if (oldBlockStateId == newBlockStateId) {
+            cir.setReturnValue(oldState);
+            return;
+        }
+        
+        // 1. 直接写入 C++ 内存
         CrustMemory.writeBlockId(ba_crust$dataSegment, x, y, z, newBlockStateId);
         
-        // 【关键】手动更新计数器 - 复制原版 setBlockState 的逻辑
-        // 处理旧状态
-        if (!oldState.isEmpty()) {
-            this.nonEmptyBlockCount--;
-            if (oldState.isRandomlyTicking()) {
-                this.tickingBlockCount--;
-            }
-        }
-        if (!oldState.getFluidState().isEmpty()) {
-            this.tickingFluidCount--;
-        }
+        // 2. 增量更新 LODHeader 计数器
+        CrustNative.updateCountersIncremental(ba_crust$sectionHandle, (short) oldBlockStateId, (short) newBlockStateId);
         
-        // 处理新状态
-        if (!state.isEmpty()) {
-            this.nonEmptyBlockCount++;
-            if (state.isRandomlyTicking()) {
-                this.tickingBlockCount++;
-            }
-        }
-        if (!state.getFluidState().isEmpty()) {
-            this.tickingFluidCount++;
-        }
+        // 3. 从 C++ 同步计数器到 Java 字段（给 hasOnlyAir/isRandomlyTicking 使用）
+        ba_crust$syncCountersFromCore();
         
         // 标记脏，下次 getStates() 时需要同步
         this.ba_crust$dirty = true;
@@ -328,16 +345,29 @@ public abstract class LevelChunkSectionMixin implements ICrustSection {
     /**
      * 【性能优化】使用 FFM 直接读取 C++ Section 计数器
      * 
-     * 内存布局（C++ Section 结构体开头）：
-     *   偏移 0x00: nonEmptyBlockCount (uint16_t)
-     *   偏移 0x02: tickingBlockCount  (uint16_t)
-     *   偏移 0x04: tickingFluidCount  (uint16_t)
-     *   偏移 0x06: padding            (uint16_t)
+     * 【性能优化】使用 FFM 直接读取 C++ Section 计数器
+     * 
+     * SectionHeader 内存布局 (64 字节对齐):
+     *   [0x00] LODHeader (12 字节)
+     *     ├─ 偏移 0x00: dominant_block_id (uint16_t) - 主导方块 ID
+     *     ├─ 偏移 0x02: nonEmptyCount     (uint16_t) - 非空方块计数
+     *     ├─ 偏移 0x04: tickingCount      (uint16_t) - 需要 tick 的方块计数
+     *     ├─ 偏移 0x06: fluidCount        (uint16_t) - 流体方块计数
+     *     ├─ 偏移 0x08: average_light     (uint8_t)  - 平均光照
+     *     ├─ 偏移 0x09: physics_mask      (uint8_t)  - 物理掩码
+     *     ├─ 偏移 0x0A: roughness         (uint8_t)  - 地形粗糙度
+     *     └─ 偏移 0x0B: padding           (uint8_t)  - 对齐填充
+     *   [0x0C] state              (1 字节)  - SectionState
+     *   [0x0D] flags              (1 字节)  - 标志位
+     *   [0x0E] biome_palette_size (2 字节)  - 生物群系调色板大小
+     *   [0x10] complex_id         (4 字节)  - 复杂数据索引
+     *   [0x24] version            (4 字节)  - 乐观并发版本号 (atomic)
+     *   [0x28] dominant_biome_id  (2 字节)  - 主导生物群系 ID
      * 
      * 优点：
      * - 零 JNI 开销（FFM 直接内存读取）
      * - 减少函数调用（避免通过 C API）
-     * - C++ 自动维护计数器（Section::setBlock 内部更新）
+     * - C++ 自动维护计数器（Section::setBlock 内部更新 LODHeader）
      */
     @Unique
     public void ba_crust$syncCountersFromCore() {
@@ -346,10 +376,10 @@ public abstract class LevelChunkSectionMixin implements ICrustSection {
         }
         
         try {
-            // 直接读取 Section 结构体开头的计数器字段
-            this.nonEmptyBlockCount = ba_crust$sectionObject.get(java.lang.foreign.ValueLayout.JAVA_SHORT, 0x00);
-            this.tickingBlockCount  = ba_crust$sectionObject.get(java.lang.foreign.ValueLayout.JAVA_SHORT, 0x02);
-            this.tickingFluidCount  = ba_crust$sectionObject.get(java.lang.foreign.ValueLayout.JAVA_SHORT, 0x04);
+            // 使用 CrustMemory 中定义的常量偏移量读取 LODHeader 计数器
+            this.nonEmptyBlockCount = ba_crust$sectionObject.get(java.lang.foreign.ValueLayout.JAVA_SHORT, CrustMemory.OFFSET_NON_EMPTY_COUNT);
+            this.tickingBlockCount  = ba_crust$sectionObject.get(java.lang.foreign.ValueLayout.JAVA_SHORT, CrustMemory.OFFSET_TICKING_COUNT);
+            this.tickingFluidCount  = ba_crust$sectionObject.get(java.lang.foreign.ValueLayout.JAVA_SHORT, CrustMemory.OFFSET_FLUID_COUNT);
         } catch (Exception e) {
             Crust.LOGGER.warn("[Crust] Failed to sync counters via FFM: {}", e.getMessage());
             
@@ -378,5 +408,107 @@ public abstract class LevelChunkSectionMixin implements ICrustSection {
     @Unique
     public long ba_crust$getDataPtr() {
         return this.ba_crust$dataPtr;
+    }
+    
+    // ========================================================================
+    // 拦截绕过 getBlockState 直接访问 states 的方法
+    // ========================================================================
+    
+    /**
+     * 拦截 recalcBlockCounts - 在重新计算计数器前同步 C++ 数据
+     * 
+     * 【关键】原版 recalcBlockCounts 直接遍历 states.count()，
+     * 不经过 getBlockState()，会读取到 PalettedContainer 中的旧数据
+     * 【完全接管】recalcBlockCounts - 从 C++ 读取计数器，不遍历 PalettedContainer
+     * 
+     * 设计理念：C++ 是唯一数据源，计数器由 C++ 维护
+     * 在 C++ Section::setBlock() 中会自动更新 LODHeader 中的计数器
+     */
+    @Inject(method = "recalcBlockCounts", at = @At("HEAD"), cancellable = true)
+    private void onRecalcBlockCounts(CallbackInfo ci) {
+        if (!ba_crust$isBound()) {
+            return;
+        }
+        
+        // 直接从 C++ 读取计数器，完全跳过原版遍历 states
+        ba_crust$syncCountersFromCore();
+        
+        // 取消原版调用
+        ci.cancel();
+    }
+    
+    /**
+     * 【完全接管】maybeHas - 直接遍历 C++ 内存检查
+     * 
+     * 设计理念：C++ 是唯一数据源，不依赖 PalettedContainer
+     */
+    @Inject(method = "maybeHas", at = @At("HEAD"), cancellable = true)
+    private void onMaybeHas(java.util.function.Predicate<BlockState> predicate, 
+                            CallbackInfoReturnable<Boolean> cir) {
+        if (!ba_crust$isBound()) {
+            return;
+        }
+        
+        // 直接遍历 C++ 内存检查是否存在匹配的方块
+        // 使用 Set 避免重复检查相同 blockStateId
+        java.util.Set<Integer> checkedIds = new java.util.HashSet<>();
+        
+        for (int i = 0; i < 4096; i++) {
+            int blockStateId = CrustMemory.readBlockId(ba_crust$dataSegment, i);
+            
+            // 跳过已检查过的 ID
+            if (checkedIds.contains(blockStateId)) {
+                continue;
+            }
+            checkedIds.add(blockStateId);
+            
+            BlockState state = Block.stateById(blockStateId);
+            if (predicate.test(state)) {
+                cir.setReturnValue(true);
+                return;
+            }
+        }
+        
+        cir.setReturnValue(false);
+    }
+    
+    /**
+     * 拦截 read - 网络/存储数据反序列化
+     * 
+     * 【关键】read 会覆盖 states 内容，我们需要将新数据写回 C++
+     */
+    @Inject(method = "read", at = @At("RETURN"))
+    private void onReadReturn(FriendlyByteBuf buffer, CallbackInfo ci) {
+        if (!ba_crust$isBound()) {
+            return;
+        }
+        
+        // 反序列化后，将 PalettedContainer 的新数据写回 C++
+        ba_crust$syncFromVanilla();
+    }
+    
+    /**
+     * 将原版 PalettedContainer 数据同步到 C++
+     * 用于处理 read() 反序列化后的数据
+     */
+    @Unique
+    private void ba_crust$syncFromVanilla() {
+        if (ba_crust$dataSegment == null || states == null) {
+            return;
+        }
+        
+        // 遍历所有 4096 个方块，从原版容器读取写入 C++
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    BlockState state = states.get(x, y, z);
+                    int blockStateId = Block.getId(state);
+                    CrustMemory.writeBlockId(ba_crust$dataSegment, x, y, z, blockStateId);
+                }
+            }
+        }
+        
+        // 数据已同步，不需要再同步回 PalettedContainer
+        this.ba_crust$dirty = false;
     }
 }

@@ -1,8 +1,27 @@
 cmake_minimum_required(VERSION 3.15)
-project(crust_native VERSION 0.1.0 LANGUAGES CXX)
+project(crust_native VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# ============================================================================
+# mimalloc 集成（高性能内存分配器）
+# ============================================================================
+option(USE_MIMALLOC "Use mimalloc for memory allocation" ON)
+
+if(USE_MIMALLOC)
+    # 静态链接 mimalloc
+    set(MI_BUILD_SHARED OFF CACHE BOOL "Build mimalloc shared library")
+    set(MI_BUILD_STATIC ON CACHE BOOL "Build mimalloc static library")
+    set(MI_BUILD_TESTS OFF CACHE BOOL "Build mimalloc tests")
+    set(MI_BUILD_OBJECT OFF CACHE BOOL "Build mimalloc object library")
+    
+    add_subdirectory(third_party/mimalloc)
+    
+    # 启用 mimalloc
+    add_compile_definitions(CRUST_USE_MIMALLOC)
+    message(STATUS "Using mimalloc for memory allocation")
+endif()
 
 # 头文件目录
 include_directories(${CMAKE_SOURCE_DIR}/include)
@@ -17,10 +36,14 @@ set(CRUST_SOURCES
     src/section/Palette.cpp
     
     # Memory 模块
-    src/memory/MemoryPool.cpp
+    # src/memory/MemoryPool.cpp  # 暂时不用,依赖旧 API
+    src/memory/GlobalPools.cpp
+    src/memory/GlobalStats.cpp
+    src/memory/GlobalComplexDataStore.cpp
+    src/memory/SectionAllocator.cpp
     
     # Spatial 模块
-    src/spatial/SectionIndex.cpp
+    # src/spatial/SectionIndex.cpp  # 暂时不用,依赖旧 API
     
     # Sync 模块
     src/sync/DirtyTracker.cpp
@@ -41,10 +64,17 @@ set(CRUST_SOURCES
     src/api/api_handle.cpp
     src/api/api_misc.cpp
     src/api/api_generator.cpp
+    src/api/api_section_data.cpp
 )
 
 # 创建动态库
 add_library(crust_native SHARED ${CRUST_SOURCES})
+
+# 链接 mimalloc
+if(USE_MIMALLOC)
+    target_link_libraries(crust_native PRIVATE mimalloc-static)
+    target_include_directories(crust_native PRIVATE ${CMAKE_SOURCE_DIR}/third_party/mimalloc/include)
+endif()
 
 # 设置输出目录（适用于所有配置，包括 MSVC 的 Debug/Release）
 set_target_properties(crust_native PROPERTIES

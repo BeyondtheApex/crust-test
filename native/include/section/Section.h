@@ -1,8 +1,17 @@
 /**
- * Section - 16x16x16 方块存储单元
+ * Section - 16x16x16 方块存储单元 (LOD + CoW 版本)
  * 
- * 这是 Crust 的核心数据结构，存储一个 16³ 的方块区域。
- * 支持调色板压缩、COW (Copy-on-Write)、内容去重。
+ * 核心设计原则:
+ * 1. 使用 SectionData 作为底层存储（64字节对齐）
+ * 2. LODHeader 始终存在 - 即使在 LOD_ONLY 状态
+ * 3. 完整数据按需分配 (INFLATED 状态)
+ * 4. 共享数据零拷贝 (SHARED 状态) - 指向全局池
+ * 5. 状态机驱动 CoW - 写时复制自动 inflate
+ * 
+ * 内存布局:
+ * - EMPTY/LOD_ONLY: 只有 Section 对象头部（32字节）
+ * - UNIFORM: Section 头部 + 共享 blocks 指针
+ * - INFLATED: Section 头部 + SectionData* (完整12KB数据)
  */
 
 #ifndef CRUST_SECTION_H
@@ -10,6 +19,8 @@
 
 #include "crust_core.h"
 #include "BlockStateRegistry.h"
+#include "memory/LODHeader.h"
+#include "memory/SectionData.h"
 #include <atomic>
 #include <cstring>
 
@@ -21,19 +32,40 @@ class Palette;
 /**
  * Section 存储单元
  * 
- * 内存布局:
- * - blocks: 4096 个 uint16_t (8KB) 或 调色板压缩数据
- * - blockLight: 4096 个 4-bit 值 (2KB, 可选)
- * - skyLight: 4096 个 4-bit 值 (2KB, 可选)
- * - biomes: 64 个 uint16_t (128B)
+ * 内存布局 (32 字节头部):
+ * [0x00] LODHeader       (12 字节) - Java 可直接读取
+ * [0x0C] SectionState    (1 字节)
+ * [0x0D] flags           (1 字节)
+ * [0x0E] biome_palette_size (2 字节)
+ * [0x10] data_           (8 字节) - SectionData* 或共享 blocks*
+ * [0x18] version         (4 字节) - 乐观并发版本号
+ * [0x1C] dominant_biome  (2 字节)
+ * [0x1E] reserved        (2 字节)
+ * 
+ * 当 INFLATED 时，data_ 指向 SectionData，提供完整 FFM 访问
  */
 class Section {
 public:
     // ========================================================================
+    // 自定义内存分配（使用统一分配器）
+    // ========================================================================
+    
+    void* operator new(size_t size);
+    void operator delete(void* ptr) noexcept;
+    
+    // ========================================================================
     // 构造与析构
     // ========================================================================
     
+    /** 默认构造 - 创建 EMPTY 状态 */
     Section();
+    
+    /** 从 uniform 方块创建 - 创建 UNIFORM 状态 */
+    explicit Section(uint16_t uniformBlockId);
+    
+    /** 从 LODHeader 创建 - 创建 LOD_ONLY 状态 */
+    explicit Section(const LODHeader& lod);
+    
     ~Section();
     
     // 禁止拷贝（使用 COW）
@@ -45,234 +77,254 @@ public:
     Section& operator=(Section&& other) noexcept;
     
     // ========================================================================
+    // 状态管理
+    // ========================================================================
+    
+    /** 获取当前状态 */
+    SectionState getState() const { return state_; }
+    
+    /** 检查是否需要膨胀 */
+    bool needsInflation() const { 
+        return state_ == SectionState::EMPTY || 
+               state_ == SectionState::LOD_ONLY ||
+               state_ == SectionState::UNIFORM;
+    }
+    
+    /**
+     * 膨胀 - 将 LOD/UNIFORM/EMPTY 转换为 INFLATED
+     * 分配 SectionData 并填充数据
+     */
+    void inflate();
+    
+    /**
+     * 压缩 - 将 INFLATED 转换回 UNIFORM/LOD_ONLY/EMPTY
+     * 释放 SectionData
+     */
+    void deflate();
+    
+    /** 检查是否已膨胀 */
+    bool isInflated() const { return state_ == SectionState::INFLATED; }
+    
+    // ========================================================================
+    // SectionData 访问（用于 FFM）
+    // ========================================================================
+    
+    /**
+     * 获取 SectionData 指针（仅 INFLATED 状态有效）
+     * Java FFM 可以通过这个指针访问所有数据
+     * 
+     * @return SectionData* 或 nullptr
+     */
+    SectionData* getSectionData() { 
+        return (state_ == SectionState::INFLATED) ? data_ : nullptr; 
+    }
+    const SectionData* getSectionData() const { 
+        return (state_ == SectionState::INFLATED) ? data_ : nullptr; 
+    }
+    
+    /**
+     * 确保 INFLATED 并返回 SectionData 指针
+     * 用于需要完整数据的场景（渲染、网络等）
+     */
+    SectionData* ensureInflated() {
+        if (state_ != SectionState::INFLATED) {
+            inflate();
+        }
+        return data_;
+    }
+    
+    // ========================================================================
+    // LOD 访问
+    // ========================================================================
+    
+    /** 获取 LOD 摘要 (始终可用) */
+    const LODHeader& getLOD() const { return lod_; }
+    
+    /** 获取可修改的 LOD 引用 (内部使用) */
+    LODHeader& getLODMutable() { return lod_; }
+    
+    /** 从当前数据重新计算 LODHeader */
+    void recomputeLOD();
+    
+    // ========================================================================
     // 方块访问
     // ========================================================================
     
     /**
      * 获取指定位置的方块状态 ID
-     * @param x 局部 X (0-15)
-     * @param y 局部 Y (0-15)
-     * @param z 局部 Z (0-15)
-     * @return BlockState ID
+     * 
+     * 零开销读取:
+     * - EMPTY: 返回 0
+     * - UNIFORM: 返回 lod_.dominant_block_id
+     * - INFLATED: 读取 data_->blocks[index]
+     * - LOD_ONLY: 返回 lod_.dominant_block_id (近似)
      */
     uint16_t getBlock(int x, int y, int z) const;
     
     /**
      * 设置指定位置的方块状态 ID
-     * @param x 局部 X (0-15)
-     * @param y 局部 Y (0-15)
-     * @param z 局部 Z (0-15)
-     * @param blockId BlockState ID
+     * 自动触发 CoW: 非 INFLATED 状态 → 自动 inflate()
      */
     void setBlock(int x, int y, int z, uint16_t blockId);
     
-    /**
-     * 用指定 ID 填充整个 Section
-     */
+    /** 用指定 ID 填充整个 Section */
     void fill(uint16_t blockId);
     
     /**
      * 获取原始方块数据指针（用于 FFM 直接访问）
-     * @return 指向 4096 个 uint16_t 的数组
+     * 警告: 仅在 INFLATED 状态有效!
      */
-    uint16_t* getBlockDataPtr() { return blocks_; }
-    const uint16_t* getBlockDataPtr() const { return blocks_; }
-    
-    // ========================================================================
-    // 光照访问
-    // ========================================================================
-    
-    /**
-     * 获取方块光照
-     * @return 光照等级 (0-15)
-     */
-    uint8_t getBlockLight(int x, int y, int z) const;
-    
-    /**
-     * 设置方块光照
-     */
-    void setBlockLight(int x, int y, int z, uint8_t level);
-    
-    /**
-     * 获取天空光照
-     */
-    uint8_t getSkyLight(int x, int y, int z) const;
-    
-    /**
-     * 设置天空光照
-     */
-    void setSkyLight(int x, int y, int z, uint8_t level);
-    
-    /**
-     * 分配光照数据（按需分配）
-     */
-    void allocateLightData();
-    
-    /**
-     * 释放光照数据
-     */
-    void freeLightData();
-    
-    // ========================================================================
-    // 生物群系
-    // ========================================================================
-    
-    /**
-     * 获取生物群系 ID (4x4x4 分辨率)
-     * @param x 局部 X (0-3)
-     * @param y 局部 Y (0-3)
-     * @param z 局部 Z (0-3)
-     */
-    uint16_t getBiome(int x, int y, int z) const;
-    
-    /**
-     * 设置生物群系 ID
-     */
-    void setBiome(int x, int y, int z, uint16_t biomeId);
-    
-    // ========================================================================
-    // 元数据
-    // ========================================================================
-    
-    /**
-     * 获取透明度状态
-     */
-    Transparency getTransparency() const { return transparency_; }
-    
-    /**
-     * 更新透明度状态（在方块修改后调用）
-     */
-    void updateTransparency();
-    
-    /**
-     * 获取 Section 内最低非空气 Y
-     */
-    int8_t getHeightMin() const { return heightMin_; }
-    
-    /**
-     * 获取 Section 内最高非空气 Y
-     */
-    int8_t getHeightMax() const { return heightMax_; }
-    
-    /**
-     * 更新局部高度信息
-     */
-    void updateHeightInfo();
+    uint16_t* getBlockDataPtr() { 
+        return data_ ? data_->blocks : nullptr; 
+    }
+    const uint16_t* getBlockDataPtr() const { 
+        return data_ ? data_->blocks : nullptr; 
+    }
     
     // ========================================================================
     // 脏标记
     // ========================================================================
     
-    bool isDirty() const { return dirty_; }
-    void markDirty() { dirty_ = true; }
-    void clearDirty() { dirty_ = false; }
-    
-    bool needsLightUpdate() const { return needsLightUpdate_; }
-    void markNeedsLightUpdate() { needsLightUpdate_ = true; }
-    void clearNeedsLightUpdate() { needsLightUpdate_ = false; }
-    
-    // ========================================================================
-    // 引用计数 (COW 支持)
-    // ========================================================================
-    
-    void addRef() { refCount_.fetch_add(1, std::memory_order_relaxed); }
-    void release();
-    uint32_t getRefCount() const { return refCount_.load(std::memory_order_relaxed); }
-    bool isShared() const { return getRefCount() > 1; }
-    
-    // ========================================================================
-    // 内容哈希 (去重支持)
-    // ========================================================================
+    bool isDirty() const { return (flags_ & FLAG_DIRTY) != 0; }
+    void markDirty() { flags_ |= FLAG_DIRTY; }
+    void clearDirty() { flags_ &= ~FLAG_DIRTY; }
     
     /**
-     * 计算内容哈希
+     * 增量更新计数器（用于 Java 侧直接写入内存后调用）
      */
-    uint64_t computeHash() const;
-    
-    /**
-     * 获取缓存的哈希值
-     */
-    uint64_t getContentHash() const { return contentHash_; }
-    
-    /**
-     * 更新内容哈希
-     */
-    void updateContentHash() { contentHash_ = computeHash(); }
+    void updateCounters(uint16_t oldId, uint16_t newId);
     
     // ========================================================================
     // 工具方法
     // ========================================================================
     
-    /**
-     * 检查 Section 是否全是空气
-     */
-    bool isEmpty() const { return nonEmptyBlockCount_ == 0; }
+    /** 检查 Section 是否全是空气 */
+    bool isEmpty() const { return lod_.isEmpty(); }
     
-    /**
-     * 【新增】获取计数器
-     */
-    uint16_t getNonEmptyCount() const { return nonEmptyBlockCount_; }
-    uint16_t getTickingCount() const { return tickingBlockCount_; }
-    uint16_t getFluidCount() const { return tickingFluidCount_; }
+    /** 获取计数器 (通过 LODHeader) */
+    uint16_t getNonEmptyCount() const { return lod_.nonEmptyCount; }
+    uint16_t getTickingCount() const { return lod_.tickingCount; }
+    uint16_t getFluidCount() const { return lod_.fluidCount; }
     
-    /**
-     * 创建深拷贝
-     */
-    Section* clone() const;
+    // ========================================================================
+    // 乐观并发控制
+    // ========================================================================
+    
+    /** 开始写入（版本号变为奇数） */
+    void beginWrite() {
+        version_.fetch_add(1, std::memory_order_acquire);
+    }
+    
+    /** 结束写入（版本号变为偶数） */
+    void endWrite() {
+        version_.fetch_add(1, std::memory_order_release);
+    }
+    
+    /** 获取版本号 */
+    uint32_t getVersion() const {
+        return version_.load(std::memory_order_acquire);
+    }
+    
+    /** 检查版本是否稳定（偶数） */
+    static bool isVersionStable(uint32_t v) {
+        return (v & 1) == 0;
+    }
+    
+    // ========================================================================
+    // Biome 访问
+    // ========================================================================
+    
+    /** 是否只有单一 biome */
+    bool hasSingleBiome() const { return biome_palette_size_ <= 1; }
+    
+    /** 获取主导 biome ID */
+    uint16_t getDominantBiome() const { return dominant_biome_id_; }
+    
+    /** 设置主导 biome ID */
+    void setDominantBiome(uint16_t biomeId) { dominant_biome_id_ = biomeId; }
+    
+    /** 获取 biome 调色板大小 */
+    uint16_t getBiomePaletteSize() const { return biome_palette_size_; }
+    
+    /** 设置 biome 调色板大小 */
+    void setBiomePaletteSize(uint16_t size) { biome_palette_size_ = size; }
     
 private:
     // ========================================================================
-    // 【性能优化】内存布局：计数器放在结构体头部
+    // 内存布局 (32 字节，FFM 兼容)
     // ========================================================================
-    // 原因：Java FFM 可以直接通过固定偏移量访问计数器，无需调用 C API
-    // 布局：[计数器 8 字节] [padding 8 字节] [指针和元数据...]
-    //       0x00: nonEmptyBlockCount (uint16_t)
-    //       0x02: tickingBlockCount  (uint16_t)
-    //       0x04: tickingFluidCount  (uint16_t)
-    //       0x06: padding            (uint16_t) - 保留未来扩展
-    //       0x08: 对齐边界 (8 字节)
+    // 偏移 0x00: LODHeader (12 字节)
+    // 偏移 0x0C: SectionState (1 字节)
+    // 偏移 0x0D: flags (1 字节)
+    // 偏移 0x0E: biome_palette_size (2 字节)
+    // 偏移 0x10: data_ 指针 (8 字节)
+    // 偏移 0x18: version (4 字节)
+    // 偏移 0x1C: dominant_biome_id (2 字节)
+    // 偏移 0x1E: reserved (2 字节)
     
-    // 计数器 - 游戏逻辑需要（必须位于结构体开头）
-    uint16_t nonEmptyBlockCount_;  // 非空方块数量 [偏移 0x00]
-    uint16_t tickingBlockCount_;   // 需要随机刻的方块数量 [偏移 0x02]
-    uint16_t tickingFluidCount_;   // 需要流体刻的方块数量 [偏移 0x04]
-    uint16_t padding_;             // 保留字段，确保 8 字节对齐 [偏移 0x06]
+    /** LOD 摘要 - 始终有效 */
+    LODHeader lod_;
+    
+    /** 状态机 */
+    SectionState state_;
+    
+    /** 标志位 */
+    uint8_t flags_;
+    
+    /** 生物群系调色板大小 */
+    uint16_t biome_palette_size_;
+    
+    /**
+     * 数据指针
+     * - EMPTY/LOD_ONLY: nullptr
+     * - UNIFORM: 指向 GlobalPools 共享数据 (reinterpret as uint16_t*)
+     * - INFLATED: 指向 SectionData (完整数据)
+     * 
+     * 注意：UNIFORM 状态时，这里存储的是共享 blocks 指针而非 SectionData
+     */
+    SectionData* data_;
+    
+    /** 乐观并发版本号 */
+    std::atomic<uint32_t> version_;
+    
+    /** 主导生物群系 ID */
+    uint16_t dominant_biome_id_;
+    
+    /** 保留 */
+    uint16_t reserved_;
     
     // ========================================================================
-    // 数据指针和元数据
+    // 内部辅助方法
     // ========================================================================
     
-    // 方块数据 (4096 个 uint16_t)
-    uint16_t* blocks_;
+    /** 计算数组索引 */
+    static inline int getIndex(int x, int y, int z) {
+        return (y << 8) | (z << 4) | x;
+    }
     
-    // 光照数据 (按需分配)
-    uint8_t* blockLight_;  // 2048 字节 (每个方块 4 位)
-    uint8_t* skyLight_;    // 2048 字节 (每个方块 4 位)
+    /** 检查是否为 uniform (所有方块相同) */
+    bool isUniform(const uint16_t* data) const;
     
-    // 生物群系 (64 个 uint16_t)
-    uint16_t* biomes_;
+    /** 从 blocks_ 数据重新计算 LODHeader */
+    void computeLODFromBlocks();
     
-    // 元数据
-    Transparency transparency_;
-    int8_t heightMin_;
-    int8_t heightMax_;
+    /** 从 LOD 上采样填充 blocks */
+    void upsampleFromLOD();
     
-    // 状态标记
-    bool dirty_;
-    bool needsLightUpdate_;
+    /** 分配 SectionData */
+    SectionData* allocateSectionData();
     
-    // COW 引用计数
-    std::atomic<uint32_t> refCount_;
+    /** 释放 SectionData */
+    void freeSectionData(SectionData* data);
     
-    // 内容哈希 (用于去重)
-    uint64_t contentHash_;
+    /** 获取共享 blocks 指针（UNIFORM 状态） */
+    uint16_t* getSharedBlocksPtr() const {
+        return reinterpret_cast<uint16_t*>(data_);
+    }
     
-    // 获取光照数据的辅助函数
-    static uint8_t getLightNibble(const uint8_t* data, int index);
-    static void setLightNibble(uint8_t* data, int index, uint8_t value);
-    
-    // 【新增】更新计数器
-    void updateCounters(uint16_t oldId, uint16_t newId);
+    // 标志位常量
+    static constexpr uint8_t FLAG_DIRTY = 0x01;
+    static constexpr uint8_t FLAG_NEEDS_LIGHT_UPDATE = 0x02;
 };
 
 } // namespace crust

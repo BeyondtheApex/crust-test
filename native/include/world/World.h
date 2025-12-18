@@ -2,17 +2,15 @@
  * World - 世界管理器
  * 
  * 顶层入口，管理一个世界的所有子系统:
- * - Section 存储 (SectionIndex)
- * - 内存管理 (MemoryPool)
+ * - Section 存储 (std::unordered_map)
  * - 脏区块追踪 (DirtyTracker) [服务端]
- * - 高度图缓存 (HeightmapCache)
  */
 
 #ifndef CRUST_WORLD_H
 #define CRUST_WORLD_H
 
 #include "crust_core.h"
-#include "spatial/SectionIndex.h"
+#include "section/Section.h"
 #include "sync/DirtyTracker.h"
 #include <memory>
 #include <unordered_map>
@@ -101,10 +99,11 @@ public:
     Section* getOrCreateSection(int sx, int sy, int sz);
     
     /**
-     * 获取 Section 数据指针（用于 FFM 直接访问）
-     * @return 指向 4096 个 uint16_t 的数组，不存在返回 nullptr
+     * 获取 SectionData 指针（用于 FFM 直接访问）
+     * 会自动 inflate Section 到 INFLATED 状态
+     * @return 指向完整 SectionData (12KB)，不存在返回 nullptr
      */
-    uint16_t* getSectionDataPtr(int sx, int sy, int sz);
+    SectionData* getSectionDataPtr(int sx, int sy, int sz);
     
     /**
      * 加载 Section
@@ -184,8 +183,9 @@ private:
     int worldId_;
     bool isClient_;
     
-    // Section 存储
-    std::unique_ptr<SectionIndex> sections_;
+    // Section 存储: key = packSectionPos(sx,sy,sz)
+    std::unordered_map<int64_t, Section*> sections_;
+    mutable std::mutex sectionsMutex_;
     
     // 脏区块追踪 (仅服务端)
     std::unique_ptr<DirtyTracker> dirtyTracker_;
@@ -193,6 +193,12 @@ private:
     // 坐标打包/解包辅助
     static void packBlockPos(int x, int y, int z, int64_t& packed);
     static void unpackBlockPos(int64_t packed, int& x, int& y, int& z);
+    
+    // Section 位置打包 (21位X + 22位Y + 21位Z)
+    static int64_t packSectionPos(int sx, int sy, int sz);
+    
+    // 世界坐标转 Section 坐标
+    static void worldToSection(int x, int y, int z, int& sx, int& sy, int& sz);
 };
 
 /**

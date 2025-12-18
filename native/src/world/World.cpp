@@ -4,6 +4,8 @@
 
 #include "world/World.h"
 #include "sync/DirtyTracker.h"
+#include "memory/Allocator.h"
+#include "memory/GlobalStats.h"
 
 namespace crust {
 
@@ -14,7 +16,6 @@ namespace crust {
 World::World(int worldId, bool isClient)
     : worldId_(worldId)
     , isClient_(isClient)
-    , sections_(std::make_unique<SectionIndex>())
 {
     // 服务端创建脏区块追踪器
     if (!isClient) {
@@ -22,23 +23,51 @@ World::World(int worldId, bool isClient)
     }
 }
 
-World::~World() = default;
+World::~World() {
+    // 清理所有 Section
+    for (auto& pair : sections_) {
+        Section* section = pair.second;
+        SectionState state = section->getState();
+        // 统计状态销毁
+        GlobalStats::getInstance().onSectionDestroyed(state);
+        // 如果是 INFLATED 状态，Section 析构会释放 SectionData
+        // 但我们这里不额外统计，因为 Section 析构不应该知道 GlobalStats
+        // 所以不调用 onSectionDataReleased，让计数在 Section::~Section 中处理
+        delete section;
+        GlobalStats::getInstance().onSectionReleased();
+    }
+    sections_.clear();
+}
 
 // ============================================================================
 // 方块操作
 // ============================================================================
 
 uint16_t World::getBlock(int x, int y, int z) const {
-    return sections_->getBlock(x, y, z);
+    int sx, sy, sz, lx, ly, lz;
+    worldToSection(x, y, z, sx, sy, sz);
+    lx = x & 15;
+    ly = y & 15;
+    lz = z & 15;
+    
+    const Section* section = getSection(sx, sy, sz);
+    return section ? section->getBlock(lx, ly, lz) : 0;
 }
 
 void World::setBlock(int x, int y, int z, uint16_t blockId) {
-    sections_->setBlock(x, y, z, blockId);
+    int sx, sy, sz, lx, ly, lz;
+    worldToSection(x, y, z, sx, sy, sz);
+    lx = x & 15;
+    ly = y & 15;
+    lz = z & 15;
+    
+    Section* section = getOrCreateSection(sx, sy, sz);
+    if (section) {
+        section->setBlock(lx, ly, lz, blockId);
+    }
     
     // 标记脏区块
     if (dirtyTracker_) {
-        int sx, sy, sz;
-        SectionIndex::worldToSection(x, y, z, sx, sy, sz);
         dirtyTracker_->markDirty(sx, sy, sz);
     }
 }
@@ -81,38 +110,66 @@ void World::setBlocksBulk(const int64_t* positions, const uint16_t* blockIds, in
 // ============================================================================
 
 Section* World::getSection(int sx, int sy, int sz) {
-    return sections_->get(sx, sy, sz);
+    int64_t key = packSectionPos(sx, sy, sz);
+    std::lock_guard<std::mutex> lock(sectionsMutex_);
+    auto it = sections_.find(key);
+    return it != sections_.end() ? it->second : nullptr;
 }
 
 const Section* World::getSection(int sx, int sy, int sz) const {
-    return sections_->get(sx, sy, sz);
+    int64_t key = packSectionPos(sx, sy, sz);
+    std::lock_guard<std::mutex> lock(sectionsMutex_);
+    auto it = sections_.find(key);
+    return it != sections_.end() ? it->second : nullptr;
 }
 
 Section* World::getOrCreateSection(int sx, int sy, int sz) {
-    return sections_->getOrCreate(sx, sy, sz);
+    int64_t key = packSectionPos(sx, sy, sz);
+    std::lock_guard<std::mutex> lock(sectionsMutex_);
+    auto it = sections_.find(key);
+    if (it != sections_.end()) {
+        return it->second;
+    }
+    
+    // 创建新 Section (EMPTY 状态)
+    Section* section = new Section();
+    sections_[key] = section;
+    GlobalStats::getInstance().onSectionAllocated();
+    GlobalStats::getInstance().onSectionCreated(SectionState::EMPTY);
+    return section;
 }
 
-uint16_t* World::getSectionDataPtr(int sx, int sy, int sz) {
-    // 自动创建 Section（如果不存在）
-    // Java 端请求数据指针意味着要开始操作这个 Section
-    Section* section = sections_->getOrCreate(sx, sy, sz);
-    if (section) {
-        return section->getBlockDataPtr();
+SectionData* World::getSectionDataPtr(int sx, int sy, int sz) {
+    Section* section = getOrCreateSection(sx, sy, sz);
+    if (!section) return nullptr;
+    
+    // Java FFM访问需要INFLATED状态,自动inflate
+    if (section->getState() != SectionState::INFLATED) {
+        section->inflate();
     }
-    return nullptr;
+    
+    // 返回完整的 SectionData 指针
+    return section->getSectionData();
 }
 
 void World::loadSection(int sx, int sy, int sz) {
     // 确保 Section 存在
-    sections_->getOrCreate(sx, sy, sz);
+    getOrCreateSection(sx, sy, sz);
 }
 
 void World::unloadSection(int sx, int sy, int sz) {
-    sections_->remove(sx, sy, sz);
+    int64_t key = packSectionPos(sx, sy, sz);
+    std::lock_guard<std::mutex> lock(sectionsMutex_);
+    auto it = sections_.find(key);
+    if (it != sections_.end()) {
+        delete it->second;
+        GlobalStats::getInstance().onSectionReleased();
+        sections_.erase(it);
+    }
 }
 
 void World::fillSection(int sx, int sy, int sz, uint16_t blockId) {
-    Section* section = sections_->getOrCreate(sx, sy, sz);
+    Section* section = getOrCreateSection(sx, sy, sz);
     if (section) {
         section->fill(blockId);
         if (dirtyTracker_) {
@@ -122,7 +179,9 @@ void World::fillSection(int sx, int sy, int sz, uint16_t blockId) {
 }
 
 bool World::hasSection(int sx, int sy, int sz) const {
-    return sections_->contains(sx, sy, sz);
+    int64_t key = packSectionPos(sx, sy, sz);
+    std::lock_guard<std::mutex> lock(sectionsMutex_);
+    return sections_.find(key) != sections_.end();
 }
 
 // ============================================================================
@@ -168,12 +227,43 @@ void World::markSectionDirty(int sx, int sy, int sz) {
 // ============================================================================
 
 size_t World::getSectionCount() const {
-    return sections_->size();
+    std::lock_guard<std::mutex> lock(sectionsMutex_);
+    return sections_.size();
 }
 
 size_t World::getEstimatedMemoryUsage() const {
-    // 每个 Section 约 10KB
-    return sections_->size() * 10 * 1024;
+    std::lock_guard<std::mutex> lock(sectionsMutex_);
+    size_t total = 0;
+    for (const auto& pair : sections_) {
+        const Section* section = pair.second;
+        // LOD_ONLY=12B, UNIFORM=20B, INFLATED=8KB+12B
+        if (section->getState() == SectionState::INFLATED) {
+            total += 8192 + 12;
+        } else if (section->getState() == SectionState::UNIFORM) {
+            total += 20;
+        } else {
+            total += 12; // EMPTY, LOD_ONLY
+        }
+    }
+    return total;
+}
+
+// ============================================================================
+// 辅助方法
+// ============================================================================
+
+int64_t World::packSectionPos(int sx, int sy, int sz) {
+    // 21位X + 22位Y + 21位Z
+    uint64_t ux = static_cast<uint64_t>(sx + (1 << 20));
+    uint64_t uy = static_cast<uint64_t>(sy + (1 << 21));
+    uint64_t uz = static_cast<uint64_t>(sz + (1 << 20));
+    return static_cast<int64_t>((ux << 43) | (uy << 21) | uz);
+}
+
+void World::worldToSection(int x, int y, int z, int& sx, int& sy, int& sz) {
+    sx = x >> 4;
+    sy = y >> 4;
+    sz = z >> 4;
 }
 
 // ============================================================================

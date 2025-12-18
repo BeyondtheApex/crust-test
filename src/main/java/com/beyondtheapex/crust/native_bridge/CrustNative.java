@@ -28,7 +28,6 @@ public class CrustNative {
     private static MethodHandle h_createWorld;
     private static MethodHandle h_destroyWorld;
     private static MethodHandle h_destroyAllWorlds;
-    private static MethodHandle h_getWorld;
     private static MethodHandle h_getWorldCount;
     
     // ========================================================================
@@ -40,9 +39,11 @@ public class CrustNative {
     private static MethodHandle h_setBlocksBulk;
     
     // ========================================================================
-    // 函数句柄 - Section 管理
+    // 函数句柄 - Section 管理 (双层架构)
     // ========================================================================
-    private static MethodHandle h_getSectionPtr;
+    private static MethodHandle h_getSection;      // 快速路径: Section* (32字节)
+    private static MethodHandle h_getSectionData;  // 慢速路径: SectionData* (12KB)
+    private static MethodHandle h_getSectionPtr;   // [兼容] = getSectionData
     private static MethodHandle h_loadSection;
     private static MethodHandle h_unloadSection;
     private static MethodHandle h_hasSection;
@@ -69,18 +70,25 @@ public class CrustNative {
     // 函数句柄 - 高度图与同步
     // ========================================================================
     private static MethodHandle h_getHeight;
-    private static MethodHandle h_getDirtySections;
-    private static MethodHandle h_markSectionClean;
-    private static MethodHandle h_markSectionDirty;
     
     // ========================================================================
     // 函数句柄 - 内存与版本
     // ========================================================================
     private static MethodHandle h_getMemoryUsage;
     private static MethodHandle h_getTotalSectionsAllocated;
-    private static MethodHandle h_getSectionsFree;
     private static MethodHandle h_getVersion;
     private static MethodHandle h_getVersionString;
+    
+    // ========================================================================
+    // 函数句柄 - 增强统计 API
+    // ========================================================================
+    private static MethodHandle h_getStats;
+    private static MethodHandle h_getSectionsByState;
+    private static MethodHandle h_getSectionDataCount;
+    private static MethodHandle h_getInflateCount;
+    private static MethodHandle h_getDeflateCount;
+    private static MethodHandle h_getCowCount;
+    private static MethodHandle h_resetStats;
     
     // ========================================================================
     // 函数句柄 - 生成器
@@ -89,6 +97,28 @@ public class CrustNative {
     private static MethodHandle h_generateSection;
     private static MethodHandle h_generateChunk;
     private static MethodHandle h_removeGenerator;
+    
+    // ========================================================================
+    // 函数句柄 - 方块属性注册
+    // ========================================================================
+    private static MethodHandle h_initBlockStateRegistry;
+    private static MethodHandle h_setBlockFlags;
+    private static MethodHandle h_setBlockFlagsBulk;
+    private static MethodHandle h_updateCountersIncremental;
+    
+    // ========================================================================
+    // 函数句柄 - SectionData 新布局（乐观并发控制 + Biome 优化）
+    // ========================================================================
+    private static MethodHandle h_sectionBeginWrite;
+    private static MethodHandle h_sectionEndWrite;
+    private static MethodHandle h_getSectionVersion;
+    private static MethodHandle h_getSectionVersionOffset;
+    private static MethodHandle h_setSectionDominantBiome;
+    private static MethodHandle h_getSectionDominantBiome;
+    private static MethodHandle h_setSectionBiomePaletteSize;
+    private static MethodHandle h_getSectionDominantBiomeOffset;
+    private static MethodHandle h_getSectionHeaderSize;
+    private static MethodHandle h_getSectionBlockDataOffset;
     
     /**
      * 自动初始化 - 在 Mod 加载时调用
@@ -149,8 +179,6 @@ public class CrustNative {
             FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT));
         h_destroyAllWorlds = bind("crust_destroyAllWorlds", 
             FunctionDescriptor.ofVoid());
-        h_getWorld = bind("crust_getWorld", 
-            FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
         h_getWorldCount = bind("crust_getWorldCount", 
             FunctionDescriptor.of(ValueLayout.JAVA_INT));
         
@@ -169,7 +197,13 @@ public class CrustNative {
             FunctionDescriptor.ofVoid(
                 ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
         
-        // Section 管理
+        // Section 管理 (双层架构)
+        h_getSection = bind("crust_getSection",
+            FunctionDescriptor.of(ValueLayout.ADDRESS,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_getSectionData = bind("crust_getSectionData",
+            FunctionDescriptor.of(ValueLayout.ADDRESS,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
         h_getSectionPtr = bind("crust_getSectionPtr",
             FunctionDescriptor.of(ValueLayout.ADDRESS,
                 ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
@@ -225,27 +259,32 @@ public class CrustNative {
         h_getHeight = bind("crust_getHeight",
             FunctionDescriptor.of(ValueLayout.JAVA_INT,
                 ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
-        h_getDirtySections = bind("crust_getDirtySections",
-            FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
-        h_markSectionClean = bind("crust_markSectionClean",
-            FunctionDescriptor.ofVoid(
-                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
-        h_markSectionDirty = bind("crust_markSectionDirty",
-            FunctionDescriptor.ofVoid(
-                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
         
         // 内存与版本
         h_getMemoryUsage = bind("crust_getMemoryUsage",
-            FunctionDescriptor.of(ValueLayout.JAVA_LONG));
+            FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT));
         h_getTotalSectionsAllocated = bind("crust_getTotalSectionsAllocated",
-            FunctionDescriptor.of(ValueLayout.JAVA_LONG));
-        h_getSectionsFree = bind("crust_getSectionsFree",
             FunctionDescriptor.of(ValueLayout.JAVA_LONG));
         h_getVersion = bind("crust_getVersion",
             FunctionDescriptor.of(ValueLayout.JAVA_INT));
         h_getVersionString = bind("crust_getVersionString",
             FunctionDescriptor.of(ValueLayout.ADDRESS));
+        
+        // 增强统计 API
+        h_getStats = bind("crust_getStats",
+            FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+        h_getSectionsByState = bind("crust_getSectionsByState",
+            FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT));
+        h_getSectionDataCount = bind("crust_getSectionDataCount",
+            FunctionDescriptor.of(ValueLayout.JAVA_LONG));
+        h_getInflateCount = bind("crust_getInflateCount",
+            FunctionDescriptor.of(ValueLayout.JAVA_LONG));
+        h_getDeflateCount = bind("crust_getDeflateCount",
+            FunctionDescriptor.of(ValueLayout.JAVA_LONG));
+        h_getCowCount = bind("crust_getCowCount",
+            FunctionDescriptor.of(ValueLayout.JAVA_LONG));
+        h_resetStats = bind("crust_resetStats",
+            FunctionDescriptor.ofVoid());
         
         // 生成器
         h_setFlatGenerator = bind("crust_setFlatGenerator",
@@ -263,7 +302,39 @@ public class CrustNative {
         h_removeGenerator = bind("crust_removeGenerator",
             FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT));
         
-        Crust.LOGGER.info("[Crust] All {} native functions bound", 25);
+        // 方块属性注册
+        h_initBlockStateRegistry = bind("crust_initBlockStateRegistry",
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT));
+        h_setBlockFlags = bind("crust_setBlockFlags",
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_SHORT, ValueLayout.JAVA_BYTE));
+        h_setBlockFlagsBulk = bind("crust_setBlockFlagsBulk",
+            FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        h_updateCountersIncremental = bind("crust_updateCountersIncremental",
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.JAVA_SHORT, ValueLayout.JAVA_SHORT));
+        
+        // SectionData 新布局 API（乐观并发控制 + Biome 优化）
+        h_sectionBeginWrite = bind("crust_sectionBeginWrite",
+            FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+        h_sectionEndWrite = bind("crust_sectionEndWrite",
+            FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+        h_getSectionVersion = bind("crust_getSectionVersion",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        h_getSectionVersionOffset = bind("crust_getSectionVersionOffset",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT));
+        h_setSectionDominantBiome = bind("crust_setSectionDominantBiome",
+            FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_SHORT));
+        h_getSectionDominantBiome = bind("crust_getSectionDominantBiome",
+            FunctionDescriptor.of(ValueLayout.JAVA_SHORT, ValueLayout.ADDRESS));
+        h_setSectionBiomePaletteSize = bind("crust_setSectionBiomePaletteSize",
+            FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_SHORT));
+        h_getSectionDominantBiomeOffset = bind("crust_getSectionDominantBiomeOffset",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT));
+        h_getSectionHeaderSize = bind("crust_getSectionHeaderSize",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT));
+        h_getSectionBlockDataOffset = bind("crust_getSectionBlockDataOffset",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT));
+        
+        Crust.LOGGER.info("[Crust] All {} native functions bound", 39);
     }
     
     private static MethodHandle bind(String name, FunctionDescriptor desc) {
@@ -339,26 +410,177 @@ public class CrustNative {
         }
     }
     
+    /**
+     * 批量获取方块（优化多方块查询性能）
+     * 
+     * @param worldId 世界 ID
+     * @param positions 位置数组（每个位置编码为 int64_t）
+     * @param outBlocks 输出方块 ID 数组（uint16_t[]）
+     */
+    public static void getBlocksBulk(int worldId, long[] positions, short[] outBlocks) {
+        if (!initialized) return;
+        if (positions.length != outBlocks.length) {
+            throw new IllegalArgumentException("positions and outBlocks must have same length");
+        }
+        try (var arena = Arena.ofConfined()) {
+            MemorySegment posSegment = arena.allocateArray(ValueLayout.JAVA_LONG, positions.length);
+            MemorySegment blockSegment = arena.allocateArray(ValueLayout.JAVA_SHORT, outBlocks.length);
+            
+            for (int i = 0; i < positions.length; i++) {
+                posSegment.setAtIndex(ValueLayout.JAVA_LONG, i, positions[i]);
+            }
+            
+            h_getBlocksBulk.invokeExact(worldId, posSegment, positions.length, blockSegment);
+            
+            for (int i = 0; i < outBlocks.length; i++) {
+                outBlocks[i] = blockSegment.getAtIndex(ValueLayout.JAVA_SHORT, i);
+            }
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getBlocksBulk failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 批量设置方块（优化多方块写入性能）
+     * 
+     * @param worldId 世界 ID
+     * @param positions 位置数组（每个位置编码为 int64_t）
+     * @param blockIds 方块 ID 数组（uint16_t[]）
+     */
+    public static void setBlocksBulk(int worldId, long[] positions, short[] blockIds) {
+        if (!initialized) return;
+        if (positions.length != blockIds.length) {
+            throw new IllegalArgumentException("positions and blockIds must have same length");
+        }
+        try (var arena = Arena.ofConfined()) {
+            MemorySegment posSegment = arena.allocateArray(ValueLayout.JAVA_LONG, positions.length);
+            MemorySegment blockSegment = arena.allocateArray(ValueLayout.JAVA_SHORT, blockIds.length);
+            
+            for (int i = 0; i < positions.length; i++) {
+                posSegment.setAtIndex(ValueLayout.JAVA_LONG, i, positions[i]);
+                blockSegment.setAtIndex(ValueLayout.JAVA_SHORT, i, blockIds[i]);
+            }
+            
+            h_setBlocksBulk.invokeExact(worldId, posSegment, blockSegment, positions.length);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setBlocksBulk failed: {}", e.getMessage());
+        }
+    }
+    
     // ========================================================================
     // 公开 API - Section 管理
     // ========================================================================
     
     /**
-     * 获取 Section 数据指针（用于零 JNI 开销的直接内存访问）
+     * 获取 SectionData 指针（用于零 JNI 开销的直接内存访问）
      * 
-     * 返回的指针指向 C++ Section 的 blocks_ 数组 (4096 个 uint16_t)。
-     * 可配合 CrustMemory 工具类实现零开销的方块读写。
+    // ========================================================================
+    // 公开 API - Section 管理（双层架构）
+    // ========================================================================
+    
+    /**
+     * 【快速路径】获取 Section 对象指针（轻量句柄，32 字节）
+     * 
+     * 这是双层架构的快速路径入口：
+     * 1. 首先获取 Section* (32 字节)
+     * 2. 读取 LODHeader 的 nonEmptyCount (偏移 0x02)，如果为 0 直接返回空气
+     * 3. 如果需要具体方块，读取偏移 0x10 的 data_ 指针
+     * 
+     * Section 内存布局 (32 字节):
+     *   [0x00] LODHeader       (12 字节) - 计数器等
+     *   [0x0C] SectionState    (1 字节)  - 0=EMPTY, 1=UNIFORM, 2=LOD_ONLY, 3=INFLATED
+     *   [0x0D] flags           (1 字节)
+     *   [0x0E] biome_palette_size (2 字节)
+     *   [0x10] data_           (8 字节)  - SectionData* (仅 INFLATED 时有效)
+     *   [0x18] version         (4 字节)
+     *   [0x1C] dominant_biome  (2 字节)
+     *   [0x1E] reserved        (2 字节)
      * 
      * @param worldId 世界 ID
      * @param sx Section X 坐标
      * @param sy Section Y 坐标
      * @param sz Section Z 坐标
-     * @return 数据指针地址，失败返回 0
+     * @return Section 的 MemorySegment (32 字节)，失败返回 null
      */
+    public static MemorySegment getSection(int worldId, int sx, int sy, int sz) {
+        if (!initialized) return null;
+        try {
+            MemorySegment ptr = (MemorySegment) h_getSection.invokeExact(worldId, sx, sy, sz);
+            if (ptr == null || ptr.address() == 0L) {
+                return null;
+            }
+            // Section 对象 32 字节
+            return ptr.reinterpret(CrustMemory.SECTION_HANDLE_SIZE);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getSection failed: {}", e.getMessage());
+            return null;
+        }
+    }
+    
+    /**
+     * 【慢速路径】获取 SectionData 指针（完整数据，12352 字节）
+     * 
+     * 会自动 inflate Section 到 INFLATED 状态。
+     * 
+     * SectionData 内存布局:
+     * - Header (64 字节): LOD, state, version, biome 等
+     * - BlockData (8192 字节): 4096 个 uint16_t
+     * - LightData (4096 字节): block_light + sky_light
+     * 
+     * 可配合 CrustMemory 工具类实现零开销的方块/光照读写。
+     * 
+     * @param worldId 世界 ID
+     * @param sx Section X 坐标
+     * @param sy Section Y 坐标
+     * @param sz Section Z 坐标
+     * @return SectionData 的 MemorySegment (12352 字节)，失败返回 null
+     */
+    public static MemorySegment getSectionData(int worldId, int sx, int sy, int sz) {
+        if (!initialized) return null;
+        try {
+            MemorySegment ptr = (MemorySegment) h_getSectionData.invokeExact(worldId, sx, sy, sz);
+            if (ptr == null || ptr.address() == 0L) {
+                return null;
+            }
+            // 完整 SectionData
+            return ptr.reinterpret(CrustMemory.SECTION_TOTAL_SIZE);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getSectionData failed: {}", e.getMessage());
+            return null;
+        }
+    }
+    
+    /**
+     * 从 Section 句柄中读取 data_ 指针并获取 SectionData
+     * 
+     * 这是双层架构的典型用法：先 getSection，检查 nonEmptyCount，再按需获取数据
+     * 
+     * @param section Section 的 MemorySegment (从 getSection 获取)
+     * @return SectionData 的 MemorySegment，如果 data_ 为 null 返回 null
+     */
+    public static MemorySegment getSectionDataFromHandle(MemorySegment section) {
+        if (section == null) return null;
+        try {
+            // 读取偏移 0x10 的 data_ 指针
+            long dataPtr = section.get(ValueLayout.JAVA_LONG, CrustMemory.SECTION_OFFSET_DATA_PTR);
+            if (dataPtr == 0L) {
+                return null;
+            }
+            return MemorySegment.ofAddress(dataPtr).reinterpret(CrustMemory.SECTION_TOTAL_SIZE);
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+    
+    /**
+     * [旧 API 兼容] 获取 SectionData 原始地址
+     * @deprecated 使用 {@link #getSection} (快速) 或 {@link #getSectionData} (完整)
+     */
+    @Deprecated
     public static long getSectionDataPtr(int worldId, int sx, int sy, int sz) {
         if (!initialized) return 0L;
         try {
-            MemorySegment ptr = (MemorySegment) h_getSectionPtr.invokeExact(worldId, sx, sy, sz);
+            MemorySegment ptr = (MemorySegment) h_getSectionData.invokeExact(worldId, sx, sy, sz);
             return ptr.address();
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] getSectionDataPtr failed: {}", e.getMessage());
@@ -416,24 +638,22 @@ public class CrustNative {
     // ========================================================================
     
     /**
-     * 获取 Section 对象指针
-     * Java 可以通过固定偏移量直接读取计数器（零开销）
+     * 获取 SectionData 用于直接读取计数器
      * 
-     * @return MemorySegment 指向 Section 对象，NULL 表示 Section 不存在
+     * 现在统一使用 getSectionData()，通过 CrustMemory 的偏移量常量访问：
+     * - OFFSET_NON_EMPTY_COUNT (0x02): 非空方块计数
+     * - OFFSET_TICKING_COUNT (0x04): 随机刻方块计数
+     * - OFFSET_FLUID_COUNT (0x06): 流体计数
+     * - OFFSET_VERSION (0x24): 乐观并发版本号
+     * - OFFSET_DOMINANT_BIOME_ID (0x28): 主导生物群系
+     * 
+     * @deprecated 使用 {@link #getSectionData(int, int, int, int)} 代替
+     * @return MemorySegment 指向 SectionData，NULL 表示 Section 不存在
      */
+    @Deprecated
     public static MemorySegment getSectionObject(int worldId, int sx, int sy, int sz) {
-        if (!initialized) return null;
-        try {
-            MemorySegment ptr = (MemorySegment) h_getSectionObject.invokeExact(worldId, sx, sy, sz);
-            if (ptr == null || ptr.address() == 0L) {
-                return null;
-            }
-            // 【关键】重新解释内存段，指定可访问大小
-            // 只需要访问前 8 字节（3 个 uint16_t 计数器 + 1 个 padding）
-            return ptr.reinterpret(8);
-        } catch (Throwable e) {
-            return null;
-        }
+        // 现在直接返回 SectionData，因为它的 header 包含了所有需要的计数器
+        return getSectionData(worldId, sx, sy, sz);
     }
     
     /**
@@ -469,6 +689,154 @@ public class CrustNative {
             return (short) h_getSectionFluidCount.invokeExact(worldId, sx, sy, sz);
         } catch (Throwable e) {
             return 0;
+        }
+    }
+    
+    // ========================================================================
+    // 公开 API - SectionData 新布局（乐观并发控制 + Biome 优化）
+    // ========================================================================
+    
+    // ---- SectionData 布局常量（缓存，避免重复调用） ----
+    private static int cachedHeaderSize = -1;
+    private static int cachedBlockDataOffset = -1;
+    private static int cachedVersionOffset = -1;
+    private static int cachedDominantBiomeOffset = -1;
+    
+    /**
+     * 获取 SectionHeader 大小（64 字节）
+     */
+    public static int getSectionHeaderSize() {
+        if (cachedHeaderSize < 0) {
+            if (!initialized) return 64;  // 默认值
+            try {
+                cachedHeaderSize = (int) h_getSectionHeaderSize.invokeExact();
+            } catch (Throwable e) {
+                cachedHeaderSize = 64;
+            }
+        }
+        return cachedHeaderSize;
+    }
+    
+    /**
+     * 获取方块数据偏移量（0x40 = 64）
+     */
+    public static int getSectionBlockDataOffset() {
+        if (cachedBlockDataOffset < 0) {
+            if (!initialized) return 0x40;  // 默认值
+            try {
+                cachedBlockDataOffset = (int) h_getSectionBlockDataOffset.invokeExact();
+            } catch (Throwable e) {
+                cachedBlockDataOffset = 0x40;
+            }
+        }
+        return cachedBlockDataOffset;
+    }
+    
+    /**
+     * 获取版本号偏移量（0x24 = 36）
+     */
+    public static int getSectionVersionOffset() {
+        if (cachedVersionOffset < 0) {
+            if (!initialized) return 0x24;  // 默认值
+            try {
+                cachedVersionOffset = (int) h_getSectionVersionOffset.invokeExact();
+            } catch (Throwable e) {
+                cachedVersionOffset = 0x24;
+            }
+        }
+        return cachedVersionOffset;
+    }
+    
+    /**
+     * 获取主导 Biome ID 偏移量（0x28 = 40）
+     */
+    public static int getSectionDominantBiomeOffset() {
+        if (cachedDominantBiomeOffset < 0) {
+            if (!initialized) return 0x28;  // 默认值
+            try {
+                cachedDominantBiomeOffset = (int) h_getSectionDominantBiomeOffset.invokeExact();
+            } catch (Throwable e) {
+                cachedDominantBiomeOffset = 0x28;
+            }
+        }
+        return cachedDominantBiomeOffset;
+    }
+    
+    /**
+     * 开始写入 Section（乐观并发控制）
+     * 调用后版本号变为奇数，表示正在写入
+     */
+    public static void sectionBeginWrite(MemorySegment section) {
+        if (!initialized || section == null) return;
+        try {
+            h_sectionBeginWrite.invokeExact(section);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] sectionBeginWrite failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 结束写入 Section（乐观并发控制）
+     * 调用后版本号变为偶数，表示数据稳定
+     */
+    public static void sectionEndWrite(MemorySegment section) {
+        if (!initialized || section == null) return;
+        try {
+            h_sectionEndWrite.invokeExact(section);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] sectionEndWrite failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 获取 Section 版本号
+     * - 奇数：正在写入中（数据可能不一致）
+     * - 偶数：数据稳定
+     */
+    public static int getSectionVersion(MemorySegment section) {
+        if (!initialized || section == null) return 0;
+        try {
+            return (int) h_getSectionVersion.invokeExact(section);
+        } catch (Throwable e) {
+            return 0;
+        }
+    }
+    
+    /**
+     * 设置 Section 的主导 Biome ID
+     */
+    public static void setSectionDominantBiome(MemorySegment section, short biomeId) {
+        if (!initialized || section == null) return;
+        try {
+            h_setSectionDominantBiome.invokeExact(section, biomeId);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setSectionDominantBiome failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 获取 Section 的主导 Biome ID
+     */
+    public static short getSectionDominantBiome(MemorySegment section) {
+        if (!initialized || section == null) return 0;
+        try {
+            return (short) h_getSectionDominantBiome.invokeExact(section);
+        } catch (Throwable e) {
+            return 0;
+        }
+    }
+    
+    /**
+     * 设置 Section 的 Biome 调色板大小
+     * - 1: 单一 biome，可直接读 dominant_biome_id
+     * - >1: 多 biome，需要通过 complex_id 查找
+     */
+    public static void setSectionBiomePaletteSize(MemorySegment section, short size) {
+        if (!initialized || section == null) return;
+        try {
+            h_setSectionBiomePaletteSize.invokeExact(section, size);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setSectionBiomePaletteSize failed: {}", e.getMessage());
         }
     }
     
@@ -603,10 +971,10 @@ public class CrustNative {
     // 公开 API - 内存统计
     // ========================================================================
     
-    public static long getMemoryUsage() {
+    public static long getMemoryUsage(int worldId) {
         if (!initialized) return 0;
         try {
-            return (long) h_getMemoryUsage.invokeExact();
+            return (long) h_getMemoryUsage.invokeExact(worldId);
         } catch (Throwable e) {
             return 0;
         }
@@ -618,6 +986,156 @@ public class CrustNative {
             return (long) h_getTotalSectionsAllocated.invokeExact();
         } catch (Throwable e) {
             return 0;
+        }
+    }
+    
+    // ========================================================================
+    // 公开 API - 增强统计
+    // ========================================================================
+    
+    /**
+     * 统计信息快照
+     */
+    public static class CrustStats {
+        public long sectionsTotal;          // 当前 Section 句柄总数
+        public long sectionsEmpty;          // EMPTY 状态数量
+        public long sectionsUniform;        // UNIFORM 状态数量
+        public long sectionsLodOnly;        // LOD_ONLY 状态数量
+        public long sectionsInflated;       // INFLATED 状态数量
+        
+        public long sectionDataAllocated;   // 当前分配的 SectionData 数量
+        public long sectionDataCumulative;  // 累计分配次数
+        public long sectionDataReleased;    // 累计释放次数
+        
+        public long totalInflates;          // inflate() 调用次数
+        public long totalDeflates;          // deflate() 调用次数
+        public long cowTriggers;            // CoW 触发次数
+        
+        public long memoryHandles;          // Section 句柄占用 (字节)
+        public long memorySectionData;      // SectionData 占用 (字节)
+        public long memoryTotal;            // 总内存占用 (字节)
+        
+        public int worldCount;              // 当前 World 数量
+        
+        @Override
+        public String toString() {
+            return String.format(
+                "CrustStats{sections=%d (empty=%d, uniform=%d, lod=%d, inflated=%d), " +
+                "sectionData=%d, memory=%dKB, inflates=%d, deflates=%d, cow=%d}",
+                sectionsTotal, sectionsEmpty, sectionsUniform, sectionsLodOnly, sectionsInflated,
+                sectionDataAllocated, memoryTotal / 1024, totalInflates, totalDeflates, cowTriggers
+            );
+        }
+    }
+    
+    /**
+     * 获取完整统计信息快照（一次 FFM 调用获取所有统计）
+     */
+    public static CrustStats getStats() {
+        if (!initialized) return new CrustStats();
+        try (Arena arena = Arena.ofConfined()) {
+            // 分配 FFM 结构 (16 * long + 2 * int = 136 bytes)
+            MemorySegment statsSegment = arena.allocate(136);
+            h_getStats.invokeExact(statsSegment);
+            
+            CrustStats stats = new CrustStats();
+            stats.sectionsTotal = statsSegment.get(ValueLayout.JAVA_LONG, 0);
+            stats.sectionsEmpty = statsSegment.get(ValueLayout.JAVA_LONG, 8);
+            stats.sectionsUniform = statsSegment.get(ValueLayout.JAVA_LONG, 16);
+            stats.sectionsLodOnly = statsSegment.get(ValueLayout.JAVA_LONG, 24);
+            stats.sectionsInflated = statsSegment.get(ValueLayout.JAVA_LONG, 32);
+            
+            stats.sectionDataAllocated = statsSegment.get(ValueLayout.JAVA_LONG, 40);
+            stats.sectionDataCumulative = statsSegment.get(ValueLayout.JAVA_LONG, 48);
+            stats.sectionDataReleased = statsSegment.get(ValueLayout.JAVA_LONG, 56);
+            
+            stats.totalInflates = statsSegment.get(ValueLayout.JAVA_LONG, 64);
+            stats.totalDeflates = statsSegment.get(ValueLayout.JAVA_LONG, 72);
+            stats.cowTriggers = statsSegment.get(ValueLayout.JAVA_LONG, 80);
+            
+            stats.memoryHandles = statsSegment.get(ValueLayout.JAVA_LONG, 88);
+            stats.memorySectionData = statsSegment.get(ValueLayout.JAVA_LONG, 96);
+            stats.memoryTotal = statsSegment.get(ValueLayout.JAVA_LONG, 104);
+            
+            stats.worldCount = statsSegment.get(ValueLayout.JAVA_INT, 112);
+            
+            return stats;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getStats failed: {}", e.getMessage());
+            return new CrustStats();
+        }
+    }
+    
+    /**
+     * 获取各状态的 Section 数量
+     * @param state 0=EMPTY, 1=UNIFORM, 2=LOD_ONLY, 3=INFLATED
+     */
+    public static long getSectionsByState(int state) {
+        if (!initialized) return 0;
+        try {
+            return (long) h_getSectionsByState.invokeExact(state);
+        } catch (Throwable e) {
+            return 0;
+        }
+    }
+    
+    /**
+     * 获取当前 SectionData 分配数量
+     */
+    public static long getSectionDataCount() {
+        if (!initialized) return 0;
+        try {
+            return (long) h_getSectionDataCount.invokeExact();
+        } catch (Throwable e) {
+            return 0;
+        }
+    }
+    
+    /**
+     * 获取 inflate 次数
+     */
+    public static long getInflateCount() {
+        if (!initialized) return 0;
+        try {
+            return (long) h_getInflateCount.invokeExact();
+        } catch (Throwable e) {
+            return 0;
+        }
+    }
+    
+    /**
+     * 获取 deflate 次数
+     */
+    public static long getDeflateCount() {
+        if (!initialized) return 0;
+        try {
+            return (long) h_getDeflateCount.invokeExact();
+        } catch (Throwable e) {
+            return 0;
+        }
+    }
+    
+    /**
+     * 获取 CoW 触发次数
+     */
+    public static long getCowCount() {
+        if (!initialized) return 0;
+        try {
+            return (long) h_getCowCount.invokeExact();
+        } catch (Throwable e) {
+            return 0;
+        }
+    }
+    
+    /**
+     * 重置所有统计信息（用于调试）
+     */
+    public static void resetStats() {
+        if (!initialized) return;
+        try {
+            h_resetStats.invokeExact();
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] resetStats failed: {}", e.getMessage());
         }
     }
     
@@ -745,6 +1263,90 @@ public class CrustNative {
             arena.close();
             initialized = false;
             Crust.LOGGER.info("[Crust] Native library unloaded");
+        }
+    }
+    
+    // ========================================================================
+    // 公开 API - 方块属性注册 (BlockStateRegistry)
+    // ========================================================================
+    
+    /**
+     * 方块属性标志位常量
+     */
+    public static final byte FLAG_NONE = 0x00;
+    public static final byte FLAG_IS_EMPTY = 0x01;
+    public static final byte FLAG_IS_RANDOMLY_TICKING = 0x02;
+    public static final byte FLAG_HAS_FLUID = 0x04;
+    public static final byte FLAG_IS_TRANSPARENT = 0x08;
+    
+    /**
+     * 初始化方块状态注册表
+     * @param maxStateId 最大方块状态 ID
+     */
+    public static void initBlockStateRegistry(int maxStateId) {
+        if (!initialized) return;
+        try {
+            h_initBlockStateRegistry.invokeExact(maxStateId);
+            Crust.LOGGER.info("[Crust] BlockStateRegistry initialized with maxStateId={}", maxStateId);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] initBlockStateRegistry failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 设置单个方块状态的属性标志
+     * @param stateId 方块状态 ID
+     * @param flags 属性标志（使用 FLAG_* 常量组合）
+     */
+    public static void setBlockFlags(short stateId, byte flags) {
+        if (!initialized) return;
+        try {
+            h_setBlockFlags.invokeExact(stateId, flags);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setBlockFlags failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 批量设置方块状态的属性标志
+     * @param stateIds 方块状态 ID 数组
+     * @param flags 对应的属性标志数组
+     */
+    public static void setBlockFlagsBulk(short[] stateIds, byte[] flags) {
+        if (!initialized) return;
+        if (stateIds.length != flags.length) {
+            Crust.LOGGER.error("[Crust] setBlockFlagsBulk: array length mismatch");
+            return;
+        }
+        try (Arena tempArena = Arena.ofConfined()) {
+            MemorySegment idsSegment = tempArena.allocateArray(ValueLayout.JAVA_SHORT, stateIds.length);
+            MemorySegment flagsSegment = tempArena.allocateArray(ValueLayout.JAVA_BYTE, flags.length);
+            
+            for (int i = 0; i < stateIds.length; i++) {
+                idsSegment.setAtIndex(ValueLayout.JAVA_SHORT, i, stateIds[i]);
+                flagsSegment.setAtIndex(ValueLayout.JAVA_BYTE, i, flags[i]);
+            }
+            
+            h_setBlockFlagsBulk.invokeExact(idsSegment, flagsSegment, stateIds.length);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setBlockFlagsBulk failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 增量更新 Section 计数器
+     * 当方块从 oldId 变为 newId 时调用，更新 LODHeader 中的计数器
+     * 
+     * @param handle Section 句柄
+     * @param oldId 旧方块状态 ID
+     * @param newId 新方块状态 ID
+     */
+    public static void updateCountersIncremental(int handle, short oldId, short newId) {
+        if (!initialized) return;
+        try {
+            h_updateCountersIncremental.invokeExact(handle, oldId, newId);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] updateCountersIncremental failed: {}", e.getMessage());
         }
     }
 }

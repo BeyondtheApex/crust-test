@@ -15,6 +15,7 @@ import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.material.MapColor;
 import net.neoforged.bus.api.IEventBus;
@@ -100,6 +101,9 @@ public class Crust {
         LOGGER.info("[Crust] Initializing native library...");
         if (CrustNative.autoInitialize()) {
             LOGGER.info("[Crust] Native library loaded successfully!");
+            
+            // 初始化 BlockStateRegistry
+            event.enqueueWork(this::initializeBlockStateRegistry);
         } else {
             LOGGER.warn("[Crust] Failed to load native library. Native features will be disabled.");
         }
@@ -112,6 +116,56 @@ public class Crust {
         LOGGER.info("{}{}", Config.MAGIC_NUMBER_INTRODUCTION.get(), Config.MAGIC_NUMBER.getAsInt());
 
         Config.ITEM_STRINGS.get().forEach((item) -> LOGGER.info("ITEM >> {}", item));
+    }
+    
+    /**
+     * 初始化 C++ BlockStateRegistry
+     * 遍历所有 BlockState，注册它们的属性到 C++ 层
+     */
+    private void initializeBlockStateRegistry() {
+        if (!CrustNative.isInitialized()) return;
+        
+        // 获取最大 BlockState ID
+        int maxStateId = Block.BLOCK_STATE_REGISTRY.size();
+        LOGGER.info("[Crust] Initializing BlockStateRegistry with {} states", maxStateId);
+        
+        // 初始化 C++ 注册表
+        CrustNative.initBlockStateRegistry(maxStateId);
+        
+        // 遍历所有 BlockState 并注册属性
+        int emptyCount = 0, tickingCount = 0, fluidCount = 0;
+        
+        for (BlockState state : Block.BLOCK_STATE_REGISTRY) {
+            int stateId = Block.BLOCK_STATE_REGISTRY.getId(state);
+            
+            byte flags = CrustNative.FLAG_NONE;
+            
+            // 检查是否为空气
+            if (state.isAir()) {
+                flags |= CrustNative.FLAG_IS_EMPTY;
+                emptyCount++;
+            }
+            
+            // 检查是否需要随机刻
+            if (state.isRandomlyTicking()) {
+                flags |= CrustNative.FLAG_IS_RANDOMLY_TICKING;
+                tickingCount++;
+            }
+            
+            // 检查是否包含流体
+            if (!state.getFluidState().isEmpty()) {
+                flags |= CrustNative.FLAG_HAS_FLUID;
+                fluidCount++;
+            }
+            
+            // 设置属性
+            if (flags != CrustNative.FLAG_NONE) {
+                CrustNative.setBlockFlags((short) stateId, flags);
+            }
+        }
+        
+        LOGGER.info("[Crust] BlockStateRegistry initialized: {} empty, {} ticking, {} fluid", 
+                    emptyCount, tickingCount, fluidCount);
     }
 
     // Add the example block item to the building blocks tab

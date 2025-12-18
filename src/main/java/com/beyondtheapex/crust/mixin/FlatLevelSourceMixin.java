@@ -4,6 +4,9 @@ import com.beyondtheapex.crust.Crust;
 import com.beyondtheapex.crust.CrustWorldManager;
 import com.beyondtheapex.crust.api.ICrustSection;
 import com.beyondtheapex.crust.native_bridge.CrustNative;
+import net.minecraft.server.level.WorldGenRegion;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
@@ -41,6 +44,17 @@ public abstract class FlatLevelSourceMixin {
     private static int ba_crust$lastWorldId = -1;
     
     /**
+     * 缓存的反射 Field 对象（避免重复查找）
+     * 
+     * StructureManager.level 是私有字段，需要反射访问
+     */
+    @Unique
+    private static java.lang.reflect.Field ba_crust$structureManagerLevelField = null;
+    
+    @Unique
+    private static boolean ba_crust$fieldInitialized = false;
+    
+    /**
      * 拦截 fillFromNoise，使用 C++ 核心生成地形
      * 
      * 流程：
@@ -58,7 +72,8 @@ public abstract class FlatLevelSourceMixin {
             return; // C++ 核心未初始化，使用原版逻辑
         }
         
-        int worldId = ba_crust$getWorldIdForGeneration();
+        // 从 StructureManager 获取正确的世界 ID
+        int worldId = ba_crust$getWorldIdFromStructureManager(structureManager);
         if (worldId < 0) {
             return; // 此世界未被 Crust 管理
         }
@@ -94,12 +109,48 @@ public abstract class FlatLevelSourceMixin {
     }
     
     /**
-     * 获取当前生成的世界 ID
+     * 从 StructureManager 获取正确的世界 ID
+     * 
+     * StructureManager 的 level 字段可能是:
+     * - ServerLevel: 直接获取 worldId
+     * - WorldGenRegion: 通过 getLevel() 获取 ServerLevel
+     * 
+     * 使用缓存的反射 Field 访问私有字段（性能优化）
      */
     @Unique
-    private int ba_crust$getWorldIdForGeneration() {
-        // 使用 CrustWorldManager 获取当前活动的服务器世界
-        return CrustWorldManager.getActiveServerWorldId();
+    private int ba_crust$getWorldIdFromStructureManager(StructureManager structureManager) {
+        try {
+            // 懒初始化反射 Field（只执行一次）
+            if (!ba_crust$fieldInitialized) {
+                ba_crust$fieldInitialized = true;
+                try {
+                    ba_crust$structureManagerLevelField = StructureManager.class.getDeclaredField("level");
+                    ba_crust$structureManagerLevelField.setAccessible(true);
+                } catch (Exception e) {
+                    Crust.LOGGER.warn("[Crust] Failed to cache StructureManager.level field: {}", e.getMessage());
+                }
+            }
+            
+            // 使用缓存的 Field 获取值
+            if (ba_crust$structureManagerLevelField != null) {
+                LevelAccessor levelAccessor = (LevelAccessor) ba_crust$structureManagerLevelField.get(structureManager);
+                
+                // 直接是 Level
+                if (levelAccessor instanceof Level level) {
+                    return CrustWorldManager.getWorldId(level);
+                }
+                
+                // WorldGenRegion: 通过 getLevel() 获取 ServerLevel
+                if (levelAccessor instanceof WorldGenRegion region) {
+                    return CrustWorldManager.getWorldId(region.getLevel());
+                }
+            }
+        } catch (Exception e) {
+            Crust.LOGGER.warn("[Crust] Failed to get level from StructureManager: {}", e.getMessage());
+        }
+        
+        // 回退：使用 ThreadLocal 上下文
+        return CrustWorldManager.getCurrentThreadWorldId();
     }
     
     /**

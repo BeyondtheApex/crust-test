@@ -33,10 +33,24 @@ CRUST_API void crust_getBlocksBulk(int worldId, int64_t* positions, int count, u
 CRUST_API void crust_setBlocksBulk(int worldId, int64_t* positions, uint16_t* blockIds, int count);
 
 // ============================================================================
-// Section 管理
+// Section 管理 - 双层架构
 // ============================================================================
 
+/**
+ * 获取 Section 对象指针（轻量句柄，32 字节）
+ * 快速路径：先读 LODHeader，按需读取 data_
+ */
+CRUST_API void* crust_getSection(int worldId, int sx, int sy, int sz);
+
+/**
+ * 获取 SectionData 指针（完整数据，12KB）
+ * 慢速路径：自动 inflate，返回完整结构
+ */
+CRUST_API void* crust_getSectionData(int worldId, int sx, int sy, int sz);
+
+/** [旧 API 兼容] 等同于 crust_getSectionData */
 CRUST_API void* crust_getSectionPtr(int worldId, int sx, int sy, int sz);
+
 CRUST_API void crust_loadSection(int worldId, int sx, int sy, int sz);
 CRUST_API void crust_unloadSection(int worldId, int sx, int sy, int sz);
 CRUST_API int crust_hasSection(int worldId, int sx, int sy, int sz);
@@ -157,6 +171,82 @@ CRUST_API int64_t crust_getTotalSectionsAllocated();
 CRUST_API int64_t crust_getSectionsFree();
 
 // ============================================================================
+// 增强统计 API
+// ============================================================================
+
+/**
+ * 统计信息结构（供 FFM 直接访问）
+ * 布局与 C++ CrustStats 结构一致
+ */
+#pragma pack(push, 8)
+typedef struct {
+    // Section 计数
+    int64_t sectionsTotal;          // 当前 Section 句柄总数
+    int64_t sectionsEmpty;          // EMPTY 状态数量
+    int64_t sectionsUniform;        // UNIFORM 状态数量
+    int64_t sectionsLodOnly;        // LOD_ONLY 状态数量
+    int64_t sectionsInflated;       // INFLATED 状态数量
+    
+    // SectionData 计数
+    int64_t sectionDataAllocated;   // 当前分配的 SectionData 数量
+    int64_t sectionDataCumulative;  // 累计分配次数
+    int64_t sectionDataReleased;    // 累计释放次数
+    
+    // 操作统计
+    int64_t totalInflates;          // inflate() 调用次数
+    int64_t totalDeflates;          // deflate() 调用次数
+    int64_t cowTriggers;            // CoW 触发次数
+    
+    // 内存统计（字节）
+    int64_t memoryHandles;          // Section 句柄占用
+    int64_t memorySectionData;      // SectionData 占用
+    int64_t memoryTotal;            // 总内存占用
+    
+    // World 统计
+    int32_t worldCount;             // 当前 World 数量
+    int32_t padding;                // 对齐填充
+} CrustStatsFFM;
+#pragma pack(pop)
+
+/**
+ * 获取完整统计信息快照
+ * @param outStats 输出统计结构指针
+ */
+CRUST_API void crust_getStats(CrustStatsFFM* outStats);
+
+/**
+ * 获取各状态的 Section 数量
+ * @param state 状态 (0=EMPTY, 1=UNIFORM, 2=LOD_ONLY, 3=INFLATED)
+ * @return 该状态的 Section 数量
+ */
+CRUST_API int64_t crust_getSectionsByState(int state);
+
+/**
+ * 获取当前 SectionData 分配数量
+ */
+CRUST_API int64_t crust_getSectionDataCount();
+
+/**
+ * 获取 inflate 次数
+ */
+CRUST_API int64_t crust_getInflateCount();
+
+/**
+ * 获取 deflate 次数
+ */
+CRUST_API int64_t crust_getDeflateCount();
+
+/**
+ * 获取 CoW 触发次数
+ */
+CRUST_API int64_t crust_getCowCount();
+
+/**
+ * 重置所有统计信息
+ */
+CRUST_API void crust_resetStats();
+
+// ============================================================================
 // 版本信息
 // ============================================================================
 
@@ -208,6 +298,191 @@ CRUST_API int crust_generateChunk(int worldId, int chunkX, int chunkZ,
  * 移除世界的生成器
  */
 CRUST_API void crust_removeGenerator(int worldId);
+
+// ============================================================================
+// 方块属性注册 (BlockStateRegistry)
+// ============================================================================
+
+/**
+ * 初始化方块状态注册表
+ * @param maxStateId 最大方块状态 ID（通常约 26000+）
+ */
+CRUST_API void crust_initBlockStateRegistry(int maxStateId);
+
+/**
+ * 设置方块状态属性标志
+ * @param stateId 方块状态 ID
+ * @param flags 属性位掩码:
+ *              0x01 = IsEmpty (空气)
+ *              0x02 = IsRandomlyTicking (需要随机刻)
+ *              0x04 = HasFluid (包含流体)
+ *              0x08 = IsTransparent (透明)
+ */
+CRUST_API void crust_setBlockFlags(uint16_t stateId, uint8_t flags);
+
+/**
+ * 批量设置方块状态属性（性能优化）
+ * @param stateIds 方块状态 ID 数组
+ * @param flags 对应的属性标志数组
+ * @param count 数组长度
+ */
+CRUST_API void crust_setBlockFlagsBulk(uint16_t* stateIds, uint8_t* flags, int count);
+
+// ============================================================================
+// Section 计数器增量更新 (性能优化)
+// ============================================================================
+
+/**
+ * 增量更新 Section 计数器
+ * 当方块从 oldId 变为 newId 时，根据属性变化更新计数器
+ * 比完整的 setBlock 更轻量，适合 Java 侧已经写入内存后调用
+ * 
+ * @param handle Section 句柄
+ * @param oldId 旧方块状态 ID
+ * @param newId 新方块状态 ID
+ */
+CRUST_API void crust_updateCountersIncremental(int handle, uint16_t oldId, uint16_t newId);
+
+// ============================================================================
+// SectionData 分配 (对齐内存)
+// ============================================================================
+
+/**
+ * 分配一个 64 字节对齐的 SectionData
+ * @return 指向 SectionData 的指针，失败返回 nullptr
+ */
+CRUST_API void* crust_allocSection();
+
+/**
+ * 释放 SectionData
+ * @param section SectionData 指针
+ */
+CRUST_API void crust_freeSection(void* section);
+
+/**
+ * 分配并初始化为空 Section
+ * @return 指向 SectionData 的指针
+ */
+CRUST_API void* crust_allocSectionEmpty();
+
+/**
+ * 获取 SectionData 中的方块数据指针
+ * @param section SectionData 指针
+ * @return 指向 blocks[4096] 数组的指针
+ */
+CRUST_API uint16_t* crust_getSectionBlocks(void* section);
+
+/**
+ * 获取 SectionData 中的方块光照指针
+ * @param section SectionData 指针
+ * @return 指向 block_light[2048] 数组的指针
+ */
+CRUST_API uint8_t* crust_getSectionBlockLight(void* section);
+
+/**
+ * 获取 SectionData 中的天空光照指针
+ * @param section SectionData 指针
+ * @return 指向 sky_light[2048] 数组的指针
+ */
+CRUST_API uint8_t* crust_getSectionSkyLight(void* section);
+
+/**
+ * 获取 SectionData 头部偏移量常量
+ */
+CRUST_API int crust_getSectionHeaderSize();
+CRUST_API int crust_getSectionBlockDataOffset();
+CRUST_API int crust_getSectionBlockLightOffset();
+CRUST_API int crust_getSectionSkyLightOffset();
+CRUST_API int crust_getSectionTotalSize();
+
+// ============================================================================
+// GlobalComplexDataStore 操作
+// ============================================================================
+
+/**
+ * 分配一个复杂数据条目
+ * @param type 数据类型 (1=BlockEntity, 2=EntityList, 3=PendingTicks)
+ * @return 条目 ID，失败返回 0xFFFFFFFF
+ */
+CRUST_API uint32_t crust_allocComplexData(uint8_t type);
+
+/**
+ * 释放复杂数据条目
+ * @param id 条目 ID
+ */
+CRUST_API void crust_freeComplexData(uint32_t id);
+
+/**
+ * 设置 Section 的 complex_id
+ * @param section SectionData 指针
+ * @param complexId 复杂数据 ID
+ */
+CRUST_API void crust_setSectionComplexId(void* section, uint32_t complexId);
+
+/**
+ * 获取 Section 的 complex_id
+ * @param section SectionData 指针
+ * @return 复杂数据 ID，无效返回 0xFFFFFFFF
+ */
+CRUST_API uint32_t crust_getSectionComplexId(void* section);
+
+// ============================================================================
+// 乐观并发控制
+// ============================================================================
+
+/**
+ * 开始写入 Section（版本号变为奇数）
+ * @param section SectionData 指针
+ */
+CRUST_API void crust_sectionBeginWrite(void* section);
+
+/**
+ * 结束写入 Section（版本号变为偶数）
+ * @param section SectionData 指针
+ */
+CRUST_API void crust_sectionEndWrite(void* section);
+
+/**
+ * 获取 Section 版本号
+ * @param section SectionData 指针
+ * @return 版本号（奇数=正在写入，偶数=稳定）
+ */
+CRUST_API uint32_t crust_getSectionVersion(void* section);
+
+/**
+ * 获取版本号偏移量（供 Java FFM 直接访问）
+ */
+CRUST_API int crust_getSectionVersionOffset();
+
+// ============================================================================
+// Biome 访问
+// ============================================================================
+
+/**
+ * 设置 Section 的主导 biome
+ * @param section SectionData 指针
+ * @param biomeId biome ID
+ */
+CRUST_API void crust_setSectionDominantBiome(void* section, uint16_t biomeId);
+
+/**
+ * 获取 Section 的主导 biome
+ * @param section SectionData 指针
+ * @return biome ID
+ */
+CRUST_API uint16_t crust_getSectionDominantBiome(void* section);
+
+/**
+ * 设置 Section 的 biome 调色板大小
+ * @param section SectionData 指针
+ * @param size 调色板大小（1=单一biome，可直接读dominant）
+ */
+CRUST_API void crust_setSectionBiomePaletteSize(void* section, uint16_t size);
+
+/**
+ * 获取 Biome 偏移量（供 Java FFM 直接访问）
+ */
+CRUST_API int crust_getSectionDominantBiomeOffset();
 
 #ifdef __cplusplus
 }

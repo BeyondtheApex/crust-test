@@ -4,7 +4,9 @@ import com.beyondtheapex.crust.api.ICrustSection;
 import com.beyondtheapex.crust.CrustWorldManager;
 import com.beyondtheapex.crust.native_bridge.CrustNative;
 import net.minecraft.core.Registry;
+import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.chunk.ChunkAccess;
@@ -45,8 +47,8 @@ public abstract class ChunkAccessMixin {
             return;
         }
         
-        // 获取世界 ID（在构造时可能还没有 Level 引用，使用活动世界）
-        int worldId = CrustWorldManager.getActiveServerWorldId();
+        // 从 levelHeightAccessor 获取世界 ID
+        int worldId = ba_crust$getWorldIdFromHeightAccessor(levelHeightAccessor);
         if (worldId < 0) {
             return;
         }
@@ -60,6 +62,30 @@ public abstract class ChunkAccessMixin {
                 bindSection(section, worldId, chunkPos.x, sectionY, chunkPos.z);
             }
         }
+    }
+    
+    /**
+     * 从 LevelHeightAccessor 获取世界 ID
+     * 
+     * LevelHeightAccessor 可能是:
+     * - Level: 直接获取 worldId
+     * - WorldGenRegion: 通过 getLevel() 获取 ServerLevel
+     * - 其他: 使用 ThreadLocal 上下文
+     */
+    @Unique
+    private static int ba_crust$getWorldIdFromHeightAccessor(LevelHeightAccessor accessor) {
+        // 直接是 Level 的情况
+        if (accessor instanceof Level level) {
+            return CrustWorldManager.getWorldId(level);
+        }
+        
+        // WorldGenRegion 的情况
+        if (accessor instanceof WorldGenRegion region) {
+            return CrustWorldManager.getWorldId(region.getLevel());
+        }
+        
+        // 回退：使用 ThreadLocal 上下文
+        return CrustWorldManager.getCurrentThreadWorldId();
     }
     
     /**

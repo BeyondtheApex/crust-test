@@ -7,6 +7,7 @@
 
 #include "crust_api.h"
 #include "world/World.h"
+#include "memory/Allocator.h"
 #include <vector>
 #include <mutex>
 #include <unordered_map>
@@ -200,7 +201,7 @@ CRUST_API int crust_packSection(int handle, CrustPackedSection* outPacked) {
     else bitsPerEntry = 15;  // 全局调色盘模式
     
     // 分配调色盘数组
-    outPacked->paletteIds = new uint16_t[paletteSize];
+    outPacked->paletteIds = static_cast<uint16_t*>(memory::allocate(paletteSize * sizeof(uint16_t)));
     outPacked->paletteSize = paletteSize;
     outPacked->bitsPerEntry = bitsPerEntry;
     for (int i = 0; i < paletteSize; i++) {
@@ -216,7 +217,7 @@ CRUST_API int crust_packSection(int handle, CrustPackedSection* outPacked) {
         // 使用调色盘索引
         int entriesPerLong = 64 / bitsPerEntry;
         int numLongs = (4096 + entriesPerLong - 1) / entriesPerLong;
-        outPacked->packedData = new int64_t[numLongs];
+        outPacked->packedData = static_cast<int64_t*>(memory::allocate(numLongs * sizeof(int64_t)));
         outPacked->packedDataLength = numLongs;
         
         std::memset(outPacked->packedData, 0, numLongs * sizeof(int64_t));
@@ -228,10 +229,10 @@ CRUST_API int crust_packSection(int handle, CrustPackedSection* outPacked) {
             outPacked->packedData[longIndex] |= (static_cast<int64_t>(paletteIndex) << bitOffset);
         }
     } else {
-        // 全局调色盘模式 (直接存储 BlockState ID)
+        // 全局调色板模式 (直接存储 BlockState ID)
         int entriesPerLong = 64 / bitsPerEntry;
         int numLongs = (4096 + entriesPerLong - 1) / entriesPerLong;
-        outPacked->packedData = new int64_t[numLongs];
+        outPacked->packedData = static_cast<int64_t*>(memory::allocate(numLongs * sizeof(int64_t)));
         outPacked->packedDataLength = numLongs;
         
         std::memset(outPacked->packedData, 0, numLongs * sizeof(int64_t));
@@ -253,8 +254,8 @@ CRUST_API int crust_packSection(int handle, CrustPackedSection* outPacked) {
 
 CRUST_API void crust_freePackedSection(CrustPackedSection* packed) {
     if (!packed) return;
-    delete[] packed->paletteIds;
-    delete[] packed->packedData;
+    memory::deallocate(packed->paletteIds);
+    memory::deallocate(packed->packedData);
     packed->paletteIds = nullptr;
     packed->packedData = nullptr;
     packed->paletteSize = 0;
@@ -282,4 +283,16 @@ CRUST_API int crust_getRawSectionData(int handle, uint16_t* outData) {
     }
     
     return 1;
+}
+
+// ============================================================================
+// Section 计数器增量更新
+// ============================================================================
+
+CRUST_API void crust_updateCountersIncremental(int handle, uint16_t oldId, uint16_t newId) {
+    Section* section = HandleManager::getInstance().get(handle);
+    if (!section) return;
+    
+    // 直接调用 Section 的 updateCounters 方法
+    section->updateCounters(oldId, newId);
 }

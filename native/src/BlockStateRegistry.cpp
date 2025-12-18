@@ -12,7 +12,9 @@ BlockStateRegistry& BlockStateRegistry::instance() {
 }
 
 void BlockStateRegistry::initialize(int maxStateId) {
-    flags_.resize(maxStateId + 1, BlockFlags::IsEmpty);
+    // 默认为 None（普通方块）
+    // 空气 (ID 0) 会被 getProperties() 特殊处理，返回 IsEmpty
+    flags_.resize(maxStateId + 1, BlockFlags::None);
 }
 
 void BlockStateRegistry::setBlockFlags(uint16_t stateId, BlockFlags flags) {

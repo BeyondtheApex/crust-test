@@ -11,10 +11,55 @@ using namespace crust;
 // Section 管理
 // ============================================================================
 
-CRUST_API void* crust_getSectionPtr(int worldId, int sx, int sy, int sz) {
+/**
+ * 获取 Section 对象指针（轻量句柄，32 字节）
+ * 
+ * 这是双层架构的快速路径入口：
+ * 1. Java 首先获取 Section* (32 字节)
+ * 2. 读取 LODHeader 的 nonEmptyCount，如果为 0 直接返回空气（无需访问 data_）
+ * 3. 如果需要具体方块，读取偏移 0x10 的 data_ 指针
+ * 
+ * Section 内存布局 (32 字节):
+ *   [0x00] LODHeader       (12 字节) - Java 可直接读取
+ *   [0x0C] SectionState    (1 字节)  - 0=EMPTY, 1=UNIFORM, 2=LOD_ONLY, 3=INFLATED
+ *   [0x0D] flags           (1 字节)  - 标志位
+ *   [0x0E] biome_palette_size (2 字节)
+ *   [0x10] data_           (8 字节)  - SectionData* (仅 INFLATED 状态有效)
+ *   [0x18] version         (4 字节)  - 乐观并发版本号
+ *   [0x1C] dominant_biome  (2 字节)
+ *   [0x1E] reserved        (2 字节)
+ * 
+ * @return Section* 指针，Section 不存在时会创建 EMPTY Section
+ */
+CRUST_API void* crust_getSection(int worldId, int sx, int sy, int sz) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return nullptr;
+    return world->getOrCreateSection(sx, sy, sz);
+}
+
+/**
+ * 获取 SectionData 指针（完整数据，12352 字节）
+ * 
+ * 这是双层架构的慢速路径：
+ * - 会自动 inflate Section 到 INFLATED 状态
+ * - 返回完整的 SectionData 结构（Header + BlockData + LightData）
+ * 
+ * 注意：频繁调用会触发 inflate，应该优先使用 crust_getSection + 快速路径判断
+ * 
+ * @return SectionData* 指针，失败返回 nullptr
+ */
+CRUST_API void* crust_getSectionData(int worldId, int sx, int sy, int sz) {
     World* world = WorldManager::getInstance().getWorld(worldId);
     if (!world) return nullptr;
     return world->getSectionDataPtr(sx, sy, sz);
+}
+
+/**
+ * [旧 API 兼容] 获取 SectionData 指针
+ * @deprecated 使用 crust_getSection (快速) 或 crust_getSectionData (完整)
+ */
+CRUST_API void* crust_getSectionPtr(int worldId, int sx, int sy, int sz) {
+    return crust_getSectionData(worldId, sx, sy, sz);
 }
 
 CRUST_API void crust_loadSection(int worldId, int sx, int sy, int sz) {
@@ -53,13 +98,17 @@ CRUST_API void crust_fillSection(int worldId, int sx, int sy, int sz, uint16_t b
 
 /**
  * 获取 Section 对象指针
- * Java 可以直接读取 Section 开头的计数器字段（偏移量固定）
+ * Java 可以直接读取 Section 开头的 LODHeader 字段（偏移量固定）
  * 
- * 内存布局保证：
- *   偏移 0x00: nonEmptyBlockCount (uint16_t)
- *   偏移 0x02: tickingBlockCount  (uint16_t)
- *   偏移 0x04: tickingFluidCount  (uint16_t)
- *   偏移 0x06: padding            (uint16_t)
+ * LODHeader 内存布局 (12 字节):
+ *   偏移 0x00: dominant_block_id (uint16_t) - 主导方块 ID
+ *   偏移 0x02: nonEmptyCount     (uint16_t) - 非空方块计数
+ *   偏移 0x04: tickingCount      (uint16_t) - 需要 tick 的方块计数
+ *   偏移 0x06: fluidCount        (uint16_t) - 流体方块计数
+ *   偏移 0x08: average_light     (uint8_t)  - 平均光照
+ *   偏移 0x09: physics_mask      (uint8_t)  - 物理掩码
+ *   偏移 0x0A: roughness         (uint8_t)  - 地形粗糙度
+ *   偏移 0x0B: padding           (uint8_t)  - 对齐填充
  */
 CRUST_API void* crust_getSectionObject(int worldId, int sx, int sy, int sz) {
     World* world = WorldManager::getInstance().getWorld(worldId);

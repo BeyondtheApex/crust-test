@@ -24,8 +24,12 @@ add_definitions(-DCRUST_EXPORTS)
 set(CRUST_SOURCES
     ../src/section/Section.cpp
     ../src/section/Palette.cpp
-    ../src/memory/MemoryPool.cpp
-    ../src/spatial/SectionIndex.cpp
+    # ../src/memory/MemoryPool.cpp  # 已移除
+    ../src/memory/GlobalPools.cpp
+    ../src/memory/GlobalStats.cpp
+    ../src/memory/GlobalComplexDataStore.cpp
+    ../src/memory/SectionAllocator.cpp
+    # ../src/spatial/SectionIndex.cpp  # 已移除，功能内联到World
     ../src/sync/DirtyTracker.cpp
     ../src/world/World.cpp
     ../src/generator/ChunkGenerator.cpp
@@ -36,20 +40,28 @@ set(CRUST_SOURCES
     ../src/api/api_handle.cpp
     ../src/api/api_misc.cpp
     ../src/api/api_generator.cpp
+    ../src/api/api_section_data.cpp
 )
 
 # 测试源文件
 set(TEST_SOURCES
-    test_section.cpp
+    # test_section.cpp  # 包含已删除API的测试 (Light, Clone, ContentHash)
     test_section_counters.cpp
+    test_section_lod.cpp
+    test_section_lod_enhanced.cpp  # LOD增强测试
+    test_section_data.cpp  # SectionData 和 GlobalComplexDataStore 测试
+    test_global_pools.cpp
+    test_global_stats.cpp  # 全局统计测试
     test_palette.cpp
-    test_memory_pool.cpp
-    test_section_index.cpp
+    # test_memory_pool.cpp  # MemoryPool已移除
+    # test_section_index.cpp  # SectionIndex已移除
     test_world.cpp
-    test_stress.cpp
-    test_boundary.cpp
+    # test_stress.cpp  # 使用MemoryPool (旧版)
+    test_stress_enhanced.cpp  # 新增强压力测试
+    # test_boundary.cpp  # 包含Light/Biome边界测试
     test_api.cpp
     test_generator.cpp
+    test_block_state_registry.cpp  # BlockStateRegistry 和增量更新测试
     main.cpp
 )
 
