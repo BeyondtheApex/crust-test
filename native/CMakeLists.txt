@@ -40,6 +40,14 @@ if(ENABLE_ASAN)
 endif()
 
 # ============================================================================
+# LZ4 压缩库
+# ============================================================================
+add_subdirectory(third_party/lz4)
+add_compile_definitions(CRUST_USE_LZ4)
+add_compile_definitions(CRUST_USE_LZ4_HC)
+message(STATUS "Using LZ4 for compression")
+
+# ============================================================================
 # mimalloc 集成（高性能内存分配器）
 # ============================================================================
 option(USE_MIMALLOC "Use mimalloc for memory allocation" ON)
@@ -105,6 +113,10 @@ set(CRUST_SOURCES
     # Generator 模块
     src/generator/ChunkGenerator.cpp
     
+    # IO 模块
+    src/io/CrustRegionMmapIO.cpp
+    src/io/CrustRegionCompressedIO.cpp
+    
     # BlockState Registry
     src/BlockStateRegistry.cpp
     
@@ -118,10 +130,15 @@ set(CRUST_SOURCES
     src/api/api_section_data.cpp
     src/api/api_blockentity.cpp
     src/api/api_lighting.cpp
+    src/api/api_region_io.cpp
 )
 
 # 创建动态库
 add_library(crust_native SHARED ${CRUST_SOURCES})
+
+# 链接 LZ4
+target_link_libraries(crust_native PRIVATE lz4)
+target_include_directories(crust_native PRIVATE ${CMAKE_SOURCE_DIR}/third_party/lz4)
 
 # 链接 mimalloc
 if(USE_MIMALLOC)

@@ -41,6 +41,8 @@ set(CRUST_SOURCES
     ../src/world/ChunkColumn.cpp
     ../src/lighting/LightEngine.cpp
     ../src/generator/ChunkGenerator.cpp
+    ../src/io/CrustRegionMmapIO.cpp
+    ../src/io/CrustRegionCompressedIO.cpp
     ../src/BlockStateRegistry.cpp
     ../src/api/api_world.cpp
     ../src/api/api_block.cpp
@@ -51,6 +53,7 @@ set(CRUST_SOURCES
     ../src/api/api_section_data.cpp
     ../src/api/api_blockentity.cpp
     ../src/api/api_lighting.cpp
+    ../src/api/api_region_io.cpp
     ../src/memory/SWMRNibbleArray.cpp
 )
 
@@ -84,6 +87,11 @@ set(TEST_SOURCES
     test_swmr_nibble_array.cpp  # SWMRNibbleArray 单写多读数组测试
     test_chunk_column_memory.cpp
     test_section_data_pool.cpp  # SectionDataPool 对象池性能测试
+    # test_crust_region.cpp  # v1 Region Format 测试已删除，使用 v2 mmap 格式
+    test_crust_region_mmap.cpp  # v2 mmap Region Format 测试
+    test_crust_region_compressed.cpp  # v3 压缩 Region Format 测试
+    test_light_environment.cpp  # 光照环境测试 (使用导出的 .crust3 文件)
+    TestRegionLoader.cpp  # 测试用区域加载器
     main.cpp
 )
 
@@ -92,6 +100,10 @@ add_executable(crust_tests ${CRUST_SOURCES} ${TEST_SOURCES})
 
 # 链接 Google Test
 target_link_libraries(crust_tests PRIVATE GTest::gtest GTest::gtest_main)
+
+# 链接 LZ4
+target_link_libraries(crust_tests PRIVATE lz4)
+target_include_directories(crust_tests PRIVATE ${CMAKE_SOURCE_DIR}/third_party/lz4)
 
 # 链接 mimalloc（如果父项目启用了）
 if(TARGET mimalloc-static)

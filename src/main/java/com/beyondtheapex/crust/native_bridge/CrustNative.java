@@ -189,6 +189,13 @@ public class CrustNative {
     private static MethodHandle h_getLogLevel;
     private static MethodHandle h_log;
     
+    // ========================================================================
+    // 函数句柄 - 区域 IO API
+    // ========================================================================
+    private static MethodHandle h_dumpRegion;
+    private static MethodHandle h_loadRegion;
+    private static MethodHandle h_dumpBlockRegistry;
+    
     /**
      * 自动初始化 - 在 Mod 加载时调用
      */
@@ -565,7 +572,29 @@ public class CrustNative {
         h_log = bind("crust_log",
             FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
         
-        Crust.LOGGER.info("[Crust] All {} native functions bound", 65);
+        // 区域 IO API
+        h_dumpRegion = bind("crust_dumpRegion",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, // worldId
+                ValueLayout.JAVA_INT, // minCx
+                ValueLayout.JAVA_INT, // minCz
+                ValueLayout.JAVA_INT, // maxCx
+                ValueLayout.JAVA_INT, // maxCz
+                ValueLayout.ADDRESS   // path (C string)
+            ));
+        h_loadRegion = bind("crust_loadRegion",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, // worldId
+                ValueLayout.ADDRESS,  // path (C string)
+                ValueLayout.JAVA_INT, // offsetX
+                ValueLayout.JAVA_INT  // offsetZ
+            ));
+        h_dumpBlockRegistry = bind("crust_dumpBlockRegistry",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS   // path (C string)
+            ));
+        
+        Crust.LOGGER.info("[Crust] All {} native functions bound", 68);
     }
     
     private static MethodHandle bind(String name, FunctionDescriptor desc) {
@@ -2475,6 +2504,72 @@ public class CrustNative {
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] getNativeLogLevel failed: {}", e.getMessage());
             return 1;
+        }
+    }
+    
+    // ========================================================================
+    // 公开 API - 区域 IO
+    // ========================================================================
+    
+    /**
+     * 转储区域到 .crust 文件
+     * 
+     * @param worldId 世界 ID
+     * @param minCx 最小区块 X
+     * @param minCz 最小区块 Z
+     * @param maxCx 最大区块 X
+     * @param maxCz 最大区块 Z
+     * @param path 输出文件路径
+     * @return 成功导出的区块数，负数表示错误 (-1=世界不存在, -2=文件创建失败, -3=写入失败)
+     */
+    public static int dumpRegion(int worldId, int minCx, int minCz, int maxCx, int maxCz, String path) {
+        if (!initialized) return -1;
+        try (Arena localArena = Arena.ofConfined()) {
+            MemorySegment pathSeg = FFMCompat.allocateString(localArena, path);
+            return (int) h_dumpRegion.invokeExact(worldId, minCx, minCz, maxCx, maxCz, pathSeg);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] dumpRegion failed: {}", e.getMessage());
+            return -100;
+        }
+    }
+    
+    /**
+     * 从 .crust 文件加载区域
+     * 
+     * @param worldId 世界 ID
+     * @param path 输入文件路径
+     * @param offsetX 区块 X 偏移（用于重定位）
+     * @param offsetZ 区块 Z 偏移（用于重定位）
+     * @return 成功加载的区块数，负数表示错误 (-1=世界不存在, -2=文件打开失败, -3=读取失败)
+     */
+    public static int loadRegion(int worldId, String path, int offsetX, int offsetZ) {
+        if (!initialized) return -1;
+        try (Arena localArena = Arena.ofConfined()) {
+            MemorySegment pathSeg = FFMCompat.allocateString(localArena, path);
+            return (int) h_loadRegion.invokeExact(worldId, pathSeg, offsetX, offsetZ);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] loadRegion failed: {}", e.getMessage());
+            return -100;
+        }
+    }
+    
+    /**
+     * 导出方块注册表到文件
+     * 
+     * 保存每个方块状态的属性（发光度、不透明度、面遮挡标志），
+     * 用于离线测试和分析。
+     * 
+     * @param path 输出文件路径（建议使用 .crustregistry 扩展名）
+     * @return 0=成功, -1=文件创建失败, -2=写入失败
+     */
+    public static int dumpBlockRegistry(String path) {
+        if (!initialized) return -1;
+        try (Arena localArena = Arena.ofConfined()) {
+            MemorySegment pathSeg = FFMCompat.allocateString(localArena, path);
+            return (int) h_dumpBlockRegistry.invokeExact(pathSeg);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] dumpBlockRegistry failed: {}", e.getMessage());
+            return -100;
         }
     }
 }

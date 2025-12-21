@@ -1408,12 +1408,18 @@ void LightEngine::initializeChunkLightSources(World* world, int chunkX, int chun
                         
                         // 打包坐标并加入 BFS 增加队列
                         int64_t packedPos;
-                        world->packBlockPos(worldX, worldY, worldZ, packedPos);
+                        World::packBlockPos(worldX, worldY, worldZ, packedPos);
+                        
+                        // ScalableLux: 检查是否条件性不透明，设置 FLAG_HAS_SIDED_TRANSPARENT
+                        uint8_t flags = 0;
+                        if (BlockStateRegistry::instance().isConditionallyOpaque(blockId)) {
+                            flags |= FLAG_HAS_SIDED_TRANSPARENT;
+                        }
                         
                         size_t shardIndex = getQueueShardIndex(worldX, worldZ);
                         std::lock_guard<std::mutex> lock(queueShards_[shardIndex].mutex);
                         queueShards_[shardIndex].blockIncrease.push(
-                            LightNode(packedPos, emission, ALL_DIRECTIONS));
+                            LightNode(packedPos, emission, ALL_DIRECTIONS, flags));
                     }
                 }
             }

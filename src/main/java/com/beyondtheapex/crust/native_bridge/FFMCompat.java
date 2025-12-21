@@ -220,4 +220,24 @@ public class FFMCompat {
     public static MemorySegment reinterpret(MemorySegment segment, long newSize) {
         return segment.reinterpret(newSize);
     }
+    
+    /**
+     * 分配 UTF-8 字符串
+     * 兼容 Java 21 和 22 的 API 差异
+     * 
+     * @param arena Arena 实例
+     * @param str 要分配的字符串
+     * @return 包含 null 终止符的 UTF-8 字符串内存段
+     */
+    public static MemorySegment allocateString(Arena arena, String str) {
+        if (str == null) {
+            str = "";
+        }
+        byte[] bytes = str.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        // 分配 bytes.length + 1 以包含 null 终止符
+        MemorySegment segment = arena.allocate(bytes.length + 1);
+        segment.copyFrom(MemorySegment.ofArray(bytes));
+        segment.set(ValueLayout.JAVA_BYTE, bytes.length, (byte) 0);
+        return segment;
+    }
 }

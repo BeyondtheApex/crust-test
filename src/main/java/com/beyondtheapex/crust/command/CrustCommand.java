@@ -4,6 +4,7 @@ import com.beyondtheapex.crust.Crust;
 import com.beyondtheapex.crust.CrustWorldManager;
 import com.beyondtheapex.crust.native_bridge.CrustNative;
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -51,6 +52,22 @@ public class CrustCommand {
                     .executes(CrustCommand::toggleWatcher))
                 .then(Commands.literal("checklight")
                     .executes(CrustCommand::checkLight))
+                .then(Commands.literal("dump")
+                    .executes(CrustCommand::dumpStatus)
+                    .then(Commands.literal("pos1")
+                        .executes(CrustCommand::dumpPos1))
+                    .then(Commands.literal("pos2")
+                        .executes(CrustCommand::dumpPos2))
+                    .then(Commands.literal("save")
+                        .executes(ctx -> dumpSave(ctx, null))
+                        .then(Commands.argument("name", StringArgumentType.word())
+                            .executes(ctx -> dumpSave(ctx, StringArgumentType.getString(ctx, "name")))))
+                    .then(Commands.literal("registry")
+                        .executes(ctx -> dumpRegistry(ctx, null))
+                        .then(Commands.argument("name", StringArgumentType.word())
+                            .executes(ctx -> dumpRegistry(ctx, StringArgumentType.getString(ctx, "name")))))
+                    .then(Commands.literal("clear")
+                        .executes(CrustCommand::dumpClear)))
         );
         
         Crust.LOGGER.info("[Crust] Commands registered");
@@ -338,6 +355,114 @@ public class CrustCommand {
         source.sendSystemMessage(Component.literal(
             "§7提示: 此数据直接从 C++ 内存读取，绕过客户端渲染"
         ));
+        
+        return 1;
+    }
+    
+    // ========================================================================
+    // /crust dump 子命令 - 区域转储功能
+    // ========================================================================
+    
+    /**
+     * /crust dump - 显示选区状态
+     */
+    private static int dumpStatus(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        
+        if (!(source.getEntity() instanceof ServerPlayer player)) {
+            source.sendSystemMessage(Component.literal("§c该命令只能由玩家执行"));
+            return 0;
+        }
+        
+        source.sendSystemMessage(Component.literal(RegionDumper.getStatus(player)));
+        return 1;
+    }
+    
+    /**
+     * /crust dump pos1 - 标记第一个点
+     */
+    private static int dumpPos1(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        
+        if (!(source.getEntity() instanceof ServerPlayer player)) {
+            source.sendSystemMessage(Component.literal("§c该命令只能由玩家执行"));
+            return 0;
+        }
+        
+        source.sendSystemMessage(Component.literal(RegionDumper.setPos1(player)));
+        return 1;
+    }
+    
+    /**
+     * /crust dump pos2 - 标记第二个点
+     */
+    private static int dumpPos2(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        
+        if (!(source.getEntity() instanceof ServerPlayer player)) {
+            source.sendSystemMessage(Component.literal("§c该命令只能由玩家执行"));
+            return 0;
+        }
+        
+        source.sendSystemMessage(Component.literal(RegionDumper.setPos2(player)));
+        return 1;
+    }
+    
+    /**
+     * /crust dump save [name] - 保存选区
+     */
+    private static int dumpSave(CommandContext<CommandSourceStack> context, String name) {
+        CommandSourceStack source = context.getSource();
+        
+        if (!CrustNative.isInitialized()) {
+            source.sendSystemMessage(Component.literal("§c[Crust] 原生库未加载"));
+            return 0;
+        }
+        
+        if (!(source.getEntity() instanceof ServerPlayer player)) {
+            source.sendSystemMessage(Component.literal("§c该命令只能由玩家执行"));
+            return 0;
+        }
+        
+        source.sendSystemMessage(Component.literal("§7正在导出区域..."));
+        
+        // 异步执行导出（避免卡顿）
+        String result = RegionDumper.saveRegion(player, name);
+        source.sendSystemMessage(Component.literal(result));
+        
+        return 1;
+    }
+    
+    /**
+     * /crust dump clear - 清除选区
+     */
+    private static int dumpClear(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        
+        if (!(source.getEntity() instanceof ServerPlayer player)) {
+            source.sendSystemMessage(Component.literal("§c该命令只能由玩家执行"));
+            return 0;
+        }
+        
+        source.sendSystemMessage(Component.literal(RegionDumper.clearSelection(player)));
+        return 1;
+    }
+    
+    /**
+     * /crust dump registry [name] - 导出方块注册表
+     */
+    private static int dumpRegistry(CommandContext<CommandSourceStack> context, String name) {
+        CommandSourceStack source = context.getSource();
+        
+        if (!CrustNative.isInitialized()) {
+            source.sendSystemMessage(Component.literal("§c[Crust] 原生库未加载"));
+            return 0;
+        }
+        
+        source.sendSystemMessage(Component.literal("§7正在导出方块注册表..."));
+        
+        String result = RegionDumper.saveBlockRegistry(name);
+        source.sendSystemMessage(Component.literal(result));
         
         return 1;
     }

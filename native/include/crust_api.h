@@ -1058,6 +1058,54 @@ CRUST_API int crust_enumerateBlockEntities(int worldId, int sx, int sy, int sz,
  */
 CRUST_API void crust_discardBlockEntityScratchpad(int worldId, int sx, int sy, int sz);
 
+// ============================================================================
+// Region IO API - 区域转储
+// ============================================================================
+
+/**
+ * 转储区域到 .crust 文件
+ * 
+ * 高效地将指定区块范围导出到文件，包含：
+ * - 所有 Section 的方块数据
+ * - 所有 Section 的光照数据
+ * - 所有 Section 的 LODHeader
+ * 
+ * @param worldId 世界 ID
+ * @param minCx, minCz 最小区块坐标
+ * @param maxCx, maxCz 最大区块坐标
+ * @param path 输出文件路径 (UTF-8)
+ * @return 导出的区块数量，负数表示错误
+ *         -1 = 世界不存在
+ *         -2 = 文件创建失败
+ *         -3 = 写入失败
+ */
+CRUST_API int crust_dumpRegion(int worldId, 
+                                int minCx, int minCz,
+                                int maxCx, int maxCz,
+                                const char* path);
+
+/**
+ * 从 .crust 文件加载区域
+ * 
+ * @param worldId 目标世界 ID
+ * @param path 输入文件路径 (UTF-8)
+ * @param offsetX, offsetZ 偏移量（加载到不同位置）
+ * @return 加载的区块数量，负数表示错误
+ */
+CRUST_API int crust_loadRegion(int worldId,
+                                const char* path,
+                                int offsetX, int offsetZ);
+
+/**
+ * 导出方块注册表到文件
+ * 
+ * 用于离线测试，保存每个方块状态的属性（发光、不透明度等）
+ * 
+ * @param path 输出文件路径 (UTF-8), 建议使用 .crustregistry 扩展名
+ * @return 0=成功, -1=文件创建失败, -2=写入失败
+ */
+CRUST_API int crust_dumpBlockRegistry(const char* path);
+
 #ifdef __cplusplus
 }
 #endif

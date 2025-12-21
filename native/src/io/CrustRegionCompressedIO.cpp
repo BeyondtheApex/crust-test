@@ -1,0 +1,452 @@
+/**
+ * CrustRegionCompressedIO.cpp - 压缩区域文件读写实现
+ */
+
+#include "io/CrustRegionCompressedIO.h"
+#include "memory/SectionData.h"
+#include "world/World.h"
+#include "world/ChunkColumn.h"
+#include "section/Section.h"
+#include "memory/GlobalComplexDataStore.h"
+#include <cstdio>
+#include <algorithm>
+
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
+
+namespace crust {
+namespace io {
+
+// ============================================================================
+// CrustRegionCompressedWriter 实现
+// ============================================================================
+
+CrustRegionCompressedWriter::CrustRegionCompressedWriter(const std::string& path, 
+                                                          const Options& options)
+    : path_(path), options_(options) {
+    
+    file_ = fopen(path.c_str(), "wb");
+    if (!file_) {
+        throw std::runtime_error("Failed to create file: " + path);
+    }
+    
+    // 初始化头部
+    header_.minSectionY = options.minSectionY;
+    header_.maxSectionY = options.maxSectionY;
+    header_.sectionsPerChunk = static_cast<uint8_t>(options.maxSectionY - options.minSectionY + 1);
+    header_.defaultCompression = static_cast<uint8_t>(options.compression.type);
+    
+    // 预留头部空间
+    fseek(file_, HEADER_SIZE, SEEK_SET);
+}
+
+CrustRegionCompressedWriter::~CrustRegionCompressedWriter() {
+    if (file_) {
+        finish();
+    }
+}
+
+int CrustRegionCompressedWriter::writeFromWorld(World* world, 
+                                                  int minCx, int minCz, 
+                                                  int maxCx, int maxCz) {
+    if (!world || !file_) return -1;
+    
+    int count = 0;
+    
+    for (int cz = minCz; cz <= maxCz; cz++) {
+        for (int cx = minCx; cx <= maxCx; cx++) {
+            ChunkColumn* chunk = world->getColumn(cx, cz);
+            if (chunk && writeChunk(chunk)) {
+                count++;
+            }
+        }
+    }
+    
+    return count;
+}
+
+bool CrustRegionCompressedWriter::writeChunk(ChunkColumn* chunk) {
+    if (!chunk || !file_) return false;
+    
+    // 1. 序列化区块
+    std::vector<uint8_t> rawData = serializeChunk(chunk);
+    if (rawData.empty()) return false;
+    
+    // 2. 压缩
+    std::vector<uint8_t> compressedData = CompressorHelper::compress(rawData, options_.compression);
+    if (compressedData.empty()) {
+        // 压缩失败，使用原始数据
+        compressedData = rawData;
+    }
+    
+    // 3. 获取当前位置
+    uint64_t currentOffset = static_cast<uint64_t>(ftell(file_));
+    
+    // 4. 写入压缩数据
+    size_t written = fwrite(compressedData.data(), 1, compressedData.size(), file_);
+    if (written != compressedData.size()) return false;
+    
+    // 5. 记录索引
+    ChunkIndexEntry entry;
+    entry.chunkX = chunk->getChunkX();
+    entry.chunkZ = chunk->getChunkZ();
+    entry.fileOffset = currentOffset;
+    entry.compressedSize = static_cast<uint32_t>(compressedData.size());
+    entry.uncompressedSize = static_cast<uint32_t>(rawData.size());
+    entry.compressionType = static_cast<uint8_t>(
+        compressedData.size() < rawData.size() ? options_.compression.type : CompressionType::NONE
+    );
+    entry.flags = 1;  // 有效
+    
+    // 计算 Section 掩码
+    uint32_t sectionMask = 0;
+    for (int8_t sy = options_.minSectionY; sy <= options_.maxSectionY; sy++) {
+        if (chunk->hasSection(sy)) {
+            int bitIndex = sy - options_.minSectionY;
+            sectionMask |= (1u << bitIndex);
+        }
+    }
+    entry.setSectionMask(sectionMask);
+    
+    entries_.push_back(entry);
+    dataSize_ += compressedData.size();
+    
+    return true;
+}
+
+std::vector<uint8_t> CrustRegionCompressedWriter::serializeChunk(ChunkColumn* chunk) {
+    std::vector<uint8_t> buffer;
+    buffer.reserve(64 * 1024);  // 预分配 64KB
+    
+    // 写入区块头部 (16 bytes)
+    int32_t cx = chunk->getChunkX();
+    int32_t cz = chunk->getChunkZ();
+    buffer.insert(buffer.end(), reinterpret_cast<uint8_t*>(&cx), 
+                  reinterpret_cast<uint8_t*>(&cx) + 4);
+    buffer.insert(buffer.end(), reinterpret_cast<uint8_t*>(&cz), 
+                  reinterpret_cast<uint8_t*>(&cz) + 4);
+    
+    // Section 数量
+    uint8_t sectionCount = 0;
+    for (int8_t sy = options_.minSectionY; sy <= options_.maxSectionY; sy++) {
+        if (chunk->hasSection(sy)) sectionCount++;
+    }
+    buffer.push_back(sectionCount);
+    buffer.push_back(0);  // 保留
+    buffer.push_back(0);
+    buffer.push_back(0);
+    
+    // 填充到 16 字节
+    buffer.resize(16, 0);
+    
+    // 写入每个 Section
+    for (int8_t sy = options_.minSectionY; sy <= options_.maxSectionY; sy++) {
+        Section* section = chunk->getSection(sy);
+        if (section && section->isInflated()) {
+            serializeSection(buffer, section, sy);
+        }
+    }
+    
+    return buffer;
+}
+
+void CrustRegionCompressedWriter::serializeSection(std::vector<uint8_t>& buffer, 
+                                                    Section* section, 
+                                                    int8_t sectionY) {
+    SectionData* data = section->getSectionData();
+    if (!data) return;
+    
+    // Section 头部 (8 bytes)
+    buffer.push_back(static_cast<uint8_t>(sectionY));  // sectionY
+    buffer.push_back(data->header.flags);               // flags
+    buffer.push_back(data->header.state);               // state
+    buffer.push_back(0);                                // reserved
+    
+    uint32_t dataFlags = 0;
+    if (true) dataFlags |= 0x01;  // has blocks
+    if (true) dataFlags |= 0x02;  // has light
+    
+    buffer.insert(buffer.end(), reinterpret_cast<uint8_t*>(&dataFlags),
+                  reinterpret_cast<uint8_t*>(&dataFlags) + 4);
+    
+    // 方块数据 (8192 bytes)
+    buffer.insert(buffer.end(), 
+                  reinterpret_cast<uint8_t*>(data->blocks),
+                  reinterpret_cast<uint8_t*>(data->blocks) + SECTION_BLOCK_DATA_SIZE);
+    
+    // 光照数据 (4096 bytes)
+    buffer.insert(buffer.end(), data->block_light, 
+                  data->block_light + SECTION_BLOCK_LIGHT_SIZE);
+    buffer.insert(buffer.end(), data->sky_light, 
+                  data->sky_light + SECTION_SKY_LIGHT_SIZE);
+    
+    // LOD Header (128 bytes)
+    const LODHeader& lod = section->getLOD();
+    buffer.insert(buffer.end(), 
+                  reinterpret_cast<const uint8_t*>(&lod),
+                  reinterpret_cast<const uint8_t*>(&lod) + sizeof(LODHeader));
+}
+
+void CrustRegionCompressedWriter::finish() {
+    if (!file_) return;
+    
+    // 1. 记录索引表位置
+    uint64_t indexPos = static_cast<uint64_t>(ftell(file_));
+    
+    // 2. 写入索引表
+    if (!entries_.empty()) {
+        fwrite(entries_.data(), sizeof(ChunkIndexEntry), entries_.size(), file_);
+    }
+    
+    // 3. 更新头部
+    header_.chunkCount = static_cast<uint32_t>(entries_.size());
+    header_.indexOffset = indexPos;
+    header_.indexCount = static_cast<uint32_t>(entries_.size());
+    header_.dataSize = dataSize_;
+    
+    // 4. 写入头部
+    fseek(file_, 0, SEEK_SET);
+    fwrite(&header_, sizeof(header_), 1, file_);
+    
+    fclose(file_);
+    file_ = nullptr;
+}
+
+// ============================================================================
+// CrustRegionCompressedReader 实现
+// ============================================================================
+
+CrustRegionCompressedReader::CrustRegionCompressedReader(const std::string& path)
+    : path_(path) {
+    
+#ifdef _WIN32
+    // Windows: 使用 CreateFile + CreateFileMapping + MapViewOfFile
+    fileHandle_ = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (fileHandle_ == INVALID_HANDLE_VALUE) return;
+    
+    LARGE_INTEGER fileSize;
+    if (!GetFileSizeEx(fileHandle_, &fileSize)) {
+        CloseHandle(fileHandle_);
+        fileHandle_ = INVALID_HANDLE_VALUE;
+        return;
+    }
+    mappedSize_ = static_cast<size_t>(fileSize.QuadPart);
+    
+    mappingHandle_ = CreateFileMappingA(fileHandle_, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if (!mappingHandle_) {
+        CloseHandle(fileHandle_);
+        fileHandle_ = INVALID_HANDLE_VALUE;
+        return;
+    }
+    
+    mapped_ = MapViewOfFile(mappingHandle_, FILE_MAP_READ, 0, 0, 0);
+    if (!mapped_) {
+        CloseHandle(mappingHandle_);
+        CloseHandle(fileHandle_);
+        mappingHandle_ = nullptr;
+        fileHandle_ = INVALID_HANDLE_VALUE;
+        return;
+    }
+#else
+    // POSIX: 使用 mmap
+    fd_ = open(path.c_str(), O_RDONLY);
+    if (fd_ < 0) return;
+    
+    struct stat st;
+    if (fstat(fd_, &st) < 0) {
+        close(fd_);
+        fd_ = -1;
+        return;
+    }
+    mappedSize_ = static_cast<size_t>(st.st_size);
+    
+    mapped_ = mmap(nullptr, mappedSize_, PROT_READ, MAP_PRIVATE, fd_, 0);
+    if (mapped_ == MAP_FAILED) {
+        mapped_ = nullptr;
+        close(fd_);
+        fd_ = -1;
+        return;
+    }
+#endif
+    
+    // 验证文件头
+    if (mappedSize_ < sizeof(RegionHeaderV3)) {
+        // 文件太小
+        return;
+    }
+    
+    header_ = reinterpret_cast<const RegionHeaderV3*>(mapped_);
+    if (!header_->isValid()) {
+        header_ = nullptr;
+        return;
+    }
+    
+    // 设置指针
+    dataPtr_ = reinterpret_cast<const uint8_t*>(mapped_) + HEADER_SIZE;
+    
+    if (header_->indexOffset > 0 && header_->indexCount > 0) {
+        indexTable_ = reinterpret_cast<const ChunkIndexEntry*>(
+            reinterpret_cast<const uint8_t*>(mapped_) + header_->indexOffset);
+        
+        // 建立索引缓存
+        for (uint32_t i = 0; i < header_->indexCount; i++) {
+            indexCache_[coordKey(indexTable_[i].chunkX, indexTable_[i].chunkZ)] = static_cast<int>(i);
+        }
+    }
+}
+
+CrustRegionCompressedReader::~CrustRegionCompressedReader() {
+#ifdef _WIN32
+    if (mapped_) UnmapViewOfFile(mapped_);
+    if (mappingHandle_) CloseHandle(mappingHandle_);
+    if (fileHandle_ != INVALID_HANDLE_VALUE) CloseHandle(fileHandle_);
+#else
+    if (mapped_) munmap(mapped_, mappedSize_);
+    if (fd_ >= 0) close(fd_);
+#endif
+}
+
+const ChunkIndexEntry* CrustRegionCompressedReader::getChunkEntry(int32_t chunkX, int32_t chunkZ) const {
+    if (!isValid() || !indexTable_) return nullptr;
+    
+    auto it = indexCache_.find(coordKey(chunkX, chunkZ));
+    if (it != indexCache_.end()) {
+        return &indexTable_[it->second];
+    }
+    return nullptr;
+}
+
+std::vector<uint8_t> CrustRegionCompressedReader::decompressChunk(int32_t chunkX, int32_t chunkZ) const {
+    const ChunkIndexEntry* entry = getChunkEntry(chunkX, chunkZ);
+    if (!entry || !entry->isValid()) return {};
+    
+    // 定位压缩数据
+    const uint8_t* srcPtr = reinterpret_cast<const uint8_t*>(mapped_) + entry->fileOffset;
+    
+    // 解压
+    return CompressorHelper::decompressToVector(
+        srcPtr, entry->compressedSize,
+        entry->uncompressedSize,
+        static_cast<CompressionType>(entry->compressionType)
+    );
+}
+
+bool CrustRegionCompressedReader::loadChunkToWorld(World* world, int32_t chunkX, int32_t chunkZ,
+                                                    int offsetX, int offsetZ) const {
+    std::vector<uint8_t> data = decompressChunk(chunkX, chunkZ);
+    if (data.empty()) return false;
+    
+    return deserializeChunk(world, data, chunkX + offsetX, chunkZ + offsetZ);
+}
+
+int CrustRegionCompressedReader::loadToWorld(World* world, int offsetX, int offsetZ) const {
+    if (!world || !isValid()) return -1;
+    
+    int count = 0;
+    forEachChunk([&](const ChunkIndexEntry& entry) {
+        if (loadChunkToWorld(world, entry.chunkX, entry.chunkZ, offsetX, offsetZ)) {
+            count++;
+        }
+    });
+    
+    return count;
+}
+
+void CrustRegionCompressedReader::forEachChunk(std::function<void(const ChunkIndexEntry&)> callback) const {
+    if (!isValid() || !indexTable_ || !callback) return;
+    
+    for (uint32_t i = 0; i < header_->indexCount; i++) {
+        if (indexTable_[i].isValid()) {
+            callback(indexTable_[i]);
+        }
+    }
+}
+
+CrustRegionCompressedReader::Stats CrustRegionCompressedReader::getStats() const {
+    Stats stats = {0, 0, 0, 0.0};
+    
+    if (!isValid() || !indexTable_) return stats;
+    
+    for (uint32_t i = 0; i < header_->indexCount; i++) {
+        if (indexTable_[i].isValid()) {
+            stats.chunkCount++;
+            stats.compressedSize += indexTable_[i].compressedSize;
+            stats.uncompressedSize += indexTable_[i].uncompressedSize;
+        }
+    }
+    
+    if (stats.uncompressedSize > 0) {
+        stats.compressionRatio = 1.0 - (static_cast<double>(stats.compressedSize) / 
+                                         static_cast<double>(stats.uncompressedSize));
+    }
+    
+    return stats;
+}
+
+bool CrustRegionCompressedReader::deserializeChunk(World* world, const std::vector<uint8_t>& data,
+                                                    int32_t targetCx, int32_t targetCz) const {
+    if (data.size() < 16) return false;
+    
+    const uint8_t* ptr = data.data();
+    
+    // 读取区块头部 (使用 memcpy 避免未对齐访问)
+    int32_t cx, cz;
+    std::memcpy(&cx, ptr, sizeof(int32_t));
+    std::memcpy(&cz, ptr + 4, sizeof(int32_t));
+    uint8_t sectionCount = ptr[8];
+    ptr += 16;
+    
+    (void)cx; (void)cz;  // 使用 targetCx/targetCz 替代
+    
+    // 读取每个 Section
+    for (uint8_t i = 0; i < sectionCount; i++) {
+        if (ptr + 8 >= data.data() + data.size()) break;
+        
+        // Section 头部 (使用 memcpy 避免未对齐访问)
+        int8_t sectionY = static_cast<int8_t>(ptr[0]);
+        // uint8_t flags = ptr[1];
+        // uint8_t state = ptr[2];
+        uint32_t dataFlags;
+        std::memcpy(&dataFlags, ptr + 4, sizeof(uint32_t));
+        ptr += 8;
+        
+        // 确保 Section 存在
+        world->loadSection(targetCx, sectionY, targetCz);
+        Section* section = world->getSection(targetCx, sectionY, targetCz);
+        if (!section) continue;
+        
+        section->inflate();
+        SectionData* sectionData = section->getSectionData();
+        if (!sectionData) continue;
+        
+        // 读取方块数据
+        if (dataFlags & 0x01) {
+            if (ptr + SECTION_BLOCK_DATA_SIZE > data.data() + data.size()) break;
+            std::memcpy(sectionData->blocks, ptr, SECTION_BLOCK_DATA_SIZE);
+            ptr += SECTION_BLOCK_DATA_SIZE;
+        }
+        
+        // 读取光照数据
+        if (dataFlags & 0x02) {
+            if (ptr + SECTION_BLOCK_LIGHT_SIZE + SECTION_SKY_LIGHT_SIZE > data.data() + data.size()) break;
+            std::memcpy(sectionData->block_light, ptr, SECTION_BLOCK_LIGHT_SIZE);
+            ptr += SECTION_BLOCK_LIGHT_SIZE;
+            std::memcpy(sectionData->sky_light, ptr, SECTION_SKY_LIGHT_SIZE);
+            ptr += SECTION_SKY_LIGHT_SIZE;
+        }
+        
+        // 读取 LOD Header
+        if (ptr + sizeof(LODHeader) <= data.data() + data.size()) {
+            LODHeader& lod = section->getLODMutable();
+            std::memcpy(&lod, ptr, sizeof(LODHeader));
+            ptr += sizeof(LODHeader);
+        }
+    }
+    
+    return true;
+}
+
+} // namespace io
+} // namespace crust

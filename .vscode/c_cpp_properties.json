@@ -6,7 +6,8 @@
                 "${workspaceFolder}/native/include",
                 "${workspaceFolder}/native/build/_deps/googletest-src/googletest/include",
                 "${workspaceFolder}/native/build/_deps/googletest-src/googlemock/include",
-                "${workspaceFolder}/native/third_party/mimalloc/include"
+                "${workspaceFolder}/native/third_party/mimalloc/include",
+                "${workspaceFolder}/native/third_party/lz4"
             ],
             "defines": [
                 "_DEBUG",
