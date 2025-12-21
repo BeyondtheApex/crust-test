@@ -142,27 +142,30 @@ TEST_F(StressTest, InflateDeflateCycle) {
 TEST_F(StressTest, MemoryEfficiency) {
     World world(0, true);
     
-    // 创建 1000 个 EMPTY Section
+    // 创建 1000 个 EMPTY Section（在同一个 Column 中，垂直分布）
     for (int i = 0; i < 1000; ++i) {
-        world.getOrCreateSection(i, 0, 0);
+        world.getOrCreateSection(0, i - 500, 0);  // Y: -500 到 499
     }
     
     size_t emptyMem = world.getEstimatedMemoryUsage();
     std::cout << "1000 EMPTY sections: " << emptyMem << " bytes ("
               << (emptyMem / 1000) << " bytes/section)\n";
-    EXPECT_LT(emptyMem, 1000 * 20);  // 应该 <20 bytes/section
+    // 注：1 个 ChunkColumn (~540B) + 1000 个 Section 句柄 (32B each)
+    // = 540 + 32000 = 32540B ≈ 33B/section
+    EXPECT_LT(emptyMem, 1000 * 50);  // <50 bytes/section
     
-    // 创建 1000 个 UNIFORM Section
+    // 创建 1000 个 UNIFORM Section（在同一个 Column 中）
     World world2(1, true);
     for (int i = 0; i < 1000; ++i) {
-        Section* section = world2.getOrCreateSection(i, 0, 0);
+        Section* section = world2.getOrCreateSection(0, i - 500, 0);
         section->fill(1);
     }
     
     size_t uniformMem = world2.getEstimatedMemoryUsage();
     std::cout << "1000 UNIFORM sections: " << uniformMem << " bytes ("
               << (uniformMem / 1000) << " bytes/section)\n";
-    EXPECT_LT(uniformMem, 1000 * 30);  // 应该 <30 bytes/section
+    // UNIFORM Section 与 EMPTY 类似，主要是 Column + Section 句柄
+    EXPECT_LT(uniformMem, 1000 * 50);  // <50 bytes/section
     
     // 创建 100 个 INFLATED Section
     World world3(2, true);

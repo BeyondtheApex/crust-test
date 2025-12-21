@@ -29,7 +29,7 @@ namespace crust {
  * Offset 8:  average_light     (1 byte)
  * Offset 9:  physics_mask      (1 byte)
  * Offset 10: roughness         (1 byte)
- * Offset 11: padding           (1 byte)
+ * Offset 11: uniform_light     (1 byte)
  */
 struct LODHeader {
     // ========================================================================
@@ -66,8 +66,11 @@ struct LODHeader {
     /** 地形粗糙度 [0-255] (用于光照散射和 LOD 渲染质量判断) */
     uint8_t roughness;
     
-    /** 对齐填充 */
-    uint8_t padding;
+    /** 统一光照 (用于 Uniform Section)
+     * High 4 bits: Sky Light
+     * Low 4 bits: Block Light
+     */
+    uint8_t uniform_light;
     
     // ========================================================================
     // 物理掩码常量
@@ -92,7 +95,7 @@ struct LODHeader {
         , average_light(15)
         , physics_mask(0)
         , roughness(0)
-        , padding(0)
+        , uniform_light(0)
     {}
     
     /**
@@ -130,6 +133,15 @@ struct LODHeader {
     
     /** 是否需要游戏逻辑更新 */
     bool needsTick() const { return tickingCount > 0; }
+    
+    // ========================================================================
+    // 统一光照访问
+    // ========================================================================
+    
+    uint8_t getUniformSkyLight() const { return (uniform_light >> 4) & 0xF; }
+    uint8_t getUniformBlockLight() const { return uniform_light & 0xF; }
+    void setUniformSkyLight(uint8_t level) { uniform_light = (uniform_light & 0x0F) | ((level & 0xF) << 4); }
+    void setUniformBlockLight(uint8_t level) { uniform_light = (uniform_light & 0xF0) | (level & 0xF); }
 };
 
 // 编译时检查大小
@@ -144,6 +156,7 @@ namespace LODOffsets {
     constexpr size_t AVERAGE_LIGHT     = 8;
     constexpr size_t PHYSICS_MASK      = 9;
     constexpr size_t ROUGHNESS         = 10;
+    constexpr size_t UNIFORM_LIGHT     = 11;
 }
 
 } // namespace crust

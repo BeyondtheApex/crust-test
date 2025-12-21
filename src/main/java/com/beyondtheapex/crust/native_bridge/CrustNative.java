@@ -5,6 +5,8 @@ import net.neoforged.fml.loading.FMLPaths;
 
 import java.lang.foreign.*;
 import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.nio.file.Path;
 
 /**
@@ -47,6 +49,7 @@ public class CrustNative {
     private static MethodHandle h_loadSection;
     private static MethodHandle h_unloadSection;
     private static MethodHandle h_hasSection;
+    private static MethodHandle h_hasColumn;       // 检查区块列是否存在
     private static MethodHandle h_getSectionCount;
     private static MethodHandle h_fillSection;
     
@@ -67,9 +70,14 @@ public class CrustNative {
     private static MethodHandle h_getRawSectionData;
     
     // ========================================================================
-    // 函数句柄 - 高度图与同步
+    // 函数句柄 - 高度图系统
     // ========================================================================
     private static MethodHandle h_getHeight;
+    private static MethodHandle h_getHeightmapPtr;
+    private static MethodHandle h_updateHeight;
+    private static MethodHandle h_recalculateHeightmap;
+    private static MethodHandle h_setHeightmapData;
+    private static MethodHandle h_getHeightmapData;
     
     // ========================================================================
     // 函数句柄 - 内存与版本
@@ -104,7 +112,11 @@ public class CrustNative {
     private static MethodHandle h_initBlockStateRegistry;
     private static MethodHandle h_setBlockFlags;
     private static MethodHandle h_setBlockFlagsBulk;
+    private static MethodHandle h_setBlockLightProperties;
+    private static MethodHandle h_setBlockLightPropertiesBulk;
     private static MethodHandle h_updateCountersIncremental;
+    private static MethodHandle h_updateCountersAndMask;
+    private static MethodHandle h_syncNonEmptyMask;
     
     // ========================================================================
     // 函数句柄 - SectionData 新布局（乐观并发控制 + Biome 优化）
@@ -119,6 +131,63 @@ public class CrustNative {
     private static MethodHandle h_getSectionDominantBiomeOffset;
     private static MethodHandle h_getSectionHeaderSize;
     private static MethodHandle h_getSectionBlockDataOffset;
+    
+    // Biome 访问 API
+    private static MethodHandle h_getSectionBiomeDataOffset;
+    private static MethodHandle h_getSectionBiome;
+    private static MethodHandle h_setSectionBiome;
+    private static MethodHandle h_fillSectionBiome;
+    private static MethodHandle h_isSectionSingleBiome;
+    private static MethodHandle h_getSectionBiomePaletteSize;
+    
+    // ========================================================================
+    // 函数句柄 - BlockEntity 复杂数据存储
+    // ========================================================================
+    private static MethodHandle h_getOrCreateComplexData;
+    private static MethodHandle h_getBlockEntityCount;
+    private static MethodHandle h_allocBlockEntityScratchpad;
+    private static MethodHandle h_commitBlockEntity;
+    private static MethodHandle h_setBlockEntityNbt;
+    private static MethodHandle h_getBlockEntityNbt;
+    private static MethodHandle h_removeBlockEntity;
+    private static MethodHandle h_hasBlockEntity;
+    private static MethodHandle h_enumerateBlockEntities;
+    private static MethodHandle h_discardBlockEntityScratchpad;
+    
+    // ========================================================================
+    // 函数句柄 - 光照引擎 API
+    // ========================================================================
+    private static MethodHandle h_checkBlockLight;
+    private static MethodHandle h_runLightUpdates;
+    private static MethodHandle h_hasLightWork;
+    private static MethodHandle h_getLightAffectedSections;
+    private static MethodHandle h_getBlockLight;
+    private static MethodHandle h_getSkyLight;
+    private static MethodHandle h_checkChunkEdges;
+    private static MethodHandle h_initializeSkyLight;
+    private static MethodHandle h_initializeChunkLight;
+    private static MethodHandle h_propagateChunkLight;
+    private static MethodHandle h_updateSectionStatus;
+    
+    // 光照脏 Section 追踪
+    private static MethodHandle h_getDirtySections;
+    
+    // 光照数据零拷贝访问
+    private static MethodHandle h_getSectionBlockLightPtr;
+    private static MethodHandle h_getSectionSkyLightPtr;
+    private static MethodHandle h_setSectionBlockLight;
+    private static MethodHandle h_setSectionSkyLight;
+    private static MethodHandle h_isSectionUniform;
+    private static MethodHandle h_getUniformLight;
+    private static MethodHandle h_debugSectionLight;
+    
+    // ========================================================================
+    // 函数句柄 - 日志 API
+    // ========================================================================
+    private static MethodHandle h_setLogCallback;
+    private static MethodHandle h_setLogLevel;
+    private static MethodHandle h_getLogLevel;
+    private static MethodHandle h_log;
     
     /**
      * 自动初始化 - 在 Mod 加载时调用
@@ -157,6 +226,9 @@ public class CrustNative {
             bindFunctions();
             
             initialized = true;
+            
+            // 设置日志回调
+            setupNativeLogging();
             
             // 获取版本信息
             String version = getVersionString();
@@ -216,6 +288,9 @@ public class CrustNative {
         h_hasSection = bind("crust_hasSection",
             FunctionDescriptor.of(ValueLayout.JAVA_INT,
                 ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_hasColumn = bind("crust_hasColumn",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
         h_getSectionCount = bind("crust_getSectionCount",
             FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
         h_fillSection = bind("crust_fillSection",
@@ -255,10 +330,28 @@ public class CrustNative {
         h_getRawSectionData = bind("crust_getRawSectionData",
             FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
         
-        // 高度图与同步
+        // 高度图系统
         h_getHeight = bind("crust_getHeight",
             FunctionDescriptor.of(ValueLayout.JAVA_INT,
                 ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_getHeightmapPtr = bind("crust_getHeightmapPtr",
+            FunctionDescriptor.of(ValueLayout.ADDRESS,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_updateHeight = bind("crust_updateHeight",
+            FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, 
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_SHORT));
+        h_recalculateHeightmap = bind("crust_recalculateHeightmap",
+            FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_setHeightmapData = bind("crust_setHeightmapData",
+            FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, 
+                ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        h_getHeightmapData = bind("crust_getHeightmapData",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, 
+                ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
         
         // 内存与版本
         h_getMemoryUsage = bind("crust_getMemoryUsage",
@@ -309,8 +402,18 @@ public class CrustNative {
             FunctionDescriptor.ofVoid(ValueLayout.JAVA_SHORT, ValueLayout.JAVA_BYTE));
         h_setBlockFlagsBulk = bind("crust_setBlockFlagsBulk",
             FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        h_setBlockLightProperties = bind("crust_setBlockLightProperties",
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_SHORT, ValueLayout.JAVA_BYTE, ValueLayout.JAVA_BYTE));
+        h_setBlockLightPropertiesBulk = bind("crust_setBlockLightPropertiesBulk",
+            FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
         h_updateCountersIncremental = bind("crust_updateCountersIncremental",
             FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.JAVA_SHORT, ValueLayout.JAVA_SHORT));
+        h_updateCountersAndMask = bind("crust_updateCountersAndMask",
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, 
+                                      ValueLayout.JAVA_SHORT, ValueLayout.JAVA_SHORT));
+        h_syncNonEmptyMask = bind("crust_syncNonEmptyMask",
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, 
+                                      ValueLayout.JAVA_INT));
         
         // SectionData 新布局 API（乐观并发控制 + Biome 优化）
         h_sectionBeginWrite = bind("crust_sectionBeginWrite",
@@ -334,7 +437,135 @@ public class CrustNative {
         h_getSectionBlockDataOffset = bind("crust_getSectionBlockDataOffset",
             FunctionDescriptor.of(ValueLayout.JAVA_INT));
         
-        Crust.LOGGER.info("[Crust] All {} native functions bound", 39);
+        // Biome 访问 API
+        h_getSectionBiomeDataOffset = bind("crust_getSectionBiomeDataOffset",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT));
+        h_getSectionBiome = bind("crust_getSectionBiome",
+            FunctionDescriptor.of(ValueLayout.JAVA_SHORT, 
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_setSectionBiome = bind("crust_setSectionBiome",
+            FunctionDescriptor.ofVoid(
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, 
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_SHORT));
+        h_fillSectionBiome = bind("crust_fillSectionBiome",
+            FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_SHORT));
+        h_isSectionSingleBiome = bind("crust_isSectionSingleBiome",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        h_getSectionBiomePaletteSize = bind("crust_getSectionBiomePaletteSize",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        
+        // BlockEntity 复杂数据存储
+        h_getOrCreateComplexData = bind("crust_getOrCreateComplexData",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_getBlockEntityCount = bind("crust_getBlockEntityCount",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_allocBlockEntityScratchpad = bind("crust_allocBlockEntityScratchpad",
+            FunctionDescriptor.of(ValueLayout.ADDRESS,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, 
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_commitBlockEntity = bind("crust_commitBlockEntity",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_setBlockEntityNbt = bind("crust_setBlockEntityNbt",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        h_getBlockEntityNbt = bind("crust_getBlockEntityNbt",
+            FunctionDescriptor.of(ValueLayout.ADDRESS,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        h_removeBlockEntity = bind("crust_removeBlockEntity",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_hasBlockEntity = bind("crust_hasBlockEntity",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_enumerateBlockEntities = bind("crust_enumerateBlockEntities",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        h_discardBlockEntityScratchpad = bind("crust_discardBlockEntityScratchpad",
+            FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        
+        // 光照引擎 API
+        h_checkBlockLight = bind("crust_checkBlockLight",
+            FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_SHORT, ValueLayout.JAVA_SHORT));
+        h_runLightUpdates = bind("crust_runLightUpdates",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_hasLightWork = bind("crust_hasLightWork",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_getBlockLight = bind("crust_getBlockLight",
+            FunctionDescriptor.of(ValueLayout.JAVA_BYTE,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_getSkyLight = bind("crust_getSkyLight",
+            FunctionDescriptor.of(ValueLayout.JAVA_BYTE,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_checkChunkEdges = bind("crust_checkChunkEdges",
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_initializeSkyLight = bind("crust_initializeSkyLight",
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_initializeChunkLight = bind("crust_initializeChunkLight",
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_propagateChunkLight = bind("crust_propagateChunkLight",
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_updateSectionStatus = bind("crust_updateSectionStatus",
+            FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        
+        // 光照脏 Section 追踪
+        h_getDirtySections = bind("crust_getDirtySections",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        h_getLightAffectedSections = bind("crust_getLightAffectedSections",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        
+        // 光照数据零拷贝访问
+        h_getSectionBlockLightPtr = bind("crust_getSectionBlockLightPtr",
+            FunctionDescriptor.of(ValueLayout.ADDRESS,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_getSectionSkyLightPtr = bind("crust_getSectionSkyLightPtr",
+            FunctionDescriptor.of(ValueLayout.ADDRESS,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_setSectionBlockLight = bind("crust_setSectionBlockLight",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS));
+        h_setSectionSkyLight = bind("crust_setSectionSkyLight",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS));
+        h_isSectionUniform = bind("crust_isSectionUniform",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_getUniformLight = bind("crust_getUniformLight",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+        h_debugSectionLight = bind("crust_debugSectionLight",
+            FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        
+        // 日志 API
+        h_setLogCallback = bind("crust_setLogCallback",
+            FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+        h_setLogLevel = bind("crust_setLogLevel",
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT));
+        h_getLogLevel = bind("crust_getLogLevel",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT));
+        h_log = bind("crust_log",
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+        
+        Crust.LOGGER.info("[Crust] All {} native functions bound", 65);
     }
     
     private static MethodHandle bind(String name, FunctionDescriptor desc) {
@@ -518,7 +749,7 @@ public class CrustNative {
     }
     
     /**
-     * 【慢速路径】获取 SectionData 指针（完整数据，12352 字节）
+     * 【慢速路径】获取 SectionData 指针（完整数据，12480 字节）
      * 
      * 会自动 inflate Section 到 INFLATED 状态。
      * 
@@ -533,7 +764,7 @@ public class CrustNative {
      * @param sx Section X 坐标
      * @param sy Section Y 坐标
      * @param sz Section Z 坐标
-     * @return SectionData 的 MemorySegment (12352 字节)，失败返回 null
+     * @return SectionData 的 MemorySegment (12480 字节)，失败返回 null
      */
     public static MemorySegment getSectionData(int worldId, int sx, int sy, int sz) {
         if (!initialized) return null;
@@ -615,6 +846,18 @@ public class CrustNative {
         }
     }
     
+    /**
+     * 检查 C++ 核心是否有指定区块列的数据
+     */
+    public static boolean hasColumn(int worldId, int chunkX, int chunkZ) {
+        if (!initialized) return false;
+        try {
+            return (int) h_hasColumn.invokeExact(worldId, chunkX, chunkZ) != 0;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+    
     public static int getSectionCount(int worldId) {
         if (!initialized) return 0;
         try {
@@ -638,22 +881,24 @@ public class CrustNative {
     // ========================================================================
     
     /**
-     * 获取 SectionData 用于直接读取计数器
+     * 获取 Section 用于直接读取计数器（通过 Section.lod_ 字段）
      * 
-     * 现在统一使用 getSectionData()，通过 CrustMemory 的偏移量常量访问：
-     * - OFFSET_NON_EMPTY_COUNT (0x02): 非空方块计数
-     * - OFFSET_TICKING_COUNT (0x04): 随机刻方块计数
-     * - OFFSET_FLUID_COUNT (0x06): 流体计数
-     * - OFFSET_VERSION (0x24): 乐观并发版本号
-     * - OFFSET_DOMINANT_BIOME_ID (0x28): 主导生物群系
+     * 现在统一使用 getSection()，通过 CrustMemory 的 SECTION_OFFSET_* 常量访问：
+     * - SECTION_OFFSET_NON_EMPTY_COUNT (0x02): 非空方块计数
+     * - SECTION_OFFSET_TICKING_COUNT (0x04): 随机刻方块计数
+     * - SECTION_OFFSET_FLUID_COUNT (0x06): 流体计数
+     * - SECTION_OFFSET_VERSION (0x18): 乐观并发版本号
+     * - SECTION_OFFSET_DOMINANT_BIOME (0x1C): 主导生物群系
      * 
-     * @deprecated 使用 {@link #getSectionData(int, int, int, int)} 代替
-     * @return MemorySegment 指向 SectionData，NULL 表示 Section 不存在
+     * 注意：SectionData 不再持有 LOD 副本，所有计数器通过 Section* 读取
+     * 
+     * @deprecated 使用 {@link #getSection(int, int, int, int)} 代替
+     * @return MemorySegment 指向 Section (32 字节)，NULL 表示 Section 不存在
      */
     @Deprecated
     public static MemorySegment getSectionObject(int worldId, int sx, int sy, int sz) {
-        // 现在直接返回 SectionData，因为它的 header 包含了所有需要的计数器
-        return getSectionData(worldId, sx, sy, sz);
+        // 现在返回 Section*，因为 LOD 计数器在 Section.lod_ 中
+        return getSection(worldId, sx, sy, sz);
     }
     
     /**
@@ -841,6 +1086,104 @@ public class CrustNative {
     }
     
     // ========================================================================
+    // 公开 API - Biome 访问（4x4x4 网格）
+    // ========================================================================
+    
+    /**
+     * 获取 Biome 数据区偏移量
+     */
+    public static int getSectionBiomeDataOffset() {
+        if (!initialized) return 0x3040;  // 默认值
+        try {
+            return (int) h_getSectionBiomeDataOffset.invokeExact();
+        } catch (Throwable e) {
+            return 0x3040;
+        }
+    }
+    
+    /**
+     * 获取 Section 内指定位置的 Biome ID
+     * 
+     * @param section SectionData MemorySegment
+     * @param localX 4x4x4 网格内 X 坐标 (0-3)
+     * @param localY 4x4x4 网格内 Y 坐标 (0-3)
+     * @param localZ 4x4x4 网格内 Z 坐标 (0-3)
+     * @return Biome ID
+     */
+    public static short getSectionBiome(MemorySegment section, int localX, int localY, int localZ) {
+        if (!initialized || section == null) return 0;
+        try {
+            return (short) h_getSectionBiome.invokeExact(section, localX, localY, localZ);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getSectionBiome failed: {}", e.getMessage());
+            return 0;
+        }
+    }
+    
+    /**
+     * 设置 Section 内指定位置的 Biome ID
+     * 
+     * @param section SectionData MemorySegment
+     * @param localX 4x4x4 网格内 X 坐标 (0-3)
+     * @param localY 4x4x4 网格内 Y 坐标 (0-3)
+     * @param localZ 4x4x4 网格内 Z 坐标 (0-3)
+     * @param biomeId Biome ID
+     */
+    public static void setSectionBiome(MemorySegment section, int localX, int localY, int localZ, short biomeId) {
+        if (!initialized || section == null) return;
+        try {
+            h_setSectionBiome.invokeExact(section, localX, localY, localZ, biomeId);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setSectionBiome failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 用单一 Biome 填充整个 Section
+     * 
+     * @param section SectionData MemorySegment
+     * @param biomeId Biome ID
+     */
+    public static void fillSectionBiome(MemorySegment section, short biomeId) {
+        if (!initialized || section == null) return;
+        try {
+            h_fillSectionBiome.invokeExact(section, biomeId);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] fillSectionBiome failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 检查 Section 是否只有一种 Biome
+     * 
+     * @param section SectionData MemorySegment
+     * @return true = 单一 Biome, false = 多 Biome
+     */
+    public static boolean isSectionSingleBiome(MemorySegment section) {
+        if (!initialized || section == null) return false;
+        try {
+            return (int) h_isSectionSingleBiome.invokeExact(section) != 0;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+    
+    /**
+     * 获取 Section 的 Biome 调色板大小
+     * 
+     * @param section SectionData MemorySegment
+     * @return 调色板大小 (1-16)
+     */
+    public static int getSectionBiomePaletteSize(MemorySegment section) {
+        if (!initialized || section == null) return 0;
+        try {
+            return (int) h_getSectionBiomePaletteSize.invokeExact(section);
+        } catch (Throwable e) {
+            return 0;
+        }
+    }
+    
+    // ========================================================================
     // 公开 API - Section Handle (安全指针替代)
     // ========================================================================
     
@@ -955,15 +1298,125 @@ public class CrustNative {
     }
     
     // ========================================================================
-    // 公开 API - 高度图
+    // 公开 API - 高度图系统
     // ========================================================================
     
+    /**
+     * 高度图类型常量
+     */
+    public static final int HEIGHTMAP_WORLD_SURFACE = 0;
+    public static final int HEIGHTMAP_MOTION_BLOCKING = 1;
+    public static final int HEIGHTMAP_OCEAN_FLOOR = 2;
+    public static final int HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES = 3;
+    
+    /**
+     * 获取指定位置的高度
+     * @param worldId 世界 ID
+     * @param x 世界 X 坐标
+     * @param z 世界 Z 坐标
+     * @param type 高度图类型
+     * @return 第一个不透明方块上方的 Y 坐标
+     */
+    public static int getHeight(int worldId, int x, int z, int type) {
+        if (!initialized) return -64;
+        try {
+            return (int) h_getHeight.invokeExact(worldId, x, z, type);
+        } catch (Throwable e) {
+            return -64;
+        }
+    }
+    
     public static int getHeight(int worldId, int x, int z) {
+        return getHeight(worldId, x, z, HEIGHTMAP_WORLD_SURFACE);
+    }
+    
+    /**
+     * 获取区块高度图的内存指针
+     * @param worldId 世界 ID
+     * @param chunkX 区块 X
+     * @param chunkZ 区块 Z
+     * @param type 高度图类型
+     * @return 内存地址，不存在返回 0
+     */
+    public static long getHeightmapPtr(int worldId, int chunkX, int chunkZ, int type) {
         if (!initialized) return 0;
         try {
-            return (int) h_getHeight.invokeExact(worldId, x, z, 0);
+            MemorySegment segment = (MemorySegment) h_getHeightmapPtr.invokeExact(worldId, chunkX, chunkZ, type);
+            return segment.address();
         } catch (Throwable e) {
             return 0;
+        }
+    }
+    
+    /**
+     * 更新单点高度 (setBlock 时由底层自动调用)
+     */
+    public static void updateHeight(int worldId, int x, int y, int z, short blockId) {
+        if (!initialized) return;
+        try {
+            h_updateHeight.invokeExact(worldId, x, y, z, blockId);
+        } catch (Throwable e) {
+            // ignore
+        }
+    }
+    
+    /**
+     * 重新计算区块的所有高度图
+     * 生成/装饰完成后调用
+     */
+    public static void recalculateHeightmap(int worldId, int chunkX, int chunkZ) {
+        if (!initialized) return;
+        try {
+            h_recalculateHeightmap.invokeExact(worldId, chunkX, chunkZ);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] recalculateHeightmap failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 设置区块高度图原始数据 (从存档加载)
+     * @param worldId 世界 ID
+     * @param chunkX 区块 X
+     * @param chunkZ 区块 Z
+     * @param type 高度图类型
+     * @param data 高度值数组 (256 个 short)
+     */
+    public static void setHeightmapData(int worldId, int chunkX, int chunkZ, int type, short[] data) {
+        if (!initialized || data == null || data.length != 256) return;
+        try (Arena tempArena = Arena.ofConfined()) {
+            MemorySegment dataSegment = FFMCompat.allocateShortArray(tempArena, 256);
+            for (int i = 0; i < 256; i++) {
+                FFMCompat.setShortAt(dataSegment, i, data[i]);
+            }
+            h_setHeightmapData.invokeExact(worldId, chunkX, chunkZ, type, dataSegment);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setHeightmapData failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 获取区块高度图原始数据 (保存存档)
+     * @param worldId 世界 ID
+     * @param chunkX 区块 X
+     * @param chunkZ 区块 Z
+     * @param type 高度图类型
+     * @param outData 输出数组 (256 个 short)
+     * @return 是否成功
+     */
+    public static boolean getHeightmapData(int worldId, int chunkX, int chunkZ, int type, short[] outData) {
+        if (!initialized || outData == null || outData.length != 256) return false;
+        try (Arena tempArena = Arena.ofConfined()) {
+            MemorySegment dataSegment = FFMCompat.allocateShortArray(tempArena, 256);
+            int result = (int) h_getHeightmapData.invokeExact(worldId, chunkX, chunkZ, type, dataSegment);
+            if (result == 0) return false;
+            
+            for (int i = 0; i < 256; i++) {
+                outData[i] = FFMCompat.getShortAt(dataSegment, i);
+            }
+            return true;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getHeightmapData failed: {}", e.getMessage());
+            return false;
         }
     }
     
@@ -1278,6 +1731,8 @@ public class CrustNative {
     public static final byte FLAG_IS_RANDOMLY_TICKING = 0x02;
     public static final byte FLAG_HAS_FLUID = 0x04;
     public static final byte FLAG_IS_TRANSPARENT = 0x08;
+    public static final byte FLAG_IS_LEAF = 0x10;
+    public static final byte FLAG_BLOCKS_MOTION = 0x20;
     
     /**
      * 初始化方块状态注册表
@@ -1332,6 +1787,50 @@ public class CrustNative {
             Crust.LOGGER.error("[Crust] setBlockFlagsBulk failed: {}", e.getMessage());
         }
     }
+
+    /**
+     * 设置单个方块状态的光照属性
+     * @param stateId 方块状态 ID
+     * @param emission 发光等级 (0-15)
+     * @param opacity 不透明度 (0-15)
+     */
+    public static void setBlockLightProperties(short stateId, byte emission, byte opacity) {
+        if (!initialized) return;
+        try {
+            h_setBlockLightProperties.invokeExact(stateId, emission, opacity);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setBlockLightProperties failed: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * 批量设置方块状态的光照属性
+     * @param stateIds 方块状态 ID 数组
+     * @param emissions 发光等级数组
+     * @param opacities 不透明度数组
+     */
+    public static void setBlockLightPropertiesBulk(short[] stateIds, byte[] emissions, byte[] opacities) {
+        if (!initialized) return;
+        if (stateIds.length != emissions.length || stateIds.length != opacities.length) {
+            Crust.LOGGER.error("[Crust] setBlockLightPropertiesBulk: array length mismatch");
+            return;
+        }
+        try (Arena tempArena = Arena.ofConfined()) {
+            MemorySegment idsSegment = tempArena.allocateArray(ValueLayout.JAVA_SHORT, stateIds.length);
+            MemorySegment emissionsSegment = tempArena.allocateArray(ValueLayout.JAVA_BYTE, emissions.length);
+            MemorySegment opacitiesSegment = tempArena.allocateArray(ValueLayout.JAVA_BYTE, opacities.length);
+            
+            for (int i = 0; i < stateIds.length; i++) {
+                idsSegment.setAtIndex(ValueLayout.JAVA_SHORT, i, stateIds[i]);
+                emissionsSegment.setAtIndex(ValueLayout.JAVA_BYTE, i, emissions[i]);
+                opacitiesSegment.setAtIndex(ValueLayout.JAVA_BYTE, i, opacities[i]);
+            }
+            
+            h_setBlockLightPropertiesBulk.invokeExact(idsSegment, emissionsSegment, opacitiesSegment, stateIds.length);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setBlockLightPropertiesBulk failed: {}", e.getMessage());
+        }
+    }
     
     /**
      * 增量更新 Section 计数器
@@ -1340,13 +1839,642 @@ public class CrustNative {
      * @param handle Section 句柄
      * @param oldId 旧方块状态 ID
      * @param newId 新方块状态 ID
+     * @deprecated 使用 updateCountersAndMask 来同时更新计数器和 nonEmptyMask
      */
+    @Deprecated
     public static void updateCountersIncremental(int handle, short oldId, short newId) {
         if (!initialized) return;
         try {
             h_updateCountersIncremental.invokeExact(handle, oldId, newId);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] updateCountersIncremental failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 增量更新计数器并同步 nonEmptyMask
+     * 
+     * 一次调用完成：
+     * 1. 更新 Section 的 LODHeader 计数器
+     * 2. 同步 ChunkColumn 的 nonEmptyMask_
+     * 
+     * @param worldId 世界 ID
+     * @param sx Section X 坐标  
+     * @param sy Section Y 坐标
+     * @param sz Section Z 坐标
+     * @param oldId 旧方块状态 ID
+     * @param newId 新方块状态 ID
+     */
+    public static void updateCountersAndMask(int worldId, int sx, int sy, int sz, 
+                                             short oldId, short newId) {
+        if (!initialized) return;
+        try {
+            h_updateCountersAndMask.invokeExact(worldId, sx, sy, sz, oldId, newId);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] updateCountersAndMask failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 同步 Section 的 nonEmptyMask 状态
+     * 
+     * @param worldId 世界 ID
+     * @param sx Section X 坐标
+     * @param sy Section Y 坐标
+     * @param sz Section Z 坐标
+     * @param isNonEmpty 是否包含非空气方块
+     */
+    public static void syncNonEmptyMask(int worldId, int sx, int sy, int sz, boolean isNonEmpty) {
+        if (!initialized) return;
+        try {
+            h_syncNonEmptyMask.invokeExact(worldId, sx, sy, sz, isNonEmpty ? 1 : 0);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] syncNonEmptyMask failed: {}", e.getMessage());
+        }
+    }
+    
+    // ========================================================================
+    // 公开 API - BlockEntity 复杂数据存储
+    // ========================================================================
+    
+    /**
+     * 获取 Section 内的 BlockEntity 数量
+     */
+    public static int getBlockEntityCount(int worldId, int sx, int sy, int sz) {
+        if (!initialized) return 0;
+        try {
+            return (int) h_getBlockEntityCount.invokeExact(worldId, sx, sy, sz);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getBlockEntityCount failed: {}", e.getMessage());
+            return 0;
+        }
+    }
+    
+    /**
+     * 分配暂存区供直接写入 NBT
+     * @return 可写的 MemorySegment，失败返回 null
+     */
+    public static MemorySegment allocBlockEntityScratchpad(int worldId, int sx, int sy, int sz, int size) {
+        if (!initialized) return null;
+        try {
+            MemorySegment ptr = (MemorySegment) h_allocBlockEntityScratchpad.invokeExact(worldId, sx, sy, sz, size);
+            if (ptr.address() == 0) return null;
+            return ptr.reinterpret(size);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] allocBlockEntityScratchpad failed: {}", e.getMessage());
+            return null;
+        }
+    }
+    
+    /**
+     * 提交暂存区为 BlockEntity
+     */
+    public static boolean commitBlockEntity(int worldId, int sx, int sy, int sz,
+                                             int localX, int localY, int localZ, int actualSize) {
+        if (!initialized) return false;
+        try {
+            int result = (int) h_commitBlockEntity.invokeExact(worldId, sx, sy, sz, localX, localY, localZ, actualSize);
+            return result != 0;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] commitBlockEntity failed: {}", e.getMessage());
+            return false;
+        }
+    }
+    
+    /**
+     * 直接设置 BlockEntity NBT 数据
+     */
+    public static boolean setBlockEntityNbt(int worldId, int sx, int sy, int sz,
+                                             int localX, int localY, int localZ,
+                                             MemorySegment nbtData, int nbtSize) {
+        if (!initialized) return false;
+        try {
+            int result = (int) h_setBlockEntityNbt.invokeExact(worldId, sx, sy, sz, 
+                localX, localY, localZ, nbtData, nbtSize);
+            return result != 0;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setBlockEntityNbt failed: {}", e.getMessage());
+            return false;
+        }
+    }
+    
+    /**
+     * 获取 BlockEntity NBT 数据
+     * @return NBT 数据的 MemorySegment，不存在返回 null
+     */
+    public static MemorySegment getBlockEntityNbt(int worldId, int sx, int sy, int sz,
+                                                   int localX, int localY, int localZ) {
+        if (!initialized) return null;
+        try (Arena tempArena = Arena.ofConfined()) {
+            MemorySegment sizePtr = tempArena.allocate(ValueLayout.JAVA_INT);
+            MemorySegment ptr = (MemorySegment) h_getBlockEntityNbt.invokeExact(
+                worldId, sx, sy, sz, localX, localY, localZ, sizePtr);
+            if (ptr.address() == 0) return null;
+            int size = sizePtr.get(ValueLayout.JAVA_INT, 0);
+            return ptr.reinterpret(size);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getBlockEntityNbt failed: {}", e.getMessage());
+            return null;
+        }
+    }
+    
+    /**
+     * 移除 BlockEntity
+     */
+    public static boolean removeBlockEntity(int worldId, int sx, int sy, int sz,
+                                             int localX, int localY, int localZ) {
+        if (!initialized) return false;
+        try {
+            int result = (int) h_removeBlockEntity.invokeExact(worldId, sx, sy, sz, localX, localY, localZ);
+            return result != 0;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] removeBlockEntity failed: {}", e.getMessage());
+            return false;
+        }
+    }
+    
+    /**
+     * 检查是否存在 BlockEntity
+     */
+    public static boolean hasBlockEntity(int worldId, int sx, int sy, int sz,
+                                          int localX, int localY, int localZ) {
+        if (!initialized) return false;
+        try {
+            int result = (int) h_hasBlockEntity.invokeExact(worldId, sx, sy, sz, localX, localY, localZ);
+            return result != 0;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] hasBlockEntity failed: {}", e.getMessage());
+            return false;
+        }
+    }
+    
+    /**
+     * 放弃暂存区
+     */
+    public static void discardBlockEntityScratchpad(int worldId, int sx, int sy, int sz) {
+        if (!initialized) return;
+        try {
+            h_discardBlockEntityScratchpad.invokeExact(worldId, sx, sy, sz);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] discardBlockEntityScratchpad failed: {}", e.getMessage());
+        }
+    }
+    
+    // ========================================================================
+    // 公开 API - 光照引擎
+    // ========================================================================
+    
+    /**
+     * 检查方块变化并加入光照更新队列
+     */
+    public static void checkBlockLight(int worldId, int x, int y, int z, 
+                                        short oldBlockId, short newBlockId) {
+        if (!initialized) return;
+        try {
+            h_checkBlockLight.invokeExact(worldId, x, y, z, oldBlockId, newBlockId);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] checkBlockLight failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 执行光照更新
+     * @param worldId 世界 ID
+     * @param maxUpdates 最大更新数量
+     * @return 实际更新数量
+     */
+    public static int runLightUpdates(int worldId, int maxUpdates) {
+        if (!initialized) return 0;
+        try {
+            return (int) h_runLightUpdates.invokeExact(worldId, maxUpdates);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] runLightUpdates failed: {}", e.getMessage());
+            return 0;
+        }
+    }
+    
+    /**
+     * 检查是否有待处理的光照更新
+     */
+    public static boolean hasLightWork(int worldId) {
+        if (!initialized) return false;
+        try {
+            return (int) h_hasLightWork.invokeExact(worldId) != 0;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] hasLightWork failed: {}", e.getMessage());
+            return false;
+        }
+    }
+    
+    /**
+     * 获取脏 Section 列表（用于通知客户端重新渲染）
+     * @param worldId 世界ID
+     * @param outPositions 输出数组（每个元素是 packed sectionPos: x|y|z）
+     * @return 实际填充的数量
+     */
+    // 脏 Section 查询的全局缓冲区 (避免频繁分配)
+    private static final int MAX_DIRTY_SECTIONS_BUFFER = 512;
+    private static MemorySegment dirtySectionsBuffer;
+    
+    public static int getDirtySections(int worldId, long[] outPositions) {
+        if (!initialized || outPositions == null || outPositions.length == 0) return 0;
+        
+        // 延迟初始化全局缓冲区
+        if (dirtySectionsBuffer == null) {
+            dirtySectionsBuffer = arena.allocate(
+                ValueLayout.JAVA_LONG.byteSize() * MAX_DIRTY_SECTIONS_BUFFER,
+                ValueLayout.JAVA_LONG.byteAlignment()
+            );
+        }
+        
+        try {
+            int maxCount = Math.min(outPositions.length, MAX_DIRTY_SECTIONS_BUFFER);
+            int count = (int) h_getDirtySections.invokeExact(worldId, dirtySectionsBuffer, maxCount);
+            
+            // 安全检查
+            if (count > maxCount) {
+                Crust.LOGGER.warn("[Crust] getDirtySections returned {} but buffer is {}, clamping", count, maxCount);
+                count = maxCount;
+            }
+            
+            // 复制结果到 Java 数组
+            for (int i = 0; i < count; i++) {
+                outPositions[i] = dirtySectionsBuffer.getAtIndex(ValueLayout.JAVA_LONG, i);
+            }
+            return count;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getDirtySections failed: {}", e.getMessage());
+            return 0;
+        }
+    }
+    
+    /**
+     * 获取光照更新影响的 Section 列表（消耗性）
+     * 类似原版的 sectionsAffectedByLightUpdates
+     * @param worldId 世界ID
+     * @param outPositions 输出数组（每个元素是 Minecraft SectionPos.asLong 格式）
+     * @return 实际填充的数量
+     */
+    private static MemorySegment lightAffectedBuffer;
+    
+    public static int getLightAffectedSections(int worldId, long[] outPositions) {
+        if (!initialized || outPositions == null || outPositions.length == 0) return 0;
+        
+        // 延迟初始化全局缓冲区
+        if (lightAffectedBuffer == null) {
+            lightAffectedBuffer = arena.allocate(
+                ValueLayout.JAVA_LONG.byteSize() * MAX_DIRTY_SECTIONS_BUFFER,
+                ValueLayout.JAVA_LONG.byteAlignment()
+            );
+        }
+        
+        try {
+            int maxCount = Math.min(outPositions.length, MAX_DIRTY_SECTIONS_BUFFER);
+            int count = (int) h_getLightAffectedSections.invokeExact(worldId, lightAffectedBuffer, maxCount);
+            
+            // 安全检查
+            if (count > maxCount) {
+                Crust.LOGGER.warn("[Crust] getLightAffectedSections returned {} but buffer is {}, clamping", count, maxCount);
+                count = maxCount;
+            }
+            
+            // 复制结果到 Java 数组
+            for (int i = 0; i < count; i++) {
+                outPositions[i] = lightAffectedBuffer.getAtIndex(ValueLayout.JAVA_LONG, i);
+            }
+            return count;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getLightAffectedSections failed: {}", e.getMessage());
+            return 0;
+        }
+    }
+    
+    /**
+     * 获取方块光照等级
+     */
+    public static int getBlockLight(int worldId, int x, int y, int z) {
+        if (!initialized) return 0;
+        try {
+            return (byte) h_getBlockLight.invokeExact(worldId, x, y, z) & 0xF;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getBlockLight failed: {}", e.getMessage());
+            return 0;
+        }
+    }
+    
+    /**
+     * 获取天空光照等级
+     */
+    public static int getSkyLight(int worldId, int x, int y, int z) {
+        if (!initialized) return 15;
+        try {
+            return (byte) h_getSkyLight.invokeExact(worldId, x, y, z) & 0xF;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getSkyLight failed: {}", e.getMessage());
+            return 15;
+        }
+    }
+    
+    /**
+     * 检查区块边界光照一致性
+     */
+    public static void checkChunkEdges(int worldId, int chunkX, int chunkZ) {
+        if (!initialized) return;
+        try {
+            h_checkChunkEdges.invokeExact(worldId, chunkX, chunkZ);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] checkChunkEdges failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 初始化区块天空光
+     */
+    public static void initializeSkyLight(int worldId, int chunkX, int chunkZ) {
+        if (!initialized) return;
+        try {
+            h_initializeSkyLight.invokeExact(worldId, chunkX, chunkZ);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] initializeSkyLight failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 完整初始化区块光照（装饰生成后调用）
+     * 
+     * 执行顺序：
+     * 1. 扫描所有光源方块（熔岩、发光方块等）加入 BFS 队列
+     * 2. 使用高度图 + bitmask 快速初始化天空光（仅表面以上）
+     * 
+     * 调用时机：ChunkStatus.INITIALIZE_LIGHT
+     */
+    public static void initializeChunkLight(int worldId, int chunkX, int chunkZ) {
+        if (!initialized) return;
+        try {
+            h_initializeChunkLight.invokeExact(worldId, chunkX, chunkZ);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] initializeChunkLight failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 传播区块光照（初始化之后调用）
+     * 
+     * 执行顺序：
+     * 1. 运行所有待处理的光照 BFS 传播
+     * 2. 检查区块边界与邻居的光照一致性
+     * 3. 再次传播处理边界差异（洞穴入口光照）
+     * 
+     * 调用时机：ChunkStatus.LIGHT
+     */
+    public static void propagateChunkLight(int worldId, int chunkX, int chunkZ) {
+        if (!initialized) return;
+        try {
+            h_propagateChunkLight.invokeExact(worldId, chunkX, chunkZ);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] propagateChunkLight failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 更新 Section 状态
+     */
+    public static void updateSectionStatus(int worldId, int sx, int sy, int sz, boolean isEmpty) {
+        if (!initialized) return;
+        try {
+            h_updateSectionStatus.invokeExact(worldId, sx, sy, sz, isEmpty ? 1 : 0);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] updateSectionStatus failed: {}", e.getMessage());
+        }
+    }
+    
+    // ========================================================================
+    // 公开 API - 光照数据零拷贝访问
+    // ========================================================================
+    
+    /**
+     * 获取 Section 方块光照数据指针
+     * @return MemorySegment 指向 uint8_t[2048]，失败返回 null
+     */
+    public static MemorySegment getSectionBlockLightPtr(int worldId, int sx, int sy, int sz) {
+        if (!initialized) return null;
+        try {
+            MemorySegment ptr = (MemorySegment) h_getSectionBlockLightPtr.invokeExact(worldId, sx, sy, sz);
+            if (ptr.address() == 0L) return null;
+            return ptr.reinterpret(2048);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getSectionBlockLightPtr failed: {}", e.getMessage());
+            return null;
+        }
+    }
+    
+    /**
+     * 获取 Section 天空光照数据指针
+     * @return MemorySegment 指向 uint8_t[2048]，失败返回 null
+     */
+    public static MemorySegment getSectionSkyLightPtr(int worldId, int sx, int sy, int sz) {
+        if (!initialized) return null;
+        try {
+            MemorySegment ptr = (MemorySegment) h_getSectionSkyLightPtr.invokeExact(worldId, sx, sy, sz);
+            if (ptr.address() == 0L) return null;
+            return ptr.reinterpret(2048);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getSectionSkyLightPtr failed: {}", e.getMessage());
+            return null;
+        }
+    }
+    
+    /**
+     * 设置 Section 方块光照数据（用于客户端接收服务端数据）
+     */
+    public static boolean setSectionBlockLight(int worldId, int sx, int sy, int sz, byte[] data) {
+        if (!initialized || data == null || data.length != 2048) return false;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment dataSegment = arena.allocate(2048);
+            MemorySegment.copy(MemorySegment.ofArray(data), 0, dataSegment, 0, 2048);
+            int result = (int) h_setSectionBlockLight.invokeExact(worldId, sx, sy, sz, dataSegment);
+            return result != 0;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setSectionBlockLight failed: {}", e.getMessage());
+            return false;
+        }
+    }
+    
+    /**
+     * 设置 Section 天空光照数据（用于客户端接收服务端数据）
+     */
+    public static boolean setSectionSkyLight(int worldId, int sx, int sy, int sz, byte[] data) {
+        if (!initialized || data == null || data.length != 2048) return false;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment dataSegment = arena.allocate(2048);
+            MemorySegment.copy(MemorySegment.ofArray(data), 0, dataSegment, 0, 2048);
+            int result = (int) h_setSectionSkyLight.invokeExact(worldId, sx, sy, sz, dataSegment);
+            return result != 0;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setSectionSkyLight failed: {}", e.getMessage());
+            return false;
+        }
+    }
+    
+    /**
+     * 检查 Section 是否为 Uniform 状态
+     * @return 1 = Uniform, 0 = 有 SectionData, -1 = 不存在
+     */
+    public static int isSectionUniform(int worldId, int sx, int sy, int sz) {
+        if (!initialized) return -1;
+        try {
+            return (int) h_isSectionUniform.invokeExact(worldId, sx, sy, sz);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] isSectionUniform failed: {}", e.getMessage());
+            return -1;
+        }
+    }
+    
+    /**
+     * 获取 Uniform Section 的方块光照值
+     */
+    public static int getUniformBlockLight(int worldId, int sx, int sy, int sz) {
+        if (!initialized) return 0;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment outBlock = arena.allocate(ValueLayout.JAVA_BYTE);
+            MemorySegment outSky = arena.allocate(ValueLayout.JAVA_BYTE);
+            int result = (int) h_getUniformLight.invokeExact(worldId, sx, sy, sz, outBlock, outSky);
+            if (result != 0) {
+                return outBlock.get(ValueLayout.JAVA_BYTE, 0) & 0xF;
+            }
+            return 0;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getUniformBlockLight failed: {}", e.getMessage());
+            return 0;
+        }
+    }
+    
+    /**
+     * 获取 Uniform Section 的天空光照值
+     */
+    public static int getUniformSkyLight(int worldId, int sx, int sy, int sz) {
+        if (!initialized) return 15;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment outBlock = arena.allocate(ValueLayout.JAVA_BYTE);
+            MemorySegment outSky = arena.allocate(ValueLayout.JAVA_BYTE);
+            int result = (int) h_getUniformLight.invokeExact(worldId, sx, sy, sz, outBlock, outSky);
+            if (result != 0) {
+                return outSky.get(ValueLayout.JAVA_BYTE, 0) & 0xF;
+            }
+            return 15;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getUniformSkyLight failed: {}", e.getMessage());
+            return 15;
+        }
+    }
+    
+    /**
+     * 调试用：输出 Section 光照数据到日志
+     */
+    public static void debugSectionLight(int worldId, int sx, int sy, int sz) {
+        if (!initialized) return;
+        try {
+            h_debugSectionLight.invokeExact(worldId, sx, sy, sz);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] debugSectionLight failed: {}", e.getMessage());
+        }
+    }
+    
+    // ========================================================================
+    // 日志 API
+    // ========================================================================
+    
+    private static MemorySegment logCallbackStub = null;
+    
+    /**
+     * 设置 C++ 核心日志回调
+     * 将 C++ 日志转发到 Mod 的 LOGGER
+     */
+    public static void setupNativeLogging() {
+        if (!initialized) {
+            Crust.LOGGER.warn("[Crust] Cannot setup logging: library not initialized");
+            return;
+        }
+        
+        try {
+            // 创建 upcall stub: void callback(int level, const char* category, const char* message)
+            FunctionDescriptor callbackDesc = FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT,    // level
+                ValueLayout.ADDRESS,     // category
+                ValueLayout.ADDRESS      // message
+            );
+            
+            MethodHandle callbackHandle = MethodHandles.lookup().findStatic(
+                CrustNative.class,
+                "nativeLogCallback",
+                MethodType.methodType(void.class, int.class, MemorySegment.class, MemorySegment.class)
+            );
+            
+            logCallbackStub = linker.upcallStub(callbackHandle, callbackDesc, arena);
+            
+            h_setLogCallback.invokeExact(logCallbackStub);
+            
+            // 设置默认日志级别为 INFO (1)
+            h_setLogLevel.invokeExact(1);
+            
+            Crust.LOGGER.info("[Crust] Native logging callback installed");
+            
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] Failed to setup native logging: {}", e.getMessage(), e);
+        }
+    }
+    
+    /**
+     * C++ 核心调用的日志回调
+     * 级别: 0=DEBUG, 1=INFO, 2=WARN, 3=ERROR
+     */
+    public static void nativeLogCallback(int level, MemorySegment categoryPtr, MemorySegment messagePtr) {
+        try {
+            String category = categoryPtr.address() != 0 
+                ? categoryPtr.reinterpret(Long.MAX_VALUE).getUtf8String(0) 
+                : "core";
+            String message = messagePtr.address() != 0 
+                ? messagePtr.reinterpret(Long.MAX_VALUE).getUtf8String(0) 
+                : "";
+            
+            String logMsg = "[C++:" + category + "] " + message;
+            
+            switch (level) {
+                case 0 -> Crust.LOGGER.debug(logMsg);
+                case 1 -> Crust.LOGGER.info(logMsg);
+                case 2 -> Crust.LOGGER.warn(logMsg);
+                case 3 -> Crust.LOGGER.error(logMsg);
+                default -> Crust.LOGGER.info(logMsg);
+            }
+        } catch (Exception e) {
+            // 不要在日志回调中抛出异常
+        }
+    }
+    
+    /**
+     * 设置 C++ 核心日志级别
+     * @param level 0=DEBUG, 1=INFO, 2=WARN, 3=ERROR
+     */
+    public static void setNativeLogLevel(int level) {
+        if (!initialized) return;
+        try {
+            h_setLogLevel.invokeExact(level);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setNativeLogLevel failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 获取当前 C++ 核心日志级别
+     * @return 0=DEBUG, 1=INFO, 2=WARN, 3=ERROR
+     */
+    public static int getNativeLogLevel() {
+        if (!initialized) return 1;
+        try {
+            return (int) h_getLogLevel.invokeExact();
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getNativeLogLevel failed: {}", e.getMessage());
+            return 1;
         }
     }
 }

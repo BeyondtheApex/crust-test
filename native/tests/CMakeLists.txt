@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.15)
 project(crust_tests VERSION 0.1.0 LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # 获取 Google Test
@@ -22,6 +22,9 @@ include_directories(${CMAKE_SOURCE_DIR}/../include)
 add_definitions(-DCRUST_EXPORTS)
 # Crust 源文件 (直接编译，不链接 DLL)
 set(CRUST_SOURCES
+    # Logger 模块
+    ../src/Logger.cpp
+    
     ../src/section/Section.cpp
     ../src/section/Palette.cpp
     # ../src/memory/MemoryPool.cpp  # 已移除
@@ -29,9 +32,14 @@ set(CRUST_SOURCES
     ../src/memory/GlobalStats.cpp
     ../src/memory/GlobalComplexDataStore.cpp
     ../src/memory/SectionAllocator.cpp
+    ../src/memory/SectionComplexData.cpp
+    ../src/memory/SectionDataPool.cpp
+    ../src/memory/ChunkColumnPool.cpp
     # ../src/spatial/SectionIndex.cpp  # 已移除，功能内联到World
     ../src/sync/DirtyTracker.cpp
     ../src/world/World.cpp
+    ../src/world/ChunkColumn.cpp
+    ../src/lighting/LightEngine.cpp
     ../src/generator/ChunkGenerator.cpp
     ../src/BlockStateRegistry.cpp
     ../src/api/api_world.cpp
@@ -41,6 +49,9 @@ set(CRUST_SOURCES
     ../src/api/api_misc.cpp
     ../src/api/api_generator.cpp
     ../src/api/api_section_data.cpp
+    ../src/api/api_blockentity.cpp
+    ../src/api/api_lighting.cpp
+    ../src/memory/SWMRNibbleArray.cpp
 )
 
 # 测试源文件
@@ -50,6 +61,10 @@ set(TEST_SOURCES
     test_section_lod.cpp
     test_section_lod_enhanced.cpp  # LOD增强测试
     test_section_data.cpp  # SectionData 和 GlobalComplexDataStore 测试
+    test_section_complex_data.cpp  # BlockEntity 复杂数据存储测试
+    test_section_biome.cpp  # Biome 数据存储测试
+    test_block_entity_extended.cpp  # BlockEntity 扩展测试 (scratchpad/边界/卸载)
+    test_game_flow_simulation.cpp   # 游戏完整流程模拟测试
     test_global_pools.cpp
     test_global_stats.cpp  # 全局统计测试
     test_palette.cpp
@@ -58,10 +73,17 @@ set(TEST_SOURCES
     test_world.cpp
     # test_stress.cpp  # 使用MemoryPool (旧版)
     test_stress_enhanced.cpp  # 新增强压力测试
-    # test_boundary.cpp  # 包含Light/Biome边界测试
     test_api.cpp
     test_generator.cpp
     test_block_state_registry.cpp  # BlockStateRegistry 和增量更新测试
+    test_chunk_column.cpp  # ChunkColumn 测试
+    test_heightmap.cpp  # 高度图测试 (Jump-Scan Algorithm)
+    test_lighting.cpp  # 光照系统测试 (BFS Propagation)
+    test_lighting_multi_removal.cpp  # 多光源移除场景测试
+    test_logger.cpp  # 日志系统测试
+    test_swmr_nibble_array.cpp  # SWMRNibbleArray 单写多读数组测试
+    test_chunk_column_memory.cpp
+    test_section_data_pool.cpp  # SectionDataPool 对象池性能测试
     main.cpp
 )
 
@@ -70,6 +92,12 @@ add_executable(crust_tests ${CRUST_SOURCES} ${TEST_SOURCES})
 
 # 链接 Google Test
 target_link_libraries(crust_tests PRIVATE GTest::gtest GTest::gtest_main)
+
+# 链接 mimalloc（如果父项目启用了）
+if(TARGET mimalloc-static)
+    target_link_libraries(crust_tests PRIVATE mimalloc-static)
+    target_include_directories(crust_tests PRIVATE ${CMAKE_SOURCE_DIR}/third_party/mimalloc/include)
+endif()
 
 # 启用测试
 enable_testing()

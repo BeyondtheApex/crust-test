@@ -8,14 +8,16 @@
     },
     "cmake.sourceDirectory": "F:/code/mc/crust/native",
     "java.configuration.updateBuildConfiguration": "interactive",
-    "terminal.integrated.defaultProfile.windows": "PowerShell",
+    "terminal.integrated.defaultProfile.windows": "VS Dev Shell",
     "terminal.integrated.profiles.windows": {
-        "PowerShell": {
+        "VS Dev Shell": {
             "source": "PowerShell",
+            "icon": "tools",
+            "cwd": "${workspaceFolder}",
             "args": [
                 "-NoExit",
                 "-Command",
-                "chcp 65001"
+                "& 'D:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\Common7\\Tools\\Launch-VsDevShell.ps1' -SkipAutomaticLocation"
             ]
         }
     },
@@ -28,5 +30,6 @@
             "title": "latest Log",
             "pattern": "run\\logs\\latest.log"
         }
-    ]
+    ],
+    "C_Cpp.default.compilerPath": "C:/TDM-GCC-64/bin/gcc.exe"
 }

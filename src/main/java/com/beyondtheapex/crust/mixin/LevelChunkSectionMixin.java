@@ -199,12 +199,13 @@ public abstract class LevelChunkSectionMixin implements ICrustSection {
      * 拦截 setBlockState - 直接写入 C++ 内存 + 增量更新计数器
      * 
      * - 直接通过 FFM 写入 C++ Section 内存
-     * - 调用轻量级 C API 增量更新 LODHeader 计数器
+     * - 调用 C API 增量更新 LODHeader 计数器并同步 nonEmptyMask
      * - 跳过完整 C++ setBlock() 调用的开销
      * 
      * 设计理念：C++ 是唯一数据源
      * - 数据存储在 C++ Section 内存中
      * - LODHeader 计数器由 C++ BlockStateRegistry 属性决定
+     * - ChunkColumn 的 nonEmptyMask_ 与计数器联动更新
      */
     @Inject(method = "setBlockState(IIILnet/minecraft/world/level/block/state/BlockState;Z)Lnet/minecraft/world/level/block/state/BlockState;", 
             at = @At("HEAD"), cancellable = true)
@@ -228,10 +229,19 @@ public abstract class LevelChunkSectionMixin implements ICrustSection {
         // 1. 直接写入 C++ 内存
         CrustMemory.writeBlockId(ba_crust$dataSegment, x, y, z, newBlockStateId);
         
-        // 2. 增量更新 LODHeader 计数器
-        CrustNative.updateCountersIncremental(ba_crust$sectionHandle, (short) oldBlockStateId, (short) newBlockStateId);
+        // 2. 增量更新 LODHeader 计数器并同步 nonEmptyMask
+        //    使用新 API：同时更新计数器和 ChunkColumn 的 nonEmptyMask_
+        CrustNative.updateCountersAndMask(ba_crust$worldId, 
+            ba_crust$sectionX, ba_crust$sectionY, ba_crust$sectionZ,
+            (short) oldBlockStateId, (short) newBlockStateId);
         
-        // 3. 从 C++ 同步计数器到 Java 字段（给 hasOnlyAir/isRandomlyTicking 使用）
+        // 3. 更新高度图 (由 C++ 核心处理所有高度图类型)
+        int worldY = (ba_crust$sectionY << 4) | y;
+        CrustNative.updateHeight(ba_crust$worldId, 
+            (ba_crust$sectionX << 4) | x, worldY, (ba_crust$sectionZ << 4) | z, 
+            (short) newBlockStateId);
+        
+        // 4. 从 C++ 同步计数器到 Java 字段（给 hasOnlyAir/isRandomlyTicking 使用）
         ba_crust$syncCountersFromCore();
         
         // 标记脏，下次 getStates() 时需要同步
@@ -376,10 +386,10 @@ public abstract class LevelChunkSectionMixin implements ICrustSection {
         }
         
         try {
-            // 使用 CrustMemory 中定义的常量偏移量读取 LODHeader 计数器
-            this.nonEmptyBlockCount = ba_crust$sectionObject.get(java.lang.foreign.ValueLayout.JAVA_SHORT, CrustMemory.OFFSET_NON_EMPTY_COUNT);
-            this.tickingBlockCount  = ba_crust$sectionObject.get(java.lang.foreign.ValueLayout.JAVA_SHORT, CrustMemory.OFFSET_TICKING_COUNT);
-            this.tickingFluidCount  = ba_crust$sectionObject.get(java.lang.foreign.ValueLayout.JAVA_SHORT, CrustMemory.OFFSET_FLUID_COUNT);
+            // 使用 CrustMemory 中定义的常量偏移量读取 Section.LODHeader 计数器
+            this.nonEmptyBlockCount = ba_crust$sectionObject.get(java.lang.foreign.ValueLayout.JAVA_SHORT, CrustMemory.SECTION_OFFSET_NON_EMPTY_COUNT);
+            this.tickingBlockCount  = ba_crust$sectionObject.get(java.lang.foreign.ValueLayout.JAVA_SHORT, CrustMemory.SECTION_OFFSET_TICKING_COUNT);
+            this.tickingFluidCount  = ba_crust$sectionObject.get(java.lang.foreign.ValueLayout.JAVA_SHORT, CrustMemory.SECTION_OFFSET_FLUID_COUNT);
         } catch (Exception e) {
             Crust.LOGGER.warn("[Crust] Failed to sync counters via FFM: {}", e.getMessage());
             

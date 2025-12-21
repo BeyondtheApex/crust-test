@@ -10,7 +10,13 @@
     "FlatLevelSourceMixin",
     "LevelChunkSectionMixin",
     "ChunkAccessMixin",
-    "ServerLevelMixin"
+    "ServerLevelMixin",
+    "LevelLightEngineMixin",
+    "ThreadedLevelLightEngineMixin",
+    "HeightmapMixin"
+  ],
+  "client": [
+    "ClientPacketListenerMixin"
   ],
   "injectors": {
     "defaultRequire": 1

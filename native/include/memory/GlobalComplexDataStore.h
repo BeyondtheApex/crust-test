@@ -11,6 +11,7 @@
 #include <vector>
 #include <mutex>
 #include <memory>
+#include <atomic>
 
 namespace crust {
 
@@ -82,9 +83,35 @@ private:
     GlobalComplexDataStore();
     ~GlobalComplexDataStore();
     
-    std::vector<ComplexDataEntry> entries_;
-    std::vector<uint32_t> free_list_;
-    mutable std::mutex mutex_;
+    // 16-shard 设计：与 SectionComplexData 对齐
+    static constexpr size_t SHARD_COUNT = 16;
+    static constexpr size_t SHARD_MASK = SHARD_COUNT - 1;
+    
+    struct Shard {
+        std::vector<ComplexDataEntry> entries;
+        std::vector<uint32_t> free_list;
+        mutable std::mutex mutex;
+    };
+    
+    Shard shards_[SHARD_COUNT];
+    
+    // 全局 ID 生成器（原子操作）
+    std::atomic<uint32_t> next_id_{0};
+    
+    // 从 id 获取 shard 索引
+    static size_t getShardIndex(uint32_t id) { 
+        return id & SHARD_MASK; 
+    }
+    
+    // 从 id 获取 shard 内索引
+    static size_t getLocalIndex(uint32_t id) { 
+        return id >> 4; 
+    }
+    
+    // 从 shard 索引和本地索引生成 id
+    static uint32_t makeId(size_t shardIdx, size_t localIdx) {
+        return static_cast<uint32_t>((localIdx << 4) | shardIdx);
+    }
 };
 
 } // namespace crust

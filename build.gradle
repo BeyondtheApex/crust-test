@@ -281,38 +281,35 @@ jar.doLast {
 
     File tempFile = new File(jarFile.parent, jarFile.name + ".temp")
 
-    try (JarFile jar = new JarFile(jarFile);
-         JarOutputStream jos = new JarOutputStream(new FileOutputStream(tempFile))) {
+    new JarFile(jarFile).withCloseable { jar ->
+        new JarOutputStream(new FileOutputStream(tempFile)).withCloseable { jos ->
 
-        Enumeration<JarEntry> entries = jar.entries()
-        while (entries.hasMoreElements()) {
-            JarEntry entry = entries.nextElement()
-            InputStream is = jar.getInputStream(entry)
+            jar.entries().each { JarEntry entry ->
+                InputStream is = jar.getInputStream(entry)
 
-            if (!entry.getName().endsWith(".class")) {
-                jos.putNextEntry(new JarEntry(entry.getName()))
-                is.transferTo(jos)
-                continue
-            }
-
-            // ASM 读取和修改
-            ClassReader cr = new ClassReader(is)
-            ClassWriter cw = new ClassWriter(0)
-
-            ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, cw) {
-                @Override
-                void visit(int version, int access, String name, String signature, String superName, String[] interfaces) {
-                    // 移除版本号中的预览标记 (0xFFFF0000)
-                    int newVersion = version & ~Opcodes.V_PREVIEW
-                    super.visit(newVersion, access, name, signature, superName, interfaces)
+                if (!entry.name.endsWith(".class")) {
+                    jos.putNextEntry(new JarEntry(entry.name))
+                    is.transferTo(jos)
+                    return
                 }
+
+                ClassReader cr = new ClassReader(is)
+                ClassWriter cw = new ClassWriter(0)
+
+                ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, cw) {
+                    @Override
+                    void visit(int version, int access, String name,
+                            String signature, String superName, String[] interfaces) {
+                        int newVersion = version & ~Opcodes.V_PREVIEW
+                        super.visit(newVersion, access, name, signature, superName, interfaces)
+                    }
+                }
+
+                cr.accept(cv, 0)
+
+                jos.putNextEntry(new JarEntry(entry.name))
+                jos.write(cw.toByteArray())
             }
-
-            cr.accept(cv, 0)
-
-            JarEntry newEntry = new JarEntry(entry.getName())
-            jos.putNextEntry(newEntry)
-            jos.write(cw.toByteArray())
         }
     }
 

@@ -1,8 +1,10 @@
 package com.beyondtheapex.crust;
 
+import com.beyondtheapex.crust.native_bridge.CrustLightEngineBridge;
 import com.beyondtheapex.crust.native_bridge.CrustNative;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.lighting.LevelLightEngine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -126,10 +128,32 @@ public class CrustWorldManager {
         
         levelToWorldId.put(level, worldId);
         worldIdToLevel.put(worldId, level);
+        
+        // 绑定光照引擎到 worldId
+        bindLightEngine(level, worldId);
+        
         LOGGER.info("[Crust] Registered world: {} -> worldId={} (client={})", 
             level.dimension().location(), worldId, isClient);
         
         return worldId;
+    }
+    
+    /**
+     * 绑定光照引擎到指定的 worldId
+     */
+    private static void bindLightEngine(Level level, int worldId) {
+        try {
+            LevelLightEngine lightEngine = level.getLightEngine();
+            if (lightEngine instanceof CrustLightEngineBridge bridge) {
+                bridge.crust$setWorldId(worldId);
+                LOGGER.debug("[Crust] LightEngine bound for world {}", worldId);
+            } else {
+                LOGGER.warn("[Crust] LightEngine is not a CrustLightEngineBridge: {}", 
+                    lightEngine.getClass().getName());
+            }
+        } catch (Exception e) {
+            LOGGER.error("[Crust] Failed to bind LightEngine for world {}: {}", worldId, e.getMessage());
+        }
     }
     
     /**

@@ -24,6 +24,7 @@ namespace crust {
 // 前向声明
 class World;
 class Section;
+class ChunkColumn;
 
 /**
  * 层配置 - 用于超平坦等分层生成
@@ -163,9 +164,23 @@ public:
      * @param minSectionY 最小 Section Y
      * @param maxSectionY 最大 Section Y
      * @return 生成结果
+     * 
+     * 注意：此方法会在生成完成后自动调用 finalizeHeightmaps()
      */
     virtual GenerationResult generateChunk(const GenerationContext& ctx, 
                                            int minSectionY, int maxSectionY);
+    
+    /**
+     * 完成高度图计算 - 生成完成后调用
+     * 
+     * 子类可覆盖此方法以提供优化的高度图计算：
+     * - 默认实现：调用 ChunkColumn::recalculateHeightmap() 扫描所有方块
+     * - FlatChunkGenerator：直接设置固定高度值（无需扫描）
+     * - NoiseGenerator：可以在生成时跟踪最高点
+     * 
+     * @param ctx 生成上下文
+     */
+    virtual void finalizeHeightmaps(const GenerationContext& ctx);
     
     /**
      * 是否支持并行生成
@@ -192,6 +207,11 @@ public:
     std::string getName() const override { return "flat"; }
     
     GenerationResult generateSection(const GenerationContext& ctx, Section* section) override;
+    
+    /**
+     * 超平坦世界高度图优化：直接设置固定值，无需扫描
+     */
+    void finalizeHeightmaps(const GenerationContext& ctx) override;
     
     bool supportsParallel() const override { return true; }  // 超平坦可以并行
     

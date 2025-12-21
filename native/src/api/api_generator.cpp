@@ -24,7 +24,7 @@ int crust_setFlatGenerator(int worldId, uint16_t* layerBlockIds,
         layers.reserve(layerCount);
         
         for (int i = 0; i < layerCount; ++i) {
-            layers.push_back({layerBlockIds[i], static_cast<uint8_t>(layerHeights[i])});
+            layers.push_back({layerBlockIds[i], layerHeights[i]});
         }
         
         auto generator = GeneratorFactory::createFromLayers(layers, baseY);
@@ -81,16 +81,20 @@ int crust_generateChunk(int worldId, int chunkX, int chunkZ,
         return -1;
     }
     
-    int totalBlocks = 0;
+    // 调用生成器的 generateChunk 方法
+    // 这会生成所有 Section 并在最后调用 finalizeHeightmaps()
+    GenerationContext ctx(world, chunkX, chunkZ, 0, seed);  // sectionY 由 generateChunk 内部处理
+    GenerationResult result = generator->generateChunk(ctx, minSectionY, maxSectionY);
     
-    for (int sy = minSectionY; sy <= maxSectionY; ++sy) {
-        int result = crust_generateSection(worldId, chunkX, chunkZ, sy, seed);
-        if (result > 0) {
-            totalBlocks += result;
+    if (result.success) {
+        // 标记所有生成的 Section 为脏
+        for (int sy = minSectionY; sy <= maxSectionY; ++sy) {
+            world->markSectionDirty(chunkX, sy, chunkZ);
         }
+        return result.blocksGenerated;
     }
     
-    return totalBlocks;
+    return -1;
 }
 
 void crust_removeGenerator(int worldId) {

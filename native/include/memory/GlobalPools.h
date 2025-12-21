@@ -50,16 +50,6 @@ public:
     const uint16_t* getEmptyAir() const { return empty_air_; }
     
     /**
-     * 获取全石头 Section 数据
-     * @param stoneId 石头方块 ID (默认 1)
-     * @return 指向 4096 个石头的只读数组
-     */
-    const uint16_t* getSolidStone(uint16_t stoneId = 1) const { 
-        // TODO: 支持不同石头 ID
-        return solid_stone_; 
-    }
-    
-    /**
      * 获取或创建单一方块类型的共享数据
      * @param blockId 方块 ID
      * @return 指向 4096 个该方块的数组 (如果首次调用会创建)
@@ -100,7 +90,6 @@ public:
 private:
     GlobalPools() 
         : empty_air_(nullptr)
-        , solid_stone_(nullptr)
         , initialized_(false)
     {}
     
@@ -114,9 +103,6 @@ private:
     
     /** 空气 Section (4096 × 2 bytes = 8KB) */
     uint16_t* empty_air_;
-    
-    /** 石头 Section (4096 × 2 bytes = 8KB) */
-    uint16_t* solid_stone_;
     
     /** Uniform 方块缓存 (blockId -> 数据指针) */
     std::unordered_map<uint16_t, uint16_t*> uniform_cache_;

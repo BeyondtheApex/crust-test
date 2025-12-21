@@ -9,31 +9,31 @@ import java.lang.foreign.ValueLayout;
  * 提供零 JNI 开销的方块数据读写。
  * 用于在热路径上直接操作 C++ Section 内存。
  * 
- * SectionData 内存布局 (64字节对齐，总大小 12352 字节):
+ * SectionData 内存布局 (128字节对齐，总大小 12416 字节):
  * ┌─────────────────────────────────────────────────────────────────┐
- * │ SectionHeader (64 字节)                                         │
- * │  [0x00] LODHeader          (12 字节) - 计数器和摘要              │
- * │  [0x0C] state              (1 字节)  - SectionState             │
- * │  [0x0D] flags              (1 字节)  - 标志位                   │
- * │  [0x0E] biome_palette_size (2 字节)  - 生物群系调色板大小        │
- * │  [0x10] complex_id         (4 字节)  - 复杂数据索引             │
- * │  [0x14] light_flags        (1 字节)  - 光照标志                 │
- * │  [0x15] sky_light_valid    (1 字节)  - 天空光有效               │
- * │  [0x16] block_light_valid  (1 字节)  - 方块光有效               │
- * │  [0x17] reserved1          (1 字节)  - 保留                     │
- * │  [0x18] timestamp          (8 字节)  - 最后修改时间戳            │
- * │  [0x20] checksum           (4 字节)  - 数据校验和               │
- * │  [0x24] version            (4 字节)  - 乐观并发版本号 (atomic)  │
- * │  [0x28] dominant_biome_id  (2 字节)  - 主导生物群系 ID          │
- * │  [0x2A] reserved2          (2 字节)  - 保留                     │
- * │  [0x2C] reserved[20]       (20 字节) - 保留对齐到64字节          │
+ * │ SectionHeader (128 字节，包含 Biome 数据)                        │
+ * │  [0x00] state              (1 字节)  - SectionState             │
+ * │  [0x01] flags              (1 字节)  - 标志位                   │
+ * │  [0x02] biome_palette_size (2 字节)  - 生物群系调色板大小        │
+ * │  [0x04] complex_id         (4 字节)  - 复杂数据索引             │
+ * │  [0x08] light_flags        (1 字节)  - 光照标志                 │
+ * │  [0x09] sky_light_valid    (1 字节)  - 天空光有效               │
+ * │  [0x0A] block_light_valid  (1 字节)  - 方块光有效               │
+ * │  [0x0B] biome_flags        (1 字节)  - Biome 标志位             │
+ * │  [0x0C] timestamp          (8 字节)  - 最后修改时间戳            │
+ * │  [0x14] checksum           (4 字节)  - 数据校验和               │
+ * │  [0x18] version            (4 字节)  - 乐观并发版本号 (atomic)  │
+ * │  [0x1C] dominant_biome_id  (2 字节)  - 主导生物群系 ID          │
+ * │  [0x1E] reserved           (2 字节)  - 保留                     │
+ * │  [0x20] biome_indices[64]  (64 字节) - Biome 采样点索引          │
+ * │  [0x60] biome_palette[16]  (32 字节) - Biome 调色板 (uint16_t)  │
  * ├─────────────────────────────────────────────────────────────────┤
  * │ BlockData (8192 字节 = 4096 × uint16_t)                         │
- * │  [0x40 - 0x203F] 方块状态ID数组，Y-Z-X 排列                      │
+ * │  [0x80 - 0x207F] 方块状态ID数组，Y-Z-X 排列                      │
  * ├─────────────────────────────────────────────────────────────────┤
  * │ LightData (4096 字节 = 2 × 2048)                                │
- * │  [0x2040 - 0x283F] BlockLight (2048 字节，nibble)               │
- * │  [0x2840 - 0x303F] SkyLight   (2048 字节，nibble)               │
+ * │  [0x2080 - 0x287F] BlockLight (2048 字节，nibble)               │
+ * │  [0x2880 - 0x307F] SkyLight   (2048 字节，nibble)               │
  * └─────────────────────────────────────────────────────────────────┘
  * 
  * 乐观并发控制使用方式:
@@ -84,28 +84,37 @@ public class CrustMemory {
     // SectionData 布局（12KB 完整数据，慢速路径）
     // ========================================================================
     
-    // SectionData.Header 偏移量（与 SectionHeader 结构对应）
-    public static final int OFFSET_LOD_HEADER = 0x00;
-    public static final int OFFSET_NON_EMPTY_COUNT = 0x02;    // LODHeader 内偏移
-    public static final int OFFSET_TICKING_COUNT = 0x04;      // LODHeader 内偏移
-    public static final int OFFSET_FLUID_COUNT = 0x06;        // LODHeader 内偏移
-    public static final int OFFSET_STATE = 0x0C;
-    public static final int OFFSET_FLAGS = 0x0D;
-    public static final int OFFSET_BIOME_PALETTE_SIZE = 0x0E;
-    public static final int OFFSET_COMPLEX_ID = 0x10;
-    public static final int OFFSET_TIMESTAMP = 0x18;
-    public static final int OFFSET_CHECKSUM = 0x20;
-    public static final int OFFSET_VERSION = 0x24;            // 乐观并发版本号
-    public static final int OFFSET_DOMINANT_BIOME_ID = 0x28;  // 主导 biome
+    // SectionData.Header 偏移量（与 SectionHeader 结构对应，128 字节）
+    public static final int OFFSET_STATE = 0x00;
+    public static final int OFFSET_FLAGS = 0x01;
+    public static final int OFFSET_BIOME_PALETTE_SIZE = 0x02;
+    public static final int OFFSET_COMPLEX_ID = 0x04;
+    public static final int OFFSET_LIGHT_FLAGS = 0x08;
+    public static final int OFFSET_SKY_LIGHT_VALID = 0x09;
+    public static final int OFFSET_BLOCK_LIGHT_VALID = 0x0A;
+    public static final int OFFSET_BIOME_FLAGS = 0x0B;
+    public static final int OFFSET_TIMESTAMP = 0x0C;
+    public static final int OFFSET_CHECKSUM = 0x14;
+    public static final int OFFSET_VERSION = 0x18;            // 乐观并发版本号
+    public static final int OFFSET_DOMINANT_BIOME_ID = 0x1C;  // 主导 biome
+    public static final int OFFSET_RESERVED = 0x1E;
     
-    // 数据区偏移量
-    public static final int OFFSET_BLOCK_DATA = 0x40;         // 64 字节
-    public static final int OFFSET_BLOCK_LIGHT = 0x2040;      // 64 + 8192
-    public static final int OFFSET_SKY_LIGHT = 0x2840;        // 64 + 8192 + 2048
+    // Header 内 Biome 数据偏移（已合并到 Header 中）
+    public static final int OFFSET_BIOME_INDICES = 0x20;      // biome_indices[64]
+    public static final int OFFSET_BIOME_PALETTE = 0x60;      // biome_palette[16] (uint16_t)
     
-    // SectionData 总大小
-    public static final int SECTION_HEADER_SIZE = 64;
-    public static final int SECTION_TOTAL_SIZE = 12352;       // 64 + 8192 + 4096
+    // 数据区偏移量（从 Header 后开始）
+    public static final int OFFSET_BLOCK_DATA = 0x80;         // 128 字节
+    public static final int OFFSET_BLOCK_LIGHT = 0x2080;      // 128 + 8192
+    public static final int OFFSET_SKY_LIGHT = 0x2880;        // 128 + 8192 + 2048
+    
+    // Biome 常量
+    public static final int BIOME_SAMPLE_COUNT = 64;          // 4x4x4
+    public static final int BIOME_PALETTE_MAX_SIZE = 16;
+    
+    // SectionData 总大小（节省 64 字节）
+    public static final int SECTION_HEADER_SIZE = 128;
+    public static final int SECTION_TOTAL_SIZE = 12416;       // 128 + 8192 + 4096
     
     /**
      * 计算方块在 Section 内的索引
@@ -121,7 +130,7 @@ public class CrustMemory {
     /**
      * 从 SectionData 原生指针创建 MemorySegment
      * 
-     * 现在返回完整的 SectionData (12352 字节)，包含 Header + BlockData + LightData
+     * 现在返回完整的 SectionData (12480 字节)，包含 Header + BlockData + LightData + BiomeData
      * 
      * @param address C++ 返回的 SectionData 指针地址
      * @return 可用于读写整个 SectionData 的 MemorySegment
@@ -271,24 +280,30 @@ public class CrustMemory {
     // ========================================================================
     
     /**
-     * 读取非空方块计数
+     * 读取非空方块计数 (通过 Section* 读取，不是 SectionData*)
+     * @deprecated 使用 SECTION_OFFSET_NON_EMPTY_COUNT 从 Section* 读取
      */
-    public static int readNonEmptyCount(MemorySegment sectionData) {
-        return sectionData.get(ValueLayout.JAVA_SHORT, OFFSET_NON_EMPTY_COUNT) & 0xFFFF;
+    @Deprecated
+    public static int readNonEmptyCount(MemorySegment section) {
+        return section.get(ValueLayout.JAVA_SHORT, SECTION_OFFSET_NON_EMPTY_COUNT) & 0xFFFF;
     }
     
     /**
-     * 读取随机刻方块计数
+     * 读取随机刻方块计数 (通过 Section* 读取，不是 SectionData*)
+     * @deprecated 使用 SECTION_OFFSET_TICKING_COUNT 从 Section* 读取
      */
-    public static int readTickingCount(MemorySegment sectionData) {
-        return sectionData.get(ValueLayout.JAVA_SHORT, OFFSET_TICKING_COUNT) & 0xFFFF;
+    @Deprecated
+    public static int readTickingCount(MemorySegment section) {
+        return section.get(ValueLayout.JAVA_SHORT, SECTION_OFFSET_TICKING_COUNT) & 0xFFFF;
     }
     
     /**
-     * 读取流体计数
+     * 读取流体计数 (通过 Section* 读取，不是 SectionData*)
+     * @deprecated 使用 SECTION_OFFSET_FLUID_COUNT 从 Section* 读取
      */
-    public static int readFluidCount(MemorySegment sectionData) {
-        return sectionData.get(ValueLayout.JAVA_SHORT, OFFSET_FLUID_COUNT) & 0xFFFF;
+    @Deprecated
+    public static int readFluidCount(MemorySegment section) {
+        return section.get(ValueLayout.JAVA_SHORT, SECTION_OFFSET_FLUID_COUNT) & 0xFFFF;
     }
     
     /**
@@ -359,5 +374,161 @@ public class CrustMemory {
         int mask = 0x0F << (nibbleIdx * 4);
         int newVal = (current & ~mask) | ((level & 0x0F) << (nibbleIdx * 4));
         sectionData.set(ValueLayout.JAVA_BYTE, offset, (byte) newVal);
+    }
+    
+    // ========================================================================
+    // Biome 访问 - 4x4x4 网格 (64 个样本)
+    // ========================================================================
+    
+    /**
+     * 计算 Biome 索引 (4x4x4 网格)
+     * 
+     * Minecraft 的 Biome 存储使用 4x4x4 的降采样：
+     * - 每个 Section (16³) 包含 4³ = 64 个 Biome 样本
+     * - bx, by, bz 范围: 0-3
+     * 
+     * @param bx Biome X (0-3)
+     * @param by Biome Y (0-3)
+     * @param bz Biome Z (0-3)
+     * @return Biome 索引 (0-63)
+     */
+    public static int getBiomeIndex(int bx, int by, int bz) {
+        return (by << 4) | (bz << 2) | bx;  // y * 16 + z * 4 + x
+    }
+    
+    /**
+     * 从方块坐标转换为 Biome 网格坐标
+     * 
+     * @param blockCoord 方块坐标 (0-15)
+     * @return Biome 网格坐标 (0-3)
+     */
+    public static int blockToBiomeCoord(int blockCoord) {
+        return blockCoord >> 2;  // 除以 4
+    }
+    
+    /**
+     * 读取 Biome ID (通过 4x4x4 网格坐标)
+     * 
+     * @param sectionData SectionData MemorySegment
+     * @param bx Biome X (0-3)
+     * @param by Biome Y (0-3)
+     * @param bz Biome Z (0-3)
+     * @return Biome ID
+     */
+    public static int readBiomeId(MemorySegment sectionData, int bx, int by, int bz) {
+        int biomeIdx = getBiomeIndex(bx, by, bz);
+        // 读取 biome_indices[biomeIdx] (uint8_t)
+        int paletteIdx = sectionData.get(ValueLayout.JAVA_BYTE, OFFSET_BIOME_INDICES + biomeIdx) & 0xFF;
+        // 读取 biome_palette[paletteIdx] (uint16_t)
+        return sectionData.get(ValueLayout.JAVA_SHORT, OFFSET_BIOME_PALETTE + paletteIdx * 2) & 0xFFFF;
+    }
+    
+    /**
+     * 读取 Biome ID (通过方块坐标，自动转换)
+     * 
+     * @param sectionData SectionData MemorySegment
+     * @param x 方块 X (0-15)
+     * @param y 方块 Y (0-15)
+     * @param z 方块 Z (0-15)
+     * @return Biome ID
+     */
+    public static int readBiomeIdByBlockCoord(MemorySegment sectionData, int x, int y, int z) {
+        return readBiomeId(sectionData, blockToBiomeCoord(x), blockToBiomeCoord(y), blockToBiomeCoord(z));
+    }
+    
+    /**
+     * 读取 Biome 调色板索引 (用于高级操作)
+     * 
+     * @param sectionData SectionData MemorySegment
+     * @param bx Biome X (0-3)
+     * @param by Biome Y (0-3)
+     * @param bz Biome Z (0-3)
+     * @return 调色板索引 (0-15)
+     */
+    public static int readBiomePaletteIndex(MemorySegment sectionData, int bx, int by, int bz) {
+        int biomeIdx = getBiomeIndex(bx, by, bz);
+        return sectionData.get(ValueLayout.JAVA_BYTE, OFFSET_BIOME_INDICES + biomeIdx) & 0xFF;
+    }
+    
+    /**
+     * 读取 Biome 调色板大小
+     * 
+     * @param sectionData SectionData MemorySegment
+     * @return 调色板大小 (1-16)
+     */
+    public static int readBiomePaletteSize(MemorySegment sectionData) {
+        // biome_flags 的低 4 位存储 palette_size
+        int flags = sectionData.get(ValueLayout.JAVA_BYTE, OFFSET_BIOME_FLAGS) & 0xFF;
+        return flags & 0x0F;
+    }
+    
+    /**
+     * 检查 Section 是否只有一种 Biome
+     * 如果是，可以直接从 Header 读取 dominant_biome_id
+     * 
+     * @param sectionData SectionData MemorySegment
+     * @return true = 单一 Biome, false = 多 Biome
+     */
+    public static boolean isSingleBiome(MemorySegment sectionData) {
+        return readBiomePaletteSize(sectionData) == 1;
+    }
+    
+    /**
+     * 快速读取 Biome ID (利用单一 Biome 优化)
+     * 
+     * 如果 Section 只有一种 Biome，直接读取 Header 避免内存访问
+     * 
+     * @param sectionData SectionData MemorySegment
+     * @param bx Biome X (0-3)
+     * @param by Biome Y (0-3)
+     * @param bz Biome Z (0-3)
+     * @return Biome ID
+     */
+    public static int readBiomeIdFast(MemorySegment sectionData, int bx, int by, int bz) {
+        if (isSingleBiome(sectionData)) {
+            return readDominantBiome(sectionData);
+        }
+        return readBiomeId(sectionData, bx, by, bz);
+    }
+    
+    // ========================================================================
+    // 光照数据读取
+    // ========================================================================
+    
+    /**
+     * 从光照数据中读取 nibble 值
+     * 光照数据存储为 nibble 数组 (4位/方块)，每字节存储2个方块的光照
+     * 
+     * @param lightData 指向 block_light 或 sky_light 的 MemorySegment (2048 字节)
+     * @param index 方块索引 (0-4095)，使用 (y << 8) | (z << 4) | x 计算
+     * @return 光照值 (0-15)
+     */
+    public static int readNibble(MemorySegment lightData, int index) {
+        int byteIndex = index >> 1;
+        byte byteValue = lightData.get(ValueLayout.JAVA_BYTE, byteIndex);
+        // 偶数索引取低4位，奇数索引取高4位
+        if ((index & 1) == 0) {
+            return byteValue & 0x0F;
+        } else {
+            return (byteValue >> 4) & 0x0F;
+        }
+    }
+    
+    /**
+     * 向光照数据写入 nibble 值
+     * 
+     * @param lightData 指向 block_light 或 sky_light 的 MemorySegment (2048 字节)
+     * @param index 方块索引 (0-4095)
+     * @param value 光照值 (0-15)
+     */
+    public static void writeNibble(MemorySegment lightData, int index, int value) {
+        int byteIndex = index >> 1;
+        byte byteValue = lightData.get(ValueLayout.JAVA_BYTE, byteIndex);
+        if ((index & 1) == 0) {
+            byteValue = (byte) ((byteValue & 0xF0) | (value & 0x0F));
+        } else {
+            byteValue = (byte) ((byteValue & 0x0F) | ((value & 0x0F) << 4));
+        }
+        lightData.set(ValueLayout.JAVA_BYTE, byteIndex, byteValue);
     }
 }

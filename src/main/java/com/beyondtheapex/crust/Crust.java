@@ -5,6 +5,7 @@ import org.slf4j.Logger;
 import com.beyondtheapex.crust.native_bridge.CrustNative;
 import com.mojang.logging.LogUtils;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
@@ -13,8 +14,10 @@ import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.material.MapColor;
@@ -102,6 +105,12 @@ public class Crust {
         if (CrustNative.autoInitialize()) {
             LOGGER.info("[Crust] Native library loaded successfully!");
             
+            // 设置 C++ 核心日志级别为 DEBUG (用于调试光照传播问题)
+            if (DEBUG) {
+                CrustNative.setNativeLogLevel(0);  // DEBUG
+                LOGGER.info("[Crust] Native log level set to DEBUG");
+            }
+            
             // 初始化 BlockStateRegistry
             event.enqueueWork(this::initializeBlockStateRegistry);
         } else {
@@ -158,9 +167,26 @@ public class Crust {
                 fluidCount++;
             }
             
+            // 检查是否为树叶
+            if (state.getBlock() instanceof LeavesBlock) {
+                flags |= CrustNative.FLAG_IS_LEAF;
+            }
+            
+            // 检查是否阻挡移动
+            if (state.blocksMotion()) {
+                flags |= CrustNative.FLAG_BLOCKS_MOTION;
+            }
+            
             // 设置属性
             if (flags != CrustNative.FLAG_NONE) {
                 CrustNative.setBlockFlags((short) stateId, flags);
+            }
+            
+            // 设置光照属性
+            int emission = state.getLightEmission();
+            int opacity = state.getLightBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+            if (emission > 0 || opacity > 0) {
+                CrustNative.setBlockLightProperties((short) stateId, (byte) emission, (byte) opacity);
             }
         }
         

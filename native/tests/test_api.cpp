@@ -4,6 +4,9 @@
 
 #include <gtest/gtest.h>
 #include "crust_api.h"
+#include "world/ChunkColumn.h"
+
+using namespace crust;
 
 class ApiTest : public ::testing::Test {
 protected:
@@ -328,3 +331,226 @@ TEST_F(ApiTest, GetRawSectionData) {
     EXPECT_EQ(rawData[4095], 200);
 }
 
+// ============================================================================
+// 光照 API 测试
+// ============================================================================
+
+TEST_F(ApiTest, LightingApiBasic) {
+    crust_createWorld(0, 0);
+    
+    // 初始化方块光照属性 (光源方块)
+    crust_setBlockLightProperties(89, 15, 15);  // 萤石: emission=15, opacity=15
+    crust_setBlockLightProperties(0, 0, 0);     // 空气: emission=0, opacity=0
+    
+    // 设置光源方块
+    crust_setBlock(0, 0, 0, 0, 89);  // 在原点放置萤石
+    
+    // 检查光照变化并执行更新
+    crust_checkBlockLight(0, 0, 0, 0, 0, 89);
+    int updated = crust_runLightUpdates(0, 0);
+    
+    // 验证光照传播
+    uint8_t lightAtSource = crust_getBlockLight(0, 0, 0, 0);
+    EXPECT_EQ(lightAtSource, 15);
+    
+    uint8_t lightNearby = crust_getBlockLight(0, 1, 0, 0);
+    EXPECT_EQ(lightNearby, 14);
+}
+
+TEST_F(ApiTest, LightingApiHasWork) {
+    crust_createWorld(0, 0);
+    
+    // 初始状态无任务
+    EXPECT_EQ(crust_hasLightWork(0), 0);
+    
+    // 设置属性并添加光照任务
+    crust_setBlockLightProperties(89, 15, 15);
+    crust_setBlock(0, 5, 5, 5, 89);
+    crust_checkBlockLight(0, 5, 5, 5, 0, 89);
+    
+    // 应该有待处理任务
+    EXPECT_EQ(crust_hasLightWork(0), 1);
+    
+    // 执行更新后无任务
+    crust_runLightUpdates(0, 0);
+    EXPECT_EQ(crust_hasLightWork(0), 0);
+}
+
+TEST_F(ApiTest, LightingApiUpdateSectionStatus) {
+    crust_createWorld(0, 0);
+    
+    // 确保 section 存在
+    crust_setBlock(0, 0, 0, 0, 1);
+    
+    // 更新 section 状态 - 验证不崩溃
+    crust_updateSectionStatus(0, 0, 0, 0, 1);  // isEmpty = true
+    crust_updateSectionStatus(0, 0, 0, 0, 0);  // isEmpty = false
+    
+    SUCCEED();
+}
+
+TEST_F(ApiTest, LightingApiCheckChunkEdges) {
+    crust_createWorld(0, 0);
+    
+    // 创建两个相邻区块
+    crust_setBlock(0, 0, 0, 0, 0);   // 区块 (0,0)
+    crust_setBlock(0, 16, 0, 0, 0);  // 区块 (1,0)
+    
+    // 检查区块边界 - 验证不崩溃
+    crust_checkChunkEdges(0, 0, 0);
+    crust_checkChunkEdges(0, 1, 0);
+    
+    SUCCEED();
+}
+
+TEST_F(ApiTest, LightingApiInitializeSkyLight) {
+    crust_createWorld(0, 0);
+    
+    // 创建区块
+    crust_setBlock(0, 0, 64, 0, 0);
+    
+    // 初始化天空光 - 验证不崩溃
+    crust_initializeSkyLight(0, 0, 0);
+    
+    SUCCEED();
+}
+
+TEST_F(ApiTest, LightingApiZeroCopyAccess) {
+    crust_createWorld(0, 0);
+    
+    // 设置光源并更新
+    crust_setBlockLightProperties(89, 15, 15);
+    crust_setBlock(0, 0, 0, 0, 89);
+    crust_checkBlockLight(0, 0, 0, 0, 0, 89);
+    crust_runLightUpdates(0, 0);
+    
+    // 获取 SectionData 指针
+    void* sectionDataPtr = crust_getSectionDataPtr(0, 0, 0, 0);
+    EXPECT_NE(sectionDataPtr, nullptr);
+    
+    // 获取方块光照指针
+    void* blockLightPtr = crust_getSectionBlockLightPtr(0, 0, 0, 0);
+    EXPECT_NE(blockLightPtr, nullptr);
+    
+    // 获取天空光照指针
+    void* skyLightPtr = crust_getSectionSkyLightPtr(0, 0, 0, 0);
+    EXPECT_NE(skyLightPtr, nullptr);
+    
+    // 验证非 Uniform
+    int isUniform = crust_isSectionUniform(0, 0, 0, 0);
+    EXPECT_EQ(isUniform, 0);  // 有 SectionData，非 Uniform
+}
+
+TEST_F(ApiTest, LightingApiUniformSection) {
+    crust_createWorld(0, 0);
+    
+    // 不存在的 Section
+    int isUniform = crust_isSectionUniform(0, 99, 99, 99);
+    EXPECT_EQ(isUniform, -1);  // 不存在
+    
+    // 创建空 Section
+    crust_loadSection(0, 10, 10, 10);
+    
+    // 空 Section 应该是 Uniform
+    isUniform = crust_isSectionUniform(0, 10, 10, 10);
+    EXPECT_EQ(isUniform, 1);  // Uniform
+    
+    // 获取 Uniform 光照
+    uint8_t blockLight = 255, skyLight = 255;
+    int result = crust_getUniformLight(0, 10, 10, 10, &blockLight, &skyLight);
+    EXPECT_EQ(result, 1);
+    // 空 section 默认光照
+    EXPECT_LE(blockLight, 15);
+    EXPECT_LE(skyLight, 15);
+}
+// ============================================================================
+// 生成器 + 高度图 API 完整流程测试
+// ============================================================================
+
+TEST_F(ApiTest, GeneratorHeightmapFullFlow) {
+    // 这个测试模拟 Java 端的完整调用流程
+    
+    // 1. 创建世界
+    void* world = crust_createWorld(0, 0);
+    ASSERT_NE(world, nullptr);
+    
+    // 2. 设置超平坦生成器
+    // 模拟 Minecraft 默认超平坦：基岩(7) + 泥土(3) x 2 + 草方块(9) = 4层
+    uint16_t blockIds[] = {7, 3, 9};  // 基岩, 泥土, 草方块
+    int heights[] = {1, 2, 1};        // 1 + 2 + 1 = 4 层
+    int baseY = -64;
+    
+    int setResult = crust_setFlatGenerator(0, blockIds, heights, 3, baseY);
+    ASSERT_EQ(setResult, 1) << "Failed to set flat generator";
+    
+    // 3. 生成区块 (模拟 fillFromNoise)
+    int minSection = -4, maxSection = 19;
+    int blocksGenerated = crust_generateChunk(0, 0, 0, 12345, minSection, maxSection);
+    EXPECT_GT(blocksGenerated, 0) << "generateChunk returned " << blocksGenerated;
+    
+    // 4. 验证高度图
+    // 预期高度 = baseY + totalHeight = -64 + 4 = -60
+    int expectedHeight = -60;
+    
+    // 测试多个位置
+    for (int localX = 0; localX < 16; localX += 4) {
+        for (int localZ = 0; localZ < 16; localZ += 4) {
+            int worldX = localX;  // chunk(0,0) 所以 worldX = localX
+            int worldZ = localZ;
+            
+            int height = crust_getHeight(0, worldX, worldZ, 0);  // WORLD_SURFACE
+            EXPECT_EQ(height, expectedHeight)
+                << "Height at world (" << worldX << ", " << worldZ << "): "
+                << "expected " << expectedHeight << ", got " << height;
+        }
+    }
+    
+    // 5. 生成另一个区块并验证
+    blocksGenerated = crust_generateChunk(0, 1, -1, 12345, minSection, maxSection);
+    EXPECT_GT(blocksGenerated, 0);
+    
+    // 验证第二个区块的高度图
+    int worldX = 16 + 8;   // chunk(1, -1), localX=8
+    int worldZ = -16 + 8;  // chunk(1, -1), localZ=8
+    int height = crust_getHeight(0, worldX, worldZ, 0);
+    EXPECT_EQ(height, expectedHeight)
+        << "Chunk (1,-1) height at world (" << worldX << ", " << worldZ << "): "
+        << "expected " << expectedHeight << ", got " << height;
+    
+    // 6. 验证未生成的区块
+    int ungenHeight = crust_getHeight(0, 1000, 1000, 0);
+    EXPECT_EQ(ungenHeight, ChunkColumn::MIN_WORLD_Y)
+        << "Ungenerated chunk should return MIN_WORLD_Y";
+}
+
+TEST_F(ApiTest, GeneratorHeightmapMultiWorld) {
+    // 测试多世界场景
+    
+    // 创建两个世界
+    void* world0 = crust_createWorld(0, 0);
+    void* world1 = crust_createWorld(1, 0);
+    ASSERT_NE(world0, nullptr);
+    ASSERT_NE(world1, nullptr);
+    
+    // 世界0: 高度 4 (baseY=-64, total=4, topY=-60)
+    uint16_t blockIds0[] = {1, 2, 3};
+    int heights0[] = {1, 2, 1};
+    crust_setFlatGenerator(0, blockIds0, heights0, 3, -64);
+    
+    // 世界1: 高度 10 (baseY=0, total=10, topY=10)
+    uint16_t blockIds1[] = {10};
+    int heights1[] = {10};
+    crust_setFlatGenerator(1, blockIds1, heights1, 1, 0);
+    
+    // 生成两个世界的区块
+    crust_generateChunk(0, 0, 0, 111, -4, 19);
+    crust_generateChunk(1, 0, 0, 222, 0, 15);
+    
+    // 验证世界0的高度
+    int height0 = crust_getHeight(0, 8, 8, 0);
+    EXPECT_EQ(height0, -60) << "World 0 height should be -60";
+    
+    // 验证世界1的高度
+    int height1 = crust_getHeight(1, 8, 8, 0);
+    EXPECT_EQ(height1, 10) << "World 1 height should be 10";
+}

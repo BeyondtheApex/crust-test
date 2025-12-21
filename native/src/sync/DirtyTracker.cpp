@@ -50,7 +50,8 @@ int DirtyTracker::consumeDirtySections(int64_t* outPositions, int maxCount) {
     auto it = dirtySections_.begin();
     
     while (it != dirtySections_.end() && count < maxCount) {
-        outPositions[count++] = *it;
+        // 转换为 Minecraft 格式以便 Java 正确解析
+        outPositions[count++] = convertToMinecraftFormat(*it);
         it = dirtySections_.erase(it);
     }
     

@@ -1,39 +1,28 @@
 /**
  * SectionAllocator 实现
+ * 
+ * 现在委托给 SectionDataPool 管理内存
  */
 
 #include "memory/SectionAllocator.h"
-#include <atomic>
+#include "memory/SectionDataPool.h"
 
 namespace crust {
 
-static std::atomic<size_t> s_allocated_count{0};
-
 SectionData* SectionAllocator::allocate() {
-    void* mem = memory::allocate_aligned(sizeof(SectionData), SECTION_ALIGNMENT);
-    if (mem) {
-        s_allocated_count.fetch_add(1, std::memory_order_relaxed);
-    }
-    return static_cast<SectionData*>(mem);
+    return SectionDataPool::getInstance().allocate();
 }
 
 void SectionAllocator::deallocate(SectionData* section) {
-    if (section) {
-        memory::deallocate_aligned(section);
-        s_allocated_count.fetch_sub(1, std::memory_order_relaxed);
-    }
+    SectionDataPool::getInstance().deallocate(section);
 }
 
 SectionData* SectionAllocator::allocateEmpty() {
-    SectionData* section = allocate();
-    if (section) {
-        section->initEmpty();
-    }
-    return section;
+    return SectionDataPool::getInstance().allocateEmpty();
 }
 
 size_t SectionAllocator::getAllocatedCount() {
-    return s_allocated_count.load(std::memory_order_relaxed);
+    return SectionDataPool::getInstance().getAllocatedCount();
 }
 
 } // namespace crust

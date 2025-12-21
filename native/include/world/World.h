@@ -11,15 +11,18 @@
 
 #include "crust_core.h"
 #include "section/Section.h"
+#include "world/ChunkColumn.h"
 #include "sync/DirtyTracker.h"
 #include <memory>
 #include <unordered_map>
 #include <mutex>
+#include <shared_mutex>
 
 namespace crust {
 
 // 前向声明
 class DirtyTracker;
+class LightEngine;
 
 /**
  * 世界实例
@@ -143,6 +146,35 @@ public:
      */
     int getHeight(int x, int z, int type = 0) const;
     
+    /**
+     * 获取区块高度图数组指针
+     * @param chunkX 区块 X
+     * @param chunkZ 区块 Z
+     * @param type 高度图类型
+     * @return 高度图数组 (int16_t[256])，不存在返回 nullptr
+     */
+    int16_t* getHeightmapPtr(int chunkX, int chunkZ, int type);
+    
+    /**
+     * 更新单点高度 (setBlock 时调用)
+     */
+    void updateHeight(int x, int y, int z, uint16_t blockId);
+    
+    /**
+     * 重新计算区块的所有高度图
+     */
+    void recalculateHeightmap(int chunkX, int chunkZ);
+    
+    /**
+     * 设置区块高度图原始数据 (从存档加载)
+     */
+    void setHeightmapData(int chunkX, int chunkZ, int type, const int16_t* data);
+    
+    /**
+     * 获取区块高度图原始数据 (保存存档)
+     */
+    bool getHeightmapData(int chunkX, int chunkZ, int type, int16_t* outData) const;
+    
     // ========================================================================
     // 同步 (服务端)
     // ========================================================================
@@ -166,6 +198,16 @@ public:
     void markSectionDirty(int sx, int sy, int sz);
     
     // ========================================================================
+    // 内存管理
+    // ========================================================================
+    
+    /**
+     * 刷新延迟删除队列
+     * 应在每帧结束或确保无其他线程访问时调用
+     */
+    void flushDeletions();
+    
+    // ========================================================================
     // 统计
     // ========================================================================
     
@@ -179,26 +221,79 @@ public:
      */
     size_t getEstimatedMemoryUsage() const;
     
+    /**
+     * 获取 ChunkColumn
+     */
+    ChunkColumn* getColumn(int cx, int cz);
+    const ChunkColumn* getColumn(int cx, int cz) const;
+    
+    /**
+     * 获取光照引擎 (用于手动触发光照更新)
+     */
+    LightEngine* getLightEngine() { return lightEngine_.get(); }
+    const LightEngine* getLightEngine() const { return lightEngine_.get(); }
+    
+    // ========================================================================
+    // 坐标打包/解包 (Public - LightEngine 需要使用)
+    // ========================================================================
+    
+    /**
+     * 打包方块坐标 (BlockPos 格式: X 26-bit, Y 12-bit, Z 26-bit)
+     */
+    static void packBlockPos(int x, int y, int z, int64_t& packed);
+    
+    /**
+     * 解包方块坐标
+     */
+    static void unpackBlockPos(int64_t packed, int& x, int& y, int& z);
+    
+    /**
+     * 世界坐标转 Section 坐标
+     */
+    static void worldToSection(int x, int y, int z, int& sx, int& sy, int& sz);
+    
 private:
     int worldId_;
     bool isClient_;
     
-    // Section 存储: key = packSectionPos(sx,sy,sz)
-    std::unordered_map<int64_t, Section*> sections_;
-    mutable std::mutex sectionsMutex_;
+    // 分片锁优化: 16 个独立的 Map，减少锁竞争
+    static constexpr size_t SHARD_COUNT = 16;
+    static constexpr size_t SHARD_MASK = SHARD_COUNT - 1;
+    
+    struct ColumnShard {
+        std::unordered_map<int64_t, ChunkColumn*> columns;
+        mutable std::shared_mutex mutex;  // 读写锁
+    };
+    
+    ColumnShard shards_[SHARD_COUNT];
+    
+    // 延迟删除队列 (避免悬垂指针)
+    std::vector<Section*> pendingDeletion_;
+    std::mutex deletionMutex_;
     
     // 脏区块追踪 (仅服务端)
     std::unique_ptr<DirtyTracker> dirtyTracker_;
     
-    // 坐标打包/解包辅助
-    static void packBlockPos(int x, int y, int z, int64_t& packed);
-    static void unpackBlockPos(int64_t packed, int& x, int& y, int& z);
+    // 光照引擎 (客户端和服务端都需要)
+    std::unique_ptr<LightEngine> lightEngine_;
     
-    // Section 位置打包 (21位X + 22位Y + 21位Z)
+    // Section 位置打包 (原版格式: 22-bit X, 20-bit Y, 22-bit Z)
     static int64_t packSectionPos(int sx, int sy, int sz);
     
-    // 世界坐标转 Section 坐标
-    static void worldToSection(int x, int y, int z, int& sx, int& sy, int& sz);
+    // Column 位置打包 (32位X + 32位Z)
+    static int64_t packColumnPos(int cx, int cz);
+    
+    // 获取或创建 ChunkColumn
+    ChunkColumn* getOrCreateColumn(int cx, int cz);
+    
+    // 分片索引计算 (使用空间哈希)
+    static size_t getShardIndex(int cx, int cz) {
+        // 使用 Knuth 乘法哈希
+        constexpr uint32_t HASH_A = 73856093;
+        constexpr uint32_t HASH_C = 19349663;
+        uint32_t hash = (static_cast<uint32_t>(cx) * HASH_A) ^ (static_cast<uint32_t>(cz) * HASH_C);
+        return hash & SHARD_MASK;
+    }
 };
 
 /**

@@ -1,13 +1,53 @@
 cmake_minimum_required(VERSION 3.15)
 project(crust_native VERSION 0.1.0 LANGUAGES C CXX)
 
-set(CMAKE_CXX_STANDARD 17)
+# 使用 C++20 以支持 [[likely]]/[[unlikely]] 分支预测属性
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# ============================================================================
+# AddressSanitizer 支持
+# ============================================================================
+option(ENABLE_ASAN "Enable AddressSanitizer for memory debugging" OFF)
+
+if(ENABLE_ASAN)
+    message(STATUS "AddressSanitizer ENABLED")
+    
+    if(MSVC)
+        # MSVC AddressSanitizer
+        # 注意: /fsanitize=address 需要 VS 2019 16.9+ 或 VS 2022
+        add_compile_options(/fsanitize=address)
+        # ASan 需要调试信息以显示源码位置
+        add_compile_options(/Zi)
+        add_link_options(/DEBUG)
+        # 禁用警告作为错误（针对 ASan 警告 C5072）
+        add_compile_options(/wd5072)
+        # ASan 不兼容 /RTC，需要禁用
+        string(REGEX REPLACE "/RTC[^ ]*" "" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
+        string(REGEX REPLACE "/RTC[^ ]*" "" CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG}")
+        # ASan 需要 /Zi 而不是 /ZI
+        string(REPLACE "/ZI" "/Zi" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
+        string(REPLACE "/ZI" "/Zi" CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG}")
+        # 使用动态运行时库（根据配置自动选择 Debug 或 Release）
+        # MultiThreadedDLL = Release, MultiThreadedDebugDLL = Debug
+        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+        add_compile_definitions(_DISABLE_VECTOR_ANNOTATION _DISABLE_STRING_ANNOTATION)
+    else()
+        # GCC/Clang AddressSanitizer
+        add_compile_options(-fsanitize=address -fno-omit-frame-pointer -g)
+        add_link_options(-fsanitize=address)
+    endif()
+endif()
 
 # ============================================================================
 # mimalloc 集成（高性能内存分配器）
 # ============================================================================
 option(USE_MIMALLOC "Use mimalloc for memory allocation" ON)
+
+# 注意：ASan 与 mimalloc 可能冲突，建议测试时禁用 mimalloc
+if(ENABLE_ASAN AND USE_MIMALLOC)
+    message(WARNING "AddressSanitizer is enabled with mimalloc. Consider using -DUSE_MIMALLOC=OFF for better ASan coverage.")
+endif()
 
 if(USE_MIMALLOC)
     # 静态链接 mimalloc
@@ -31,6 +71,9 @@ add_compile_definitions(CRUST_EXPORTS)
 
 # 源文件列表
 set(CRUST_SOURCES
+    # Logger 模块
+    src/Logger.cpp
+    
     # Section 模块
     src/section/Section.cpp
     src/section/Palette.cpp
@@ -41,6 +84,10 @@ set(CRUST_SOURCES
     src/memory/GlobalStats.cpp
     src/memory/GlobalComplexDataStore.cpp
     src/memory/SectionAllocator.cpp
+    src/memory/SectionComplexData.cpp
+    src/memory/SectionDataPool.cpp
+    src/memory/ChunkColumnPool.cpp
+    src/memory/SWMRNibbleArray.cpp
     
     # Spatial 模块
     # src/spatial/SectionIndex.cpp  # 暂时不用,依赖旧 API
@@ -50,6 +97,10 @@ set(CRUST_SOURCES
     
     # World 模块
     src/world/World.cpp
+    src/world/ChunkColumn.cpp
+    
+    # Lighting 模块
+    src/lighting/LightEngine.cpp
     
     # Generator 模块
     src/generator/ChunkGenerator.cpp
@@ -65,6 +116,8 @@ set(CRUST_SOURCES
     src/api/api_misc.cpp
     src/api/api_generator.cpp
     src/api/api_section_data.cpp
+    src/api/api_blockentity.cpp
+    src/api/api_lighting.cpp
 )
 
 # 创建动态库
@@ -117,3 +170,13 @@ endif()
 
 # 启用位置无关代码（对于共享库是必需的）
 set_target_properties(crust_native PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# ============================================================================
+# 测试构建（可选）
+# ============================================================================
+option(BUILD_TESTS "Build unit tests" OFF)
+
+if(BUILD_TESTS)
+    message(STATUS "Building tests enabled")
+    add_subdirectory(tests)
+endif()

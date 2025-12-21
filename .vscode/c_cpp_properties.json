@@ -1,0 +1,25 @@
+{
+    "configurations": [
+        {
+            "name": "Win32",
+            "includePath": [
+                "${workspaceFolder}/native/include",
+                "${workspaceFolder}/native/build/_deps/googletest-src/googletest/include",
+                "${workspaceFolder}/native/build/_deps/googletest-src/googlemock/include",
+                "${workspaceFolder}/native/third_party/mimalloc/include"
+            ],
+            "defines": [
+                "_DEBUG",
+                "UNICODE",
+                "_UNICODE",
+                "CRUST_EXPORTS"
+            ],
+            "cStandard": "c17",
+            "cppStandard": "c++17",
+            "intelliSenseMode": "windows-msvc-x64",
+            "compilerPath": "C:/TDM-GCC-64/bin/gcc.exe",
+            "configurationProvider": "ms-vscode.cmake-tools"
+        }
+    ],
+    "version": 4
+}

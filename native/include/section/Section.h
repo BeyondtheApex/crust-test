@@ -201,6 +201,22 @@ public:
     /** 检查 Section 是否全是空气 */
     bool isEmpty() const { return lod_.isEmpty(); }
     
+    /**
+     * 查找指定 XZ 列的最高不透明方块的局部 Y 坐标 (0-15)
+     * 
+     * 用途: 高度图计算
+     * 
+     * @param localX 局部 X 坐标 (0-15)
+     * @param localZ 局部 Z 坐标 (0-15)
+     * @return 最高不透明方块的局部 Y (0-15), 如果整列透明则返回 -1
+     * 
+     * 算法: 从 Y=15 到 Y=0 线性扫描
+     *      - EMPTY: 直接返回 -1
+     *      - UNIFORM: 如果是不透明方块返回 15, 否则返回 -1
+     *      - INFLATED: 从上到下扫描 blocks 数组
+     */
+    int findHighestOpaque(int localX, int localZ) const;
+    
     /** 获取计数器 (通过 LODHeader) */
     uint16_t getNonEmptyCount() const { return lod_.nonEmptyCount; }
     uint16_t getTickingCount() const { return lod_.tickingCount; }
@@ -325,6 +341,34 @@ private:
     // 标志位常量
     static constexpr uint8_t FLAG_DIRTY = 0x01;
     static constexpr uint8_t FLAG_NEEDS_LIGHT_UPDATE = 0x02;
+    
+public:
+    // ========================================================================
+    // 内存布局验证 (Java FFM 安全保证)
+    // ========================================================================
+    
+    /**
+     * 验证内存布局偏移量
+     * 使用这个函数在编译期检查字段偏移
+     */
+    static constexpr void verifyLayout() {
+        static_assert(offsetof(Section, lod_) == 0x00, 
+            "LODHeader must be at offset 0x00");
+        static_assert(offsetof(Section, state_) == 0x0C, 
+            "state_ must be at offset 0x0C (12 bytes)");
+        static_assert(offsetof(Section, flags_) == 0x0D, 
+            "flags_ must be at offset 0x0D (13 bytes)");
+        static_assert(offsetof(Section, biome_palette_size_) == 0x0E, 
+            "biome_palette_size_ must be at offset 0x0E (14 bytes)");
+        static_assert(offsetof(Section, data_) == 0x10, 
+            "data_ pointer must be at offset 0x10 (16 bytes)");
+        static_assert(offsetof(Section, version_) == 0x18, 
+            "version_ must be at offset 0x18 (24 bytes)");
+        static_assert(offsetof(Section, dominant_biome_id_) == 0x1C, 
+            "dominant_biome_id_ must be at offset 0x1C (28 bytes)");
+        static_assert(offsetof(Section, reserved_) == 0x1E, 
+            "reserved_ must be at offset 0x1E (30 bytes)");
+    }
 };
 
 } // namespace crust

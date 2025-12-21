@@ -216,7 +216,7 @@ CrustStats GlobalStats::getSnapshot() const {
     
     // 内存统计
     constexpr int64_t SECTION_HANDLE_SIZE = 32;
-    constexpr int64_t SECTION_DATA_SIZE = 12352;
+    constexpr int64_t SECTION_DATA_SIZE = 12480;
     stats.memoryHandles = stats.sectionsTotal * SECTION_HANDLE_SIZE;
     stats.memorySectionData = stats.sectionDataAllocated * SECTION_DATA_SIZE;
     stats.memoryTotal = stats.memoryHandles + stats.memorySectionData;

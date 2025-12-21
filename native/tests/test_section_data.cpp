@@ -15,25 +15,26 @@ using namespace crust;
 // ============================================================================
 
 TEST(SectionDataLayoutTest, HeaderSize) {
-    EXPECT_EQ(sizeof(SectionHeader), 64);
-    EXPECT_EQ(alignof(SectionHeader), 64);
+    EXPECT_EQ(sizeof(SectionHeader), 128);
+    EXPECT_EQ(alignof(SectionHeader), 128);
 }
 
 TEST(SectionDataLayoutTest, TotalSize) {
-    // Header(64) + Blocks(8192) + BlockLight(2048) + SkyLight(2048) = 12352
-    size_t expected = 64 + 8192 + 2048 + 2048;
+    // Header(128) + Blocks(8192) + BlockLight(2048) + SkyLight(2048) = 12416
+    // Biome 已合并到 Header
+    size_t expected = 128 + 8192 + 2048 + 2048;
     EXPECT_GE(sizeof(SectionData), expected);
-    EXPECT_EQ(alignof(SectionData), 64);
+    EXPECT_EQ(alignof(SectionData), 128);
 }
 
 TEST(SectionDataLayoutTest, Offsets) {
-    EXPECT_EQ(SectionOffsets::LOD_HEADER, 0x00);
-    EXPECT_EQ(SectionOffsets::STATE, 0x0C);
-    EXPECT_EQ(SectionOffsets::FLAGS, 0x0D);
-    EXPECT_EQ(SectionOffsets::COMPLEX_ID, 0x10);
-    EXPECT_EQ(SectionOffsets::BLOCK_DATA, 0x40);  // 64
-    EXPECT_EQ(SectionOffsets::BLOCK_LIGHT, 0x2040);  // 64 + 8192
-    EXPECT_EQ(SectionOffsets::SKY_LIGHT, 0x2840);  // 64 + 8192 + 2048
+    // Header 现在 128 字节，不再有 LOD_HEADER
+    EXPECT_EQ(SectionOffsets::STATE, 0x00);
+    EXPECT_EQ(SectionOffsets::FLAGS, 0x01);
+    EXPECT_EQ(SectionOffsets::COMPLEX_ID, 0x04);
+    EXPECT_EQ(SectionOffsets::BLOCK_DATA, 0x80);  // 128
+    EXPECT_EQ(SectionOffsets::BLOCK_LIGHT, 0x2080);  // 128 + 8192
+    EXPECT_EQ(SectionOffsets::SKY_LIGHT, 0x2880);  // 128 + 8192 + 2048
 }
 
 // ============================================================================
@@ -45,7 +46,7 @@ TEST(SectionAllocatorTest, AllocateAndFree) {
     ASSERT_NE(section, nullptr);
     
     // 检查对齐
-    EXPECT_EQ(reinterpret_cast<uintptr_t>(section) % 64, 0);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(section) % 128, 0);
     
     SectionAllocator::deallocate(section);
 }
@@ -57,7 +58,7 @@ TEST(SectionAllocatorTest, AllocateEmpty) {
     // 检查初始化
     EXPECT_EQ(section->header.state, static_cast<uint8_t>(SectionState::EMPTY));
     EXPECT_EQ(section->header.complex_id, INVALID_COMPLEX_ID);
-    EXPECT_EQ(section->header.lod.nonEmptyCount, 0);
+    // SectionData 不再有 LOD 字段
     
     // 所有方块应该是空气 (0)
     for (int i = 0; i < 100; ++i) {
@@ -94,10 +95,10 @@ TEST(SectionDataApiTest, AllocateEmpty) {
 }
 
 TEST(SectionDataApiTest, Offsets) {
-    EXPECT_EQ(crust_getSectionHeaderSize(), 64);
-    EXPECT_EQ(crust_getSectionBlockDataOffset(), 0x40);
-    EXPECT_EQ(crust_getSectionBlockLightOffset(), 0x2040);
-    EXPECT_EQ(crust_getSectionSkyLightOffset(), 0x2840);
+    EXPECT_EQ(crust_getSectionHeaderSize(), 128);
+    EXPECT_EQ(crust_getSectionBlockDataOffset(), 0x80);
+    EXPECT_EQ(crust_getSectionBlockLightOffset(), 0x2080);
+    EXPECT_EQ(crust_getSectionSkyLightOffset(), 0x2880);
 }
 
 TEST(SectionDataApiTest, LightAccess) {
@@ -197,7 +198,7 @@ TEST(SectionConcurrencyTest, BeginEndWrite) {
 
 TEST(SectionConcurrencyTest, VersionOffset) {
     int offset = crust_getSectionVersionOffset();
-    EXPECT_EQ(offset, 0x24);  // 36
+    EXPECT_EQ(offset, 0x18);  // 24 (新布局)
 }
 
 TEST(SectionConcurrencyTest, DirectHeaderAccess) {
@@ -254,7 +255,7 @@ TEST(SectionBiomeTest, BiomePaletteSize) {
 
 TEST(SectionBiomeTest, BiomeOffset) {
     int offset = crust_getSectionDominantBiomeOffset();
-    EXPECT_EQ(offset, 0x28);  // 40
+    EXPECT_EQ(offset, 0x1C);  // 28 (新布局)
 }
 
 TEST(SectionBiomeTest, SingleBiomeOptimization) {

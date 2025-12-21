@@ -1,7 +1,9 @@
 package com.beyondtheapex.crust;
 
 import com.beyondtheapex.crust.native_bridge.CrustNative;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.Level;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.level.LevelEvent;
@@ -27,32 +29,31 @@ public class CrustWorldEvents {
             return;
         }
         
-        if (event.getLevel() instanceof ServerLevel serverLevel) {
-            // 注册世界
-            int worldId = CrustWorldManager.registerWorld(serverLevel);
+        if (event.getLevel() instanceof Level level) {
+            boolean isClient = level instanceof ClientLevel;
+            
+            // 注册世界（ServerLevel 和 ClientLevel）
+            int worldId = CrustWorldManager.registerWorld(level);
             if (worldId >= 0) {
-                LOGGER.info("[Crust] World {} registered as worldId={}",
-                    serverLevel.dimension().location(), worldId);
-                
-                // 生成器初始化在 FlatLevelSourceMixin.onFillFromNoise() 中进行
-                // 这里不再预填充测试数据
+                LOGGER.info("[Crust] World {} registered as worldId={} (client={})",
+                    level.dimension().location(), worldId, isClient);
             }
         }
     }
     
     @SubscribeEvent
     public static void onWorldUnload(LevelEvent.Unload event) {
-        if (event.getLevel() instanceof ServerLevel serverLevel) {
-            int worldId = CrustWorldManager.getWorldId(serverLevel);
+        if (event.getLevel() instanceof Level level) {
+            int worldId = CrustWorldManager.getWorldId(level);
             
-            // 移除生成器
-            if (worldId >= 0) {
+            // 服务端世界需要移除生成器
+            if (level instanceof ServerLevel && worldId >= 0) {
                 CrustNative.removeGenerator(worldId);
             }
             
-            CrustWorldManager.unregisterWorld(serverLevel);
+            CrustWorldManager.unregisterWorld(level);
             LOGGER.info("[Crust] World {} unregistered (was worldId={})",
-                serverLevel.dimension().location(), worldId);
+                level.dimension().location(), worldId);
         }
     }
 }

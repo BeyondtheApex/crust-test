@@ -1,12 +1,14 @@
 /**
  * SectionAllocator - Section 对齐内存分配器
+ * 
+ * 现在作为 SectionDataPool 的门面 (Facade)
+ * 提供向后兼容的 API
  */
 
 #ifndef CRUST_SECTION_ALLOCATOR_H
 #define CRUST_SECTION_ALLOCATOR_H
 
 #include "SectionData.h"
-#include "Allocator.h"
 #include <cstddef>
 
 namespace crust {
@@ -14,7 +16,8 @@ namespace crust {
 /**
  * Section 内存分配器
  * 
- * 提供 64 字节对齐的 Section 内存分配
+ * 提供 128 字节对齐的 Section 内存分配
+ * 内部委托给 SectionDataPool 实现对象池管理
  */
 class SectionAllocator {
 public:

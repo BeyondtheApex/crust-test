@@ -12,7 +12,8 @@
 
 #include <cstddef>
 #include <cstdlib>
-#include <new>  // for std::bad_alloc
+#include <cstring>  // for std::memcpy
+#include <new>      // for std::bad_alloc
 
 #ifdef CRUST_USE_MIMALLOC
 #include <mimalloc.h>
@@ -56,6 +57,9 @@ inline void* reallocate(void* ptr, size_t new_size) {
 
 /**
  * 分配对齐内存
+ * 
+ * @note std::aligned_alloc 要求 size 必须是 alignment 的倍数
+ *       mimalloc 和 _aligned_malloc 会自动向上取整
  */
 inline void* allocate_aligned(size_t size, size_t alignment) {
 #ifdef CRUST_USE_MIMALLOC
@@ -63,7 +67,9 @@ inline void* allocate_aligned(size_t size, size_t alignment) {
 #elif defined(_WIN32)
     return _aligned_malloc(size, alignment);
 #else
-    return std::aligned_alloc(alignment, size);
+    // std::aligned_alloc 要求 size 是 alignment 的倍数，需手动向上取整
+    size_t aligned_size = (size + alignment - 1) / alignment * alignment;
+    return std::aligned_alloc(alignment, aligned_size);
 #endif
 }
 
@@ -77,6 +83,35 @@ inline void deallocate_aligned(void* ptr) {
     _aligned_free(ptr);
 #else
     std::free(ptr);
+#endif
+}
+
+/**
+ * 重新分配对齐内存
+ * 
+ * @note 标准库没有 aligned_realloc，需手动实现
+ */
+inline void* reallocate_aligned(void* ptr, size_t new_size, size_t alignment) {
+#ifdef CRUST_USE_MIMALLOC
+    return mi_realloc_aligned(ptr, new_size, alignment);
+#elif defined(_WIN32)
+    return _aligned_realloc(ptr, new_size, alignment);
+#else
+    // 标准库无 aligned_realloc，需手动实现
+    if (!ptr) {
+        return allocate_aligned(new_size, alignment);
+    }
+    if (new_size == 0) {
+        deallocate_aligned(ptr);
+        return nullptr;
+    }
+    void* new_ptr = allocate_aligned(new_size, alignment);
+    if (new_ptr) {
+        // 无法知道旧指针的大小，假设调用者保证 new_size >= old_size
+        std::memcpy(new_ptr, ptr, new_size);
+        deallocate_aligned(ptr);
+    }
+    return new_ptr;
 #endif
 }
 

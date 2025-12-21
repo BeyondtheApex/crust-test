@@ -6,6 +6,7 @@
 #include "generator/ChunkGenerator.h"
 #include "section/Section.h"
 #include "world/World.h"
+#include "crust_api.h"
 
 using namespace crust;
 
@@ -348,4 +349,260 @@ TEST(GeneratorIntegrationTest, MultipleChunksConsistency) {
             EXPECT_EQ(world.getBlock(x, 10, z), 0);  // 空气
         }
     }
+}
+// ============================================================================
+// 高度图集成测试
+// ============================================================================
+
+TEST(GeneratorHeightmapTest, FinalizeHeightmapsBasic) {
+    // 模拟 Java 调用流程:
+    // 1. setFlatGenerator
+    // 2. generateChunk (内部调用 finalizeHeightmaps)
+    // 3. getHeight 应该返回正确的值
+    
+    World world(0, false);
+    
+    // 创建生成器配置 (模拟 Minecraft 超平坦)
+    // 基岩(1) + 泥土(3) x 2 + 草方块(1) = 4 层, 从 Y=-64 开始
+    FlatGeneratorSettings settings;
+    settings.baseY = -64;
+    settings.addLayer(1, 1)    // 基岩 1 层
+            .addLayer(2, 2)    // 泥土 2 层  
+            .addLayer(3, 1);   // 草方块 1 层
+    // 总高度 = 4, topY = -64 + 4 = -60
+    
+    FlatChunkGenerator generator(settings);
+    
+    // 生成区块 (0, 0)
+    int chunkX = 0, chunkZ = 0;
+    int minSectionY = -4, maxSectionY = 19;  // 模拟主世界范围
+    
+    GenerationContext ctx(&world, chunkX, chunkZ, 0, 12345);
+    GenerationResult result = generator.generateChunk(ctx, minSectionY, maxSectionY);
+    
+    EXPECT_TRUE(result.success);
+    EXPECT_GT(result.blocksGenerated, 0);
+    
+    // 验证高度图
+    int expectedHeight = settings.baseY + settings.getTotalHeight();  // -60
+    
+    // 检查所有 256 个位置
+    ChunkColumn* column = world.getColumn(chunkX, chunkZ);
+    ASSERT_NE(column, nullptr);
+    
+    for (int z = 0; z < 16; ++z) {
+        for (int x = 0; x < 16; ++x) {
+            int height = column->getHeight(x, z, HeightmapType::WORLD_SURFACE);
+            EXPECT_EQ(height, expectedHeight) 
+                << "Height mismatch at (" << x << ", " << z << "): "
+                << "expected " << expectedHeight << ", got " << height;
+        }
+    }
+}
+
+TEST(GeneratorHeightmapTest, FinalizeHeightmapsMultipleChunks) {
+    // 测试生成多个区块后的高度图
+    World world(0, false);
+    
+    FlatGeneratorSettings settings;
+    settings.baseY = -64;
+    settings.addLayer(1, 1)
+            .addLayer(2, 3);
+    // topY = -64 + 4 = -60
+    
+    FlatChunkGenerator generator(settings);
+    
+    int expectedHeight = -60;
+    int minSectionY = -4, maxSectionY = 19;
+    
+    // 生成 3x3 = 9 个区块
+    for (int cx = -1; cx <= 1; ++cx) {
+        for (int cz = -1; cz <= 1; ++cz) {
+            GenerationContext ctx(&world, cx, cz, 0, 12345);
+            GenerationResult result = generator.generateChunk(ctx, minSectionY, maxSectionY);
+            EXPECT_TRUE(result.success) << "Failed to generate chunk (" << cx << ", " << cz << ")";
+        }
+    }
+    
+    // 验证所有区块的高度图
+    for (int cx = -1; cx <= 1; ++cx) {
+        for (int cz = -1; cz <= 1; ++cz) {
+            ChunkColumn* column = world.getColumn(cx, cz);
+            ASSERT_NE(column, nullptr) << "Column missing for chunk (" << cx << ", " << cz << ")";
+            
+            for (int z = 0; z < 16; ++z) {
+                for (int x = 0; x < 16; ++x) {
+                    int height = column->getHeight(x, z, HeightmapType::WORLD_SURFACE);
+                    EXPECT_EQ(height, expectedHeight)
+                        << "Chunk (" << cx << ", " << cz << ") "
+                        << "local (" << x << ", " << z << "): "
+                        << "expected " << expectedHeight << ", got " << height;
+                }
+            }
+        }
+    }
+    
+    // 使用 World::getHeight API 验证
+    for (int worldX = -16; worldX < 32; ++worldX) {
+        for (int worldZ = -16; worldZ < 32; ++worldZ) {
+            int height = world.getHeight(worldX, worldZ, 0);  // WORLD_SURFACE
+            EXPECT_EQ(height, expectedHeight)
+                << "World pos (" << worldX << ", " << worldZ << "): "
+                << "expected " << expectedHeight << ", got " << height;
+        }
+    }
+}
+
+TEST(GeneratorHeightmapTest, HeightmapInitialValue) {
+    // 验证 ChunkColumn 初始化时高度图的默认值
+    ChunkColumn column(0, 0);
+    
+    for (int z = 0; z < 16; ++z) {
+        for (int x = 0; x < 16; ++x) {
+            int height = column.getHeight(x, z, HeightmapType::WORLD_SURFACE);
+            EXPECT_EQ(height, ChunkColumn::MIN_WORLD_Y)
+                << "Initial height at (" << x << ", " << z << "): "
+                << "expected " << ChunkColumn::MIN_WORLD_Y << ", got " << height;
+        }
+    }
+}
+
+TEST(GeneratorHeightmapTest, DirectHeightmapFill) {
+    // 测试直接填充高度图数组（finalizeHeightmaps 的核心逻辑）
+    ChunkColumn column(0, 0);
+    
+    int16_t testValue = 42;
+    
+    // 获取高度图数组并直接填充
+    int16_t* heightmap = column.getHeightmapArray(HeightmapType::WORLD_SURFACE);
+    ASSERT_NE(heightmap, nullptr);
+    
+    for (int i = 0; i < 256; ++i) {
+        heightmap[i] = testValue;
+    }
+    
+    // 验证读取
+    for (int z = 0; z < 16; ++z) {
+        for (int x = 0; x < 16; ++x) {
+            int height = column.getHeight(x, z, HeightmapType::WORLD_SURFACE);
+            EXPECT_EQ(height, testValue)
+                << "After direct fill at (" << x << ", " << z << ")";
+        }
+    }
+}
+
+// ============================================================================
+// 生成器 LOD 计数器测试
+// ============================================================================
+
+TEST(GeneratorHeightmapTest, GeneratorUpdatesLODCounters) {
+    // 验证生成器生成方块后，Section 的 LOD 计数器被正确更新
+    World world(0, false);
+    
+    FlatGeneratorSettings settings;
+    settings.baseY = -64;
+    settings.addLayer(1, 1)    // 基岩 1 层 (Y=-64)
+            .addLayer(2, 2)    // 泥土 2 层 (Y=-63 到 -62)
+            .addLayer(3, 1);   // 草方块 1 层 (Y=-61)
+    // 4 层方块，从 Y=-64 到 Y=-61
+    
+    FlatChunkGenerator generator(settings);
+    
+    // 生成区块
+    int chunkX = 0, chunkZ = 0;
+    int minSectionY = -4, maxSectionY = 0;  // 只测试有方块的范围
+    
+    GenerationContext ctx(&world, chunkX, chunkZ, 0, 12345);
+    GenerationResult result = generator.generateChunk(ctx, minSectionY, maxSectionY);
+    
+    EXPECT_TRUE(result.success);
+    
+    // 检查 Section Y=-4 的 LOD 计数器
+    // Y=-64 到 -49 对应 sectionY=-4
+    // 应该有 4 层 * 256 = 1024 个非空方块
+    Section* section = world.getSection(chunkX, -4, chunkZ);
+    ASSERT_NE(section, nullptr);
+    
+    const LODHeader& lod = section->getLOD();
+    EXPECT_EQ(lod.nonEmptyCount, 1024) 
+        << "Expected 1024 non-empty blocks (4 layers * 16 * 16)";
+    
+    // 检查 nonEmptyMask_ 是否被正确设置
+    ChunkColumn* column = world.getColumn(chunkX, chunkZ);
+    ASSERT_NE(column, nullptr);
+    
+    EXPECT_TRUE(column->isSectionNonEmpty(-4))
+        << "Section -4 should be marked as non-empty";
+    
+    // 检查其他 Section 应该是空的
+    for (int sy = -3; sy <= maxSectionY; ++sy) {
+        Section* sec = world.getSection(chunkX, sy, chunkZ);
+        if (sec) {
+            const LODHeader& secLod = sec->getLOD();
+            EXPECT_EQ(secLod.nonEmptyCount, 0)
+                << "Section " << sy << " should have 0 non-empty blocks";
+        }
+    }
+}
+
+// ============================================================================
+// 测试 crust_updateCountersAndMask API
+// ============================================================================
+
+TEST(GeneratorHeightmapTest, UpdateCountersAndMaskAPI) {
+    // 使用内部类而不是 API
+    World world(0, false);
+    
+    // 创建一个 Section
+    Section* section = world.getOrCreateSection(0, 0, 0);
+    ASSERT_NE(section, nullptr);
+    EXPECT_EQ(section->getNonEmptyCount(), 0);
+    
+    // 获取 ChunkColumn
+    ChunkColumn* column = world.getColumn(0, 0);
+    ASSERT_NE(column, nullptr);
+    
+    // 初始时 Section 应该被标记为空
+    EXPECT_FALSE(column->isSectionNonEmpty(0))
+        << "Empty section should not be marked as non-empty";
+    
+    // 测试：更新计数器并同步 nonEmptyMask
+    // 模拟放置一个方块 (air -> stone)
+    uint16_t oldCount = section->getNonEmptyCount();
+    section->updateCounters(0, 1);  // air -> stone
+    uint16_t newCount = section->getNonEmptyCount();
+    
+    // 如果非空状态改变，更新 nonEmptyMask_
+    bool wasNonEmpty = (oldCount > 0);
+    bool isNonEmpty = (newCount > 0);
+    if (wasNonEmpty != isNonEmpty) {
+        column->updateNonEmptyStatus(0, isNonEmpty);
+    }
+    
+    // 验证计数器更新
+    EXPECT_EQ(section->getNonEmptyCount(), 1)
+        << "NonEmptyCount should be 1 after placing stone";
+    
+    // 验证 nonEmptyMask_ 更新
+    EXPECT_TRUE(column->isSectionNonEmpty(0))
+        << "Section should be marked as non-empty after placing block";
+    
+    // 模拟移除方块 (stone -> air)
+    oldCount = section->getNonEmptyCount();
+    section->updateCounters(1, 0);  // stone -> air
+    newCount = section->getNonEmptyCount();
+    
+    wasNonEmpty = (oldCount > 0);
+    isNonEmpty = (newCount > 0);
+    if (wasNonEmpty != isNonEmpty) {
+        column->updateNonEmptyStatus(0, isNonEmpty);
+    }
+    
+    // 验证计数器更新
+    EXPECT_EQ(section->getNonEmptyCount(), 0)
+        << "NonEmptyCount should be 0 after removing stone";
+    
+    // 验证 nonEmptyMask_ 更新
+    EXPECT_FALSE(column->isSectionNonEmpty(0))
+        << "Section should be marked as empty after removing all blocks";
 }

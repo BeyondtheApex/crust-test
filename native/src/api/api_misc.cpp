@@ -4,10 +4,32 @@
 
 #include "crust_api.h"
 #include "world/World.h"
+#include "world/ChunkColumn.h"
 #include "memory/GlobalStats.h"
 #include "BlockStateRegistry.h"
+#include "Logger.h"
 
 using namespace crust;
+
+// ============================================================================
+// 日志系统
+// ============================================================================
+
+CRUST_API void crust_setLogCallback(CrustLogCallback callback) {
+    Logger::instance().setCallback(callback);
+}
+
+CRUST_API void crust_setLogLevel(int level) {
+    Logger::instance().setLevel(static_cast<LogLevel>(level));
+}
+
+CRUST_API int crust_getLogLevel() {
+    return static_cast<int>(Logger::instance().getLevel());
+}
+
+CRUST_API void crust_log(int level, const char* category, const char* message) {
+    Logger::instance().logMessage(static_cast<LogLevel>(level), category, message);
+}
 
 // ============================================================================
 // 高度图
@@ -15,8 +37,41 @@ using namespace crust;
 
 CRUST_API int crust_getHeight(int worldId, int x, int z, int type) {
     World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return -64;
+    if (!world) {
+        return -64;
+    }
+    
     return world->getHeight(x, z, type);
+}
+
+CRUST_API int16_t* crust_getHeightmapPtr(int worldId, int chunkX, int chunkZ, int type) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return nullptr;
+    return world->getHeightmapPtr(chunkX, chunkZ, type);
+}
+
+CRUST_API void crust_updateHeight(int worldId, int x, int y, int z, uint16_t blockId) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return;
+    world->updateHeight(x, y, z, blockId);
+}
+
+CRUST_API void crust_recalculateHeightmap(int worldId, int chunkX, int chunkZ) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return;
+    world->recalculateHeightmap(chunkX, chunkZ);
+}
+
+CRUST_API void crust_setHeightmapData(int worldId, int chunkX, int chunkZ, int type, const int16_t* data) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return;
+    world->setHeightmapData(chunkX, chunkZ, type, data);
+}
+
+CRUST_API int crust_getHeightmapData(int worldId, int chunkX, int chunkZ, int type, int16_t* outData) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return 0;
+    return world->getHeightmapData(chunkX, chunkZ, type, outData) ? 1 : 0;
 }
 
 // ============================================================================
@@ -147,5 +202,28 @@ CRUST_API void crust_setBlockFlagsBulk(uint16_t* stateIds, uint8_t* flags, int c
     auto& registry = BlockStateRegistry::instance();
     for (int i = 0; i < count; i++) {
         registry.setBlockFlags(stateIds[i], static_cast<BlockFlags>(flags[i]));
+    }
+}
+
+CRUST_API void crust_setBlockLightProperties(uint16_t stateId, uint8_t emission, uint8_t opacity) {
+    BlockStateRegistry::instance().setLightProperties(stateId, emission, opacity);
+}
+
+CRUST_API void crust_setBlockLightPropertiesBulk(uint16_t* stateIds, uint8_t* emissions, 
+                                                   uint8_t* opacities, int count) {
+    auto& registry = BlockStateRegistry::instance();
+    for (int i = 0; i < count; i++) {
+        registry.setLightProperties(stateIds[i], emissions[i], opacities[i]);
+    }
+}
+
+CRUST_API void crust_setBlockFaceOcclusion(uint16_t stateId, uint8_t faceOcclusion) {
+    BlockStateRegistry::instance().setFaceOcclusion(stateId, faceOcclusion);
+}
+
+CRUST_API void crust_setBlockFaceOcclusionBulk(uint16_t* stateIds, uint8_t* faceOcclusions, int count) {
+    auto& registry = BlockStateRegistry::instance();
+    for (int i = 0; i < count; i++) {
+        registry.setFaceOcclusion(stateIds[i], faceOcclusions[i]);
     }
 }

@@ -37,7 +37,7 @@ struct CrustStats {
     
     // 内存统计（字节）
     int64_t memoryHandles;          // Section 句柄占用 (sectionsTotal * 32)
-    int64_t memorySectionData;      // SectionData 占用 (sectionDataAllocated * 12352)
+    int64_t memorySectionData;      // SectionData 占用 (sectionDataAllocated * 12480)
     int64_t memoryTotal;            // 总内存占用
     
     // World 统计

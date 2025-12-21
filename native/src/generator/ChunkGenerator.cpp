@@ -5,7 +5,9 @@
 #include "generator/ChunkGenerator.h"
 #include "section/Section.h"
 #include "world/World.h"
+#include "world/ChunkColumn.h"
 #include <algorithm>
+#include <cstring>  // for memset
 
 namespace crust {
 
@@ -18,7 +20,7 @@ GenerationResult ChunkGenerator::generateChunk(const GenerationContext& ctx,
     int totalBlocks = 0;
     
     for (int sy = minSectionY; sy <= maxSectionY; ++sy) {
-        // 获取或创建 Section
+        // 获取或创建 Section (这也会创建 ChunkColumn)
         Section* section = ctx.world->getOrCreateSection(ctx.chunkX, sy, ctx.chunkZ);
         if (!section) {
             return GenerationResult::Failure("Failed to create section");
@@ -33,9 +35,30 @@ GenerationResult ChunkGenerator::generateChunk(const GenerationContext& ctx,
         }
         
         totalBlocks += result.blocksGenerated;
+        
+        // 【修复】更新 nonEmptyMask_
+        // 如果生成了方块，标记该 Section 为非空
+        if (result.blocksGenerated > 0) {
+            // 在 Section 创建后获取 Column，确保 Column 已存在
+            ChunkColumn* column = ctx.world->getColumn(ctx.chunkX, ctx.chunkZ);
+            if (column) {
+                column->updateNonEmptyStatus(sy, true);
+            }
+        }
     }
     
+    // 方块生成完成后，计算高度图
+    finalizeHeightmaps(ctx);
+    
     return GenerationResult::Success(totalBlocks);
+}
+
+void ChunkGenerator::finalizeHeightmaps(const GenerationContext& ctx) {
+    // 默认实现：使用 ChunkColumn 的扫描方法
+    ChunkColumn* column = ctx.world->getColumn(ctx.chunkX, ctx.chunkZ);
+    if (column) {
+        column->recalculateHeightmap();
+    }
 }
 
 // ============================================================================
@@ -84,6 +107,30 @@ GenerationResult FlatChunkGenerator::generateSection(const GenerationContext& ct
 void FlatChunkGenerator::getYRange(int& minY, int& maxY) const {
     minY = settings_.baseY;
     maxY = settings_.baseY + settings_.getTotalHeight();
+}
+
+void FlatChunkGenerator::finalizeHeightmaps(const GenerationContext& ctx) {
+    // 超平坦世界优化：所有列的高度相同，直接设置无需扫描
+    
+    ChunkColumn* column = ctx.world->getColumn(ctx.chunkX, ctx.chunkZ);
+    if (!column) {
+        return;
+    }
+    
+    // 计算平坦世界的最高实心方块 Y + 1
+    int topY = settings_.baseY + settings_.getTotalHeight();
+    int16_t heightValue = static_cast<int16_t>(topY);
+    
+    // 获取各类型高度图数组并直接填充
+    for (int typeIdx = 0; typeIdx < static_cast<int>(HeightmapType::COUNT); ++typeIdx) {
+        int16_t* heightmap = column->getHeightmapArray(static_cast<HeightmapType>(typeIdx));
+        if (heightmap) {
+            // 使用循环填充（比 memset 更安全，因为是 int16_t）
+            for (int i = 0; i < 256; ++i) {
+                heightmap[i] = heightValue;
+            }
+        }
+    }
 }
 
 // ============================================================================

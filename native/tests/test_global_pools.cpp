@@ -30,7 +30,7 @@ TEST_F(GlobalPoolsTest, EmptyAir) {
 }
 
 TEST_F(GlobalPoolsTest, SolidStone) {
-    const uint16_t* stone = GlobalPools::getInstance().getSolidStone(1);
+    const uint16_t* stone = GlobalPools::getInstance().getUniformBlock(1);
     
     ASSERT_NE(stone, nullptr);
     

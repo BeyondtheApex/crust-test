@@ -3,7 +3,9 @@
  */
 
 #include "world/World.h"
+#include "world/ChunkColumn.h"
 #include "sync/DirtyTracker.h"
+#include "lighting/LightEngine.h"
 #include "memory/Allocator.h"
 #include "memory/GlobalStats.h"
 
@@ -21,22 +23,32 @@ World::World(int worldId, bool isClient)
     if (!isClient) {
         dirtyTracker_ = std::make_unique<DirtyTracker>();
     }
+    
+    // 创建光照引擎 (客户端和服务端都需要)
+    lightEngine_ = std::make_unique<LightEngine>();
 }
 
 World::~World() {
-    // 清理所有 Section
-    for (auto& pair : sections_) {
-        Section* section = pair.second;
-        SectionState state = section->getState();
-        // 统计状态销毁
-        GlobalStats::getInstance().onSectionDestroyed(state);
-        // 如果是 INFLATED 状态，Section 析构会释放 SectionData
-        // 但我们这里不额外统计，因为 Section 析构不应该知道 GlobalStats
-        // 所以不调用 onSectionDataReleased，让计数在 Section::~Section 中处理
-        delete section;
-        GlobalStats::getInstance().onSectionReleased();
+    // 清理所有 ChunkColumn（遍历所有分片）
+    for (size_t i = 0; i < SHARD_COUNT; ++i) {
+        // 不需要加锁，因为析构时不应该有其他线程访问
+        for (auto& pair : shards_[i].columns) {
+            ChunkColumn* column = pair.second;
+            // ChunkColumn 析构时不会释放 Section，因为 Section 由 World 管理
+            // 我们需要手动清理所有 Section
+            for (int sy = ChunkColumn::MIN_SECTION_Y; sy <= ChunkColumn::MAX_SECTION_Y; ++sy) {
+                Section* section = column->getSection(sy);
+                if (section) {
+                    SectionState state = section->getState();
+                    GlobalStats::getInstance().onSectionDestroyed(state);
+                    delete section;
+                    GlobalStats::getInstance().onSectionReleased();
+                }
+            }
+            delete column;
+        }
+        shards_[i].columns.clear();
     }
-    sections_.clear();
 }
 
 // ============================================================================
@@ -63,7 +75,31 @@ void World::setBlock(int x, int y, int z, uint16_t blockId) {
     
     Section* section = getOrCreateSection(sx, sy, sz);
     if (section) {
+        // 获取旧方块 ID (用于高度图和光照更新)
+        uint16_t oldBlockId = section->getBlock(lx, ly, lz);
+        
+        // 设置新方块
         section->setBlock(lx, ly, lz, blockId);
+        
+        // 更新 ChunkColumn 的非空状态
+        ChunkColumn* column = getColumn(sx, sz);
+        if (column) {
+            // 检查 Section 是否非空（nonEmptyCount > 0）
+            const LODHeader& lod = section->getLOD();
+            bool isNonEmpty = (lod.nonEmptyCount > 0);
+            column->updateNonEmptyStatus(sy, isNonEmpty);
+            
+            // 更新高度图 (根据方块ID和高度图类型判断)
+            if (oldBlockId != blockId) {
+                // 方块变化 → 触发3种高度图的增量更新
+                column->updateHeight(lx, lz, y, blockId);
+            }
+        }
+        
+        // 更新光照 (加入光照更新队列)
+        if (lightEngine_) {
+            lightEngine_->checkBlock(this, x, y, z, oldBlockId, blockId);
+        }
     }
     
     // 标记脏区块
@@ -73,20 +109,21 @@ void World::setBlock(int x, int y, int z, uint16_t blockId) {
 }
 
 void World::packBlockPos(int x, int y, int z, int64_t& packed) {
-    // 简单打包: 21位X + 22位Y + 21位Z
-    uint64_t ux = static_cast<uint64_t>(x + (1 << 20));
-    uint64_t uy = static_cast<uint64_t>(y + (1 << 21));
-    uint64_t uz = static_cast<uint64_t>(z + (1 << 20));
-    packed = static_cast<int64_t>((ux << 43) | (uy << 21) | uz);
+    // 原版格式: X (26-bit), Y (12-bit), Z (26-bit)
+    // Layout: X << 38 | Z << 12 | Y << 0
+    // 支持范围: X/Z = ±33,554,432 (覆盖 ±30,000,000), Y = ±2048
+    int64_t i = 0;
+    i |= (static_cast<int64_t>(x) & 0x3FFFFFF) << 38;  // X: 26 bits, offset 38
+    i |= (static_cast<int64_t>(y) & 0xFFF) << 0;       // Y: 12 bits, offset 0
+    i |= (static_cast<int64_t>(z) & 0x3FFFFFF) << 12;  // Z: 26 bits, offset 12
+    packed = i;
 }
 
 void World::unpackBlockPos(int64_t packed, int& x, int& y, int& z) {
-    uint64_t u = static_cast<uint64_t>(packed);
-    z = static_cast<int>((u & ((1ULL << 21) - 1)) - (1 << 20));
-    u >>= 21;
-    y = static_cast<int>((u & ((1ULL << 22) - 1)) - (1 << 21));
-    u >>= 22;
-    x = static_cast<int>((u & ((1ULL << 21) - 1)) - (1 << 20));
+    // 原版解包: 使用算术右移恢复符号位
+    x = static_cast<int>(packed << (64 - 38 - 26) >> (64 - 26));  // X: bits [63:38]
+    y = static_cast<int>(packed << (64 - 12) >> (64 - 12));       // Y: bits [11:0]
+    z = static_cast<int>(packed << (64 - 12 - 26) >> (64 - 26));  // Z: bits [37:12]
 }
 
 void World::getBlocksBulk(const int64_t* positions, int count, uint16_t* outBlocks) const {
@@ -110,32 +147,30 @@ void World::setBlocksBulk(const int64_t* positions, const uint16_t* blockIds, in
 // ============================================================================
 
 Section* World::getSection(int sx, int sy, int sz) {
-    int64_t key = packSectionPos(sx, sy, sz);
-    std::lock_guard<std::mutex> lock(sectionsMutex_);
-    auto it = sections_.find(key);
-    return it != sections_.end() ? it->second : nullptr;
+    ChunkColumn* column = getColumn(sx, sz);
+    return column ? column->getSection(sy) : nullptr;
 }
 
 const Section* World::getSection(int sx, int sy, int sz) const {
-    int64_t key = packSectionPos(sx, sy, sz);
-    std::lock_guard<std::mutex> lock(sectionsMutex_);
-    auto it = sections_.find(key);
-    return it != sections_.end() ? it->second : nullptr;
+    const ChunkColumn* column = getColumn(sx, sz);
+    return column ? column->getSection(sy) : nullptr;
 }
 
 Section* World::getOrCreateSection(int sx, int sy, int sz) {
-    int64_t key = packSectionPos(sx, sy, sz);
-    std::lock_guard<std::mutex> lock(sectionsMutex_);
-    auto it = sections_.find(key);
-    if (it != sections_.end()) {
-        return it->second;
+    ChunkColumn* column = getOrCreateColumn(sx, sz);
+    if (!column) return nullptr;
+    
+    Section* section = column->getSection(sy);
+    if (section) {
+        return section;
     }
     
     // 创建新 Section (EMPTY 状态)
-    Section* section = new Section();
-    sections_[key] = section;
+    section = new Section();
+    column->setSection(sy, section);
     GlobalStats::getInstance().onSectionAllocated();
     GlobalStats::getInstance().onSectionCreated(SectionState::EMPTY);
+    
     return section;
 }
 
@@ -158,13 +193,23 @@ void World::loadSection(int sx, int sy, int sz) {
 }
 
 void World::unloadSection(int sx, int sy, int sz) {
-    int64_t key = packSectionPos(sx, sy, sz);
-    std::lock_guard<std::mutex> lock(sectionsMutex_);
-    auto it = sections_.find(key);
-    if (it != sections_.end()) {
-        delete it->second;
+    ChunkColumn* column = getColumn(sx, sz);
+    if (!column) return;
+    
+    Section* section = column->getSection(sy);
+    if (section) {
+        SectionState state = section->getState();
+        GlobalStats::getInstance().onSectionDestroyed(state);
+        
+        // 延迟删除: 先移除引用，再加入删除队列
+        column->removeSection(sy);
+        
+        {
+            std::lock_guard<std::mutex> lock(deletionMutex_);
+            pendingDeletion_.push_back(section);
+        }
+        
         GlobalStats::getInstance().onSectionReleased();
-        sections_.erase(it);
     }
 }
 
@@ -179,9 +224,8 @@ void World::fillSection(int sx, int sy, int sz, uint16_t blockId) {
 }
 
 bool World::hasSection(int sx, int sy, int sz) const {
-    int64_t key = packSectionPos(sx, sy, sz);
-    std::lock_guard<std::mutex> lock(sectionsMutex_);
-    return sections_.find(key) != sections_.end();
+    const ChunkColumn* column = getColumn(sx, sz);
+    return column ? column->hasSection(sy) : false;
 }
 
 // ============================================================================
@@ -189,16 +233,99 @@ bool World::hasSection(int sx, int sy, int sz) const {
 // ============================================================================
 
 int World::getHeight(int x, int z, int type) const {
-    // TODO: 实现分级高度图缓存
-    // 目前使用简单遍历
+    int cx = x >> 4;
+    int cz = z >> 4;
+    const ChunkColumn* column = getColumn(cx, cz);
     
-    // 从最高处向下搜索
-    for (int y = 320; y >= -64; --y) {
-        if (getBlock(x, y, z) != AIR_BLOCK_ID) {
-            return y + 1;
-        }
+    if (!column) {
+        return ChunkColumn::MIN_WORLD_Y;
     }
-    return -64;
+    
+    int localX = x & 15;
+    int localZ = z & 15;
+    
+    // 支持所有高度图类型
+    HeightmapType hmType = static_cast<HeightmapType>(type);
+    if (type >= static_cast<int>(HeightmapType::COUNT)) {
+        hmType = HeightmapType::WORLD_SURFACE;
+    }
+    
+    return column->getHeight(localX, localZ, hmType);
+}
+
+int16_t* World::getHeightmapPtr(int chunkX, int chunkZ, int type) {
+    ChunkColumn* column = getColumn(chunkX, chunkZ);
+    if (!column) {
+        return nullptr;
+    }
+    
+    HeightmapType hmType = static_cast<HeightmapType>(type);
+    if (type >= static_cast<int>(HeightmapType::COUNT)) {
+        return nullptr;
+    }
+    
+    return column->getHeightmapArray(hmType);
+}
+
+void World::updateHeight(int x, int y, int z, uint16_t blockId) {
+    int cx = x >> 4;
+    int cz = z >> 4;
+    int sectionY = y >> 4;  // 计算 Section Y
+    
+    ChunkColumn* column = getColumn(cx, cz);
+    
+    if (column) {
+        int localX = x & 15;
+        int localZ = z & 15;
+        
+        // 【修复】如果放置非空气方块，确保 Section 被标记为非空
+        // 这修复了 Java 直接写入内存时 nonEmptyMask_ 不同步的问题
+        if (blockId != 0) {
+            column->updateNonEmptyStatus(sectionY, true);
+        }
+        // 注意：我们不能在这里将 Section 标记为空，因为我们不知道整个 Section 是否真的变空了
+        // 这需要 Java 端在 recalcBlockCounts 后调用专门的同步函数
+        
+        column->updateHeight(localX, localZ, y, blockId);
+    }
+}
+
+void World::recalculateHeightmap(int chunkX, int chunkZ) {
+    ChunkColumn* column = getColumn(chunkX, chunkZ);
+    if (column) {
+        column->recalculateHeightmap();
+    }
+}
+
+void World::setHeightmapData(int chunkX, int chunkZ, int type, const int16_t* data) {
+    ChunkColumn* column = getOrCreateColumn(chunkX, chunkZ);
+    if (!column || !data) {
+        return;
+    }
+    
+    HeightmapType hmType = static_cast<HeightmapType>(type);
+    if (type >= static_cast<int>(HeightmapType::COUNT)) {
+        return;
+    }
+    
+    int16_t* heightmap = column->getHeightmapArray(hmType);
+    std::memcpy(heightmap, data, 256 * sizeof(int16_t));
+}
+
+bool World::getHeightmapData(int chunkX, int chunkZ, int type, int16_t* outData) const {
+    const ChunkColumn* column = getColumn(chunkX, chunkZ);
+    if (!column || !outData) {
+        return false;
+    }
+    
+    HeightmapType hmType = static_cast<HeightmapType>(type);
+    if (type >= static_cast<int>(HeightmapType::COUNT)) {
+        return false;
+    }
+    
+    const int16_t* heightmap = column->getHeightmapArray(hmType);
+    std::memcpy(outData, heightmap, 256 * sizeof(int16_t));
+    return true;
 }
 
 // ============================================================================
@@ -227,24 +354,44 @@ void World::markSectionDirty(int sx, int sy, int sz) {
 // ============================================================================
 
 size_t World::getSectionCount() const {
-    std::lock_guard<std::mutex> lock(sectionsMutex_);
-    return sections_.size();
+    size_t count = 0;
+    // 遍历所有分片，使用读锁
+    for (size_t i = 0; i < SHARD_COUNT; ++i) {
+        std::shared_lock<std::shared_mutex> lock(shards_[i].mutex);
+        for (const auto& pair : shards_[i].columns) {
+            count += pair.second->getSectionCount();
+        }
+    }
+    return count;
 }
 
 size_t World::getEstimatedMemoryUsage() const {
-    std::lock_guard<std::mutex> lock(sectionsMutex_);
     size_t total = 0;
-    for (const auto& pair : sections_) {
-        const Section* section = pair.second;
-        // LOD_ONLY=12B, UNIFORM=20B, INFLATED=8KB+12B
-        if (section->getState() == SectionState::INFLATED) {
-            total += 8192 + 12;
-        } else if (section->getState() == SectionState::UNIFORM) {
-            total += 20;
-        } else {
-            total += 12; // EMPTY, LOD_ONLY
+    
+    // 遍历所有分片
+    for (size_t i = 0; i < SHARD_COUNT; ++i) {
+        std::shared_lock<std::shared_mutex> lock(shards_[i].mutex);
+        
+        // 计算所有 Column 和 Section 的内存
+        for (const auto& columnPair : shards_[i].columns) {
+            ChunkColumn* column = columnPair.second;
+            total += sizeof(ChunkColumn);
+            
+            // 遍历 Column 中的所有 Section
+            for (int sy = ChunkColumn::MIN_SECTION_Y; sy <= ChunkColumn::MAX_SECTION_Y; ++sy) {
+                const Section* section = column->getSection(sy);
+                if (!section) continue;
+                
+                total += sizeof(Section);
+                
+                // INFLATED 状态有额外的 SectionData
+                if (section->getState() == SectionState::INFLATED) {
+                    total += sizeof(SectionData);
+                }
+            }
         }
     }
+    
     return total;
 }
 
@@ -253,17 +400,73 @@ size_t World::getEstimatedMemoryUsage() const {
 // ============================================================================
 
 int64_t World::packSectionPos(int sx, int sy, int sz) {
-    // 21位X + 22位Y + 21位Z
-    uint64_t ux = static_cast<uint64_t>(sx + (1 << 20));
-    uint64_t uy = static_cast<uint64_t>(sy + (1 << 21));
-    uint64_t uz = static_cast<uint64_t>(sz + (1 << 20));
-    return static_cast<int64_t>((ux << 43) | (uy << 21) | uz);
+    // 原版格式: X (22-bit), Y (20-bit), Z (22-bit)
+    // Layout: X << 42 | Z << 20 | Y << 0
+    int64_t i = 0;
+    i |= (static_cast<int64_t>(sx) & 0x3FFFFF) << 42;  // X: 22 bits, offset 42
+    i |= (static_cast<int64_t>(sy) & 0xFFFFF) << 0;   // Y: 20 bits, offset 0
+    i |= (static_cast<int64_t>(sz) & 0x3FFFFF) << 20; // Z: 22 bits, offset 20
+    return i;
 }
 
 void World::worldToSection(int x, int y, int z, int& sx, int& sy, int& sz) {
     sx = x >> 4;
     sy = y >> 4;
     sz = z >> 4;
+}
+
+int64_t World::packColumnPos(int cx, int cz) {
+    // 原版格式: X (32-bit low) | Z (32-bit high)
+    // Layout: (cx & 0xFFFFFFFF) | (cz << 32)
+    return (static_cast<int64_t>(cx) & 0xFFFFFFFF) | 
+           ((static_cast<int64_t>(cz) & 0xFFFFFFFF) << 32);
+}
+
+ChunkColumn* World::getOrCreateColumn(int cx, int cz) {
+    int64_t key = packColumnPos(cx, cz);
+    size_t shardIdx = getShardIndex(cx, cz);
+    
+    // 先使用读锁检查
+    {
+        std::shared_lock<std::shared_mutex> lock(shards_[shardIdx].mutex);
+        auto it = shards_[shardIdx].columns.find(key);
+        if (it != shards_[shardIdx].columns.end()) {
+            return it->second;
+        }
+    }
+    
+    // 不存在，使用写锁创建
+    std::unique_lock<std::shared_mutex> lock(shards_[shardIdx].mutex);
+    
+    // Double-check (防止竞争条件)
+    auto it = shards_[shardIdx].columns.find(key);
+    if (it != shards_[shardIdx].columns.end()) {
+        return it->second;
+    }
+    
+    // 创建新 ChunkColumn
+    ChunkColumn* column = new ChunkColumn(cx, cz);
+    shards_[shardIdx].columns[key] = column;
+    
+    return column;
+}
+
+ChunkColumn* World::getColumn(int cx, int cz) {
+    int64_t key = packColumnPos(cx, cz);
+    size_t shardIdx = getShardIndex(cx, cz);
+    
+    std::shared_lock<std::shared_mutex> lock(shards_[shardIdx].mutex);
+    auto it = shards_[shardIdx].columns.find(key);
+    return it != shards_[shardIdx].columns.end() ? it->second : nullptr;
+}
+
+const ChunkColumn* World::getColumn(int cx, int cz) const {
+    int64_t key = packColumnPos(cx, cz);
+    size_t shardIdx = getShardIndex(cx, cz);
+    
+    std::shared_lock<std::shared_mutex> lock(shards_[shardIdx].mutex);
+    auto it = shards_[shardIdx].columns.find(key);
+    return it != shards_[shardIdx].columns.end() ? it->second : nullptr;
 }
 
 // ============================================================================
@@ -319,6 +522,24 @@ void WorldManager::destroyAll() {
 size_t WorldManager::getWorldCount() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return worlds_.size();
+}
+
+// ============================================================================
+// World - 内存管理
+// ============================================================================
+
+void World::flushDeletions() {
+    std::vector<Section*> toDelete;
+    
+    {
+        std::lock_guard<std::mutex> lock(deletionMutex_);
+        toDelete.swap(pendingDeletion_);
+    }
+    
+    // 在锁外执行删除操作
+    for (Section* section : toDelete) {
+        delete section;
+    }
 }
 
 } // namespace crust

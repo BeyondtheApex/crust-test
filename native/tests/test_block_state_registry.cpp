@@ -24,6 +24,11 @@ protected:
     void SetUp() override {
         // 使用 C API 初始化
         crust_initBlockStateRegistry(30000);  // 模拟 Minecraft 的约 26000 个 BlockState
+        
+        // 初始化测试用方块的光照属性
+        crust_setBlockLightProperties(50, 14, 0);  // 火把: emission=14, opacity=0
+        crust_setBlockLightProperties(89, 15, 0);  // 萤石: emission=15, opacity=0
+        crust_setBlockLightProperties(1, 0, 15);   // 石头: emission=0, opacity=15
     }
 };
 

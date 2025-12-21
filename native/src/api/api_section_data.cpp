@@ -129,4 +129,34 @@ CRUST_API int crust_getSectionDominantBiomeOffset() {
     return static_cast<int>(crust::SectionOffsets::DOMINANT_BIOME_ID);
 }
 
+CRUST_API int crust_getSectionBiomeDataOffset() {
+    // Biome 数据已合并到 Header 中，返回 biome_indices 的偏移
+    return static_cast<int>(crust::SectionOffsets::BIOME_INDICES);
+}
+
+CRUST_API uint16_t crust_getSectionBiome(void* section, int localX, int localY, int localZ) {
+    if (!section) return 0xFFFF;
+    return static_cast<crust::SectionData*>(section)->getBiome(localX, localY, localZ);
+}
+
+CRUST_API void crust_setSectionBiome(void* section, int localX, int localY, int localZ, uint16_t biomeId) {
+    if (!section) return;
+    static_cast<crust::SectionData*>(section)->setBiome(localX, localY, localZ, biomeId);
+}
+
+CRUST_API void crust_fillSectionBiome(void* section, uint16_t biomeId) {
+    if (!section) return;
+    static_cast<crust::SectionData*>(section)->fillBiome(biomeId);
+}
+
+CRUST_API int crust_isSectionSingleBiome(void* section) {
+    if (!section) return 1;  // 空 section 视为单一 biome
+    return static_cast<crust::SectionData*>(section)->isSingleBiome() ? 1 : 0;
+}
+
+CRUST_API int crust_getSectionBiomePaletteSize(void* section) {
+    if (!section) return 1;
+    return static_cast<int>(static_cast<crust::SectionData*>(section)->header.biome_palette_size);
+}
+
 } // extern "C"

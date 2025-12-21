@@ -38,7 +38,7 @@ CRUST_API void* crust_getSection(int worldId, int sx, int sy, int sz) {
 }
 
 /**
- * 获取 SectionData 指针（完整数据，12352 字节）
+ * 获取 SectionData 指针（完整数据，12480 字节）
  * 
  * 这是双层架构的慢速路径：
  * - 会自动 inflate Section 到 INFLATED 状态
@@ -155,4 +155,73 @@ CRUST_API uint16_t crust_getSectionFluidCount(int worldId, int sx, int sy, int s
     if (!section) return 0;
     
     return section->getFluidCount();
+}
+
+// ============================================================================
+// nonEmptyMask 同步 API
+// ============================================================================
+
+/**
+ * 同步 Section 的 nonEmptyMask 状态
+ * 
+ * 当 Java 通过直接内存写入修改计数器后，需要调用此函数来同步
+ * ChunkColumn 的 nonEmptyMask_ 位图。
+ * 
+ * @param worldId 世界 ID
+ * @param sx Section X 坐标
+ * @param sy Section Y 坐标
+ * @param sz Section Z 坐标
+ * @param isNonEmpty 是否包含非空气方块
+ */
+CRUST_API void crust_syncNonEmptyMask(int worldId, int sx, int sy, int sz, int isNonEmpty) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return;
+    
+    ChunkColumn* column = world->getColumn(sx, sz);
+    if (!column) return;
+    
+    column->updateNonEmptyStatus(sy, isNonEmpty != 0);
+}
+
+/**
+ * 增量更新计数器并同步 nonEmptyMask
+ * 
+ * 一次调用完成：
+ * 1. 更新 Section 的 LODHeader 计数器
+ * 2. 同步 ChunkColumn 的 nonEmptyMask_
+ * 
+ * @param worldId 世界 ID
+ * @param sx Section X 坐标  
+ * @param sy Section Y 坐标
+ * @param sz Section Z 坐标
+ * @param oldId 旧方块状态 ID
+ * @param newId 新方块状态 ID
+ */
+CRUST_API void crust_updateCountersAndMask(int worldId, int sx, int sy, int sz, 
+                                            uint16_t oldId, uint16_t newId) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return;
+    
+    Section* section = world->getSection(sx, sy, sz);
+    if (!section) return;
+    
+    // 记录旧的非空计数
+    uint16_t oldCount = section->getNonEmptyCount();
+    
+    // 更新计数器
+    section->updateCounters(oldId, newId);
+    
+    // 获取新的非空计数
+    uint16_t newCount = section->getNonEmptyCount();
+    
+    // 如果非空状态改变，更新 nonEmptyMask_
+    bool wasNonEmpty = (oldCount > 0);
+    bool isNonEmpty = (newCount > 0);
+    
+    if (wasNonEmpty != isNonEmpty) {
+        ChunkColumn* column = world->getColumn(sx, sz);
+        if (column) {
+            column->updateNonEmptyStatus(sy, isNonEmpty);
+        }
+    }
 }

@@ -2,6 +2,39 @@
   "version": "0.2.0",
   "configurations": [
     {
+      "name": "C++ Native Tests",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/native/build/tests/Release/crust_tests.exe",
+      "args": [],
+      "stopAtEntry": false,
+      "cwd": "${workspaceFolder}/native/build",
+      "environment": [],
+      "console": "integratedTerminal",
+      "preLaunchTask": "Build Native Tests"
+    },
+    {
+      "name": "C++ Native Tests (ASan)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/native/build-asan/tests/Release/crust_tests.exe",
+      "args": [],
+      "stopAtEntry": false,
+      "cwd": "${workspaceFolder}/native/build-asan",
+      "environment": [
+        {
+          "name": "ASAN_OPTIONS",
+          "value": "print_stats\u003d1:atexit\u003d1:detect_leaks\u003d0:symbolize\u003d1"
+        },
+        {
+          "name": "PATH",
+          "value": "${env:PATH};D:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64"
+        }
+      ],
+      "console": "integratedTerminal",
+      "preLaunchTask": "Build Native Tests (ASan)"
+    },
+    {
       "type": "java",
       "request": "launch",
       "name": "Client",
@@ -21,7 +54,8 @@
       "cwd": "${workspaceFolder}\\run",
       "env": {},
       "console": "internalConsole",
-      "shortenCommandLine": "none"
+      "shortenCommandLine": "none",
+      "preLaunchTask": "Build Native"
     },
     {
       "type": "java",
@@ -43,7 +77,8 @@
       "cwd": "${workspaceFolder}\\run",
       "env": {},
       "console": "internalConsole",
-      "shortenCommandLine": "none"
+      "shortenCommandLine": "none",
+      "preLaunchTask": "Build Native"
     },
     {
       "type": "java",
@@ -65,7 +100,8 @@
       "cwd": "${workspaceFolder}\\run",
       "env": {},
       "console": "internalConsole",
-      "shortenCommandLine": "none"
+      "shortenCommandLine": "none",
+      "preLaunchTask": "Build Native"
     },
     {
       "type": "java",
@@ -87,7 +123,8 @@
       "cwd": "${workspaceFolder}\\run",
       "env": {},
       "console": "internalConsole",
-      "shortenCommandLine": "none"
+      "shortenCommandLine": "none",
+      "preLaunchTask": "Build Native"
     }
   ]
 }

@@ -91,17 +91,19 @@ public abstract class FlatLevelSourceMixin {
         
         long seed = 0; // TODO: 获取实际种子
         
+        // C++ generateChunk 会：
+        // 1. 生成所有 Section 的方块
+        // 2. 自动调用 finalizeHeightmaps() 计算高度图
+        //    - FlatChunkGenerator: 直接设置固定值（O(1)）
+        //    - 其他生成器: 使用 recalculateHeightmap() 扫描
         int blocksGenerated = CrustNative.generateChunk(worldId, chunkX, chunkZ, seed, minSection, maxSection);
         
         if (blocksGenerated >= 0) {
             // 【关键修复】更新 Section 计数器，让 hasOnlyAir() 返回正确值
             ba_crust$updateSectionCounters(chunk, worldId, chunkX, chunkZ, minSection, maxSection);
             
-            // 更新高度图（装饰生成需要）
-            ba_crust$updateHeightmaps(chunk);
-            
-            Crust.LOGGER.debug("[Crust] Generated chunk ({}, {}) with {} blocks", 
-                chunkX, chunkZ, blocksGenerated);
+            // 注意：高度图已由 C++ generateChunk 内部处理，无需额外调用
+            // HeightmapMixin 会拦截游戏的高度图读取，重定向到 C++ 数据
             
             cir.setReturnValue(CompletableFuture.completedFuture(chunk));
         }
@@ -231,27 +233,14 @@ public abstract class FlatLevelSourceMixin {
     }
     
     /**
-     * 更新高度图
-     * 装饰生成需要正确的高度图来放置树木等特征
+     * 从 ChunkAccess 获取世界 ID
      */
     @Unique
-    private void ba_crust$updateHeightmaps(ChunkAccess chunk) {
-        var heightmap = chunk.getOrCreateHeightmapUnprimed(net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG);
-        var heightmap1 = chunk.getOrCreateHeightmapUnprimed(net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE_WG);
-        
-        // 遍历所有 XZ 位置，从 C++ 读取数据更新高度图
-        for (int x = 0; x < 16; x++) {
-            for (int z = 0; z < 16; z++) {
-                // 从上往下找第一个非空气方块
-                for (int y = chunk.getMaxBuildHeight() - 1; y >= chunk.getMinBuildHeight(); y--) {
-                    BlockState state = chunk.getBlockState(new net.minecraft.core.BlockPos(x, y, z));
-                    if (!state.isAir()) {
-                        heightmap.update(x, y, z, state);
-                        heightmap1.update(x, y, z, state);
-                        break;
-                    }
-                }
-            }
+    private int ba_crust$getWorldIdFromChunk(ChunkAccess chunk) {
+        if (chunk instanceof net.minecraft.world.level.chunk.LevelChunk levelChunk) {
+            return CrustWorldManager.getWorldId(levelChunk.getLevel());
         }
+        // ProtoChunk 使用线程上下文
+        return CrustWorldManager.getCurrentThreadWorldId();
     }
 }

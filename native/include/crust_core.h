@@ -32,6 +32,19 @@
 #endif
 
 // ============================================================================
+// 性能优化宏
+// ============================================================================
+
+// 强制内联（用于热路径关键函数）
+#if defined(_MSC_VER)
+    #define FORCE_INLINE __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+    #define FORCE_INLINE __attribute__((always_inline)) inline
+#else
+    #define FORCE_INLINE inline
+#endif
+
+// ============================================================================
 // 核心常量
 // ============================================================================
 
@@ -80,7 +93,7 @@ enum class Transparency : uint8_t {
  * @param sz Section Z 坐标
  * @return 打包后的 64 位位置键
  */
-inline int64_t packSectionPos(int sx, int sy, int sz) {
+FORCE_INLINE int64_t packSectionPos(int sx, int sy, int sz) {
     // 将坐标转换为无符号偏移
     uint64_t ux = static_cast<uint64_t>(sx + (1 << (COORD_BITS_X - 1)));
     uint64_t uy = static_cast<uint64_t>(sy + (1 << (COORD_BITS_Y - 1)));
@@ -95,7 +108,7 @@ inline int64_t packSectionPos(int sx, int sy, int sz) {
 /**
  * 从 64 位整数解包 Section 坐标
  */
-inline void unpackSectionPos(int64_t packed, int& sx, int& sy, int& sz) {
+FORCE_INLINE void unpackSectionPos(int64_t packed, int& sx, int& sy, int& sz) {
     uint64_t u = static_cast<uint64_t>(packed);
     
     sz = static_cast<int>((u & ((1ULL << COORD_BITS_Z) - 1)) - (1 << (COORD_BITS_Z - 1)));
@@ -105,6 +118,28 @@ inline void unpackSectionPos(int64_t packed, int& sx, int& sy, int& sz) {
     u >>= COORD_BITS_Y;
     
     sx = static_cast<int>((u & ((1ULL << COORD_BITS_X) - 1)) - (1 << (COORD_BITS_X - 1)));
+}
+
+/**
+ * 将 Section 坐标打包为 Minecraft/Java 格式的 64 位整数
+ * 格式: X(22 bits) << 42 | Z(22 bits) << 20 | Y(20 bits) << 0
+ * 与 net.minecraft.core.SectionPos.asLong() 兼容
+ */
+inline int64_t packSectionPosMinecraft(int sx, int sy, int sz) {
+    int64_t result = 0;
+    result |= (static_cast<int64_t>(sx) & 0x3FFFFFL) << 42;  // X: 22 bits at position 42
+    result |= (static_cast<int64_t>(sy) & 0xFFFFFL) << 0;    // Y: 20 bits at position 0
+    result |= (static_cast<int64_t>(sz) & 0x3FFFFFL) << 20;  // Z: 22 bits at position 20
+    return result;
+}
+
+/**
+ * 将内部打包格式转换为 Minecraft 格式
+ */
+inline int64_t convertToMinecraftFormat(int64_t internalPacked) {
+    int sx, sy, sz;
+    unpackSectionPos(internalPacked, sx, sy, sz);
+    return packSectionPosMinecraft(sx, sy, sz);
 }
 
 /**

@@ -7,6 +7,8 @@ import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.context.CommandContext;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -14,6 +16,7 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
+import java.lang.foreign.MemorySegment;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
@@ -25,6 +28,7 @@ import java.util.UUID;
  * /crust status   - 查看详细状态
  * /crust stats    - 查看内存统计
  * /crust watcher  - 切换实时统计监控（Action Bar）
+ * /crust checklight - 检查当前 Section 的 C++ 光照数据
  */
 @EventBusSubscriber(modid = Crust.MODID)
 public class CrustCommand {
@@ -45,6 +49,8 @@ public class CrustCommand {
                     .executes(CrustCommand::memStats))
                 .then(Commands.literal("watcher")
                     .executes(CrustCommand::toggleWatcher))
+                .then(Commands.literal("checklight")
+                    .executes(CrustCommand::checkLight))
         );
         
         Crust.LOGGER.info("[Crust] Commands registered");
@@ -219,6 +225,119 @@ public class CrustCommand {
             source.sendSystemMessage(Component.literal("§c[Crust] 该命令只能由玩家执行"));
             return 0;
         }
+        
+        return 1;
+    }
+    
+    /**
+     * /crust checklight - 调试光照数据
+     * 直接从 C++ 内存读取当前玩家所在 Section 的光照数据，绕过客户端
+     */
+    private static int checkLight(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        
+        if (!CrustNative.isInitialized()) {
+            source.sendSystemMessage(Component.literal("§c[Crust] 原生库未加载"));
+            return 0;
+        }
+        
+        if (!(source.getEntity() instanceof ServerPlayer player)) {
+            source.sendSystemMessage(Component.literal("§c[Crust] 该命令只能由玩家执行"));
+            return 0;
+        }
+        
+        // 获取世界ID
+        int worldId = CrustWorldManager.getWorldId(player.level());
+        if (worldId < 0) {
+            source.sendSystemMessage(Component.literal("§c[Crust] 当前世界未注册"));
+            return 0;
+        }
+        
+        // 获取玩家位置
+        BlockPos pos = player.blockPosition();
+        int sx = SectionPos.blockToSectionCoord(pos.getX());
+        int sy = SectionPos.blockToSectionCoord(pos.getY());
+        int sz = SectionPos.blockToSectionCoord(pos.getZ());
+        
+        source.sendSystemMessage(Component.literal(
+            String.format("§6===== 光照数据调试 (World=%d) =====", worldId)
+        ));
+        source.sendSystemMessage(Component.literal(
+            String.format("§7玩家位置: §f(%d, %d, %d)", pos.getX(), pos.getY(), pos.getZ())
+        ));
+        source.sendSystemMessage(Component.literal(
+            String.format("§7Section: §f(%d, %d, %d)", sx, sy, sz)
+        ));
+        
+        // 直接从 C++ 读取光照指针
+        MemorySegment blockLightPtr = CrustNative.getSectionBlockLightPtr(worldId, sx, sy, sz);
+        MemorySegment skyLightPtr = CrustNative.getSectionSkyLightPtr(worldId, sx, sy, sz);
+        
+        boolean hasBlockLight = blockLightPtr != null && blockLightPtr.address() != 0L;
+        boolean hasSkyLight = skyLightPtr != null && skyLightPtr.address() != 0L;
+        
+        source.sendSystemMessage(Component.literal(
+            String.format("§7方块光数据: %s §7(ptr=%s)", 
+                hasBlockLight ? "§a存在" : "§c不存在",
+                hasBlockLight ? String.format("0x%X", blockLightPtr.address()) : "null")
+        ));
+        source.sendSystemMessage(Component.literal(
+            String.format("§7天空光数据: %s §7(ptr=%s)", 
+                hasSkyLight ? "§a存在" : "§c不存在",
+                hasSkyLight ? String.format("0x%X", skyLightPtr.address()) : "null")
+        ));
+        
+        // 读取玩家脚下位置的光照值
+        int localX = pos.getX() & 15;
+        int localY = pos.getY() & 15;
+        int localZ = pos.getZ() & 15;
+        int lightIndex = (localY * 16 * 16 + localZ * 16 + localX) / 2;
+        
+        if (hasBlockLight) {
+            byte packed = blockLightPtr.get(java.lang.foreign.ValueLayout.JAVA_BYTE, lightIndex);
+            int light1 = packed & 0xF;
+            int light2 = (packed >> 4) & 0xF;
+            source.sendSystemMessage(Component.literal(
+                String.format("§7玩家位置方块光: §f%d §7(index=%d, packed=0x%02X, [%d,%d])",
+                    (localX & 1) == 0 ? light1 : light2, lightIndex, packed & 0xFF, light1, light2)
+            ));
+        }
+        
+        if (hasSkyLight) {
+            byte packed = skyLightPtr.get(java.lang.foreign.ValueLayout.JAVA_BYTE, lightIndex);
+            int light1 = packed & 0xF;
+            int light2 = (packed >> 4) & 0xF;
+            source.sendSystemMessage(Component.literal(
+                String.format("§7玩家位置天空光: §f%d §7(index=%d, packed=0x%02X, [%d,%d])",
+                    (localX & 1) == 0 ? light1 : light2, lightIndex, packed & 0xFF, light1, light2)
+            ));
+        }
+        
+        // 统计非零光照方块数量
+        if (hasBlockLight) {
+            int nonZeroCount = 0;
+            int lightSourceCount = 0;  // 光源数量 (level=14)
+            
+            for (int i = 0; i < 2048; i++) {
+                byte packed = blockLightPtr.get(java.lang.foreign.ValueLayout.JAVA_BYTE, i);
+                if (packed != 0) {
+                    nonZeroCount++;
+                    // 检查是否有光源 (level=14)
+                    int low = packed & 0xF;
+                    int high = (packed >> 4) & 0xF;
+                    if (low == 14) lightSourceCount++;
+                    if (high == 14) lightSourceCount++;
+                }
+            }
+            source.sendSystemMessage(Component.literal(
+                String.format("§7Section 方块光统计: §f%d§7/2048 bytes 非零, §f%d §7个光源(lv14)", 
+                    nonZeroCount, lightSourceCount)
+            ));
+        }
+        
+        source.sendSystemMessage(Component.literal(
+            "§7提示: 此数据直接从 C++ 内存读取，绕过客户端渲染"
+        ));
         
         return 1;
     }
