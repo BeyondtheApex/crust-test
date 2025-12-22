@@ -274,6 +274,21 @@ CRUST_API int crust_getHeight(int worldId, int x, int z, int type);
 CRUST_API int16_t* crust_getHeightmapPtr(int worldId, int chunkX, int chunkZ, int type);
 
 /**
+ * 获取区块全部高度图数据的内存指针
+ * @param worldId 世界 ID
+ * @param chunkX 区块 X 坐标
+ * @param chunkZ 区块 Z 坐标
+ * @return 高度图数据指针 (int16_t[1024] = 4类型×256，共2048字节)，不存在返回 nullptr
+ * 
+ * 内存布局 (2048 字节):
+ *   [0x000-0x1FF] WORLD_SURFACE (256 × int16_t)
+ *   [0x200-0x3FF] MOTION_BLOCKING (256 × int16_t)
+ *   [0x400-0x5FF] OCEAN_FLOOR (256 × int16_t)
+ *   [0x600-0x7FF] MOTION_BLOCKING_NO_LEAVES (256 × int16_t)
+ */
+CRUST_API int16_t* crust_getHeightmapDataPtr(int worldId, int chunkX, int chunkZ);
+
+/**
  * 更新单点高度 (setBlock 时调用)
  * @param worldId 世界 ID
  * @param x 世界 X 坐标
@@ -630,6 +645,24 @@ CRUST_API void crust_initializeChunkLight(int worldId, int chunkX, int chunkZ);
  * @param chunkZ 区块 Z 坐标
  */
 CRUST_API void crust_propagateChunkLight(int worldId, int chunkX, int chunkZ);
+
+/**
+ * 完整的区块光照初始化（ScalableLux方式）
+ * 
+ * 流程：
+ * 1. 清零该区块所有 Section 的光照数据
+ * 2. 扫描所有光源方块加入 BFS 队列
+ * 3. 初始化天空光
+ * 4. 传播光照 (BFS)
+ * 5. 检查边界一致性并再次传播
+ * 
+ * 调用时机：ChunkStatus.LIGHT (当区块未点亮时)
+ * 
+ * @param worldId 世界 ID
+ * @param chunkX 区块 X 坐标
+ * @param chunkZ 区块 Z 坐标
+ */
+CRUST_API void crust_lightChunk(int worldId, int chunkX, int chunkZ);
 
 // ============================================================================
 // 光照数据零拷贝访问 (FFM 直接读取 C++ 内存)

@@ -65,17 +65,10 @@ void ChunkColumn_operator_delete_old(void* ptr) {
         // 初始化分页数组为全 nullptr
         std::memset(pages_, 0, sizeof(pages_));
 
-        // 分配3个高度图数组 (64字节对齐以提升缓存性能)
-        for (int i = 0; i < static_cast<int>(HeightmapType::COUNT); ++i)
-        {
-            // ✅ 使用统一内存分配接口（支持 mimalloc）
-            heightmaps_[i] = static_cast<int16_t*>(
-                memory::allocate_aligned(512, 64)
-            );
-
-            // 初始化为世界最低点 (所有位置都是空的)
-            std::fill_n(heightmaps_[i], 256, static_cast<int16_t>(MIN_WORLD_Y));
-        }
+        // 初始化高度图为世界最低点 (固定内存布局，无需分配)
+        std::fill_n(heightmapData_, 
+                    static_cast<int>(HeightmapType::COUNT) * 256, 
+                    static_cast<int16_t>(MIN_WORLD_Y));
     }
 
     ChunkColumn::~ChunkColumn()
@@ -90,13 +83,7 @@ void ChunkColumn_operator_delete_old(void* ptr) {
             }
         }
 
-        // 释放高度图数组
-        for (int i = 0; i < static_cast<int>(HeightmapType::COUNT); ++i)
-        {
-            // ✅ 使用统一内存释放接口
-            memory::deallocate_aligned(heightmaps_[i]);
-            heightmaps_[i] = nullptr;
-        }
+        // 高度图使用固定内存布局，无需手动释放
     }
 
     // ============================================================================
@@ -412,7 +399,7 @@ void ChunkColumn_operator_delete_old(void* ptr) {
         for (int typeIdx = 0; typeIdx < static_cast<int>(HeightmapType::COUNT); ++typeIdx)
         {
             HeightmapType type = static_cast<HeightmapType>(typeIdx);
-            int16_t *heightmap = heightmaps_[typeIdx];
+            int16_t *heightmap = getHeightmapArray(type);
             int16_t currentHeight = heightmap[idx];
 
             bool isOpaque = isOpaqueForHeightmap(blockId, type);
@@ -481,7 +468,7 @@ void ChunkColumn_operator_delete_old(void* ptr) {
         // 为每种高度图类型重新计算
         for (int typeIdx = 0; typeIdx < static_cast<int>(HeightmapType::COUNT); ++typeIdx)
         {
-            int16_t *heightmap = heightmaps_[typeIdx];
+            int16_t *heightmap = getHeightmapArray(static_cast<HeightmapType>(typeIdx));
 
             for (int localZ = 0; localZ < 16; ++localZ)
             {

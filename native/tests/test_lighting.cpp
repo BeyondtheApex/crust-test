@@ -607,18 +607,15 @@ TEST(LightingTest, UniformPropagation) {
     EXPECT_EQ(15, getBlockLight(&world, 15, 0, 0));
     
     // 检查相邻 Section (1,0,0) 的边界方块 (16,0,0)
-    // 预期: 15 - 1 = 14
-    EXPECT_EQ(14, getBlockLight(&world, 16, 0, 0));
+    // 规则: 方块光不会传播到 UNIFORM Section
+    // Section (1,0,0) 是空的（全空气），保持 UNIFORM 状态
+    // 因此光照不传播，返回 uniform 方块光（默认 0）
+    EXPECT_EQ(0, getBlockLight(&world, 16, 0, 0));
     
     // 检查 Section (1,0,0) 状态
-    // 由于光照产生梯度，Section 必须膨胀
-    // 修正: 在"混合精度光照"模型中，如果光照进入 Uniform Section，
-    // 我们直接更新 Uniform Light 值，而不强制膨胀 (为了性能)。
-    // 只有当 Section 内的方块发生变化时才必须膨胀。
-    // 因此，这里 Section 保持 EMPTY (因为方块全是 0)，但 LODHeader 存储了光照。
+    // 由于方块光不传播到 UNIFORM Section，保持原状态
     Section* sec1 = world.getSection(1, 0, 0);
     ASSERT_NE(nullptr, sec1);
-    // EXPECT_EQ(SectionState::INFLATED, sec1->getState()); // Old expectation
     EXPECT_TRUE(sec1->getState() == SectionState::EMPTY || sec1->getState() == SectionState::UNIFORM);
     
     // 测试 Uniform 阻挡

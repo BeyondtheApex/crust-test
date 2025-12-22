@@ -177,4 +177,37 @@ public abstract class HeightmapMixin {
         int heightAfter = CrustNative.getHeight(worldId, worldX, worldZ, ba_crust$toCppType());
         cir.setReturnValue(heightBefore != heightAfter);
     }
+    
+    // ========================================================================
+    // setHeight 拦截 - 屏蔽 Java 高度图写入
+    // ========================================================================
+    
+    /**
+     * 拦截 setHeight - 屏蔽写入
+     * 
+     * 原版行为：this.data.set(index, value - minBuildHeight)
+     * Crust 行为：什么都不做，C++ 核心在 setBlock 时已经更新了高度图
+     * 
+     * primeHeightmaps 会调用这个方法，但 C++ 高度图已经在地形生成时正确计算，
+     * 装饰阶段的方块变更也会通过 setBlockState -> updateHeight 更新 C++。
+     * 所以 Java 端的 setHeight 可以安全忽略。
+     */
+    @Inject(method = "setHeight", at = @At("HEAD"), cancellable = true)
+    private void onSetHeight(int x, int z, int value, CallbackInfo ci) {
+        if (!ba_crust$shouldUseCpp()) {
+            return;
+        }
+        
+        int worldId = ba_crust$getWorldId();
+        int chunkX = this.chunk.getPos().x;
+        int chunkZ = this.chunk.getPos().z;
+        
+        // 检查 C++ 核心是否有这个区块的数据
+        if (!ba_crust$hasColumnData(worldId, chunkX, chunkZ)) {
+            return;
+        }
+        
+        // 屏蔽原版写入 - C++ 核心已经有正确的高度图
+        ci.cancel();
+    }
 }

@@ -42,6 +42,10 @@ public abstract class LevelChunkSectionMixin implements ICrustSection {
     @Shadow @Final @Mutable
     private PalettedContainer<BlockState> states;
     
+    // Shadow biomes 容器 - 生物群系数据（需要拦截读写）
+    @Shadow @Mutable
+    private net.minecraft.world.level.chunk.PalettedContainerRO<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomes;
+    
     // Shadow 计数器字段 - 必须手动更新以保持世界生成逻辑正常
     @Shadow
     private short nonEmptyBlockCount;
@@ -76,6 +80,10 @@ public abstract class LevelChunkSectionMixin implements ICrustSection {
     @Unique
     private boolean ba_crust$dirty = true;
     
+    /** Biome 脏标记：C++ biome 数据变更后需要同步到原版容器 */
+    @Unique
+    private boolean ba_crust$biomeDirty = false;
+    
     /** 已释放标记：防止访问已卸载的 C++ 内存 */
     @Unique
     private volatile boolean ba_crust$released = false;
@@ -91,6 +99,10 @@ public abstract class LevelChunkSectionMixin implements ICrustSection {
     /** C++ Section 句柄（用于 setBlock 调用，自动更新 C++ 计数器）*/
     @Unique
     private int ba_crust$sectionHandle = -1;
+    
+    /** Biome ID 映射（用于 Biome ID <-> Holder 转换）*/
+    @Unique
+    private net.minecraft.core.IdMap<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> ba_crust$biomeIdMap = null;
     
     // ========================================================================
     // 绑定方法 - 由 ChunkAccessMixin 调用
@@ -150,6 +162,166 @@ public abstract class LevelChunkSectionMixin implements ICrustSection {
         this.ba_crust$released = true;
         this.ba_crust$dataSegment = null;
         this.ba_crust$dataPtr = 0L;
+        this.ba_crust$biomeIdMap = null;
+    }
+    
+    /**
+     * 设置 Biome 注册表 ID 映射（用于 Biome ID <-> Holder 转换）
+     * @param biomeHolderIdMap Biome 的 ID 映射
+     */
+    @Unique
+    @Override
+    public void ba_crust$setBiomeIdMap(net.minecraft.core.IdMap<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomeHolderIdMap) {
+        this.ba_crust$biomeIdMap = biomeHolderIdMap;
+    }
+    
+    /**
+     * 将原版 PalettedContainer biome 数据同步到 C++
+     */
+    @Unique
+    @Override
+    public void ba_crust$syncBiomesToCpp() {
+        if (!ba_crust$isBound() || ba_crust$biomeIdMap == null || biomes == null) {
+            return;
+        }
+        
+        // 遍历所有 64 个 biome 采样点 (4x4x4)
+        for (int y = 0; y < 4; y++) {
+            for (int z = 0; z < 4; z++) {
+                for (int x = 0; x < 4; x++) {
+                    var biomeHolder = biomes.get(x, y, z);
+                    int biomeId = ba_crust$biomeIdMap.getId(biomeHolder);
+                    CrustNative.setSectionBiome(ba_crust$dataSegment, x, y, z, (short) biomeId);
+                }
+            }
+        }
+        
+        ba_crust$biomeDirty = false;
+    }
+    
+    // ========================================================================
+    // Biome 读取拦截 - 从 C++ 内存读取
+    // ========================================================================
+    
+    /**
+     * 拦截 getNoiseBiome - 直接从 C++ 内存读取
+     * 
+     * 注意：x, y, z 是 4x4x4 网格坐标 (0-3)
+     */
+    @Inject(method = "getNoiseBiome", at = @At("HEAD"), cancellable = true)
+    private void onGetNoiseBiome(int x, int y, int z, 
+            CallbackInfoReturnable<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> cir) {
+        if (!ba_crust$isBound() || ba_crust$biomeIdMap == null) {
+            return;
+        }
+        
+        // 从 C++ 读取 biome ID
+        short biomeId = CrustNative.getSectionBiome(ba_crust$dataSegment, x, y, z);
+        
+        // 转换为 Holder<Biome>
+        var biomeHolder = ba_crust$biomeIdMap.byId(biomeId);
+        if (biomeHolder != null) {
+            cir.setReturnValue(biomeHolder);
+        }
+        // 如果 biomeId 无效，让原版逻辑处理
+    }
+    
+    /**
+     * 【完全接管】fillBiomesFromNoise - 直接写入 C++，绕过 PalettedContainer
+     * 
+     * 设计理念：C++ 是唯一数据源，不依赖原版 PalettedContainer
+     */
+    @Inject(method = "fillBiomesFromNoise", at = @At("HEAD"), cancellable = true)
+    private void onFillBiomesFromNoise(net.minecraft.world.level.biome.BiomeResolver biomeResolver, 
+            net.minecraft.world.level.biome.Climate.Sampler climateSampler, 
+            int x, int y, int z, CallbackInfo ci) {
+        if (!ba_crust$isBound() || ba_crust$biomeIdMap == null) {
+            return;
+        }
+        
+        // 直接写入 C++，完全绕过原版 PalettedContainer
+        for (int j = 0; j < 4; j++) {     // Y
+            for (int k = 0; k < 4; k++) { // Z
+                for (int l = 0; l < 4; l++) { // X
+                    // 从 BiomeResolver 获取 biome
+                    var biomeHolder = biomeResolver.getNoiseBiome(x + l, y + j, z + k, climateSampler);
+                    int biomeId = ba_crust$biomeIdMap.getId(biomeHolder);
+                    
+                    // 直接写入 C++ 内存
+                    CrustNative.setSectionBiome(ba_crust$dataSegment, l, j, k, (short) biomeId);
+                }
+            }
+        }
+        
+        // 标记 biome 需要同步到原版容器（惰性同步，给 getBiomes 用）
+        ba_crust$biomeDirty = true;
+        
+        // 取消原版调用
+        ci.cancel();
+    }
+    
+    /**
+     * 拦截 readBiomes - 网络反序列化
+     * 
+     * 这里需要让原版反序列化到 PalettedContainer，然后同步到 C++
+     * 因为网络包格式是原版的 PalettedContainer 格式
+     */
+    @Inject(method = "readBiomes", at = @At("RETURN"))
+    private void onReadBiomesReturn(FriendlyByteBuf buffer, CallbackInfo ci) {
+        if (!ba_crust$isBound() || ba_crust$biomeIdMap == null) {
+            return;
+        }
+        
+        // 反序列化后，将 PalettedContainer 的新数据写入 C++
+        ba_crust$syncBiomesToCpp();
+    }
+    
+    // ========================================================================
+    // Biome 容器访问拦截 - 惰性同步（给序列化/网络包用）
+    // ========================================================================
+    
+    /**
+     * 拦截 getBiomes - 在返回前同步 C++ 数据到原版容器
+     * 
+     * 只有序列化/网络包需要调用 getBiomes，普通读取走 getNoiseBiome
+     */
+    @Inject(method = "getBiomes", at = @At("HEAD"))
+    private void onGetBiomes(CallbackInfoReturnable<net.minecraft.world.level.chunk.PalettedContainerRO<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>>> cir) {
+        if (!ba_crust$isBound() || !ba_crust$biomeDirty || ba_crust$biomeIdMap == null) {
+            return;
+        }
+        
+        // 同步 C++ biome 数据到原版 PalettedContainer
+        ba_crust$syncBiomesToVanilla();
+    }
+    
+    /**
+     * 将 C++ Section biome 数据同步到原版 PalettedContainer
+     */
+    @Unique
+    private void ba_crust$syncBiomesToVanilla() {
+        if (ba_crust$dataSegment == null || biomes == null || ba_crust$biomeIdMap == null) {
+            return;
+        }
+        
+        // 需要创建可写的容器
+        var writableBiomes = biomes.recreate();
+        
+        // 遍历所有 64 个 biome 采样点 (4x4x4)
+        for (int y = 0; y < 4; y++) {
+            for (int z = 0; z < 4; z++) {
+                for (int x = 0; x < 4; x++) {
+                    short biomeId = CrustNative.getSectionBiome(ba_crust$dataSegment, x, y, z);
+                    var biomeHolder = ba_crust$biomeIdMap.byId(biomeId);
+                    if (biomeHolder != null) {
+                        writableBiomes.getAndSetUnchecked(x, y, z, biomeHolder);
+                    }
+                }
+            }
+        }
+        
+        this.biomes = writableBiomes;
+        this.ba_crust$biomeDirty = false;
     }
     
     // ========================================================================
@@ -485,7 +657,7 @@ public abstract class LevelChunkSectionMixin implements ICrustSection {
     /**
      * 拦截 read - 网络/存储数据反序列化
      * 
-     * 【关键】read 会覆盖 states 内容，我们需要将新数据写回 C++
+     * 【关键】read 会覆盖 states 和 biomes 内容，我们需要将新数据写回 C++
      */
     @Inject(method = "read", at = @At("RETURN"))
     private void onReadReturn(FriendlyByteBuf buffer, CallbackInfo ci) {
@@ -495,6 +667,11 @@ public abstract class LevelChunkSectionMixin implements ICrustSection {
         
         // 反序列化后，将 PalettedContainer 的新数据写回 C++
         ba_crust$syncFromVanilla();
+        
+        // 同步 biome 数据到 C++
+        if (ba_crust$biomeIdMap != null) {
+            ba_crust$syncBiomesToCpp();
+        }
     }
     
     /**

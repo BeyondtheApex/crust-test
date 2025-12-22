@@ -62,13 +62,13 @@ TEST(ChunkColumnMemoryTest, MemoryFootprint) {
     std::cout << "alignof(ChunkColumn): " << alignof(ChunkColumn) << " 字节\n";
     
     std::cout << "\n数据成员估算:\n";
-    std::cout << "  existsMask_:  256 字节 (2048位)\n";
+    std::cout << "  existsMask_:   256 字节 (2048位)\n";
     std::cout << "  nonEmptyMask_: 256 字节 (2048位)\n";
-    std::cout << "  pages_:       256 字节 (32个指针)\n";
-    std::cout << "  heightmaps_:   24 字节 (3个指针)\n";
+    std::cout << "  pages_:        256 字节 (32个指针)\n";
+    std::cout << "  heightmapData_: 2048 字节 (4种×256×2, 固定布局)\n";
     std::cout << "  坐标/统计:     ~20 字节\n";
     std::cout << "  --------------\n";
-    std::cout << "  理论最小:     ~812 字节\n";
+    std::cout << "  理论最小:     ~2836 字节\n";
     std::cout << "  实际大小:     " << sizeof(ChunkColumn) << " 字节\n";
-    std::cout << "  填充字节:     " << (sizeof(ChunkColumn) - 812) << " 字节\n";
+    std::cout << "  填充字节:     " << (sizeof(ChunkColumn) - 2836) << " 字节\n";
 }

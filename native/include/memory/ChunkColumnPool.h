@@ -142,9 +142,17 @@ private:
     // 常量定义
     // ========================================================================
     
-    static constexpr size_t SLOT_SIZE = 832;              ///< ChunkColumn 大小
+    // ChunkColumn 大小计算 (固定内存布局):
+    // - existsMask_:    32 字节 (4 × uint64_t)
+    // - nonEmptyMask_:  32 字节 (4 × uint64_t)
+    // - pages_:         32 字节 (4 × Section**)
+    // - chunkX_/chunkZ_: 8 字节 (2 × int)
+    // - 统计/缓存:      8 字节 (int16_t × 3 + uint16_t)
+    // - heightmapData_: 2048 字节 (4种 × 256 × int16_t, 64B 对齐)
+    // 合计约: 2816 字节，对齐到 64B 边界 = 2880 字节
+    static constexpr size_t SLOT_SIZE = 2880;             ///< ChunkColumn 大小 (含高度图固定布局)
     static constexpr size_t ALIGNMENT = 64;               ///< 64字节对齐
-    static constexpr size_t SLOTS_PER_ARENA = 10000;      ///< 每个 Arena 容纳 10000 个 ChunkColumn
+    static constexpr size_t SLOTS_PER_ARENA = 3000;       ///< 每个 Arena 容纳 3000 个 ChunkColumn
     static constexpr size_t ARENA_SIZE = SLOTS_PER_ARENA * SLOT_SIZE;  ///< ~8MB per Arena
     
     // ========================================================================

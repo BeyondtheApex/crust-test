@@ -35,7 +35,7 @@ class Palette;
  * 内存布局 (32 字节头部):
  * [0x00] LODHeader       (12 字节) - Java 可直接读取
  * [0x0C] SectionState    (1 字节)
- * [0x0D] flags           (1 字节)
+ * [0x0D] flags           (1 字节) - FLAG_DIRTY(0x01), FLAG_NEEDS_LIGHT_UPDATE(0x02), FLAG_LIGHT_INITIALIZED(0x04)
  * [0x0E] biome_palette_size (2 字节)
  * [0x10] data_           (8 字节) - SectionData* 或共享 blocks*
  * [0x18] version         (4 字节) - 乐观并发版本号
@@ -189,6 +189,19 @@ public:
     void markDirty() { flags_ |= FLAG_DIRTY; }
     void clearDirty() { flags_ &= ~FLAG_DIRTY; }
     
+    // ========================================================================
+    // 光照初始化标记
+    // ========================================================================
+    
+    /** 检查此Section的光照是否已由引擎初始化 */
+    bool isLightInitialized() const { return (flags_ & FLAG_LIGHT_INITIALIZED) != 0; }
+    
+    /** 标记此Section的光照已初始化 */
+    void markLightInitialized() { flags_ |= FLAG_LIGHT_INITIALIZED; }
+    
+    /** 清除光照初始化标记（重新计算时使用）*/
+    void clearLightInitialized() { flags_ &= ~FLAG_LIGHT_INITIALIZED; }
+    
     /**
      * 增量更新计数器（用于 Java 侧直接写入内存后调用）
      */
@@ -341,6 +354,7 @@ private:
     // 标志位常量
     static constexpr uint8_t FLAG_DIRTY = 0x01;
     static constexpr uint8_t FLAG_NEEDS_LIGHT_UPDATE = 0x02;
+    static constexpr uint8_t FLAG_LIGHT_INITIALIZED = 0x04;  // 光照已由引擎初始化
     
 public:
     // ========================================================================

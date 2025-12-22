@@ -457,11 +457,11 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
             continue;
         }
         
-        // 特殊处理 UNIFORM Section
+        // 特殊处理 UNIFORM Section（未膨胀，没有逐方块数据）
         if (!section->getSectionData()) {
             uniformSectionSkip++;
             if constexpr (IsDecrease) {
-                // 减少队列:直接将整个 UNIFORM Section 光照清零
+                // 减少队列：直接将整个 UNIFORM Section 光照清零
                 uint8_t currentUniform = IsSkyLight ? 
                     section->getLOD().getUniformSkyLight() : 
                     section->getLOD().getUniformBlockLight();
@@ -474,6 +474,67 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
                     }
                     markSectionAndNeighborsDirty(sx, sy, sz);
                     updates++;
+                }
+            } else {
+                // 增加队列：UNIFORM Section 使用 uniform 光照
+                // 获取当前 uniform 光照值
+                uint8_t currentUniform = IsSkyLight ? 
+                    section->getLOD().getUniformSkyLight() : 
+                    section->getLOD().getUniformBlockLight();
+                
+                // 如果传播的光照比当前 uniform 更亮，更新
+                if (node.level > currentUniform) {
+                    if constexpr (IsSkyLight) {
+                        section->getLODMutable().setUniformSkyLight(node.level);
+                        markSectionAndNeighborsDirty(sx, sy, sz);
+                        updates++;
+                        
+                        // 天空光：只向下传播，不衰减
+                        // 使用高度图优化：获取该区块的高度图，判断是否需要向下传播
+                        int chunkX = sx;
+                        int chunkZ = sz;
+                        ChunkColumn* column = world->getColumn(chunkX, chunkZ);
+                        
+                        if (column) {
+                            // 获取该区块的最小高度图值（最高地表）
+                            const int16_t* heightmap = column->getHeightmapArray(HeightmapType::WORLD_SURFACE);
+                            int16_t minSurfaceY = 319;  // MAX_WORLD_Y
+                            for (int idx = 0; idx < 256; ++idx) {
+                                if (heightmap[idx] < minSurfaceY) minSurfaceY = heightmap[idx];
+                            }
+                            
+                            int sectionBottomY = sy << 4;  // 当前 Section 底部 Y
+                            int belowSectionTopY = ((sy - 1) << 4) + 15;  // 下方 Section 顶部 Y
+                            
+                            // 如果下方 Section 完全在高度图以下，不需要传播
+                            if (belowSectionTopY < minSurfaceY) {
+                                int belowSy = sy - 1;
+                                Section* belowSection = world->getSection(sx, belowSy, sz);
+                                
+                                if (belowSection && !belowSection->getSectionData()) {
+                                    // 下方 Section 也是 UNIFORM：向下传播一个节点
+                                    int worldX = (sx << 4) + 8;
+                                    int worldY = (belowSy << 4) + 8;
+                                    int worldZ = (sz << 4) + 8;
+                                    
+                                    int64_t pos;
+                                    World::packBlockPos(worldX, worldY, worldZ, pos);
+                                    size_t shard = getQueueShardIndex(worldX, worldZ);
+                                    pendingVec1[shard].emplace_back(pos, node.level, DIR_NEG_Y);
+                                } else if (belowSection && belowSection->getSectionData()) {
+                                    // 下方 Section 已膨胀：initializeSkyLight 已处理
+                                    // 不需要再传播，因为天空光初始化时已经设置了
+                                }
+                            }
+                            // 如果下方 Section 部分或完全在高度图内，不传播
+                            // 因为 initializeSkyLight 已经处理了这些情况
+                        }
+                    } else {
+                        // 方块光：不传播，只更新 uniform
+                        section->getLODMutable().setUniformBlockLight(node.level);
+                        markSectionDirty(sx, sy, sz);
+                        updates++;
+                    }
                 }
             }
             cachedSection = nullptr;
@@ -609,12 +670,6 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
             
             // 增加队列：传播光照
             if constexpr (!IsDecrease) {
-                // 早期退出：邻居光照已经足够亮（小概率，除非多光源交汇）
-                if (neighborLight >= (propagationLevel - 1)) [[unlikely]] {
-                    lightAlreadyBright++;
-                    continue;
-                }
-                
                 // ======== VoxelShape 面遮挡检测 ========
                 int faceDir = dirToFace[dir];
                 const auto& registry = BlockStateRegistry::instance();
@@ -654,6 +709,13 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
                     nextLevelInt -= attenuation;
                 }
                 
+                // 早期退出：邻居光照已经足够亮
+                // 注意：必须在计算 nextLevelInt 之后检查，因为天空光向下传播不衰减
+                if (neighborLight >= nextLevelInt) [[unlikely]] {
+                    lightAlreadyBright++;
+                    continue;
+                }
+                
                 // 光照衰减到 0 是边界情况
                 if (nextLevelInt <= 0) [[unlikely]] {
                     lightTooWeak++;
@@ -673,19 +735,37 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
                     
                     if (isUniform) {
                         // ======== UNIFORM Section 处理 ========
-                        // 不应该调用 propagateUniformLight() 继续传播！
-                        // 这会导致光传播到大量未膨胀的区块
-                        // 正确做法：只更新 LOD 的 uniform light 值
                         uniformUpdated++;
+                        
                         if constexpr (IsSkyLight) {
-                            nSection->getLODMutable().setUniformSkyLight(nextLevel);
+                            // 天空光：只有向下传播时才处理 UNIFORM Section
+                            // dir == 2 表示 -Y 方向（向下）
+                            if (dir == 2) {
+                                // 获取当前 uniform 光照
+                                uint8_t currentUniform = nSection->getLOD().getUniformSkyLight();
+                                
+                                // 只有当新光照更亮时才更新
+                                if (nextLevel > currentUniform) {
+                                    nSection->getLODMutable().setUniformSkyLight(nextLevel);
+                                    markSectionDirty(nSx, nSy, nSz);
+                                    
+                                    // 继续向下传播到下一个 UNIFORM Section
+                                    int worldX = (nSx << 4) + 8;
+                                    int worldY = (nSy << 4) + 8;
+                                    int worldZ = (nSz << 4) + 8;
+                                    
+                                    int64_t pos;
+                                    World::packBlockPos(worldX, worldY, worldZ, pos);
+                                    size_t shard = getQueueShardIndex(worldX, worldZ);
+                                    pendingVec1[shard].emplace_back(pos, nextLevel, DIR_NEG_Y);
+                                }
+                            }
+                            // 横向传播：不处理（规则要求不横向传播）
                         } else {
-                            nSection->getLODMutable().setUniformBlockLight(nextLevel);
+                            // 方块光：UNIFORM Section 不传播
+                            // 根据规则：方块光在 UNIFORM Section 内不需要传播
+                            // 什么都不做
                         }
-                        // 标记为脏，但不传播到内部方块
-                        // 如果需要传播，应该在 checkChunkEdges 中膨胀后再处理
-                        markSectionDirty(nSx, nSy, nSz);
-                        // 不加入队列，避免过度传播
                     } else {
                         // 立即更新邻居光照，防止重复加入队列
                         setNibble(nLightArray, nIndex, nextLevel);
@@ -1013,11 +1093,14 @@ void LightEngine::propagateUniformLight(World* world, int sx, int sy, int sz, ui
 }
 
 // ============================================================================
-// 天空光初始化（基于高度图优化）
+// 天空光初始化（ScalableLux方式）
 // ============================================================================
 
 void LightEngine::initializeSkyLight(World* world, int chunkX, int chunkZ) {
-    constexpr int MAX_Y = 319;  // 世界最高高度（根据 ChunkColumn::MAX_WORLD_Y 调整）
+    constexpr int MIN_SECTION_Y = -4;
+    constexpr int MAX_SECTION_Y = 19;
+    constexpr int MAX_WORLD_Y = 319;
+    constexpr int MIN_WORLD_Y = -64;
     
     ChunkColumn* column = world->getColumn(chunkX, chunkZ);
     if (!column) return;
@@ -1025,40 +1108,261 @@ void LightEngine::initializeSkyLight(World* world, int chunkX, int chunkZ) {
     int worldXBase = chunkX << 4;
     int worldZBase = chunkZ << 4;
     
-    // 遍历 16×16 列
-    for (int localX = 0; localX < 16; ++localX) {
-        for (int localZ = 0; localZ < 16; ++localZ) {
-            // 🚀 核心优化：通过高度图直接获取最高方块位置
-            // MOTION_BLOCKING 类型会返回阻挡移动的最高方块上方的 Y 坐标
-            int16_t surfaceY = column->getHeight(localX, localZ, HeightmapType::MOTION_BLOCKING);
-            
-            // 如果高度图返回世界底部，说明整列都是空气
-            if (surfaceY < -16384 || surfaceY > MAX_Y + 1) {
-                surfaceY = -64;  // 默认为世界底部附近
+    // ========================================================================
+    // 使用高度图直接设置天空光
+    // 
+    // 规则：
+    // - 高度图值及以上的方块直接设为天空光15
+    // - 高度图值-1（最高非空气方块）通过传播获得正确光照
+    // - 传播阶段会处理透明/半透明方块（花草等）
+    // ========================================================================
+    
+    const int16_t* heightmap = column->getHeightmapArray(HeightmapType::WORLD_SURFACE);
+    
+    // ========================================================================
+    // 第一步：按 Section 粒度处理，优先使用 uniform 天空光
+    // 对于未膨胀的 Section，如果整个 Section 都在所有列的高度图以上，
+    // 直接设置 uniform 天空光 = 15，避免逐方块设置
+    // ========================================================================
+    
+    // 找出该区块所有列的最小高度图值（最高的地表）
+    int16_t minSurfaceY = MAX_WORLD_Y;
+    for (int idx = 0; idx < 256; ++idx) {
+        if (heightmap[idx] < minSurfaceY) {
+            minSurfaceY = heightmap[idx];
+        }
+    }
+    
+    // 按 Section 处理天空光初始化
+    for (int sy = MAX_SECTION_Y; sy >= MIN_SECTION_Y; --sy) {
+        int sectionTopY = (sy << 4) + 15;  // Section 顶部 Y 坐标
+        int sectionBottomY = sy << 4;       // Section 底部 Y 坐标
+        
+        Section* section = world->getSection(chunkX, sy, chunkZ);
+        if (!section) continue;
+        
+        SectionData* data = section->getSectionData();
+        
+        if (sectionBottomY >= minSurfaceY) {
+            // 情况1：整个 Section 都在最低高度图以上，全部是天空
+            if (data) {
+                // INFLATED Section：填充所有天空光为 15
+                std::memset(data->sky_light, 0xFF, SECTION_SKY_LIGHT_SIZE);
+            } else {
+                // 非 INFLATED Section：设置 uniform 天空光
+                section->getLODMutable().setUniformSkyLight(15);
+            }
+        } else if (sectionTopY >= minSurfaceY) {
+            // 情况2：Section 部分在高度图以上，需要逐方块处理
+            // 如果没有 SectionData，需要先膨胀
+            if (!data) {
+                section->inflate();
+                data = section->getSectionData();
             }
             
-            // 世界坐标
-            int worldX = worldXBase + localX;
-            int worldZ = worldZBase + localZ;
+            if (data) {
+                // 逐列处理这个 Section
+                for (int localZ = 0; localZ < 16; ++localZ) {
+                    for (int localX = 0; localX < 16; ++localX) {
+                        int heightmapIndex = (localZ << 4) | localX;
+                        int surfaceY = heightmap[heightmapIndex];
+                        
+                        // 计算此列在此 Section 内需要设置天空光的范围
+                        int startY = std::max(sectionBottomY, surfaceY);
+                        int endY = sectionTopY;
+                        
+                        for (int y = startY; y <= endY; ++y) {
+                            int localY = y & 15;
+                            int index = (localY << 8) | (localZ << 4) | localX;
+                            setNibble(data->sky_light, index, 15);
+                        }
+                    }
+                }
+            }
+        }
+        // 情况3：整个 Section 在高度图以下，保持天空光为 0（阶段1已清零）
+    }
+    
+    // ========================================================================
+    // 第二步：将 surfaceY 位置加入传播队列
+    // ========================================================================
+    for (int localZ = 0; localZ < 16; ++localZ) {
+        for (int localX = 0; localX < 16; ++localX) {
+            int heightmapIndex = (localZ << 4) | localX;
+            int surfaceY = heightmap[heightmapIndex];
             
-            // 填充天空光：从世界顶部到表面
-            // surfaceY 是表面方块上方的 Y 坐标
-            fillSkyLightColumn(world, worldX, worldZ, MAX_Y, surfaceY);
-            
-            // 【关键】将表面方块加入天空光增加队列
-            // 这会触发天空光向洞穴入口传播
-            if (surfaceY > -2048 && surfaceY <= MAX_Y) {
+            // 将 surfaceY 位置加入传播队列
+            // 传播阶段会向下传播到透明方块（花草等）
+            if (surfaceY > MIN_WORLD_Y) {
                 int64_t packedPos;
-                world->packBlockPos(worldX, surfaceY, worldZ, packedPos);
+                World::packBlockPos(worldXBase + localX, surfaceY, worldZBase + localZ, packedPos);
+                
+                size_t shardIndex = getQueueShardIndex(worldXBase + localX, worldZBase + localZ);
+                std::lock_guard<std::mutex> lock(queueShards_[shardIndex].mutex);
+                // 向下和水平方向传播（除了向上）
+                uint8_t directions = DIR_NEG_X | DIR_POS_X | DIR_NEG_Z | DIR_POS_Z | DIR_NEG_Y;
+                queueShards_[shardIndex].skyIncrease.push(
+                    LightNode(packedPos, 15, directions));
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 向空section的边界传播天空光到邻居 (ScalableLux方式)
+// ============================================================================
+void LightEngine::propagateSkyLightToNeighbourBoundary(World* world, int chunkX, int sectionY, int chunkZ) {
+    // 4个水平方向: -X, +X, -Z, +Z
+    static const int neighbourOffX[] = {-1, 1, 0, 0};
+    static const int neighbourOffZ[] = {0, 0, -1, 1};
+    
+    for (int dir = 0; dir < 4; ++dir) {
+        int nChunkX = chunkX + neighbourOffX[dir];
+        int nChunkZ = chunkZ + neighbourOffZ[dir];
+        
+        // 检查邻居section是否存在
+        Section* neighbourSection = world->getSection(nChunkX, sectionY, nChunkZ);
+        if (!neighbourSection) continue;
+        
+        // 确定边界坐标和传播方向
+        int startX, startZ;
+        int incX, incZ;
+        uint8_t propagateDir;  // 只向邻居方向传播
+        
+        if (neighbourOffX[dir] != 0) {
+            // X方向边界
+            incX = 0;
+            incZ = 1;
+            if (neighbourOffX[dir] < 0) {
+                // 向-X方向传播，我们在自己区块的x=0边界
+                startX = chunkX << 4;
+                propagateDir = DIR_NEG_X;
+            } else {
+                // 向+X方向传播，我们在自己区块的x=15边界  
+                startX = (chunkX << 4) | 15;
+                propagateDir = DIR_POS_X;
+            }
+            startZ = chunkZ << 4;
+        } else {
+            // Z方向边界
+            incX = 1;
+            incZ = 0;
+            if (neighbourOffZ[dir] < 0) {
+                // 向-Z方向传播
+                startZ = chunkZ << 4;
+                propagateDir = DIR_NEG_Z;
+            } else {
+                // 向+Z方向传播
+                startZ = (chunkZ << 4) | 15;
+                propagateDir = DIR_POS_Z;
+            }
+            startX = chunkX << 4;
+        }
+        
+        // 遍历section边界的256个方块(16×16)，加入增加队列
+        int baseY = sectionY << 4;
+        for (int localY = 0; localY < 16; ++localY) {
+            int worldY = baseY + localY;
+            for (int i = 0; i < 16; ++i) {
+                int worldX = startX + incX * i;
+                int worldZ = startZ + incZ * i;
+                
+                int64_t packedPos;
+                World::packBlockPos(worldX, worldY, worldZ, packedPos);
                 
                 size_t shardIndex = getQueueShardIndex(worldX, worldZ);
                 std::lock_guard<std::mutex> lock(queueShards_[shardIndex].mutex);
-                // 从表面向下传播天空光（向四周和下方）
-                // 使用 ALL_DIRECTIONS 确保检查所有方向包括洞穴入口
+                // 只向邻居方向传播光照15（空section的边界一定是15）
                 queueShards_[shardIndex].skyIncrease.push(
-                    LightNode(packedPos, 15, ALL_DIRECTIONS));
+                    LightNode(packedPos, 15, propagateDir));
             }
         }
+    }
+}
+// ============================================================================
+// 从指定位置向下传播天空光 (ScalableLux: tryPropagateSkylight)
+// ============================================================================
+void LightEngine::tryPropagateSkylight(World* world, int worldX, int startY, int worldZ) {
+    constexpr int MIN_LIGHT_Y = -64;  // 世界最低Y
+    
+    // 上方一格的光照必须是15才能继续
+    // 对于空section上方，我们假设光照是15
+    int aboveY = startY;
+    int aboveSkyLight = 15;  // 假设上方是天空
+    
+    // 检查上方的实际光照
+    Section* aboveSection = world->getSection(worldX >> 4, aboveY >> 4, worldZ >> 4);
+    if (aboveSection) {
+        SectionData* data = aboveSection->getSectionData();
+        if (data) {
+            int idx = ((aboveY & 15) << 8) | ((worldZ & 15) << 4) | (worldX & 15);
+            aboveSkyLight = getNibble(data->sky_light, idx);
+        } else {
+            // 非膨胀section，使用uniform天空光
+            aboveSkyLight = aboveSection->getLOD().getUniformSkyLight();
+        }
+    }
+    // 如果section不存在，保持默认值15（上方是天空）
+    
+    if (aboveSkyLight != 15) {
+        return;  // 上方没有满天空光，不传播
+    }
+    
+    // 从 startY 向下传播
+    for (int y = startY - 1; y >= MIN_LIGHT_Y; --y) {
+        int sx = worldX >> 4;
+        int sy = y >> 4;
+        int sz = worldZ >> 4;
+        
+        Section* section = world->getSection(sx, sy, sz);
+        if (!section) {
+            // Section 不存在，跳过整个 Section
+            y = (sy << 4);  // 循环会再减1
+            continue;
+        }
+        
+        // 检查方块不透明度
+        uint16_t blockId = 0;  // 默认空气
+        SectionData* data = section->getSectionData();
+        if (data) {
+            int localX = worldX & 15;
+            int localY = y & 15;
+            int localZ = worldZ & 15;
+            int index = (localY << 8) | (localZ << 4) | localX;
+            blockId = data->blocks[index];
+            
+            uint8_t opacity = getBlockOpacity(blockId);
+            if (opacity > 0) {
+                // 遇到不透明方块，停止传播
+                return;
+            }
+            
+            // 设置天空光=15
+            setNibble(data->sky_light, index, 15);
+        } else if (section->getState() != SectionState::INFLATED) {
+            // 非膨胀section
+            uint16_t dominantBlock = section->getLOD().dominant_block_id;
+            if (getBlockOpacity(dominantBlock) > 0) {
+                // 主导方块不透明，停止
+                return;
+            }
+            // 整个section透明，设置uniform天空光
+            section->getLODMutable().setUniformSkyLight(15);
+            // 跳到section底部
+            y = (sy << 4);
+            continue;
+        }
+        
+        // 将位置加入队列以便向水平方向传播
+        int64_t packedPos;
+        World::packBlockPos(worldX, y, worldZ, packedPos);
+        
+        size_t shardIndex = getQueueShardIndex(worldX, worldZ);
+        std::lock_guard<std::mutex> lock(queueShards_[shardIndex].mutex);
+        // 向水平和下方传播（排除上方）
+        uint8_t directions = DIR_NEG_X | DIR_POS_X | DIR_NEG_Z | DIR_POS_Z | DIR_NEG_Y;
+        queueShards_[shardIndex].skyIncrease.push(
+            LightNode(packedPos, 15, directions));
     }
 }
 
@@ -1197,6 +1501,15 @@ void LightEngine::checkChunkEdges(World* world, int chunkX, int chunkZ, int from
             
             if (!section || !neighbourSection) continue;
             
+            // if (!currNibble.isInitialisedUpdating() && !neighbourNibble.isInitialisedUpdating())
+            bool currInitialized = section->isLightInitialized();
+            bool neighbourInitialized = neighbourSection->isLightInitialized();
+            
+            if (!currInitialized && !neighbourInitialized) {
+                // 两边都没有光照数据，无需检查
+                continue;
+            }
+            
             // 跳过两个都是空的 Section
             if (section->isEmpty() && neighbourSection->isEmpty()) continue;
             
@@ -1244,16 +1557,26 @@ void LightEngine::checkEdgeBlock(Section* section1, Section* section2,
     uint8_t blockLight1 = 0, blockLight2 = 0;
     uint8_t skyLight1 = 0, skyLight2 = 0;
     
-    if (section1->getSectionData()) {
+    // Section 1 的光照
+    if (SectionData* data1 = section1->getSectionData()) {
         int index1 = (localY1 << 8) | (localZ1 << 4) | localX1;
-        blockLight1 = getNibble(section1->getSectionData()->block_light, index1);
-        skyLight1 = getNibble(section1->getSectionData()->sky_light, index1);
+        blockLight1 = getNibble(data1->block_light, index1);
+        skyLight1 = getNibble(data1->sky_light, index1);
+    } else {
+        // 非膨胀section：使用uniform光照
+        blockLight1 = section1->getLOD().getUniformBlockLight();
+        skyLight1 = section1->getLOD().getUniformSkyLight();
     }
     
-    if (section2->getSectionData()) {
+    // Section 2 的光照
+    if (SectionData* data2 = section2->getSectionData()) {
         int index2 = (localY2 << 8) | (localZ2 << 4) | localX2;
-        blockLight2 = getNibble(section2->getSectionData()->block_light, index2);
-        skyLight2 = getNibble(section2->getSectionData()->sky_light, index2);
+        blockLight2 = getNibble(data2->block_light, index2);
+        skyLight2 = getNibble(data2->sky_light, index2);
+    } else {
+        // 非膨胀section：使用uniform光照
+        blockLight2 = section2->getLOD().getUniformBlockLight();
+        skyLight2 = section2->getLOD().getUniformSkyLight();
     }
     
     // 一次性检查BlockLight和SkyLight,共享blockId和faceDir
@@ -1327,6 +1650,129 @@ void LightEngine::checkEdgeLightConsistency(World* /*world*/,
 }
 
 // ============================================================================
+// 从邻居区块边界拉取光照 (ScalableLux: propagateNeighbourLevels)
+// ============================================================================
+
+void LightEngine::propagateNeighbourLevels(World* world, int chunkX, int chunkZ, int fromSection, int toSection) {
+    // 4个水平方向: -X, +X, -Z, +Z
+    // 对应的传播方向: +X, -X, +Z, -Z (向当前区块传播)
+    static const int neighbourOffX[] = {-1, 1, 0, 0};
+    static const int neighbourOffZ[] = {0, 0, -1, 1};
+    // 反方向标志 (从邻居向当前区块传播)
+    static const uint8_t propagateDir[] = {
+        1 << 5,  // -X邻居 -> 向+X传播
+        1 << 4,  // +X邻居 -> 向-X传播
+        1 << 3,  // -Z邻居 -> 向+Z传播
+        1 << 2   // +Z邻居 -> 向-Z传播
+    };
+    
+    for (int sy = toSection; sy >= fromSection; --sy) {
+        // 当前区块的 Section
+        Section* currSection = world->getSection(chunkX, sy, chunkZ);
+        if (!currSection) continue;
+        
+        // 遍历4个水平方向
+        for (int dir = 0; dir < 4; ++dir) {
+            int nChunkX = chunkX + neighbourOffX[dir];
+            int nChunkZ = chunkZ + neighbourOffZ[dir];
+            
+            // 获取邻居 Section
+            Section* neighbourSection = world->getSection(nChunkX, sy, nChunkZ);
+            if (!neighbourSection) continue;
+            
+            // 关键检查: 邻居的光照是否已初始化?
+            if (!neighbourSection->isLightInitialized()) {
+                // 邻居还没有光照数据，不能从它拉取
+                continue;
+            }
+            
+            // 获取邻居的光照数据
+            SectionData* neighbourData = neighbourSection->getSectionData();
+            
+            // 确定邻居边界线位置 (邻居内部的坐标)
+            // -X邻居: 它的 x=15 边界
+            // +X邻居: 它的 x=0 边界
+            // -Z邻居: 它的 z=15 边界
+            // +Z邻居: 它的 z=0 边界
+            int startX, endX, startZ, endZ;
+            int incX = 1, incZ = 1;
+            
+            if (neighbourOffX[dir] != 0) {
+                // X方向邻居
+                startX = (neighbourOffX[dir] < 0) ? 15 : 0;  // 邻居边界
+                endX = startX;
+                startZ = 0;
+                endZ = 15;
+            } else {
+                // Z方向邻居
+                startX = 0;
+                endX = 15;
+                startZ = (neighbourOffZ[dir] < 0) ? 15 : 0;  // 邻居边界
+                endZ = startZ;
+            }
+            
+            // 如果邻居没有膨胀，使用uniform光照值
+            uint8_t uniformBlockLight = 0;
+            uint8_t uniformSkyLight = 0;
+            if (!neighbourData) {
+                uniformBlockLight = neighbourSection->getLOD().getUniformBlockLight();
+                uniformSkyLight = neighbourSection->getLOD().getUniformSkyLight();
+                // 如果两个uniform值都 <= 1，没有什么可传播的
+                if (uniformBlockLight <= 1 && uniformSkyLight <= 1) {
+                    continue;
+                }
+            }
+            
+            // 遍历邻居边界上每个方块
+            for (int localX = startX; localX <= endX; localX += incX) {
+                for (int localZ = startZ; localZ <= endZ; localZ += incZ) {
+                    for (int localY = 0; localY < 16; ++localY) {
+                        int index = (localY << 8) | (localZ << 4) | localX;
+                        
+                        // 读取邻居边界的方块光和天空光
+                        uint8_t blockLight, skyLight;
+                        if (neighbourData) {
+                            blockLight = getNibble(neighbourData->block_light, index);
+                            skyLight = getNibble(neighbourData->sky_light, index);
+                        } else {
+                            // 使用uniform值
+                            blockLight = uniformBlockLight;
+                            skyLight = uniformSkyLight;
+                        }
+                        
+                        // 邻居世界坐标
+                        int nWorldX = (nChunkX << 4) + localX;
+                        int nWorldY = (sy << 4) + localY;
+                        int nWorldZ = (nChunkZ << 4) + localZ;
+                        
+                        // 打包邻居坐标
+                        int64_t packedPos;
+                        World::packBlockPos(nWorldX, nWorldY, nWorldZ, packedPos);
+                        
+                        size_t shardIndex = getQueueShardIndex(nWorldX, nWorldZ);
+                        
+                        // 方块光: 如果 > 1，加入增加队列
+                        if (blockLight > 1) {
+                            std::lock_guard<std::mutex> lock(queueShards_[shardIndex].mutex);
+                            // 使用单向传播方向 (只向当前区块传播)
+                            queueShards_[shardIndex].blockIncrease.push(
+                                LightNode(packedPos, blockLight, propagateDir[dir], FLAG_HAS_SIDED_TRANSPARENT));
+                        }
+                        
+                        // 天空光: 如果 > 1，加入增加队列
+                        if (skyLight > 1) {
+                            std::lock_guard<std::mutex> lock(queueShards_[shardIndex].mutex);
+                            queueShards_[shardIndex].skyIncrease.push(
+                                LightNode(packedPos, skyLight, propagateDir[dir], FLAG_HAS_SIDED_TRANSPARENT));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
 // 区块光照完整初始化 (装饰后调用)
 // ============================================================================
 
@@ -1349,6 +1795,76 @@ void LightEngine::propagateChunkLight(World* world, int chunkX, int chunkZ) {
     // 阶段3: 再次传播处理边界差异 (洞穴入口光照传入)
     runLightUpdates(world, INT32_MAX);
 }
+
+// ============================================================================
+// 完整的区块光照初始化 (ScalableLux方式)
+// ============================================================================
+
+void LightEngine::lightChunk(World* world, int chunkX, int chunkZ) {
+    ChunkColumn* column = world->getColumn(chunkX, chunkZ);
+    if (!column) return;
+    
+    // Minecraft Section Y 范围
+    static constexpr int MIN_SECTION_Y = -4;  // Minecraft 1.18+
+    static constexpr int MAX_SECTION_Y = 19;
+    
+    // ========================================================================
+    // 阶段1: 清零该区块所有 Section 的光照数据并标记为已初始化
+    // ========================================================================
+    for (int sy = MIN_SECTION_Y; sy <= MAX_SECTION_Y; ++sy) {
+        Section* section = world->getSection(chunkX, sy, chunkZ);
+        if (!section) continue;
+
+        // 清除光照初始化标记 (准备重新初始化)
+        section->clearLightInitialized();
+
+        SectionData* data = section->getSectionData();
+        if (data) {
+            // 清零方块光
+            std::memset(data->block_light, 0, SECTION_BLOCK_LIGHT_SIZE);
+            // 天空光初始化为0，稍后由 initializeSkyLight 设置正确值
+            std::memset(data->sky_light, 0, SECTION_SKY_LIGHT_SIZE);
+        }
+
+        // 清除 LOD 的 uniform 光照值
+        section->getLODMutable().setUniformBlockLight(0);
+        section->getLODMutable().setUniformSkyLight(0);
+
+        // 标记此 Section 的光照已初始化
+        section->markLightInitialized();
+    }
+
+    // ========================================================================
+    // 阶段2: 扫描所有光源方块并加入 BFS 队列
+    // ========================================================================
+    initializeChunkLightSources(world, chunkX, chunkZ);
+
+    // ========================================================================
+    // 阶段3: 初始化天空光 (使用高度图 + bitmask 优化)
+    // ========================================================================
+    initializeSkyLight(world, chunkX, chunkZ);
+
+    // ========================================================================
+    // 阶段4: 从已有光照的邻居拉取光照到边界 (ScalableLux: propagateNeighbourLevels)
+    // ========================================================================
+    propagateNeighbourLevels(world, chunkX, chunkZ, MIN_SECTION_Y, MAX_SECTION_Y);
+
+    // ========================================================================
+    // 阶段5: 传播光照 (BFS)
+    // ========================================================================
+    runLightUpdates(world, INT32_MAX);
+
+    // ========================================================================
+    // 阶段6: 检查边界一致性并再次传播
+    // ========================================================================
+    // 注意: checkChunkEdges 现在会跳过未初始化光照的邻居
+    checkChunkEdges(world, chunkX, chunkZ);
+    runLightUpdates(world, INT32_MAX);
+}
+
+// ============================================================================
+// 扫描区块内所有光源方块 (熔岩、火把等)
+// ============================================================================
 
 void LightEngine::initializeChunkLightSources(World* world, int chunkX, int chunkZ) {
     ChunkColumn* column = world->getColumn(chunkX, chunkZ);
@@ -1410,7 +1926,6 @@ void LightEngine::initializeChunkLightSources(World* world, int chunkX, int chun
                         int64_t packedPos;
                         World::packBlockPos(worldX, worldY, worldZ, packedPos);
                         
-                        // ScalableLux: 检查是否条件性不透明，设置 FLAG_HAS_SIDED_TRANSPARENT
                         uint8_t flags = 0;
                         if (BlockStateRegistry::instance().isConditionallyOpaque(blockId)) {
                             flags |= FLAG_HAS_SIDED_TRANSPARENT;

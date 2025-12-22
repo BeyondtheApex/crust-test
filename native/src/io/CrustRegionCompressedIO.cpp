@@ -120,6 +120,11 @@ std::vector<uint8_t> CrustRegionCompressedWriter::serializeChunk(ChunkColumn* ch
     buffer.reserve(64 * 1024);  // 预分配 64KB
     
     // 写入区块头部 (16 bytes)
+    // [0-3]   chunkX
+    // [4-7]   chunkZ
+    // [8]     sectionCount
+    // [9]     heightmapFlags (标识哪些高度图被存储)
+    // [10-15] 保留
     int32_t cx = chunk->getChunkX();
     int32_t cz = chunk->getChunkZ();
     buffer.insert(buffer.end(), reinterpret_cast<uint8_t*>(&cx), 
@@ -133,12 +138,28 @@ std::vector<uint8_t> CrustRegionCompressedWriter::serializeChunk(ChunkColumn* ch
         if (chunk->hasSection(sy)) sectionCount++;
     }
     buffer.push_back(sectionCount);
+    
+    // 高度图标志 - 固定存储所有4种高度图
+    // bit 0: WORLD_SURFACE
+    // bit 1: MOTION_BLOCKING  
+    // bit 2: OCEAN_FLOOR
+    // bit 3: MOTION_BLOCKING_NO_LEAVES
+    uint8_t heightmapFlags = 0x0F;  // 所有4种高度图都存储
+    buffer.push_back(heightmapFlags);
+    
     buffer.push_back(0);  // 保留
+    buffer.push_back(0);
     buffer.push_back(0);
     buffer.push_back(0);
     
     // 填充到 16 字节
     buffer.resize(16, 0);
+    
+    // 写入高度图数据 - 固定内存布局，一次性拷贝 (2048 bytes)
+    const int16_t* heightmapData = chunk->getHeightmapDataPtr();
+    buffer.insert(buffer.end(), 
+                  reinterpret_cast<const uint8_t*>(heightmapData),
+                  reinterpret_cast<const uint8_t*>(heightmapData) + ChunkColumn::HEIGHTMAP_DATA_SIZE);
     
     // 写入每个 Section
     for (int8_t sy = options_.minSectionY; sy <= options_.maxSectionY; sy++) {
@@ -390,19 +411,49 @@ bool CrustRegionCompressedReader::deserializeChunk(World* world, const std::vect
     if (data.size() < 16) return false;
     
     const uint8_t* ptr = data.data();
+    const uint8_t* dataEnd = data.data() + data.size();
     
     // 读取区块头部 (使用 memcpy 避免未对齐访问)
+    // [0-3]   chunkX
+    // [4-7]   chunkZ
+    // [8]     sectionCount
+    // [9]     heightmapFlags
+    // [10-15] 保留
     int32_t cx, cz;
     std::memcpy(&cx, ptr, sizeof(int32_t));
     std::memcpy(&cz, ptr + 4, sizeof(int32_t));
     uint8_t sectionCount = ptr[8];
+    uint8_t heightmapFlags = ptr[9];
     ptr += 16;
     
     (void)cx; (void)cz;  // 使用 targetCx/targetCz 替代
     
+    // 确保区块列存在
+    ChunkColumn* column = world->getOrCreateColumn(targetCx, targetCz);
+    if (!column) return false;
+    
+    // 读取高度图数据 - 固定内存布局
+    // 如果所有4种高度图都存储 (heightmapFlags == 0x0F)，可以一次性拷贝
+    if (heightmapFlags == 0x0F) {
+        // 一次性拷贝整个高度图数据 (2048 bytes)
+        if (ptr + ChunkColumn::HEIGHTMAP_DATA_SIZE > dataEnd) return false;
+        std::memcpy(column->getHeightmapDataPtr(), ptr, ChunkColumn::HEIGHTMAP_DATA_SIZE);
+        ptr += ChunkColumn::HEIGHTMAP_DATA_SIZE;
+    } else {
+        // 逐个读取存在的高度图类型
+        for (int type = 0; type < static_cast<int>(HeightmapType::COUNT); type++) {
+            if (heightmapFlags & (1 << type)) {
+                if (ptr + 256 * sizeof(int16_t) > dataEnd) break;
+                int16_t* heightmap = column->getHeightmapArray(static_cast<HeightmapType>(type));
+                std::memcpy(heightmap, ptr, 256 * sizeof(int16_t));
+                ptr += 256 * sizeof(int16_t);
+            }
+        }
+    }
+    
     // 读取每个 Section
     for (uint8_t i = 0; i < sectionCount; i++) {
-        if (ptr + 8 >= data.data() + data.size()) break;
+        if (ptr + 8 >= dataEnd) break;
         
         // Section 头部 (使用 memcpy 避免未对齐访问)
         int8_t sectionY = static_cast<int8_t>(ptr[0]);
@@ -423,14 +474,14 @@ bool CrustRegionCompressedReader::deserializeChunk(World* world, const std::vect
         
         // 读取方块数据
         if (dataFlags & 0x01) {
-            if (ptr + SECTION_BLOCK_DATA_SIZE > data.data() + data.size()) break;
+            if (ptr + SECTION_BLOCK_DATA_SIZE > dataEnd) break;
             std::memcpy(sectionData->blocks, ptr, SECTION_BLOCK_DATA_SIZE);
             ptr += SECTION_BLOCK_DATA_SIZE;
         }
         
         // 读取光照数据
         if (dataFlags & 0x02) {
-            if (ptr + SECTION_BLOCK_LIGHT_SIZE + SECTION_SKY_LIGHT_SIZE > data.data() + data.size()) break;
+            if (ptr + SECTION_BLOCK_LIGHT_SIZE + SECTION_SKY_LIGHT_SIZE > dataEnd) break;
             std::memcpy(sectionData->block_light, ptr, SECTION_BLOCK_LIGHT_SIZE);
             ptr += SECTION_BLOCK_LIGHT_SIZE;
             std::memcpy(sectionData->sky_light, ptr, SECTION_SKY_LIGHT_SIZE);
@@ -438,7 +489,7 @@ bool CrustRegionCompressedReader::deserializeChunk(World* world, const std::vect
         }
         
         // 读取 LOD Header
-        if (ptr + sizeof(LODHeader) <= data.data() + data.size()) {
+        if (ptr + sizeof(LODHeader) <= dataEnd) {
             LODHeader& lod = section->getLODMutable();
             std::memcpy(&lod, ptr, sizeof(LODHeader));
             ptr += sizeof(LODHeader);

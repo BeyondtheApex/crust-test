@@ -91,6 +91,7 @@ set(TEST_SOURCES
     test_crust_region_mmap.cpp  # v2 mmap Region Format 测试
     test_crust_region_compressed.cpp  # v3 压缩 Region Format 测试
     test_light_environment.cpp  # 光照环境测试 (使用导出的 .crust3 文件)
+    test_light_removal_from_dump.cpp  # 光照移除测试 (模拟游戏流程)
     TestRegionLoader.cpp  # 测试用区域加载器
     main.cpp
 )

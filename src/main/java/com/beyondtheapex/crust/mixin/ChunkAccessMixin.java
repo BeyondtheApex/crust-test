@@ -53,13 +53,16 @@ public abstract class ChunkAccessMixin {
             return;
         }
         
+        // 获取 biome ID 映射（用于 ID <-> Holder 转换）
+        var biomeHolderIdMap = biomeRegistry.asHolderIdMap();
+        
         // 为每个 Section 绑定位置信息
         int minSectionY = levelHeightAccessor.getMinSection();
         for (int i = 0; i < this.sections.length; i++) {
             LevelChunkSection section = this.sections[i];
             if (section != null) {
                 int sectionY = minSectionY + i;
-                bindSection(section, worldId, chunkPos.x, sectionY, chunkPos.z);
+                bindSection(section, worldId, chunkPos.x, sectionY, chunkPos.z, biomeHolderIdMap);
             }
         }
     }
@@ -92,10 +95,12 @@ public abstract class ChunkAccessMixin {
      * 绑定单个 Section 到 C++ 核心
      */
     private static void bindSection(LevelChunkSection section, int worldId, 
-                                    int sectionX, int sectionY, int sectionZ) {
+                                    int sectionX, int sectionY, int sectionZ,
+                                    net.minecraft.core.IdMap<net.minecraft.core.Holder<Biome>> biomeHolderIdMap) {
         // 通过 Mixin 接口调用注入的方法
         if (section instanceof ICrustSection crustSection) {
             crustSection.ba_crust$bind(worldId, sectionX, sectionY, sectionZ);
+            crustSection.ba_crust$setBiomeIdMap(biomeHolderIdMap);
         }
     }
 }

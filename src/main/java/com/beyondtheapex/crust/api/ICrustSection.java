@@ -1,5 +1,9 @@
 package com.beyondtheapex.crust.api;
 
+import net.minecraft.core.IdMap;
+import net.minecraft.core.Holder;
+import net.minecraft.world.level.biome.Biome;
+
 /**
  * Crust Section 绑定接口
  * 
@@ -19,6 +23,12 @@ public interface ICrustSection {
     void ba_crust$bind(int worldId, int sectionX, int sectionY, int sectionZ);
     
     /**
+     * 设置 Biome 注册表 ID 映射（用于 Biome ID <-> Holder 转换）
+     * @param biomeHolderIdMap Biome 的 ID 映射
+     */
+    void ba_crust$setBiomeIdMap(IdMap<Holder<Biome>> biomeHolderIdMap);
+    
+    /**
      * 检查是否已绑定到 C++ 核心
      */
     boolean ba_crust$isBound();
@@ -33,4 +43,9 @@ public interface ICrustSection {
      * 从 C++ 核心同步计数器（FFM 直接内存访问）
      */
     void ba_crust$syncCountersFromCore();
+    
+    /**
+     * 将原版 PalettedContainer biome 数据同步到 C++
+     */
+    void ba_crust$syncBiomesToCpp();
 }

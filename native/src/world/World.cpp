@@ -267,6 +267,14 @@ int16_t* World::getHeightmapPtr(int chunkX, int chunkZ, int type) {
     return column->getHeightmapArray(hmType);
 }
 
+int16_t* World::getHeightmapDataPtr(int chunkX, int chunkZ) {
+    ChunkColumn* column = getColumn(chunkX, chunkZ);
+    if (!column) {
+        return nullptr;
+    }
+    return column->getHeightmapDataPtr();
+}
+
 void World::updateHeight(int x, int y, int z, uint16_t blockId) {
     int cx = x >> 4;
     int cz = z >> 4;

@@ -116,6 +116,25 @@ public class CrustMemory {
     public static final int SECTION_HEADER_SIZE = 128;
     public static final int SECTION_TOTAL_SIZE = 12416;       // 128 + 8192 + 4096
     
+    // ========================================================================
+    // 高度图布局常量
+    // ========================================================================
+    
+    /** 高度图数据总大小 (4 类型 × 256 位置 × 2 字节) */
+    public static final int HEIGHTMAP_DATA_SIZE = 2048;
+    
+    /** 每种高度图类型的大小 (256 × int16_t) */
+    public static final int HEIGHTMAP_TYPE_SIZE = 512;
+    
+    /** 高度图每种类型的偏移量 (类型 × 512) */
+    public static final int HEIGHTMAP_OFFSET_WORLD_SURFACE = 0x000;         // 类型 0
+    public static final int HEIGHTMAP_OFFSET_MOTION_BLOCKING = 0x200;       // 类型 1
+    public static final int HEIGHTMAP_OFFSET_OCEAN_FLOOR = 0x400;           // 类型 2
+    public static final int HEIGHTMAP_OFFSET_MOTION_BLOCKING_NO_LEAVES = 0x600; // 类型 3
+    
+    /** 高度图位置数量 (16 × 16) */
+    public static final int HEIGHTMAP_POSITIONS = 256;
+
     /**
      * 计算方块在 Section 内的索引
      * @param x 局部 X (0-15)
@@ -141,6 +160,59 @@ public class CrustMemory {
         }
         // 创建一个覆盖整个 SectionData 的 MemorySegment
         return MemorySegment.ofAddress(address).reinterpret(SECTION_TOTAL_SIZE);
+    }
+    
+    /**
+     * 从高度图数据原生指针创建 MemorySegment
+     * 
+     * 返回可用于直接读取全部 4 种高度图的 MemorySegment (2048 字节)。
+     * 
+     * @param address C++ 返回的高度图数据指针地址 (来自 CrustNative.getHeightmapDataPtr)
+     * @return 可用于读写高度图数据的 MemorySegment，地址无效返回 null
+     * 
+     * @see #readHeightmapValue(MemorySegment, int, int, int) 读取高度值
+     */
+    public static MemorySegment fromHeightmapAddress(long address) {
+        if (address == 0L) {
+            return null;
+        }
+        return MemorySegment.ofAddress(address).reinterpret(HEIGHTMAP_DATA_SIZE);
+    }
+    
+    /**
+     * 计算高度图位置索引
+     * @param localX 区块内 X (0-15)
+     * @param localZ 区块内 Z (0-15)
+     * @return 索引 (0-255)
+     */
+    public static int getHeightmapIndex(int localX, int localZ) {
+        return (localZ << 4) | localX;
+    }
+    
+    /**
+     * 直接读取高度图值 (零 JNI 开销)
+     * @param heightmapData 高度图数据 MemorySegment (来自 fromHeightmapAddress)
+     * @param type 高度图类型 (0-3)
+     * @param localX 区块内 X (0-15)
+     * @param localZ 区块内 Z (0-15)
+     * @return 高度值 (int16_t)
+     */
+    public static short readHeightmapValue(MemorySegment heightmapData, int type, int localX, int localZ) {
+        int index = getHeightmapIndex(localX, localZ);
+        long offset = (long) type * HEIGHTMAP_TYPE_SIZE + (long) index * 2;
+        return heightmapData.get(ValueLayout.JAVA_SHORT, offset);
+    }
+    
+    /**
+     * 直接读取高度图值 (使用预计算索引)
+     * @param heightmapData 高度图数据 MemorySegment
+     * @param type 高度图类型 (0-3)
+     * @param index 位置索引 (0-255)
+     * @return 高度值 (int16_t)
+     */
+    public static short readHeightmapValue(MemorySegment heightmapData, int type, int index) {
+        long offset = (long) type * HEIGHTMAP_TYPE_SIZE + (long) index * 2;
+        return heightmapData.get(ValueLayout.JAVA_SHORT, offset);
     }
     
     // ========================================================================

@@ -142,6 +142,16 @@ CRUST_API void crust_propagateChunkLight(int worldId, int chunkX, int chunkZ) {
     }
 }
 
+CRUST_API void crust_lightChunk(int worldId, int chunkX, int chunkZ) {
+    World* world = static_cast<World*>(WorldManager::getInstance().getWorld(worldId));
+    if (!world) return;
+    
+    LightEngine* lightEngine = world->getLightEngine();
+    if (lightEngine) {
+        lightEngine->lightChunk(world, chunkX, chunkZ);
+    }
+}
+
 // ============================================================================
 // 光照数据零拷贝访问
 // ============================================================================

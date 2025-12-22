@@ -21,11 +21,10 @@ import java.util.concurrent.CompletableFuture;
 /**
  * ThreadedLevelLightEngineMixin - 服务端光照引擎重定向
  * 
- * ThreadedLevelLightEngine 继承自 LevelLightEngine，
- * 用于服务端异步光照计算。
+ * - initializeLight: 什么都不做
+ * - lightChunk: 完成所有光照初始化工作
  * 
- * 我们覆写关键方法让区块加载流程能继续，
- * 同时禁用原版的异步光照任务队列。
+ * 这确保光照计算从零开始，结果与运行时计算完全一致。
  */
 @Mixin(ThreadedLevelLightEngine.class)
 public abstract class ThreadedLevelLightEngineMixin extends LevelLightEngine {
@@ -35,52 +34,49 @@ public abstract class ThreadedLevelLightEngineMixin extends LevelLightEngine {
     }
     
     /**
-     * @reason 初始化区块光照 - 使用 Crust C++ 实现
      * @author Crust
      * 
-     * 执行顺序：
-     * 1. 扫描所有光源方块（熔岩、发光方块等）加入 BFS 队列
-     * 2. 使用高度图 + bitmask 快速初始化天空光（仅表面以上）
+     * 所有光照工作都在 lightChunk 阶段完成
      */
     @Overwrite
     public CompletableFuture<ChunkAccess> initializeLight(ChunkAccess chunk, boolean lightEnabled) {
-        ChunkPos chunkPos = chunk.getPos();
-        
-        // 获取 worldId（通过父类的 Bridge 接口）
-        if (this instanceof CrustLightEngineBridge bridge) {
-            int worldId = bridge.crust$getWorldId();
-            if (worldId >= 0) {
-                // 调用新的统一初始化 API：扫描光源 + 初始化天空光
-                CrustNative.initializeChunkLight(worldId, chunkPos.x, chunkPos.z);
-            }
-        }
-        
+        // 所有工作都在 lightChunk 阶段完成
         return CompletableFuture.completedFuture(chunk);
     }
     
     /**
-     * @reason 传播区块光照 - 使用 Crust C++ 实现
      * @author Crust
      * 
-     * 执行顺序：
-     * 1. 运行所有待处理的光照 BFS 传播
-     * 2. 检查区块边界与邻居的光照一致性
-     * 3. 再次传播处理边界差异（洞穴入口光照）
+     * 流程:
+     * 1. 如果区块未点亮 (!lit):
+     *    - 清零该区块的所有光照数据
+     *    - 扫描并收集所有光源
+     *    - 初始化天空光
+     *    - 传播光照 (BFS)
+     *    - 检查边界一致性
+     * 2. 如果区块已点亮 (lit):
+     *    - 只检查边界一致性（加载已保存的区块）
      */
     @Overwrite
-    public CompletableFuture<ChunkAccess> lightChunk(ChunkAccess chunk, boolean isLighted) {
+    public CompletableFuture<ChunkAccess> lightChunk(ChunkAccess chunk, boolean lit) {
         ChunkPos chunkPos = chunk.getPos();
         
-        // 标记光照已正确
-        chunk.setLightCorrect(true);
-        
-        // 只在非已点亮区块时传播光照
-        if (!isLighted) {
-            if (this instanceof CrustLightEngineBridge bridge) {
-                int worldId = bridge.crust$getWorldId();
-                if (worldId >= 0) {
-                    // 调用新的传播 API：BFS传播 + 边界检查 + 再次传播
-                    CrustNative.propagateChunkLight(worldId, chunkPos.x, chunkPos.z);
+        if (this instanceof CrustLightEngineBridge bridge) {
+            int worldId = bridge.crust$getWorldId();
+            if (worldId >= 0) {
+                if (!lit) {
+                    // 新生成的区块：完整的光照计算流程
+                    chunk.setLightCorrect(false);
+                    
+                    // 调用新的完整光照 API（ScalableLux方式）
+                    // 这会：清零光照 -> 收集光源 -> 初始化天空光 -> 传播 -> 边界检查
+                    CrustNative.lightChunk(worldId, chunkPos.x, chunkPos.z);
+                    
+                    chunk.setLightCorrect(true);
+                } else {
+                    // 已保存的区块：只检查边界一致性
+                    // 光照数据已从存档加载，只需验证边界
+                    CrustNative.checkChunkEdges(worldId, chunkPos.x, chunkPos.z);
                 }
             }
         }

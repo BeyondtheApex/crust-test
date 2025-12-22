@@ -156,6 +156,20 @@ public:
     int16_t* getHeightmapPtr(int chunkX, int chunkZ, int type);
     
     /**
+     * 获取区块全部高度图数据的内存指针
+     * @param chunkX 区块 X
+     * @param chunkZ 区块 Z
+     * @return 高度图数据指针 (int16_t[1024] = 4类型×256)，不存在返回 nullptr
+     * 
+     * 内存布局 (2048 字节):
+     *   [0x000-0x1FF] WORLD_SURFACE (256 × int16_t)
+     *   [0x200-0x3FF] MOTION_BLOCKING (256 × int16_t)
+     *   [0x400-0x5FF] OCEAN_FLOOR (256 × int16_t)
+     *   [0x600-0x7FF] MOTION_BLOCKING_NO_LEAVES (256 × int16_t)
+     */
+    int16_t* getHeightmapDataPtr(int chunkX, int chunkZ);
+    
+    /**
      * 更新单点高度 (setBlock 时调用)
      */
     void updateHeight(int x, int y, int z, uint16_t blockId);
@@ -228,6 +242,11 @@ public:
     const ChunkColumn* getColumn(int cx, int cz) const;
     
     /**
+     * 获取或创建 ChunkColumn
+     */
+    ChunkColumn* getOrCreateColumn(int cx, int cz);
+    
+    /**
      * 获取光照引擎 (用于手动触发光照更新)
      */
     LightEngine* getLightEngine() { return lightEngine_.get(); }
@@ -282,9 +301,6 @@ private:
     
     // Column 位置打包 (32位X + 32位Z)
     static int64_t packColumnPos(int cx, int cz);
-    
-    // 获取或创建 ChunkColumn
-    ChunkColumn* getOrCreateColumn(int cx, int cz);
     
     // 分片索引计算 (使用空间哈希)
     static size_t getShardIndex(int cx, int cz) {

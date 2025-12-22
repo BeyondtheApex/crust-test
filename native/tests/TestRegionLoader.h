@@ -208,6 +208,18 @@ public:
 };
 
 // ============================================================================
+// 高度图标志 (与 CrustRegionFormat.h 一致)
+// ============================================================================
+static constexpr uint8_t REGION_HM_MOTION_BLOCKING = 0x01;
+static constexpr uint8_t REGION_HM_MOTION_BLOCKING_NO_LEAVES = 0x02;
+static constexpr uint8_t REGION_HM_OCEAN_FLOOR = 0x04;
+static constexpr uint8_t REGION_HM_WORLD_SURFACE = 0x08;
+
+// Section 数据标志
+static constexpr uint16_t SECTION_FLAG_HAS_BLOCKS = 0x01;
+static constexpr uint16_t SECTION_FLAG_HAS_LIGHT  = 0x02;
+
+// ============================================================================
 // TestChunk - 单个区块
 // ============================================================================
 
@@ -216,6 +228,13 @@ public:
     int32_t chunkX = 0;
     int32_t chunkZ = 0;
     std::vector<TestSection> sections;
+    
+    // 高度图 (256 entries = 16x16)
+    uint8_t heightmapFlags = 0;
+    std::vector<int16_t> motionBlocking;
+    std::vector<int16_t> motionBlockingNoLeaves;
+    std::vector<int16_t> oceanFloor;
+    std::vector<int16_t> worldSurface;
     
     TestSection* getSection(int8_t sectionY);
     const TestSection* getSection(int8_t sectionY) const;
@@ -226,6 +245,12 @@ public:
     uint16_t getBlock(int x, int y, int z) const;
     int getBlockLight(int x, int y, int z) const;
     int getSkyLight(int x, int y, int z) const;
+    
+    // 高度图访问 (x, z in 0-15)
+    int16_t getWorldSurfaceHeight(int x, int z) const {
+        if (worldSurface.size() != 256) return -64;
+        return worldSurface[(z << 4) | x];
+    }
 };
 
 // ============================================================================

@@ -171,6 +171,24 @@ public:
     void propagateChunkLight(World* world, int chunkX, int chunkZ);
     
     /**
+     * 完整的区块光照初始化（ScalableLux方式）
+     * 
+     * 流程：
+     * 1. 清零该区块所有 Section 的光照数据
+     * 2. 扫描所有光源方块加入 BFS 队列
+     * 3. 初始化天空光
+     * 4. 传播光照 (BFS)
+     * 5. 检查边界一致性并再次传播
+     * 
+     * 调用时机：ChunkStatus.LIGHT (当区块未点亮时)
+     * 
+     * @param world 世界对象
+     * @param chunkX 区块 X 坐标
+     * @param chunkZ 区块 Z 坐标
+     */
+    void lightChunk(World* world, int chunkX, int chunkZ);
+    
+    /**
      * 扫描区块内所有光源方块并加入 BFS 队列
      * 
      * 包括：熔岩、海晶灯、萤石、火把等发光方块
@@ -199,6 +217,16 @@ public:
      * @param chunkZ 区块 Z 坐标
      */
     void initializeSkyLight(World* world, int chunkX, int chunkZ);
+    
+    /**
+     * 向空section的边界传播天空光到邻居 (ScalableLux方式)
+     */
+    void propagateSkyLightToNeighbourBoundary(World* world, int chunkX, int sectionY, int chunkZ);
+    
+    /**
+     * 从指定位置向下传播天空光 (ScalableLux: tryPropagateSkylight)
+     */
+    void tryPropagateSkylight(World* world, int worldX, int startY, int worldZ);
     
     // ========================================================================
     // Uniform Section 边界传播
@@ -303,6 +331,21 @@ public:
      */
     void checkChunkEdges(World* world, int chunkX, int chunkZ, int fromSection, int toSection);
     
+    /**
+     * 从邻居区块边界拉取光照到当前区块 (ScalableLux: propagateNeighbourLevels)
+     * 
+     * 当初始化区块光照时，邻居可能已有光照数据。
+     * 此函数从邻居边界读取光照值，并将其加入当前区块的增加队列。
+     * 只从已初始化光照的邻居拉取。
+     * 
+     * @param world 世界指针
+     * @param chunkX 区块 X 坐标
+     * @param chunkZ 区块 Z 坐标
+     * @param fromSection 起始 Section Y 索引
+     * @param toSection 结束 Section Y 索引
+     */
+    void propagateNeighbourLevels(World* world, int chunkX, int chunkZ, int fromSection, int toSection);
+    
     // ========================================================================
     // 光照更新通知（仿原版 sectionsAffectedByLightUpdates）
     // ========================================================================
@@ -382,6 +425,25 @@ private:
      */
     template<bool IsSkyLight, bool IsDecrease>
     int propagateLight(World* world, int maxUpdates, size_t shardIndex);
+    
+    /**
+     * 从 UNIFORM Section 向边界传播光照
+     * 
+     * 当一个未膨胀的 Section 收到光照时，需要向其边界传播，
+     * 以便光照能跨 Section 继续传播。
+     * 
+     * @tparam IsSkyLight true = 天空光, false = 方块光
+     * @param world 世界指针
+     * @param sx, sy, sz Section 坐标
+     * @param level 光照等级
+     * @param pendingVec 待处理节点向量（分片）
+     */
+    template<bool IsSkyLight>
+    void propagateUniformSectionLight(
+        World* world, 
+        int sx, int sy, int sz, 
+        uint8_t level,
+        std::array<std::vector<LightNode>, QUEUE_SHARD_COUNT>& pendingVec);
     
     /**
      * BFS 传播方块光 (增加) - 调用模板化实现

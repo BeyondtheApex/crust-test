@@ -50,6 +50,12 @@ CRUST_API int16_t* crust_getHeightmapPtr(int worldId, int chunkX, int chunkZ, in
     return world->getHeightmapPtr(chunkX, chunkZ, type);
 }
 
+CRUST_API int16_t* crust_getHeightmapDataPtr(int worldId, int chunkX, int chunkZ) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return nullptr;
+    return world->getHeightmapDataPtr(chunkX, chunkZ);
+}
+
 CRUST_API void crust_updateHeight(int worldId, int x, int y, int z, uint16_t blockId) {
     World* world = WorldManager::getInstance().getWorld(worldId);
     if (!world) return;

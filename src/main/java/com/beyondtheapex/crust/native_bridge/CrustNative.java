@@ -74,6 +74,7 @@ public class CrustNative {
     // ========================================================================
     private static MethodHandle h_getHeight;
     private static MethodHandle h_getHeightmapPtr;
+    private static MethodHandle h_getHeightmapDataPtr;
     private static MethodHandle h_updateHeight;
     private static MethodHandle h_recalculateHeightmap;
     private static MethodHandle h_setHeightmapData;
@@ -167,6 +168,7 @@ public class CrustNative {
     private static MethodHandle h_initializeSkyLight;
     private static MethodHandle h_initializeChunkLight;
     private static MethodHandle h_propagateChunkLight;
+    private static MethodHandle h_lightChunk;
     private static MethodHandle h_updateSectionStatus;
     
     // 光照脏 Section 追踪
@@ -344,6 +346,9 @@ public class CrustNative {
         h_getHeightmapPtr = bind("crust_getHeightmapPtr",
             FunctionDescriptor.of(ValueLayout.ADDRESS,
                 ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_getHeightmapDataPtr = bind("crust_getHeightmapDataPtr",
+            FunctionDescriptor.of(ValueLayout.ADDRESS,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
         h_updateHeight = bind("crust_updateHeight",
             FunctionDescriptor.ofVoid(
                 ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, 
@@ -523,6 +528,8 @@ public class CrustNative {
         h_initializeChunkLight = bind("crust_initializeChunkLight",
             FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
         h_propagateChunkLight = bind("crust_propagateChunkLight",
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        h_lightChunk = bind("crust_lightChunk",
             FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
         h_updateSectionStatus = bind("crust_updateSectionStatus",
             FunctionDescriptor.ofVoid(
@@ -1360,17 +1367,46 @@ public class CrustNative {
     }
     
     /**
-     * 获取区块高度图的内存指针
+     * 获取区块单个类型高度图的内存指针
      * @param worldId 世界 ID
      * @param chunkX 区块 X
      * @param chunkZ 区块 Z
      * @param type 高度图类型
-     * @return 内存地址，不存在返回 0
+     * @return 内存地址 (256 × int16_t = 512 字节)，不存在返回 0
      */
     public static long getHeightmapPtr(int worldId, int chunkX, int chunkZ, int type) {
         if (!initialized) return 0;
         try {
             MemorySegment segment = (MemorySegment) h_getHeightmapPtr.invokeExact(worldId, chunkX, chunkZ, type);
+            return segment.address();
+        } catch (Throwable e) {
+            return 0;
+        }
+    }
+    
+    /**
+     * 获取区块全部高度图数据的内存指针
+     * 
+     * 返回指向整个高度图数据区的指针，包含所有 4 种高度图类型。
+     * 可用于直接内存访问，避免每次读取都调用 API。
+     * 
+     * @param worldId 世界 ID
+     * @param chunkX 区块 X
+     * @param chunkZ 区块 Z
+     * @return 内存地址 (1024 × int16_t = 2048 字节)，不存在返回 0
+     * 
+     * 内存布局 (使用 CrustMemory.HEIGHTMAP_* 常量):
+     *   [0x000-0x1FF] WORLD_SURFACE (256 × int16_t)
+     *   [0x200-0x3FF] MOTION_BLOCKING (256 × int16_t)
+     *   [0x400-0x5FF] OCEAN_FLOOR (256 × int16_t)
+     *   [0x600-0x7FF] MOTION_BLOCKING_NO_LEAVES (256 × int16_t)
+     * 
+     * @see CrustMemory#fromHeightmapAddress(long) 创建可直接访问的 MemorySegment
+     */
+    public static long getHeightmapDataPtr(int worldId, int chunkX, int chunkZ) {
+        if (!initialized) return 0;
+        try {
+            MemorySegment segment = (MemorySegment) h_getHeightmapDataPtr.invokeExact(worldId, chunkX, chunkZ);
             return segment.address();
         } catch (Throwable e) {
             return 0;
@@ -2262,6 +2298,27 @@ public class CrustNative {
             h_propagateChunkLight.invokeExact(worldId, chunkX, chunkZ);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] propagateChunkLight failed: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 完整的区块光照初始化（ScalableLux方式）
+     * 
+     * 流程：
+     * 1. 清零该区块所有 Section 的光照数据
+     * 2. 扫描所有光源方块加入 BFS 队列
+     * 3. 初始化天空光
+     * 4. 传播光照 (BFS)
+     * 5. 检查边界一致性并再次传播
+     * 
+     * 调用时机：ChunkStatus.LIGHT (当区块未点亮时)
+     */
+    public static void lightChunk(int worldId, int chunkX, int chunkZ) {
+        if (!initialized) return;
+        try {
+            h_lightChunk.invokeExact(worldId, chunkX, chunkZ);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] lightChunk failed: {}", e.getMessage());
         }
     }
     

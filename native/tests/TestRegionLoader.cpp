@@ -202,6 +202,8 @@ bool TestRegionLoader::loadRegion(const std::string& path) {
         
         // 解析区块
         TestChunk chunk;
+        chunk.chunkX = entry.chunkX;  // 从索引获取坐标
+        chunk.chunkZ = entry.chunkZ;
         if (parseChunk(decompressed, chunk)) {
             chunks_.push_back(std::move(chunk));
         }
@@ -255,51 +257,126 @@ void TestRegionLoader::clear() {
 bool TestRegionLoader::parseChunk(const std::vector<uint8_t>& data, TestChunk& chunk) {
     if (data.size() < 16) return false;
     
-    // 读取区块头部
-    std::memcpy(&chunk.chunkX, data.data(), 4);
-    std::memcpy(&chunk.chunkZ, data.data() + 4, 4);
-    uint8_t sectionCount = data[8];
+    size_t offset = 0;
     
-    size_t offset = 16;
+    // ========================================================================
+    // 1. ChunkDataHeader (16 bytes) - 新 V3 格式
+    //    [0-3]   chunkX (int32)
+    //    [4-7]   chunkZ (int32)
+    //    [8]     sectionCount (uint8)
+    //    [9]     heightmapFlags (uint8)
+    //    [10-15] 保留
+    // ========================================================================
+    int32_t chunkX, chunkZ;
+    std::memcpy(&chunkX, data.data() + offset, 4);
+    offset += 4;
+    std::memcpy(&chunkZ, data.data() + offset, 4);
+    offset += 4;
     
-    for (int i = 0; i < sectionCount && offset < data.size(); i++) {
-        TestSection section;
-        if (parseSection(data.data(), offset, section)) {
-            chunk.sections.push_back(std::move(section));
+    chunk.chunkX = chunkX;
+    chunk.chunkZ = chunkZ;
+    
+    uint8_t sectionCount = data[offset];
+    offset += 1;
+    
+    uint8_t heightmapFlags = data[offset];
+    chunk.heightmapFlags = heightmapFlags;
+    offset += 1;
+    
+    offset += 6;  // 保留 (包括填充到 16 字节)
+    
+    // ========================================================================
+    // 2. 高度图数据 - 固定内存布局 (2048 bytes)
+    //    按类型顺序: WORLD_SURFACE, MOTION_BLOCKING, OCEAN_FLOOR, MOTION_BLOCKING_NO_LEAVES
+    //    每种 512 bytes = 256 × int16
+    // ========================================================================
+    auto readHeightmap = [&]() -> std::vector<int16_t> {
+        std::vector<int16_t> hm(256);
+        if (offset + 512 <= data.size()) {
+            std::memcpy(hm.data(), data.data() + offset, 512);
+            offset += 512;
         }
+        return hm;
+    };
+    
+    // 按新格式顺序读取: WORLD_SURFACE(0), MOTION_BLOCKING(1), OCEAN_FLOOR(2), MOTION_BLOCKING_NO_LEAVES(3)
+    if (heightmapFlags & 0x01) {  // WORLD_SURFACE (bit 0)
+        chunk.worldSurface = readHeightmap();
+    }
+    if (heightmapFlags & 0x02) {  // MOTION_BLOCKING (bit 1)
+        chunk.motionBlocking = readHeightmap();
+    }
+    if (heightmapFlags & 0x04) {  // OCEAN_FLOOR (bit 2)
+        chunk.oceanFloor = readHeightmap();
+    }
+    if (heightmapFlags & 0x08) {  // MOTION_BLOCKING_NO_LEAVES (bit 3)
+        chunk.motionBlockingNoLeaves = readHeightmap();
+    }
+    
+    // ========================================================================
+    // 3. Sections - 新格式
+    //    每个 Section: 8 bytes 头部 + 8192 blocks + 4096 light + 128 LOD
+    // ========================================================================
+    for (uint8_t i = 0; i < sectionCount; ++i) {
+        if (offset + 8 > data.size()) break;
+        
+        TestSection section;
+        
+        // Section Header (8 bytes)
+        // [0] sectionY
+        // [1] flags
+        // [2] state
+        // [3] reserved
+        // [4-7] dataFlags
+        section.sectionY = static_cast<int8_t>(data[offset]);
+        section.flags = data[offset + 1];
+        // data[offset + 2] = state
+        // data[offset + 3] = reserved
+        uint32_t dataFlags;
+        std::memcpy(&dataFlags, data.data() + offset + 4, 4);
+        offset += 8;
+        
+        // Block Data (8192 bytes)
+        if (dataFlags & 0x01) {
+            section.blocks.resize(4096);
+            if (offset + SECTION_BLOCK_DATA_SIZE <= data.size()) {
+                std::memcpy(section.blocks.data(), data.data() + offset, SECTION_BLOCK_DATA_SIZE);
+                offset += SECTION_BLOCK_DATA_SIZE;
+            }
+        } else {
+            section.blocks.resize(4096, 0);
+        }
+        
+        // Light Data (4096 bytes): blockLight(2048) + skyLight(2048)
+        if (dataFlags & 0x02) {
+            section.blockLight.resize(SECTION_BLOCK_LIGHT_SIZE);
+            section.skyLight.resize(SECTION_SKY_LIGHT_SIZE);
+            if (offset + SECTION_BLOCK_LIGHT_SIZE + SECTION_SKY_LIGHT_SIZE <= data.size()) {
+                std::memcpy(section.blockLight.data(), data.data() + offset, SECTION_BLOCK_LIGHT_SIZE);
+                offset += SECTION_BLOCK_LIGHT_SIZE;
+                std::memcpy(section.skyLight.data(), data.data() + offset, SECTION_SKY_LIGHT_SIZE);
+                offset += SECTION_SKY_LIGHT_SIZE;
+            }
+        } else {
+            section.blockLight.resize(SECTION_BLOCK_LIGHT_SIZE, 0);
+            section.skyLight.resize(SECTION_SKY_LIGHT_SIZE, 0);
+        }
+        
+        // LOD Header (128 bytes) - 注意是完整的 128 字节，不是 12 字节
+        if (offset + 128 <= data.size()) {
+            std::memcpy(&section.lod, data.data() + offset, sizeof(LODHeader));
+            offset += 128;  // 跳过完整的 128 字节
+        }
+        
+        chunk.sections.push_back(std::move(section));
     }
     
     return true;
 }
 
 bool TestRegionLoader::parseSection(const uint8_t* data, size_t& offset, TestSection& section) {
-    // Section 头部 (8 bytes)
-    section.sectionY = static_cast<int8_t>(data[offset]);
-    section.flags = data[offset + 1];
-    section.state = data[offset + 2];
-    // data[offset + 3] = reserved
-    // data[offset + 4..7] = dataFlags (unused here)
-    offset += 8;
-    
-    // 方块数据 (8192 bytes = 4096 * 16bit)
-    section.blocks.resize(4096);
-    std::memcpy(section.blocks.data(), data + offset, SECTION_BLOCK_DATA_SIZE);
-    offset += SECTION_BLOCK_DATA_SIZE;
-    
-    // 光照数据
-    section.blockLight.resize(SECTION_BLOCK_LIGHT_SIZE);
-    std::memcpy(section.blockLight.data(), data + offset, SECTION_BLOCK_LIGHT_SIZE);
-    offset += SECTION_BLOCK_LIGHT_SIZE;
-    
-    section.skyLight.resize(SECTION_SKY_LIGHT_SIZE);
-    std::memcpy(section.skyLight.data(), data + offset, SECTION_SKY_LIGHT_SIZE);
-    offset += SECTION_SKY_LIGHT_SIZE;
-    
-    // LOD Header (12 bytes)
-    std::memcpy(&section.lod, data + offset, sizeof(LODHeader));
-    offset += sizeof(LODHeader);
-    
-    return true;
+    // 此函数已弃用，解析逻辑现在在 parseChunk 中
+    return false;
 }
 
 // ============================================================================

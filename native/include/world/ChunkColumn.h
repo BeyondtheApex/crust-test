@@ -218,18 +218,34 @@ public:
     }
     
     /**
-     * 获取指定类型的高度图数组指针
+     * 获取指定类型的高度图数组指针 (固定内存布局)
      */
     inline const int16_t* getHeightmapArray(HeightmapType type) const {
-        return heightmaps_[static_cast<int>(type)];
+        return &heightmapData_[static_cast<int>(type) * 256];
     }
     
     /**
-     * 获取指定类型的高度图数组指针 (可修改)
+     * 获取指定类型的高度图数组指针 (可修改，固定内存布局)
      */
     inline int16_t* getHeightmapArray(HeightmapType type) {
-        return heightmaps_[static_cast<int>(type)];
+        return &heightmapData_[static_cast<int>(type) * 256];
     }
+    
+    /**
+     * 获取高度图数据起始指针 (用于IO序列化)
+     */
+    inline const int16_t* getHeightmapDataPtr() const {
+        return heightmapData_;
+    }
+    
+    inline int16_t* getHeightmapDataPtr() {
+        return heightmapData_;
+    }
+    
+    /**
+     * 高度图数据总大小 (字节)
+     */
+    static constexpr size_t HEIGHTMAP_DATA_SIZE = static_cast<int>(HeightmapType::COUNT) * 256 * sizeof(int16_t);  // 2048 bytes
     
     /**
      * 增量更新高度图 (跳跃式扫描算法)
@@ -296,17 +312,18 @@ private:
     int16_t cachedBottomY_;          // 缓存的最低非空 Section Y
     uint16_t flags_;                 // 标志位
     
-    // 6. 高度图数组 (3种类型)
-    //    内存: 256 * 2 * 3 = 1536 bytes (每种512字节)
+    // 6. 高度图数组 (4种类型) - 固定内存布局
+    //    内存: 256 * 2 * 4 = 2048 bytes (每种512字节)
     //    格式: int16_t 直接存储 Y 坐标 (不使用位压缩，追求访问速度)
     //    存储格式: 第一个不透明方块 **上方** 的 Y 坐标
     //    范围: -16384 到 16383 (int16_t 足够)
     //
-    //    索引: [type][localZ * 16 + localX]
-    //    - heightmaps_[0]: WORLD_SURFACE  (任何非空气方块)
-    //    - heightmaps_[1]: MOTION_BLOCKING (实心方块+流体)
-    //    - heightmaps_[2]: OCEAN_FLOOR     (仅实心方块)
-    int16_t* heightmaps_[static_cast<int>(HeightmapType::COUNT)];  // 3个高度图指针
+    //    索引: heightmapData_[type * 256 + (localZ * 16 + localX)]
+    //    - type 0: WORLD_SURFACE  (任何非空气方块)
+    //    - type 1: MOTION_BLOCKING (实心方块+流体)
+    //    - type 2: OCEAN_FLOOR     (仅实心方块)
+    //    - type 3: MOTION_BLOCKING_NO_LEAVES (阻挡移动且非树叶)
+    alignas(64) int16_t heightmapData_[static_cast<int>(HeightmapType::COUNT) * 256];  // 2048 bytes, 固定布局
     
     // 标志位定义
     static constexpr uint16_t FLAG_TOP_DIRTY = 0x01;     // 顶部缓存脏
