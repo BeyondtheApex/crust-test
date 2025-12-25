@@ -57,16 +57,18 @@ void LightEngine::updateSectionStatus(int sx, int sy, int sz, bool isEmpty) {
 }
 
 // ============================================================================
-// 光照更新通知 (仿原版 sectionsAffectedByLightUpdates)
+// 光照更新通知 (已统一到 World::TypedDirtyTracker LIGHT_AFFECTED)
 // ============================================================================
 
-void LightEngine::markSectionAffected(int sx, int sy, int sz) {
-    int64_t packed = packSectionPos(sx, sy, sz);
-    std::lock_guard<std::mutex> lock(affectedSectionsMutex_);
-    affectedSections_.insert(packed);
+void LightEngine::markSectionAffected(World* world, int sx, int sy, int sz) {
+    if (world) {
+        world->markSectionLightAffected(sx, sy, sz);
+    }
 }
 
-void LightEngine::markBlockAffected(int x, int y, int z) {
+void LightEngine::markBlockAffected(World* world, int x, int y, int z) {
+    if (!world) return;
+    
     // 类似原版的 SectionPos.aroundAndAtBlockPos
     // 标记方块所在的 Section 及其相邻 Section（跨边界时）
     int sx = x >> 4;
@@ -78,41 +80,20 @@ void LightEngine::markBlockAffected(int x, int y, int z) {
     int ly = y & 15;
     int lz = z & 15;
     
-    std::lock_guard<std::mutex> lock(affectedSectionsMutex_);
-    
     // 始终标记当前 Section
-    affectedSections_.insert(packSectionPos(sx, sy, sz));
+    world->markSectionLightAffected(sx, sy, sz);
     
     // 如果在边界，标记相邻 Section
-    if (lx == 0)  affectedSections_.insert(packSectionPos(sx - 1, sy, sz));
-    if (lx == 15) affectedSections_.insert(packSectionPos(sx + 1, sy, sz));
-    if (ly == 0)  affectedSections_.insert(packSectionPos(sx, sy - 1, sz));
-    if (ly == 15) affectedSections_.insert(packSectionPos(sx, sy + 1, sz));
-    if (lz == 0)  affectedSections_.insert(packSectionPos(sx, sy, sz - 1));
-    if (lz == 15) affectedSections_.insert(packSectionPos(sx, sy, sz + 1));
+    if (lx == 0)  world->markSectionLightAffected(sx - 1, sy, sz);
+    if (lx == 15) world->markSectionLightAffected(sx + 1, sy, sz);
+    if (ly == 0)  world->markSectionLightAffected(sx, sy - 1, sz);
+    if (ly == 15) world->markSectionLightAffected(sx, sy + 1, sz);
+    if (lz == 0)  world->markSectionLightAffected(sx, sy, sz - 1);
+    if (lz == 15) world->markSectionLightAffected(sx, sy, sz + 1);
 }
 
-int LightEngine::consumeAffectedSections(int64_t* outPositions, int maxCount) {
-    std::lock_guard<std::mutex> lock(affectedSectionsMutex_);
-    
-    int count = 0;
-    for (auto it = affectedSections_.begin(); 
-         it != affectedSections_.end() && count < maxCount; 
-         ++it, ++count) {
-        // 转换为 Minecraft 格式
-        outPositions[count] = convertToMinecraftFormat(*it);
-    }
-    
-    // 清空集合
-    affectedSections_.clear();
-    
-    return count;
-}
-
-size_t LightEngine::getAffectedSectionCount() const {
-    std::lock_guard<std::mutex> lock(affectedSectionsMutex_);
-    return affectedSections_.size();
-}
+// consumeAffectedSections() 和 getAffectedSectionCount() 已移至 World 类
+// 使用 World::getLightAffectedSections() 和 World::getLightAffectedSectionCount()
 
 // ============================================================================
 // 辅助方法 - 方块属性
@@ -181,6 +162,7 @@ void LightEngine::checkBlock(World* world, int x, int y, int z,
     uint8_t currentSkyLight = getNibble(sectionData->sky_light, index);
     
     // 2. 设置新的发光等级（立即更新到数据中）
+    //    注意：增加队列会使用 FLAG_RECHECK_LEVEL 避免冗余写入
     uint8_t newEmission = getBlockEmission(newBlockId);
     setNibble(sectionData->block_light, index, newEmission);
     
@@ -202,9 +184,9 @@ void LightEngine::checkBlock(World* world, int x, int y, int z,
     }
     
     // 4. 如果新方块发光，加入方块光增加队列
-    //    这处理：发光等级增加 + 新增光源
+    //    使用 FLAG_RECHECK_LEVEL：值已设置好，只需传播
     if (newEmission > 0) {
-        shard.blockIncrease.push(LightNode(packedPos, newEmission, ALL_DIRECTIONS, newBlockFlags));
+        shard.blockIncrease.push(LightNode(packedPos, newEmission, ALL_DIRECTIONS, newBlockFlags | FLAG_RECHECK_LEVEL));
     }
     
     // 5. 如果当前天空光是满级(15)，需要重新传播
@@ -331,6 +313,16 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
     static const int dy[] = {0, 0, -1, 1, 0, 0};
     static const int dz[] = {0, 0, 0, 0, -1, 1};
     
+    // Fast Path: 索引偏移量（对应6方向：-X, +X, -Y, +Y, -Z, +Z）
+    // index = (localY << 8) | (localZ << 4) | localX
+    // -X: localX-1 => index-1
+    // +X: localX+1 => index+1
+    // -Y: localY-1 => index-256
+    // +Y: localY+1 => index+256
+    // -Z: localZ-1 => index-16
+    // +Z: localZ+1 => index+16
+    static const int indexOffsets[] = {-1, 1, -256, 256, -16, 16};
+    
     // 方向索引对应的位掩码（用于增加队列的方向跳过优化）
     static const uint8_t dirToBit[] = {DIR_NEG_X, DIR_POS_X, DIR_NEG_Y, DIR_POS_Y, DIR_NEG_Z, DIR_POS_Z};
     
@@ -344,8 +336,10 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
     thread_local static size_t localQueueReadPos = 0;  // 读取位置游标
     thread_local static std::array<std::vector<LightNode>, QUEUE_SHARD_COUNT> pendingVec1;
     thread_local static std::array<std::vector<LightNode>, QUEUE_SHARD_COUNT> pendingVec2;
-    thread_local static std::unordered_set<int64_t> dirtySections;
-    thread_local static std::unordered_set<int64_t> dirtySectionsCache; // 本轮循环已插入的缓存
+    // 使用 vector 替代 unordered_set，最后用 sort + unique 去重（更缓存友好）
+    thread_local static std::vector<int64_t> dirtySectionsVec;
+    // 活跃分片追踪：避免遍历全部 16 个分片
+    thread_local static std::vector<size_t> activeShards;
     
     // 1. 双缓冲：从分片队列提取任务到本地队列
     {
@@ -391,16 +385,24 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
     if constexpr (IsDecrease) {
         for (auto& vec : pendingVec2) vec.clear();
     }
-    dirtySections.clear();
-    dirtySectionsCache.clear(); // 清空本轮缓存
+    dirtySectionsVec.clear();
+    activeShards.clear();
     
-    // ========== Helper Lambda: 优化的脏Section标记（使用缓存避免重复哈希） ==========
+    // ========== Helper Lambda: 追踪活跃分片（添加到 pendingVec 前调用） ==========
+    auto trackActiveShard = [](size_t shard, bool isPendingVec1) {
+        // 只有当该分片的对应 vector 为空时才追踪
+        // （因为 activeShards 最后会去重，所以这里允许少量重复）
+        if (isPendingVec1) {
+            if (pendingVec1[shard].empty()) activeShards.push_back(shard);
+        } else {
+            if (pendingVec2[shard].empty()) activeShards.push_back(shard);
+        }
+    };
+    
+    // ========== Helper Lambda: 脏Section标记（直接追加到vector，最后去重） ==========
     auto markSectionDirty = [](int sX, int sY, int sZ) {
         int64_t packed = packSectionPos(sX, sY, sZ);
-        // 先检查缓存，避免对同一Section重复计算哈希
-        if (dirtySectionsCache.insert(packed).second) {
-            dirtySections.insert(packed);
-        }
+        dirtySectionsVec.push_back(packed);
     };
     
     // ========== Helper Lambda: 标记Section及其6个邻居为脏 ==========
@@ -520,6 +522,7 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
                                     int64_t pos;
                                     World::packBlockPos(worldX, worldY, worldZ, pos);
                                     size_t shard = getQueueShardIndex(worldX, worldZ);
+                                    trackActiveShard(shard, true);
                                     pendingVec1[shard].emplace_back(pos, node.level, DIR_NEG_Y);
                                 } else if (belowSection && belowSection->getSectionData()) {
                                     // 下方 Section 已膨胀：initializeSkyLight 已处理
@@ -555,6 +558,11 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
         int localZ = z & 15;
         int index = (localY << 8) | (localZ << 4) | localX;
         
+        // Fast Path 检测：所有坐标都在内圈 [1-14]，邻居不会跨 Section
+        bool isInnerBlock = (localX >= 1 && localX <= 14 && 
+                            localY >= 1 && localY <= 14 && 
+                            localZ >= 1 && localZ <= 14);
+        
         // 获取当前方块ID（用于面遮挡检测）
         uint16_t sourceBlockId = cachedBlocks[index];
         
@@ -589,6 +597,9 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
                 // 继续传播到邻居（不写入，因为值已经是正确的）
                 // propagationLevel 保持为 node.level
                 shouldWrite = false;
+                // 计入更新计数确保循环继续处理
+                // 注意：不需要标记脏，因为减少队列已经标记过了
+                updates++;
             } else if (node.flags & FLAG_WRITE_LEVEL) {
                 // 强制写入（光源方块）
                 shouldWrite = true;
@@ -605,7 +616,7 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
             }
         }
         
-        // 4. 传播到相邻方块（分为三部分，此为第一部分）
+        // 4. 传播到相邻方块
         for (int dir = 0; dir < 6; ++dir) {
             totalAttempts++;
             
@@ -617,40 +628,62 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
                 if (node.directions != ALL_DIRECTIONS && !(node.directions & dirToBit[dir])) continue;
             }
             
-            int nx = x + dx[dir];
-            int ny = y + dy[dir];
-            int nz = z + dz[dir];
-            
-            int nSx = nx >> 4;
-            int nSy = ny >> 4;
-            int nSz = nz >> 4;
-            
-            int nLocalX = nx & 15;
-            int nLocalY = ny & 15;
-            int nLocalZ = nz & 15;
-            int nIndex = (nLocalY << 8) | (nLocalZ << 4) | nLocalX;
-            
-            // 快速路径：90%的邻居在同一Section内
-            Section* nSection = section;
-            uint16_t* nBlocks = cachedBlocks;
-            uint8_t* nLightArray = lightArray;
+            // ========== Fast Path: 内圈方块，邻居必定在同一 Section ==========
+            int nIndex;
+            int nLocalX, nLocalY, nLocalZ;
+            int nSx, nSy, nSz;
+            Section* nSection;
+            uint16_t* nBlocks;
+            uint8_t* nLightArray;
             bool isUniform = false;
             
-            // 跨 Section 边界是小概率事件（90%+ 的邻居在同一 Section）
-            if (nSx != sx || nSy != sy || nSz != sz) [[unlikely]] {
-                // 跨Section访问
-                nSection = world->getSection(nSx, nSy, nSz);
-                if (!nSection) [[unlikely]] {
-                    neighborNotFound++;
-                    continue;
-                }
+            if (isInnerBlock) [[likely]] {
+                // Fast Path：直接用索引偏移，跳过所有坐标计算和边界检查
+                nIndex = index + indexOffsets[dir];
+                nSection = section;
+                nBlocks = cachedBlocks;
+                nLightArray = lightArray;
+                nSx = sx; nSy = sy; nSz = sz;
                 
-                if (nSection->getSectionData()) {
-                    SectionData* nSectionData = nSection->getSectionData();
-                    nBlocks = nSectionData->blocks;
-                    nLightArray = IsSkyLight ? nSectionData->sky_light : nSectionData->block_light;
-                } else {
-                    isUniform = true;
+                // 计算 local 坐标（仅用于边界标记）
+                nLocalX = localX + dx[dir];
+                nLocalY = localY + dy[dir];
+                nLocalZ = localZ + dz[dir];
+            } else {
+                // Slow Path：需要完整的坐标计算和边界检查
+                int nx = x + dx[dir];
+                int ny = y + dy[dir];
+                int nz = z + dz[dir];
+                
+                nSx = nx >> 4;
+                nSy = ny >> 4;
+                nSz = nz >> 4;
+                
+                nLocalX = nx & 15;
+                nLocalY = ny & 15;
+                nLocalZ = nz & 15;
+                nIndex = (nLocalY << 8) | (nLocalZ << 4) | nLocalX;
+                
+                // 检查是否跨 Section 边界
+                nSection = section;
+                nBlocks = cachedBlocks;
+                nLightArray = lightArray;
+                
+                if (nSx != sx || nSy != sy || nSz != sz) [[unlikely]] {
+                    // 跨Section访问
+                    nSection = world->getSection(nSx, nSy, nSz);
+                    if (!nSection) [[unlikely]] {
+                        neighborNotFound++;
+                        continue;
+                    }
+                    
+                    if (nSection->getSectionData()) {
+                        SectionData* nSectionData = nSection->getSectionData();
+                        nBlocks = nSectionData->blocks;
+                        nLightArray = IsSkyLight ? nSectionData->sky_light : nSectionData->block_light;
+                    } else {
+                        isUniform = true;
+                    }
                 }
             }
             
@@ -757,6 +790,7 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
                                     int64_t pos;
                                     World::packBlockPos(worldX, worldY, worldZ, pos);
                                     size_t shard = getQueueShardIndex(worldX, worldZ);
+                                    trackActiveShard(shard, true);
                                     pendingVec1[shard].emplace_back(pos, nextLevel, DIR_NEG_Y);
                                 }
                             }
@@ -772,10 +806,16 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
                         markSectionDirty(nSx, nSy, nSz);
                         markBoundaryNeighbors(nSx, nSy, nSz, nLocalX, nLocalY, nLocalZ);
                         
+                        // 从 Section 坐标和局部坐标重建世界坐标
+                        int nx = (nSx << 4) | nLocalX;
+                        int ny = (nSy << 4) | nLocalY;
+                        int nz = (nSz << 4) | nLocalZ;
+                        
                         int64_t neighborPos;
                         world->packBlockPos(nx, ny, nz, neighborPos);
                         
                         size_t targetShard = getQueueShardIndex(nx, nz);
+                        trackActiveShard(targetShard, true);
                         pendingVec1[targetShard].emplace_back(neighborPos, nextLevel, nextDirs, neighborFlags);
                     }
                 }
@@ -822,6 +862,11 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
                 // 跳过已经为 0 的邻居（无需清除）
                 if (neighborLight == 0) continue;
                 
+                // 从 Section 坐标和局部坐标重建世界坐标
+                int nx = (nSx << 4) | nLocalX;
+                int ny = (nSy << 4) | nLocalY;
+                int nz = (nSz << 4) | nLocalZ;
+                
                 int64_t neighborPos;
                 world->packBlockPos(nx, ny, nz, neighborPos);
                 size_t targetShard = getQueueShardIndex(nx, nz);
@@ -850,6 +895,7 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
                     if (registry.isConditionallyOpaque(neighborId)) {
                         recheckFlags |= FLAG_HAS_SIDED_TRANSPARENT;
                     }
+                    trackActiveShard(targetShard, false);
                     pendingVec2[targetShard].emplace_back(
                         neighborPos, neighborLight, ALL_DIRECTIONS, recheckFlags);
                     continue;  // ⚠️ 关键：不清零，直接跳过
@@ -865,6 +911,7 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
                         if (registry.isConditionallyOpaque(neighborId)) {
                             writeFlags |= FLAG_HAS_SIDED_TRANSPARENT;
                         }
+                        trackActiveShard(targetShard, false);
                         pendingVec2[targetShard].emplace_back(
                             neighborPos, neighborEmission, ALL_DIRECTIONS, writeFlags);
                         // 注意：不 continue，继续执行清零和传播
@@ -900,16 +947,20 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
                     if (registry.isConditionallyOpaque(neighborId)) {
                         propagateFlags |= FLAG_HAS_SIDED_TRANSPARENT;
                     }
+                    // 追踪活跃分片
+                    trackActiveShard(targetShard, true);
                     pendingVec1[targetShard].emplace_back(neighborPos, static_cast<uint8_t>(targetLevel), nextDirs, propagateFlags);
                 }
             }
         } // end for dir
     } // end while
     
-    // 5. 批量推送到各个分片
-    for (size_t i = 0; i < QUEUE_SHARD_COUNT; ++i) {
-        if (pendingVec1[i].empty() && (IsDecrease ? pendingVec2[i].empty() : true)) continue;
-        
+    // 5. 批量推送到活跃分片（只遍历有数据的分片）
+    // 对 activeShards 去重（可能有重复添加）
+    std::sort(activeShards.begin(), activeShards.end());
+    activeShards.erase(std::unique(activeShards.begin(), activeShards.end()), activeShards.end());
+    
+    for (size_t i : activeShards) {
         std::lock_guard<std::mutex> lock(queueShards_[i].mutex);
         
         // 推送到对应的队列
@@ -941,11 +992,15 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
         }
     }
     
-    // 6. 批量标记受光照更新影响的 Section
-    {
-        std::lock_guard<std::mutex> lock(affectedSectionsMutex_);
-        for (int64_t sectionPos : dirtySections) {
-            affectedSections_.insert(sectionPos);
+    // 6. 批量标记受光照更新影响的 Section（先排序去重）
+    if (world && !dirtySectionsVec.empty()) {
+        std::sort(dirtySectionsVec.begin(), dirtySectionsVec.end());
+        dirtySectionsVec.erase(std::unique(dirtySectionsVec.begin(), dirtySectionsVec.end()), dirtySectionsVec.end());
+        
+        for (int64_t sectionPos : dirtySectionsVec) {
+            int sx, sy, sz;
+            unpackSectionPos(sectionPos, sx, sy, sz);
+            world->markSectionLightAffected(sx, sy, sz);
         }
     }
     

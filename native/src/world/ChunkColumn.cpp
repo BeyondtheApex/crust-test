@@ -7,6 +7,7 @@
 #include "BlockStateRegistry.h"
 #include "memory/ChunkColumnPool.h"
 #include "memory/Allocator.h"
+#include "memory/GlobalStats.h"
 #include <new>
 #include <cstdlib>
 
@@ -73,12 +74,34 @@ void ChunkColumn_operator_delete_old(void* ptr) {
 
     ChunkColumn::~ChunkColumn()
     {
-        // 释放所有分配的页
+        // 删除所有 Section 句柄（Section 的生命周期跟随 ChunkColumn）
+        auto& stats = GlobalStats::getInstance();
+        auto& pool = SectionPool::getInstance();
+        
         for (int i = 0; i < DIRECTORY_SIZE; ++i)
         {
             if (pages_[i])
             {
-                delete[] pages_[i];
+                // 遍历页内所有 Section 句柄并删除
+                for (int j = 0; j < PAGE_SIZE; ++j)
+                {
+                    uint32_t handle = pages_[i][j];
+                    if (handle != SectionPool::INVALID_HANDLE)
+                    {
+                        Section* section = pool.handleToSection(handle);
+                        if (section)
+                        {
+                            // 记录统计信息
+                            SectionState state = section->getState();
+                            stats.onSectionDestroyed(state);
+                            stats.onSectionReleased();
+                            
+                            delete section;  // 调用析构函数并归还到池
+                        }
+                        pages_[i][j] = SectionPool::INVALID_HANDLE;
+                    }
+                }
+                memory::deallocate(pages_[i]);
                 pages_[i] = nullptr;
             }
         }
@@ -103,14 +126,20 @@ void ChunkColumn_operator_delete_old(void* ptr) {
         uint32_t offset = idx & PAGE_MASK;
 
         // 检查页是否存在
-        Section **page = pages_[pageIdx];
+        uint32_t* page = pages_[pageIdx];
         if (!page)
         {
             return nullptr;
         }
 
-        // 返回 Section
-        return page[offset];
+        // 获取句柄并转换为指针
+        uint32_t handle = page[offset];
+        if (handle == SectionPool::INVALID_HANDLE)
+        {
+            return nullptr;
+        }
+        
+        return SectionPool::getInstance().handleToSection(handle);
     }
 
     void ChunkColumn::setSection(int sectionY, Section *section)
@@ -127,15 +156,27 @@ void ChunkColumn_operator_delete_old(void* ptr) {
         // 如果页不存在，按需分配
         if (!pages_[pageIdx])
         {
-            pages_[pageIdx] = new Section *[PAGE_SIZE];
-            std::memset(pages_[pageIdx], 0, sizeof(Section *) * PAGE_SIZE);
+            pages_[pageIdx] = static_cast<uint32_t*>(memory::allocate(PAGE_SIZE * sizeof(uint32_t)));
+            // 初始化为无效句柄
+            for (int i = 0; i < PAGE_SIZE; ++i)
+            {
+                pages_[pageIdx][i] = SectionPool::INVALID_HANDLE;
+            }
         }
 
-        // 获取旧的 Section
-        Section *oldSection = pages_[pageIdx][offset];
+        // 获取旧的句柄
+        uint32_t oldHandle = pages_[pageIdx][offset];
+        Section* oldSection = (oldHandle != SectionPool::INVALID_HANDLE) 
+            ? SectionPool::getInstance().handleToSection(oldHandle) 
+            : nullptr;
 
-        // 设置新的 Section
-        pages_[pageIdx][offset] = section;
+        // 计算新句柄
+        uint32_t newHandle = (section != nullptr)
+            ? SectionPool::getInstance().ptrToHandle(section)
+            : SectionPool::INVALID_HANDLE;
+        
+        // 设置新的句柄
+        pages_[pageIdx][offset] = newHandle;
 
         // 更新统计
         if (oldSection == nullptr && section != nullptr)
@@ -163,6 +204,72 @@ void ChunkColumn_operator_delete_old(void* ptr) {
         else if (oldSection != nullptr && section != nullptr)
         {
             // 替换 Section - 更新 nonEmptyMask_
+            if (!section->isEmpty())
+            {
+                setBit(nonEmptyMask_, idx);
+            }
+            else
+            {
+                clearBit(nonEmptyMask_, idx);
+            }
+        }
+    }
+
+    void ChunkColumn::setSectionByHandle(int sectionY, Section* section, uint32_t handle)
+    {
+        // 边界检查
+        if (sectionY < MIN_SECTION_Y || sectionY > MAX_SECTION_Y)
+        {
+            return;
+        }
+
+        const int idx = sectionY + Y_OFFSET;
+        const int pageIdx = idx >> PAGE_SHIFT;
+        const int offset = idx & PAGE_MASK;
+
+        // 分配页面（如需要）
+        if (!pages_[pageIdx])
+        {
+            if (section == nullptr && handle == SectionPool::INVALID_HANDLE)
+            {
+                return; // 无需操作
+            }
+            // 使用项目的内存分配器保持一致性
+            pages_[pageIdx] = static_cast<uint32_t*>(memory::allocate(PAGE_SIZE * sizeof(uint32_t)));
+            for (int i = 0; i < PAGE_SIZE; ++i)
+            {
+                pages_[pageIdx][i] = SectionPool::INVALID_HANDLE;
+            }
+        }
+
+        // 获取旧的句柄
+        uint32_t oldHandle = pages_[pageIdx][offset];
+        Section* oldSection = (oldHandle != SectionPool::INVALID_HANDLE) 
+            ? SectionPool::getInstance().handleToSection(oldHandle) 
+            : nullptr;
+
+        // 直接设置新的句柄（避免 ptrToHandle 转换！）
+        pages_[pageIdx][offset] = handle;
+
+        // 更新统计
+        if (oldSection == nullptr && section != nullptr)
+        {
+            sectionCount_++;
+            setBit(existsMask_, idx);
+            if (!section->isEmpty())
+            {
+                setBit(nonEmptyMask_, idx);
+            }
+        }
+        else if (oldSection != nullptr && section == nullptr)
+        {
+            sectionCount_--;
+            clearBit(existsMask_, idx);
+            clearBit(nonEmptyMask_, idx);
+            flags_ |= (FLAG_TOP_DIRTY | FLAG_BOTTOM_DIRTY);
+        }
+        else if (oldSection != nullptr && section != nullptr)
+        {
             if (!section->isEmpty())
             {
                 setBit(nonEmptyMask_, idx);

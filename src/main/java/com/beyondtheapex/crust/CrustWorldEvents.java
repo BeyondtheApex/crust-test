@@ -1,6 +1,7 @@
 package com.beyondtheapex.crust;
 
-import com.beyondtheapex.crust.native_bridge.CrustNative;
+import com.beyondtheapex.crust.native_bridge.CrustGenerator;
+import com.beyondtheapex.crust.native_bridge.NativeLoader;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
@@ -25,18 +26,24 @@ public class CrustWorldEvents {
     
     @SubscribeEvent
     public static void onWorldLoad(LevelEvent.Load event) {
-        if (!CrustNative.isInitialized()) {
+        if (!NativeLoader.isInitialized()) {
             return;
         }
         
         if (event.getLevel() instanceof Level level) {
-            boolean isClient = level instanceof ClientLevel;
+            // 【关键】只注册服务端世界
+            // 客户端使用原版逻辑，不需要 C++ 核心
+            if (!(level instanceof ServerLevel)) {
+                LOGGER.debug("[Crust] Skipping client world registration: {}", 
+                    level.dimension().location());
+                return;
+            }
             
-            // 注册世界（ServerLevel 和 ClientLevel）
+            // 注册服务端世界
             int worldId = CrustWorldManager.registerWorld(level);
             if (worldId >= 0) {
-                LOGGER.info("[Crust] World {} registered as worldId={} (client={})",
-                    level.dimension().location(), worldId, isClient);
+                LOGGER.info("[Crust] World {} registered as worldId={}",
+                    level.dimension().location(), worldId);
             }
         }
     }
@@ -48,7 +55,7 @@ public class CrustWorldEvents {
             
             // 服务端世界需要移除生成器
             if (level instanceof ServerLevel && worldId >= 0) {
-                CrustNative.removeGenerator(worldId);
+                CrustGenerator.removeGenerator(worldId);
             }
             
             CrustWorldManager.unregisterWorld(level);

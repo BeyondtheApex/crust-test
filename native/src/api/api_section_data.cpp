@@ -4,8 +4,8 @@
 
 #include "crust_api.h"
 #include "memory/SectionData.h"
-#include "memory/SectionAllocator.h"
-#include "memory/GlobalComplexDataStore.h"
+#include "memory/SectionDataPool.h"
+#include "memory/UnifiedComplexData.h"  // for INVALID_COMPLEX_ID
 
 extern "C" {
 
@@ -14,15 +14,15 @@ extern "C" {
 // ============================================================================
 
 CRUST_API void* crust_allocSection() {
-    return crust::SectionAllocator::allocate();
+    return crust::SectionDataPool::getInstance().allocate();
 }
 
 CRUST_API void crust_freeSection(void* section) {
-    crust::SectionAllocator::deallocate(static_cast<crust::SectionData*>(section));
+    crust::SectionDataPool::getInstance().deallocate(static_cast<crust::SectionData*>(section));
 }
 
 CRUST_API void* crust_allocSectionEmpty() {
-    return crust::SectionAllocator::allocateEmpty();
+    return crust::SectionDataPool::getInstance().allocateEmpty();
 }
 
 CRUST_API uint16_t* crust_getSectionBlocks(void* section) {
@@ -58,29 +58,6 @@ CRUST_API int crust_getSectionSkyLightOffset() {
 
 CRUST_API int crust_getSectionTotalSize() {
     return static_cast<int>(sizeof(crust::SectionData));
-}
-
-// ============================================================================
-// GlobalComplexDataStore 操作
-// ============================================================================
-
-CRUST_API uint32_t crust_allocComplexData(uint8_t type) {
-    auto dataType = static_cast<crust::ComplexDataType>(type);
-    return crust::GlobalComplexDataStore::instance().allocate(dataType);
-}
-
-CRUST_API void crust_freeComplexData(uint32_t id) {
-    crust::GlobalComplexDataStore::instance().release(id);
-}
-
-CRUST_API void crust_setSectionComplexId(void* section, uint32_t complexId) {
-    if (!section) return;
-    static_cast<crust::SectionData*>(section)->header.complex_id = complexId;
-}
-
-CRUST_API uint32_t crust_getSectionComplexId(void* section) {
-    if (!section) return crust::INVALID_COMPLEX_ID;
-    return static_cast<crust::SectionData*>(section)->header.complex_id;
 }
 
 // ============================================================================

@@ -4,19 +4,51 @@
 
 #include "io/CrustRegionCompressedIO.h"
 #include "memory/SectionData.h"
+#include "memory/SectionComplexData.h"
+#include "memory/SectionStructureData.h"
+#include "memory/SectionEntityData.h"
+#include "memory/SectionTickData.h"
+#include "memory/UnifiedComplexData.h"
+#include "memory/UnifiedComplexDataStore.h"
 #include "world/World.h"
 #include "world/ChunkColumn.h"
 #include "section/Section.h"
-#include "memory/GlobalComplexDataStore.h"
 #include <cstdio>
 #include <algorithm>
+#include <unordered_map>
+#include <mutex>
 
 #ifdef _MSC_VER
 #include <intrin.h>
 #endif
 
 namespace crust {
+
 namespace io {
+
+// ============================================================================
+// 各数据部分的压缩配置
+// ============================================================================
+
+// 区块基础数据 (方块、光照、高度图) - 使用 LZ4 快速压缩
+static const CompressionConfig CHUNK_DATA_COMPRESSION = 
+    CompressionConfig(CompressionType::LZ4, CompressionLevel::DEFAULT);
+
+// BlockEntity 复杂数据 - 使用 LZ4 快速压缩
+static const CompressionConfig BLOCK_ENTITY_COMPRESSION = 
+    CompressionConfig(CompressionType::LZ4, CompressionLevel::DEFAULT);
+
+// Structure 复杂数据 - 使用 LZ4 快速压缩
+static const CompressionConfig STRUCTURE_COMPRESSION = 
+    CompressionConfig(CompressionType::LZ4, CompressionLevel::DEFAULT);
+
+// Entity 复杂数据 - 使用 LZ4 快速压缩
+static const CompressionConfig ENTITY_COMPRESSION = 
+    CompressionConfig(CompressionType::LZ4, CompressionLevel::DEFAULT);
+
+// Tick 计划刻数据 - 使用 LZ4 快速压缩
+static const CompressionConfig TICK_DATA_COMPRESSION = 
+    CompressionConfig(CompressionType::LZ4, CompressionLevel::DEFAULT);
 
 // ============================================================================
 // CrustRegionCompressedWriter 实现
@@ -69,28 +101,41 @@ int CrustRegionCompressedWriter::writeFromWorld(World* world,
 bool CrustRegionCompressedWriter::writeChunk(ChunkColumn* chunk) {
     if (!chunk || !file_) return false;
     
+    int32_t chunkX = chunk->getChunkX();
+    int32_t chunkZ = chunk->getChunkZ();
+    
     // 1. 序列化区块
     std::vector<uint8_t> rawData = serializeChunk(chunk);
     if (rawData.empty()) return false;
     
-    // 2. 压缩
+    // 2. 收集复杂数据 (如果启用)
+    if (options_.includeComplexData) {
+        for (int8_t sy = options_.minSectionY; sy <= options_.maxSectionY; sy++) {
+            Section* section = chunk->getSection(sy);
+            if (section && section->isInflated()) {
+                serializeSectionComplexData(section, chunkX, chunkZ, sy);
+            }
+        }
+    }
+    
+    // 3. 压缩
     std::vector<uint8_t> compressedData = CompressorHelper::compress(rawData, options_.compression);
     if (compressedData.empty()) {
         // 压缩失败，使用原始数据
         compressedData = rawData;
     }
     
-    // 3. 获取当前位置
+    // 4. 获取当前位置
     uint64_t currentOffset = static_cast<uint64_t>(ftell(file_));
     
-    // 4. 写入压缩数据
+    // 5. 写入压缩数据
     size_t written = fwrite(compressedData.data(), 1, compressedData.size(), file_);
     if (written != compressedData.size()) return false;
     
-    // 5. 记录索引
+    // 6. 记录索引
     ChunkIndexEntry entry;
-    entry.chunkX = chunk->getChunkX();
-    entry.chunkZ = chunk->getChunkZ();
+    entry.chunkX = chunkX;
+    entry.chunkZ = chunkZ;
     entry.fileOffset = currentOffset;
     entry.compressedSize = static_cast<uint32_t>(compressedData.size());
     entry.uncompressedSize = static_cast<uint32_t>(rawData.size());
@@ -180,7 +225,7 @@ void CrustRegionCompressedWriter::serializeSection(std::vector<uint8_t>& buffer,
     
     // Section 头部 (8 bytes)
     buffer.push_back(static_cast<uint8_t>(sectionY));  // sectionY
-    buffer.push_back(data->header.flags);               // flags
+    buffer.push_back(data->header.reserved_01);         // 保留字节
     buffer.push_back(data->header.state);               // state
     buffer.push_back(0);                                // reserved
     
@@ -209,24 +254,158 @@ void CrustRegionCompressedWriter::serializeSection(std::vector<uint8_t>& buffer,
                   reinterpret_cast<const uint8_t*>(&lod) + sizeof(LODHeader));
 }
 
+void CrustRegionCompressedWriter::serializeSectionComplexData(Section* section, 
+                                                               int32_t chunkX, int32_t chunkZ, 
+                                                               int8_t sectionY) {
+    // 使用新的 UnifiedComplexData API
+    UnifiedComplexData* unified = section->getComplexData();
+    if (!unified) return;  // 没有任何复杂数据
+    
+    // 辅助 lambda: 压缩并写入复杂数据块
+    auto writeCompressedBlock = [this, chunkX, chunkZ, sectionY](
+        const uint8_t* rawData, size_t rawSize, uint16_t entryCount,
+        SectionDataType dataType, const CompressionConfig& compression) {
+        
+        if (rawSize == 0) return;
+        
+        uint32_t offset = static_cast<uint32_t>(complexPool_.size());
+        
+        // 尝试压缩
+        std::vector<uint8_t> compressed = CompressorHelper::compress(
+            std::vector<uint8_t>(rawData, rawData + rawSize), compression);
+        
+        bool useCompression = !compressed.empty() && compressed.size() < rawSize;
+        const uint8_t* dataToWrite = useCompression ? compressed.data() : rawData;
+        size_t dataSize = useCompression ? compressed.size() : rawSize;
+        
+        ComplexDataBlockHeader blockHeader;
+        blockHeader.dataSize = static_cast<uint32_t>(dataSize);
+        blockHeader.entryCount = entryCount;
+        blockHeader.compressionType = useCompression ? 
+            static_cast<uint8_t>(compression.type) : 0;
+        blockHeader.flags = useCompression ? 1 : 0;  // bit 0: compressed
+        // 原始大小存储在扩展区域 (如果压缩了)
+        
+        size_t oldSize = complexPool_.size();
+        // 如果压缩了，需要额外存储原始大小 (4 bytes)
+        size_t extraHeaderSize = useCompression ? sizeof(uint32_t) : 0;
+        complexPool_.resize(oldSize + sizeof(ComplexDataBlockHeader) + extraHeaderSize + dataSize);
+        
+        std::memcpy(complexPool_.data() + oldSize, &blockHeader, sizeof(blockHeader));
+        size_t writePos = oldSize + sizeof(ComplexDataBlockHeader);
+        
+        if (useCompression) {
+            uint32_t originalSize = static_cast<uint32_t>(rawSize);
+            std::memcpy(complexPool_.data() + writePos, &originalSize, sizeof(originalSize));
+            writePos += sizeof(originalSize);
+        }
+        
+        std::memcpy(complexPool_.data() + writePos, dataToWrite, dataSize);
+        
+        complexIndices_.emplace_back(chunkX, chunkZ, sectionY, dataType, offset);
+        complexFlags_ |= static_cast<uint32_t>(dataType);
+    };
+    
+    // 1. 序列化 BlockEntity 数据
+    SectionComplexData* blockEntityData = unified->getBlockEntityData();
+    if (blockEntityData && blockEntityData->getCount() > 0) {
+        size_t serializedSize = blockEntityData->getSerializedSize();
+        if (serializedSize > 0) {
+            std::vector<uint8_t> tempBuffer(serializedSize);
+            blockEntityData->serialize(tempBuffer.data(), serializedSize);
+            writeCompressedBlock(tempBuffer.data(), serializedSize,
+                                 blockEntityData->getCount(),
+                                 SectionDataType::BLOCK_ENTITY,
+                                 BLOCK_ENTITY_COMPRESSION);
+        }
+    }
+    
+    // 2. 序列化 Structure 数据
+    SectionStructureData* structData = unified->getStructureData();
+    if (structData && !structData->isEmpty()) {
+        size_t serializedSize = structData->getSerializedSize();
+        if (serializedSize > 0) {
+            std::vector<uint8_t> tempBuffer(serializedSize);
+            structData->serialize(tempBuffer.data(), serializedSize);
+            uint16_t entryCount = static_cast<uint16_t>(
+                structData->getStructureStartCount() + structData->getStructureRefCount());
+            writeCompressedBlock(tempBuffer.data(), serializedSize,
+                                 entryCount,
+                                 SectionDataType::STRUCTURE,
+                                 STRUCTURE_COMPRESSION);
+        }
+    }
+    
+    // 3. 序列化 Entity 数据
+    SectionEntityData* entityData = unified->getEntityData();
+    if (entityData && !entityData->isEmpty()) {
+        size_t serializedSize = entityData->getSerializedSize();
+        if (serializedSize > 0) {
+            std::vector<uint8_t> tempBuffer(serializedSize);
+            entityData->serialize(tempBuffer.data(), serializedSize);
+            writeCompressedBlock(tempBuffer.data(), serializedSize,
+                                 entityData->getCount(),
+                                 SectionDataType::ENTITY,
+                                 ENTITY_COMPRESSION);
+        }
+    }
+    
+    // 4. 序列化 Tick 数据 (块和流体 Tick 一起序列化)
+    SectionTickData* tickData = unified->getTickData();
+    if (tickData && !tickData->isEmpty()) {
+        size_t serializedSize = tickData->getSerializedSize();
+        if (serializedSize > 0) {
+            std::vector<uint8_t> tempBuffer(serializedSize);
+            tickData->serialize(tempBuffer.data(), serializedSize);
+            writeCompressedBlock(tempBuffer.data(), serializedSize,
+                                 tickData->getTotalCount(),
+                                 SectionDataType::BLOCK_TICKS,
+                                 TICK_DATA_COMPRESSION);
+            // 同时标记 FLUID_TICKS
+            complexFlags_ |= static_cast<uint32_t>(SectionDataType::FLUID_TICKS);
+        }
+    }
+}
+
 void CrustRegionCompressedWriter::finish() {
     if (!file_) return;
     
-    // 1. 记录索引表位置
+    // 1. 记录区块索引表位置
     uint64_t indexPos = static_cast<uint64_t>(ftell(file_));
     
-    // 2. 写入索引表
+    // 2. 写入区块索引表
     if (!entries_.empty()) {
         fwrite(entries_.data(), sizeof(ChunkIndexEntry), entries_.size(), file_);
     }
     
-    // 3. 更新头部
+    // 3. 写入复杂数据索引表 (如果有)
+    uint64_t complexIndexPos = 0;
+    if (!complexIndices_.empty()) {
+        complexIndexPos = static_cast<uint64_t>(ftell(file_));
+        fwrite(complexIndices_.data(), sizeof(SectionComplexIndex), complexIndices_.size(), file_);
+    }
+    
+    // 4. 写入复杂数据池 (如果有)
+    uint64_t complexPoolPos = 0;
+    if (!complexPool_.empty()) {
+        complexPoolPos = static_cast<uint64_t>(ftell(file_));
+        fwrite(complexPool_.data(), 1, complexPool_.size(), file_);
+    }
+    
+    // 5. 更新头部
     header_.chunkCount = static_cast<uint32_t>(entries_.size());
     header_.indexOffset = indexPos;
     header_.indexCount = static_cast<uint32_t>(entries_.size());
     header_.dataSize = dataSize_;
     
-    // 4. 写入头部
+    // 复杂数据相关
+    header_.complexIndexOffset = complexIndexPos;
+    header_.complexIndexCount = static_cast<uint32_t>(complexIndices_.size());
+    header_.complexPoolOffset = complexPoolPos;
+    header_.complexPoolSize = complexPool_.size();
+    header_.complexFlags = complexFlags_;
+    
+    // 6. 写入头部
     fseek(file_, 0, SEEK_SET);
     fwrite(&header_, sizeof(header_), 1, file_);
     
@@ -314,6 +493,27 @@ CrustRegionCompressedReader::CrustRegionCompressedReader(const std::string& path
         // 建立索引缓存
         for (uint32_t i = 0; i < header_->indexCount; i++) {
             indexCache_[coordKey(indexTable_[i].chunkX, indexTable_[i].chunkZ)] = static_cast<int>(i);
+        }
+    }
+    
+    // ===== 初始化复杂数据访问指针 =====
+    if (header_->hasComplexData()) {
+        // 设置复杂数据索引表指针
+        if (header_->complexIndexOffset > 0 && header_->complexIndexCount > 0) {
+            complexIndexTable_ = reinterpret_cast<const SectionComplexIndex*>(
+                reinterpret_cast<const uint8_t*>(mapped_) + header_->complexIndexOffset);
+            
+            // 建立复杂数据索引缓存
+            for (uint32_t i = 0; i < header_->complexIndexCount; i++) {
+                const SectionComplexIndex& idx = complexIndexTable_[i];
+                uint64_t key = complexKey(idx.chunkX, idx.chunkZ, idx.sectionY, idx.dataType);
+                complexIndexCache_[key] = i;
+            }
+        }
+        
+        // 设置复杂数据池指针
+        if (header_->complexPoolOffset > 0 && header_->complexPoolSize > 0) {
+            complexPoolPtr_ = reinterpret_cast<const uint8_t*>(mapped_) + header_->complexPoolOffset;
         }
     }
 }
@@ -494,9 +694,143 @@ bool CrustRegionCompressedReader::deserializeChunk(World* world, const std::vect
             std::memcpy(&lod, ptr, sizeof(LODHeader));
             ptr += sizeof(LODHeader);
         }
+        
+        // 加载该 Section 的复杂数据 (如果有)
+        if (hasComplexData()) {
+            deserializeComplexDataToSection(section, targetCx, targetCz, sectionY);
+        }
     }
     
     return true;
+}
+
+std::vector<uint8_t> CrustRegionCompressedReader::decompressComplexBlock(
+    const SectionComplexIndex& index) const {
+    
+    if (!complexPoolPtr_ || !header_) return {};
+    
+    // 定位到复杂数据块
+    const uint8_t* blockPtr = complexPoolPtr_ + index.dataOffset;
+    
+    // 读取块头部
+    ComplexDataBlockHeader blockHeader;
+    std::memcpy(&blockHeader, blockPtr, sizeof(blockHeader));
+    blockPtr += sizeof(ComplexDataBlockHeader);
+    
+    // 检查是否压缩
+    bool isCompressed = (blockHeader.flags & 1) != 0;
+    
+    if (!isCompressed) {
+        // 无压缩，直接返回数据
+        return std::vector<uint8_t>(blockPtr, blockPtr + blockHeader.dataSize);
+    }
+    
+    // 读取原始大小
+    uint32_t originalSize;
+    std::memcpy(&originalSize, blockPtr, sizeof(originalSize));
+    blockPtr += sizeof(originalSize);
+    
+    // 解压数据
+    uint32_t compressedSize = blockHeader.dataSize - sizeof(originalSize);
+    return CompressorHelper::decompressToVector(
+        blockPtr, compressedSize, originalSize,
+        static_cast<CompressionType>(blockHeader.compressionType));
+}
+
+bool CrustRegionCompressedReader::deserializeComplexDataToSection(
+    Section* section, int32_t chunkX, int32_t chunkZ, int8_t sectionY) const {
+    
+    if (!section || !complexIndexTable_ || !complexPoolPtr_) return false;
+    
+    bool anyLoaded = false;
+    
+    // 获取或创建 UnifiedComplexData
+    UnifiedComplexData* unified = section->getOrCreateComplexData();
+    if (!unified) return false;
+    
+    // 尝试加载各类型复杂数据
+    static const SectionDataType dataTypes[] = {
+        SectionDataType::BLOCK_ENTITY,
+        SectionDataType::STRUCTURE,
+        SectionDataType::ENTITY,
+        SectionDataType::BLOCK_TICKS
+    };
+    
+    for (SectionDataType dataType : dataTypes) {
+        uint64_t key = complexKey(chunkX, chunkZ, sectionY, static_cast<uint8_t>(dataType));
+        auto it = complexIndexCache_.find(key);
+        if (it == complexIndexCache_.end()) continue;
+        
+        const SectionComplexIndex& index = complexIndexTable_[it->second];
+        
+        // 解压数据块
+        std::vector<uint8_t> decompressed = decompressComplexBlock(index);
+        if (decompressed.empty()) continue;
+        
+        // 根据类型反序列化
+        switch (dataType) {
+            case SectionDataType::BLOCK_ENTITY: {
+                SectionComplexData* blockEntityData = unified->getOrCreateBlockEntityData();
+                if (blockEntityData) {
+                    blockEntityData->deserialize(decompressed.data(), decompressed.size());
+                    anyLoaded = true;
+                }
+                break;
+            }
+            case SectionDataType::STRUCTURE: {
+                SectionStructureData* structData = unified->getOrCreateStructureData();
+                if (structData) {
+                    structData->deserialize(decompressed.data(), decompressed.size());
+                    anyLoaded = true;
+                }
+                break;
+            }
+            case SectionDataType::ENTITY: {
+                SectionEntityData* entityData = unified->getOrCreateEntityData();
+                if (entityData) {
+                    entityData->deserialize(decompressed.data(), decompressed.size());
+                    anyLoaded = true;
+                }
+                break;
+            }
+            case SectionDataType::BLOCK_TICKS: {
+                // BLOCK_TICKS 包含 block 和 fluid ticks
+                SectionTickData* tickData = unified->getOrCreateTickData();
+                if (tickData) {
+                    tickData->deserialize(decompressed.data(), decompressed.size());
+                    anyLoaded = true;
+                }
+                break;
+            }
+            default:
+                break;
+        }
+    }
+    
+    return anyLoaded;
+}
+
+int CrustRegionCompressedReader::loadComplexDataToChunk(
+    World* world, int32_t chunkX, int32_t chunkZ) const {
+    
+    if (!world || !hasComplexData()) return 0;
+    
+    ChunkColumn* column = world->getColumn(chunkX, chunkZ);
+    if (!column) return 0;
+    
+    int loadedCount = 0;
+    
+    // 遍历所有 Section，加载复杂数据
+    for (int8_t sy = header_->minSectionY; sy <= header_->maxSectionY; sy++) {
+        Section* section = column->getSection(sy);
+        if (section && section->isInflated()) {
+            if (deserializeComplexDataToSection(section, chunkX, chunkZ, sy)) {
+                loadedCount++;
+            }
+        }
+    }
+    
+    return loadedCount;
 }
 
 } // namespace io

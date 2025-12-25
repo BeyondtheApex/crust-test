@@ -23,37 +23,55 @@ protected:
 // ============================================================================
 
 TEST_F(StressTest, MassiveSectionCreation) {
-    World world(0, true);
-    
-    auto start = std::chrono::high_resolution_clock::now();
-    
-    // 创建 10000 个 Section
-    for (int x = 0; x < 100; ++x) {
-        for (int z = 0; z < 100; ++z) {
-            world.getOrCreateSection(x, 0, z);
+    {
+        World world(0, true);
+        
+        auto start = std::chrono::high_resolution_clock::now();
+        
+        // 创建 10000 个 Section
+        for (int x = 0; x < 100; ++x) {
+            for (int z = 0; z < 100; ++z) {
+                world.getOrCreateSection(x, 0, z);
+            }
         }
-    }
-    
-    auto end = std::chrono::high_resolution_clock::now();
-    auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
-    
-    EXPECT_EQ(GlobalStats::getInstance().getTotalSectionsAllocated(), 10000);
-    EXPECT_EQ(world.getSectionCount(), 10000);
-    
-    std::cout << "Created 10000 sections in " << duration.count() << " ms\n";
-    
-    // 清理时间测试
-    auto startCleanup = std::chrono::high_resolution_clock::now();
-    for (int x = 0; x < 100; ++x) {
-        for (int z = 0; z < 100; ++z) {
-            world.unloadSection(x, 0, z);
+        
+        auto end = std::chrono::high_resolution_clock::now();
+        auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
+        
+        EXPECT_EQ(GlobalStats::getInstance().getTotalSectionsAllocated(), 10000);
+        EXPECT_EQ(world.getSectionCount(), 10000);
+        
+        std::cout << "Created 10000 sections in " << duration.count() << " ms\n";
+        
+        // unloadSection 只释放 SectionData，不删除 Section 句柄
+        auto startDeflate = std::chrono::high_resolution_clock::now();
+        for (int x = 0; x < 100; ++x) {
+            for (int z = 0; z < 100; ++z) {
+                world.unloadSection(x, 0, z);
+            }
         }
+        auto endDeflate = std::chrono::high_resolution_clock::now();
+        auto deflateDuration = std::chrono::duration_cast<std::chrono::milliseconds>(endDeflate - startDeflate);
+        
+        // Section 句柄仍然存在
+        EXPECT_EQ(GlobalStats::getInstance().getTotalSectionsAllocated(), 10000);
+        std::cout << "Deflated 10000 sections in " << deflateDuration.count() << " ms\n";
+        
+        // 使用 unloadChunk 删除 Section 句柄
+        auto startCleanup = std::chrono::high_resolution_clock::now();
+        for (int x = 0; x < 100; ++x) {
+            for (int z = 0; z < 100; ++z) {
+                world.unloadChunk(x, z);
+            }
+        }
+        auto endCleanup = std::chrono::high_resolution_clock::now();
+        auto cleanupDuration = std::chrono::duration_cast<std::chrono::milliseconds>(endCleanup - startCleanup);
+        
+        EXPECT_EQ(GlobalStats::getInstance().getTotalSectionsAllocated(), 0);
+        std::cout << "Cleaned 10000 sections in " << cleanupDuration.count() << " ms\n";
     }
-    auto endCleanup = std::chrono::high_resolution_clock::now();
-    auto cleanupDuration = std::chrono::duration_cast<std::chrono::milliseconds>(endCleanup - startCleanup);
-    
+    // World 析构时也会清理
     EXPECT_EQ(GlobalStats::getInstance().getTotalSectionsAllocated(), 0);
-    std::cout << "Cleaned 10000 sections in " << cleanupDuration.count() << " ms\n";
 }
 
 // ============================================================================

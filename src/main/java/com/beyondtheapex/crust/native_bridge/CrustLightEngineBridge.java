@@ -1,10 +1,5 @@
 package com.beyondtheapex.crust.native_bridge;
 
-import net.minecraft.core.SectionPos;
-import net.minecraft.world.level.LightLayer;
-import net.minecraft.world.level.chunk.DataLayer;
-import org.jetbrains.annotations.Nullable;
-
 /**
  * 光照引擎桥接接口
  * 
@@ -28,15 +23,4 @@ public interface CrustLightEngineBridge {
      * @return worldId，未绑定时返回 -1
      */
     int crust$getWorldId();
-    
-    /**
-     * 客户端接收光照数据（来自服务器的数据包）
-     * 
-     * 此方法由 ClientPacketListenerMixin 调用，用于处理客户端接收到的光照数据。
-     * 
-     * @param lightType 光照类型（BLOCK 或 SKY）
-     * @param pos Section 坐标
-     * @param nibble 光照数据（可能为 null）
-     */
-    void crust$clientUpdateLight(LightLayer lightType, SectionPos pos, @Nullable DataLayer nibble);
 }

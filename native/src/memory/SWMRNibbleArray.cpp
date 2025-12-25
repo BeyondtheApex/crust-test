@@ -3,6 +3,7 @@
  */
 
 #include "memory/SWMRNibbleArray.h"
+#include "memory/Allocator.h"
 #include <algorithm>
 
 namespace crust {
@@ -152,7 +153,7 @@ uint8_t* SWMRNibbleArray::toVanillaNibble() const {
         return nullptr;
     }
     
-    uint8_t* result = new uint8_t[ARRAY_SIZE];
+    uint8_t* result = static_cast<uint8_t*>(memory::allocate(ARRAY_SIZE));
     std::memcpy(result, visible_.get(), ARRAY_SIZE);
     return result;
 }

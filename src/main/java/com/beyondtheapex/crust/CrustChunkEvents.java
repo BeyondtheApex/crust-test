@@ -1,7 +1,8 @@
 package com.beyondtheapex.crust;
 
 import com.beyondtheapex.crust.api.ICrustSection;
-import com.beyondtheapex.crust.native_bridge.CrustNative;
+import com.beyondtheapex.crust.native_bridge.CrustSection;
+import com.beyondtheapex.crust.native_bridge.NativeLoader;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -67,7 +68,7 @@ public class CrustChunkEvents {
                 int sectionY = minSectionY + i;
                 
                 // 通知 C++ 卸载 Section
-                CrustNative.unloadSection(worldId, chunkX, sectionY, chunkZ);
+                CrustSection.unloadSection(worldId, chunkX, sectionY, chunkZ);
                 
                 // 标记为已释放（防止继续访问）
                 crustSection.ba_crust$release();
@@ -122,7 +123,7 @@ public class CrustChunkEvents {
                     int sectionY = minSectionY + i;
                     
                     // 确保 C++ 侧有对应的 Section
-                    CrustNative.loadSection(worldId, chunkX, sectionY, chunkZ);
+                    CrustSection.loadSection(worldId, chunkX, sectionY, chunkZ);
                     
                     // 绑定 Java Section 到 C++ Section
                     crustSection.ba_crust$bind(worldId, chunkX, sectionY, chunkZ);

@@ -6,6 +6,9 @@
 #include "world/World.h"
 #include "section/Section.h"
 #include "memory/SectionData.h"
+#include "memory/SectionComplexData.h"
+#include "memory/UnifiedComplexData.h"
+#include "memory/UnifiedComplexDataStore.h"
 
 #include <cstring>
 #include <algorithm>
@@ -134,27 +137,30 @@ void CrustRegionMmapWriter::writeSectionToPool(Section* section, int8_t sectionY
     // 存储 sectionY 到扩展区域
     fileSection->lod_extended[sizeof(LODHeader)] = static_cast<uint8_t>(sectionY);
     
-    // 写入复杂数据 (如果有)
-    if (options_.includeComplexData && data && data->header.complex_id != INVALID_COMPLEX_ID) {
-        // 记录复杂数据引用
-        ComplexDataIndex cidx;
-        cidx.chunk_x = 0;  // 将在 finish 中设置
-        cidx.chunk_z = 0;
-        cidx.section_y = sectionY;
-        cidx.type = static_cast<uint8_t>(ComplexDataType::BLOCK_ENTITY);
-        
-        // 获取复杂数据
-        ComplexDataEntry* complexEntry = GlobalComplexDataStore::instance().get(data->header.complex_id);
-        if (complexEntry && complexEntry->data && complexEntry->data_size > 0) {
-            cidx.data_offset = complexPool_.size();
-            cidx.data_size = complexEntry->data_size;
-            
-            // 复制数据到池
-            size_t oldSize = complexPool_.size();
-            complexPool_.resize(oldSize + complexEntry->data_size);
-            std::memcpy(complexPool_.data() + oldSize, complexEntry->data, complexEntry->data_size);
-            
-            complexIndices_.push_back(cidx);
+    // 写入复杂数据 (如果有) - 使用 UnifiedComplexData API
+    if (options_.includeComplexData) {
+        UnifiedComplexData* unified = section->getComplexData();
+        if (unified) {
+            // 序列化 BlockEntity 数据
+            SectionComplexData* blockEntityData = unified->getBlockEntityData();
+            if (blockEntityData && blockEntityData->getCount() > 0) {
+                size_t serializedSize = blockEntityData->getSerializedSize();
+                if (serializedSize > 0) {
+                    ComplexDataIndex cidx;
+                    cidx.chunk_x = 0;  // 将在 finish 中设置
+                    cidx.chunk_z = 0;
+                    cidx.section_y = sectionY;
+                    cidx.type = static_cast<uint8_t>(ComplexDataType::BLOCK_ENTITY);
+                    cidx.data_offset = complexPool_.size();
+                    cidx.data_size = static_cast<uint32_t>(serializedSize);
+                    
+                    size_t oldSize = complexPool_.size();
+                    complexPool_.resize(oldSize + serializedSize);
+                    blockEntityData->serialize(complexPool_.data() + oldSize, serializedSize);
+                    
+                    complexIndices_.push_back(cidx);
+                }
+            }
         }
     }
 }
@@ -383,12 +389,12 @@ bool CrustRegionMmapReader::loadSectionData(SectionData* dest, int32_t chunkX, i
     
     // 复制非 atomic 部分
     dest->header.state = srcHeader->state;
-    dest->header.flags = srcHeader->flags;
+    dest->header.reserved_01 = srcHeader->reserved_01;  // 保留字节
     dest->header.biome_palette_size = srcHeader->biome_palette_size;
-    dest->header.complex_id = srcHeader->complex_id;
-    dest->header.light_flags = srcHeader->light_flags;
-    dest->header.sky_light_valid = srcHeader->sky_light_valid;
-    dest->header.block_light_valid = srcHeader->block_light_valid;
+    dest->header.reserved_04 = srcHeader->reserved_04;  // 保留字段
+    dest->header.reserved_08 = srcHeader->reserved_08;  // 保留字节
+    dest->header.reserved_09 = srcHeader->reserved_09;  // 保留字节
+    dest->header.reserved_0a = srcHeader->reserved_0a;  // 保留字节
     dest->header.biome_flags = srcHeader->biome_flags;
     dest->header.timestamp = srcHeader->timestamp;
     dest->header.checksum = srcHeader->checksum;

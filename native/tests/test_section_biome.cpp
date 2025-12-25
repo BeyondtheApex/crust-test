@@ -10,7 +10,7 @@
 
 #include <gtest/gtest.h>
 #include "memory/SectionData.h"
-#include "memory/SectionAllocator.h"
+#include "memory/SectionDataPool.h"
 #include "section/Section.h"
 #include "BlockStateRegistry.h"
 #include "crust_api.h"
@@ -35,7 +35,7 @@ TEST(BiomeTest, OffsetConstants) {
 }
 
 TEST(BiomeTest, InitEmpty) {
-    SectionData* data = SectionAllocator::allocateEmpty();
+    SectionData* data = SectionDataPool::getInstance().allocateEmpty();
     ASSERT_NE(data, nullptr);
     
     // 默认 biome 应该是 0 (plains)
@@ -50,11 +50,11 @@ TEST(BiomeTest, InitEmpty) {
     // biome_flags 应该是 0
     EXPECT_EQ(data->header.biome_flags, 0);
     
-    SectionAllocator::deallocate(data);
+    SectionDataPool::getInstance().deallocate(data);
 }
 
 TEST(BiomeTest, Fill) {
-    SectionData* data = SectionAllocator::allocateEmpty();
+    SectionData* data = SectionDataPool::getInstance().allocateEmpty();
     
     uint16_t testBiome = 42;  // 某个 biome ID
     data->fillBiome(testBiome);
@@ -69,11 +69,11 @@ TEST(BiomeTest, Fill) {
     
     EXPECT_TRUE(data->isSingleBiome());
     
-    SectionAllocator::deallocate(data);
+    SectionDataPool::getInstance().deallocate(data);
 }
 
 TEST(BiomeTest, GetSet) {
-    SectionData* data = SectionAllocator::allocateEmpty();
+    SectionData* data = SectionDataPool::getInstance().allocateEmpty();
     
     // 初始填充为 biome 10
     data->fillBiome(10);
@@ -94,11 +94,11 @@ TEST(BiomeTest, GetSet) {
     EXPECT_FALSE(data->isSingleBiome());
     EXPECT_EQ(data->header.biome_palette_size, 3);  // 10, 20, 30
     
-    SectionAllocator::deallocate(data);
+    SectionDataPool::getInstance().deallocate(data);
 }
 
 TEST(BiomeTest, PaletteManagement) {
-    SectionData* data = SectionAllocator::allocateEmpty();
+    SectionData* data = SectionDataPool::getInstance().allocateEmpty();
     
     // fillBiome 先设置为第一个 biome，这样 palette_size = 1
     data->fillBiome(100);
@@ -130,11 +130,11 @@ TEST(BiomeTest, PaletteManagement) {
         EXPECT_EQ(actual, expected) << "Failed at index " << i << " (x=" << x << ", y=" << y << ", z=0)";
     }
     
-    SectionAllocator::deallocate(data);
+    SectionDataPool::getInstance().deallocate(data);
 }
 
 TEST(BiomeTest, RecomputeDominantBiome) {
-    SectionData* data = SectionAllocator::allocateEmpty();
+    SectionData* data = SectionDataPool::getInstance().allocateEmpty();
     
     // 设置一些 biome，让 biome 50 占多数
     // 64 个位置：48 个设为 50，16 个设为其他
@@ -153,7 +153,7 @@ TEST(BiomeTest, RecomputeDominantBiome) {
     uint16_t dominant = data->recomputeDominantBiome();
     EXPECT_EQ(dominant, 50);  // 50 占多数
     
-    SectionAllocator::deallocate(data);
+    SectionDataPool::getInstance().deallocate(data);
 }
 
 // ============================================================================

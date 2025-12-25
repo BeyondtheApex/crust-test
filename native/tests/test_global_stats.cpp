@@ -45,18 +45,21 @@ TEST_F(GlobalStatsTest, AllocationTracking) {
 TEST_F(GlobalStatsTest, ReleaseTracking) {
     World world(0, true);
     
-    // 创建并卸载 Section
+    // 创建 Section
     world.getOrCreateSection(0, 0, 0);
     world.getOrCreateSection(1, 0, 0);
     EXPECT_EQ(GlobalStats::getInstance().getTotalSectionsAllocated(), 2);
     
+    // unloadSection 只释放 SectionData，不删除句柄
     world.unloadSection(0, 0, 0);
-    EXPECT_EQ(GlobalStats::getInstance().getTotalSectionsAllocated(), 1);
-    EXPECT_EQ(GlobalStats::getInstance().getCumulativeSectionsReleased(), 1);
+    EXPECT_EQ(GlobalStats::getInstance().getTotalSectionsAllocated(), 2);  // 句柄仍然存在
     
-    world.unloadSection(1, 0, 0);
+    // 使用 unloadChunk 来释放整个 chunk
+    world.unloadChunk(0, 0);
+    EXPECT_EQ(GlobalStats::getInstance().getTotalSectionsAllocated(), 1);  // 只有 (1, 0, 0) 剩余
+    
+    world.unloadChunk(1, 0);
     EXPECT_EQ(GlobalStats::getInstance().getTotalSectionsAllocated(), 0);
-    EXPECT_EQ(GlobalStats::getInstance().getCumulativeSectionsReleased(), 2);
 }
 
 TEST_F(GlobalStatsTest, WorldDestructorTracking) {

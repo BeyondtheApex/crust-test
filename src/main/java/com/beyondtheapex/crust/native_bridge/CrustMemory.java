@@ -56,23 +56,39 @@ public class CrustMemory {
     public static final int SECTION_BYTES = SECTION_VOLUME * 2; // 8192 bytes (blocks)
     
     // ========================================================================
-    // Section 对象布局（32 字节句柄，快速路径）
+    // Section 对象布局（64 字节头部）
     // ========================================================================
     
-    /** Section 句柄大小 */
-    public static final int SECTION_HANDLE_SIZE = 32;
+    /** Section 对象头部大小 (C++ sizeof 对齐后) */
+    public static final int SECTION_HEADER_BYTES = 64;
     
-    /** Section 对象内偏移量 */
+    /** 
+     * Section 对象内偏移量
+     * 
+     * C++ Section 布局:
+     * [0x00] LODHeader       (12 字节) - Java 可直接读取
+     * [0x0C] SectionState    (1 字节)
+     * [0x0D] flags           (1 字节)
+     * [0x0E] biome_palette_size (2 字节)
+     * [0x10] data_handle_    (4 字节) - SectionData 句柄 (非指针!)
+     * [0x14] version         (4 字节) - 乐观并发版本号
+     * [0x18] dominant_biome  (2 字节)
+     * [0x1A] reserved        (2 字节)
+     * [0x1C] unified_complex_id (4 字节)
+     * [0x20] reserved2       (32 字节)
+     */
     public static final int SECTION_OFFSET_LOD_HEADER = 0x00;       // LODHeader (12 字节)
-    public static final int SECTION_OFFSET_NON_EMPTY_COUNT = 0x02;  // LODHeader.nonEmptyCount
-    public static final int SECTION_OFFSET_TICKING_COUNT = 0x04;    // LODHeader.tickingCount
-    public static final int SECTION_OFFSET_FLUID_COUNT = 0x06;      // LODHeader.fluidCount
+    public static final int SECTION_OFFSET_NON_EMPTY_COUNT = 0x02;  // LODHeader.nonEmptyCount (short)
+    public static final int SECTION_OFFSET_TICKING_COUNT = 0x04;    // LODHeader.tickingCount (short)
+    public static final int SECTION_OFFSET_FLUID_COUNT = 0x06;      // LODHeader.fluidCount (short)
     public static final int SECTION_OFFSET_STATE = 0x0C;            // SectionState (1 字节)
     public static final int SECTION_OFFSET_FLAGS = 0x0D;            // flags (1 字节)
     public static final int SECTION_OFFSET_BIOME_PALETTE_SIZE = 0x0E; // (2 字节)
-    public static final int SECTION_OFFSET_DATA_PTR = 0x10;         // data_ 指针 (8 字节)
-    public static final int SECTION_OFFSET_VERSION = 0x18;          // version (4 字节)
-    public static final int SECTION_OFFSET_DOMINANT_BIOME = 0x1C;   // (2 字节)
+    public static final int SECTION_OFFSET_DATA_HANDLE = 0x10;      // data_handle_ (4 字节句柄，非指针!)
+    public static final int SECTION_OFFSET_VERSION = 0x14;          // version (4 字节)
+    public static final int SECTION_OFFSET_DOMINANT_BIOME = 0x18;   // (2 字节)
+    public static final int SECTION_OFFSET_RESERVED = 0x1A;         // (2 字节)
+    public static final int SECTION_OFFSET_UNIFIED_COMPLEX_ID = 0x1C; // (4 字节)
     
     /** SectionState 枚举值 */
     public static final int STATE_EMPTY = 0;
@@ -390,6 +406,70 @@ public class CrustMemory {
      */
     public static int readDominantBiome(MemorySegment sectionData) {
         return sectionData.get(ValueLayout.JAVA_SHORT, OFFSET_DOMINANT_BIOME_ID) & 0xFFFF;
+    }
+    
+    // ========================================================================
+    // 直接偏移量读写 (用于 Header 字段)
+    // ========================================================================
+    
+    /**
+     * 从指定偏移量读取 short (int16_t)
+     * @param segment MemorySegment
+     * @param offset 字节偏移量
+     * @return short 值
+     */
+    public static short readShortDirect(MemorySegment segment, long offset) {
+        return segment.get(ValueLayout.JAVA_SHORT, offset);
+    }
+    
+    /**
+     * 向指定偏移量写入 short (int16_t)
+     * @param segment MemorySegment
+     * @param offset 字节偏移量
+     * @param value short 值
+     */
+    public static void writeShortDirect(MemorySegment segment, long offset, short value) {
+        segment.set(ValueLayout.JAVA_SHORT, offset, value);
+    }
+    
+    /**
+     * 从指定偏移量读取 int (int32_t)
+     * @param segment MemorySegment
+     * @param offset 字节偏移量
+     * @return int 值
+     */
+    public static int readIntDirect(MemorySegment segment, long offset) {
+        return segment.get(ValueLayout.JAVA_INT, offset);
+    }
+    
+    /**
+     * 向指定偏移量写入 int (int32_t)
+     * @param segment MemorySegment
+     * @param offset 字节偏移量
+     * @param value int 值
+     */
+    public static void writeIntDirect(MemorySegment segment, long offset, int value) {
+        segment.set(ValueLayout.JAVA_INT, offset, value);
+    }
+    
+    /**
+     * 从指定偏移量读取 byte (int8_t)
+     * @param segment MemorySegment
+     * @param offset 字节偏移量
+     * @return byte 值
+     */
+    public static byte readByteDirect(MemorySegment segment, long offset) {
+        return segment.get(ValueLayout.JAVA_BYTE, offset);
+    }
+    
+    /**
+     * 向指定偏移量写入 byte (int8_t)
+     * @param segment MemorySegment
+     * @param offset 字节偏移量
+     * @param value byte 值
+     */
+    public static void writeByteDirect(MemorySegment segment, long offset, byte value) {
+        segment.set(ValueLayout.JAVA_BYTE, offset, value);
     }
     
     // ========================================================================

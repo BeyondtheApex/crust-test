@@ -20,6 +20,7 @@ import java.lang.foreign.MemorySegment;
 public class CrustLightReader implements LayerLightEventListener {
     
     private final int worldId;
+    @SuppressWarnings("unused")
     private final LightLayer lightLayer;
     private final boolean isBlockLight;
     
@@ -36,31 +37,31 @@ public class CrustLightReader implements LayerLightEventListener {
     
     @Override
     public boolean hasLightWork() {
-        return CrustNative.hasLightWork(worldId);
+        return CrustLight.hasLightWork(worldId);
     }
     
     @Override
     public int runLightUpdates() {
-        return CrustNative.runLightUpdates(worldId, 1000000);
+        return CrustLight.runLightUpdates(worldId, 1000000);
     }
     
     @Override
     public void updateSectionStatus(SectionPos pos, boolean isEmpty) {
-        CrustNative.updateSectionStatus(worldId, pos.x(), pos.y(), pos.z(), isEmpty);
+        CrustLight.updateSectionStatus(worldId, pos.x(), pos.y(), pos.z(), isEmpty);
     }
     
     @Override
     public void setLightEnabled(ChunkPos pos, boolean lightEnabled) {
         if (lightEnabled) {
-            CrustNative.checkChunkEdges(worldId, pos.x, pos.z);
+            CrustLight.checkChunkEdges(worldId, pos.x, pos.z);
         }
     }
     
     @Override
     public void propagateLightSources(ChunkPos pos) {
-        CrustNative.initializeSkyLight(worldId, pos.x, pos.z);
+        CrustLight.initializeSkyLight(worldId, pos.x, pos.z);
     }
-    
+
     /**
      * 获取指定位置的光照等级 - 零拷贝读取
      */
@@ -71,12 +72,12 @@ public class CrustLightReader implements LayerLightEventListener {
         int sz = pos.getZ() >> 4;
         
         // 检查是否为 Uniform Section
-        int uniform = CrustNative.isSectionUniform(worldId, sx, sy, sz);
+        int uniform = CrustLight.isSectionUniform(worldId, sx, sy, sz);
         if (uniform == 1) {
             // Uniform Section - 使用统一光照值
             return isBlockLight 
-                ? CrustNative.getUniformBlockLight(worldId, sx, sy, sz)
-                : CrustNative.getUniformSkyLight(worldId, sx, sy, sz);
+                ? CrustLight.getUniformBlockLight(worldId, sx, sy, sz)
+                : CrustLight.getUniformSkyLight(worldId, sx, sy, sz);
         }
         if (uniform == -1) {
             // Section 不存在
@@ -85,8 +86,8 @@ public class CrustLightReader implements LayerLightEventListener {
         
         // 有 SectionData - 零拷贝读取
         MemorySegment lightPtr = isBlockLight
-            ? CrustNative.getSectionBlockLightPtr(worldId, sx, sy, sz)
-            : CrustNative.getSectionSkyLightPtr(worldId, sx, sy, sz);
+            ? CrustLight.getSectionBlockLightPtr(worldId, sx, sy, sz)
+            : CrustLight.getSectionSkyLightPtr(worldId, sx, sy, sz);
         
         if (lightPtr == null) {
             return isBlockLight ? 0 : 15;
@@ -113,15 +114,15 @@ public class CrustLightReader implements LayerLightEventListener {
         int sz = pos.z();
         
         // 检查 Uniform
-        if (CrustNative.isSectionUniform(worldId, sx, sy, sz) != 0) {
+        if (CrustLight.isSectionUniform(worldId, sx, sy, sz) != 0) {
             // Uniform 或不存在 - 返回 null 或空
             return null;
         }
         
         // 获取光照数据指针
         MemorySegment lightPtr = isBlockLight
-            ? CrustNative.getSectionBlockLightPtr(worldId, sx, sy, sz)
-            : CrustNative.getSectionSkyLightPtr(worldId, sx, sy, sz);
+            ? CrustLight.getSectionBlockLightPtr(worldId, sx, sy, sz)
+            : CrustLight.getSectionSkyLightPtr(worldId, sx, sy, sz);
         
         if (lightPtr == null) {
             return null;
@@ -133,3 +134,4 @@ public class CrustLightReader implements LayerLightEventListener {
         return new DataLayer(data);
     }
 }
+

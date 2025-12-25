@@ -12,22 +12,24 @@ using namespace crust;
 // ============================================================================
 
 /**
- * 获取 Section 对象指针（轻量句柄，32 字节）
+ * 获取 Section 对象指针（轻量句柄，64 字节）
  * 
  * 这是双层架构的快速路径入口：
- * 1. Java 首先获取 Section* (32 字节)
+ * 1. Java 首先获取 Section* (64 字节)
  * 2. 读取 LODHeader 的 nonEmptyCount，如果为 0 直接返回空气（无需访问 data_）
- * 3. 如果需要具体方块，读取偏移 0x10 的 data_ 指针
+ * 3. 如果需要具体方块，调用 getSectionData 获取 SectionData*
  * 
- * Section 内存布局 (32 字节):
+ * Section 内存布局 (64 字节):
  *   [0x00] LODHeader       (12 字节) - Java 可直接读取
  *   [0x0C] SectionState    (1 字节)  - 0=EMPTY, 1=UNIFORM, 2=LOD_ONLY, 3=INFLATED
  *   [0x0D] flags           (1 字节)  - 标志位
  *   [0x0E] biome_palette_size (2 字节)
- *   [0x10] data_           (8 字节)  - SectionData* (仅 INFLATED 状态有效)
- *   [0x18] version         (4 字节)  - 乐观并发版本号
- *   [0x1C] dominant_biome  (2 字节)
- *   [0x1E] reserved        (2 字节)
+ *   [0x10] data_handle_    (4 字节)  - SectionData 句柄 (32位，需通过 API 转换)
+ *   [0x14] version         (4 字节)  - 乐观并发版本号
+ *   [0x18] dominant_biome  (2 字节)
+ *   [0x1A] reserved        (2 字节)
+ *   [0x1C] unified_complex_id (4 字节) - 统一复杂数据索引
+ *   [0x20] reserved2       (32 字节) - 预留给未来扩展
  * 
  * @return Section* 指针，Section 不存在时会创建 EMPTY Section
  */
@@ -72,6 +74,12 @@ CRUST_API void crust_unloadSection(int worldId, int sx, int sy, int sz) {
     World* world = WorldManager::getInstance().getWorld(worldId);
     if (!world) return;
     world->unloadSection(sx, sy, sz);
+}
+
+CRUST_API void crust_unloadChunk(int worldId, int cx, int cz) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return;
+    world->unloadChunk(cx, cz);
 }
 
 CRUST_API int crust_hasSection(int worldId, int sx, int sy, int sz) {

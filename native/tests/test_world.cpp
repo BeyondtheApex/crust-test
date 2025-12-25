@@ -45,7 +45,12 @@ TEST_F(WorldTest, SectionManagement) {
     world->loadSection(0, 0, 0);
     EXPECT_TRUE(world->hasSection(0, 0, 0));
     
+    // unloadSection 只释放 SectionData，Section 句柄仍然存在
     world->unloadSection(0, 0, 0);
+    EXPECT_TRUE(world->hasSection(0, 0, 0));  // 句柄仍然存在
+    
+    // 使用 unloadChunk 来删除整个 chunk
+    world->unloadChunk(0, 0);
     EXPECT_FALSE(world->hasSection(0, 0, 0));
 }
 

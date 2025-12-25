@@ -1,7 +1,7 @@
 package com.beyondtheapex.crust.command;
 
 import com.beyondtheapex.crust.CrustWorldManager;
-import com.beyondtheapex.crust.native_bridge.CrustNative;
+import com.beyondtheapex.crust.native_bridge.CrustRegionIO;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -166,7 +166,7 @@ public class RegionDumper {
         }
         
         // 直接调用 C++ 原生 API 进行转储
-        int result = CrustNative.dumpRegion(worldId, minCx, minCz, maxCx, maxCz, 
+        int result = CrustRegionIO.dumpRegion(worldId, minCx, minCz, maxCx, maxCz, 
                                             outputFile.toAbsolutePath().toString());
         
         if (result >= 0) {
@@ -207,7 +207,7 @@ public class RegionDumper {
         Path outputFile = dumpDir.resolve(fileName);
         
         // 调用 C++ 原生 API 导出注册表
-        int result = CrustNative.dumpBlockRegistry(outputFile.toAbsolutePath().toString());
+        int result = CrustRegionIO.dumpBlockRegistry(outputFile.toAbsolutePath().toString());
         
         if (result == 0) {
             // 计算文件大小

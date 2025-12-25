@@ -83,8 +83,12 @@ TEST_F(ApiTest, SectionManagement) {
     void* ptr = crust_getSectionPtr(0, 0, 0, 0);
     EXPECT_NE(ptr, nullptr);
     
-    // 卸载 Section
+    // unloadSection 只释放 SectionData，Section 句柄仍然存在
     crust_unloadSection(0, 0, 0, 0);
+    EXPECT_EQ(crust_hasSection(0, 0, 0, 0), 1);  // 句柄仍然存在
+    
+    // 使用 unloadChunk 来删除整个 chunk（包括所有 Section）
+    crust_unloadChunk(0, 0, 0);
     EXPECT_EQ(crust_hasSection(0, 0, 0, 0), 0);
 }
 

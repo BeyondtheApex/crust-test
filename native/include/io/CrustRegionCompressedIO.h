@@ -86,11 +86,19 @@ private:
     uint64_t dataOffset_ = HEADER_SIZE;  // 数据从 4KB 后开始
     uint64_t dataSize_ = 0;
     
+    // ===== 复杂数据存储 =====
+    std::vector<SectionComplexIndex> complexIndices_;  // 复杂数据索引
+    std::vector<uint8_t> complexPool_;                  // 复杂数据池
+    uint32_t complexFlags_ = 0;                         // 存在哪些类型的复杂数据
+    
     // 序列化单个区块到字节
     std::vector<uint8_t> serializeChunk(ChunkColumn* chunk);
     
     // 序列化 Section 到字节流
     void serializeSection(std::vector<uint8_t>& buffer, Section* section, int8_t sectionY);
+    
+    // 序列化 Section 复杂数据
+    void serializeSectionComplexData(Section* section, int32_t chunkX, int32_t chunkZ, int8_t sectionY);
 };
 
 // ============================================================================
@@ -156,6 +164,20 @@ public:
     };
     Stats getStats() const;
     
+    /**
+     * 检查是否有复杂数据
+     */
+    bool hasComplexData() const { return header_ && header_->hasComplexData(); }
+    
+    /**
+     * 加载指定区块的复杂数据到 World
+     * @param world 目标世界
+     * @param chunkX 区块 X 坐标
+     * @param chunkZ 区块 Z 坐标
+     * @return 成功加载的复杂数据类型数量
+     */
+    int loadComplexDataToChunk(World* world, int32_t chunkX, int32_t chunkZ) const;
+    
 private:
     std::string path_;
     
@@ -174,6 +196,14 @@ private:
     const ChunkIndexEntry* indexTable_ = nullptr;
     const uint8_t* dataPtr_ = nullptr;
     
+    // ===== 复杂数据访问指针 =====
+    const SectionComplexIndex* complexIndexTable_ = nullptr;
+    const uint8_t* complexPoolPtr_ = nullptr;
+    
+    // 复杂数据查找缓存 (坐标+sectionY+类型 -> 索引位置)
+    // key = (cx << 40) | (cz << 16) | (sectionY << 8) | dataType
+    mutable std::unordered_map<uint64_t, uint32_t> complexIndexCache_;
+    
     // 索引查找缓存 (坐标 -> 条目索引)
     mutable std::unordered_map<uint64_t, int> indexCache_;
     
@@ -183,9 +213,24 @@ private:
                static_cast<uint32_t>(cz);
     }
     
+    // 计算复杂数据索引的哈希键
+    static uint64_t complexKey(int32_t cx, int32_t cz, int8_t sy, uint8_t dataType) {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << 40) |
+               (static_cast<uint64_t>(static_cast<uint32_t>(cz)) << 16) |
+               (static_cast<uint64_t>(static_cast<uint8_t>(sy)) << 8) |
+               static_cast<uint64_t>(dataType);
+    }
+    
     // 反序列化区块
     bool deserializeChunk(World* world, const std::vector<uint8_t>& data,
                           int32_t targetCx, int32_t targetCz) const;
+    
+    // 反序列化复杂数据到 Section
+    bool deserializeComplexDataToSection(Section* section, int32_t chunkX, int32_t chunkZ, 
+                                          int8_t sectionY) const;
+    
+    // 解压复杂数据块
+    std::vector<uint8_t> decompressComplexBlock(const SectionComplexIndex& index) const;
 };
 
 } // namespace io

@@ -5,13 +5,11 @@
  * 1. 使用 SectionData 作为底层存储（64字节对齐）
  * 2. LODHeader 始终存在 - 即使在 LOD_ONLY 状态
  * 3. 完整数据按需分配 (INFLATED 状态)
- * 4. 共享数据零拷贝 (SHARED 状态) - 指向全局池
- * 5. 状态机驱动 CoW - 写时复制自动 inflate
+ * 4. 状态机驱动 CoW - 写时复制自动 inflate
  * 
  * 内存布局:
- * - EMPTY/LOD_ONLY: 只有 Section 对象头部（32字节）
- * - UNIFORM: Section 头部 + 共享 blocks 指针
- * - INFLATED: Section 头部 + SectionData* (完整12KB数据)
+ * - EMPTY/LOD_ONLY/UNIFORM: 只有 Section 对象头部（40字节）
+ * - INFLATED: Section 头部 + SectionData (通过32位句柄引用，完整12KB数据)
  */
 
 #ifndef CRUST_SECTION_H
@@ -21,28 +19,34 @@
 #include "BlockStateRegistry.h"
 #include "memory/LODHeader.h"
 #include "memory/SectionData.h"
+#include "memory/SectionDataPool.h"
+#include "memory/UnifiedComplexData.h"
+#include "memory/UnifiedComplexDataStore.h"
 #include <atomic>
 #include <cstring>
+#include <utility>
 
 namespace crust {
 
 // 前向声明
-class Palette;
+// class Palette;  // 已废弃，移至 deprecated/
 
 /**
  * Section 存储单元
  * 
- * 内存布局 (32 字节头部):
+ * 内存布局 (64 字节头部):
  * [0x00] LODHeader       (12 字节) - Java 可直接读取
  * [0x0C] SectionState    (1 字节)
- * [0x0D] flags           (1 字节) - FLAG_DIRTY(0x01), FLAG_NEEDS_LIGHT_UPDATE(0x02), FLAG_LIGHT_INITIALIZED(0x04)
+ * [0x0D] flags           (1 字节) - FLAG_UNSAVED(0x01), FLAG_NEEDS_LIGHT_UPDATE(0x02), FLAG_LIGHT_INITIALIZED(0x04)
  * [0x0E] biome_palette_size (2 字节)
- * [0x10] data_           (8 字节) - SectionData* 或共享 blocks*
- * [0x18] version         (4 字节) - 乐观并发版本号
- * [0x1C] dominant_biome  (2 字节)
- * [0x1E] reserved        (2 字节)
+ * [0x10] data_handle_    (4 字节) - SectionData 句柄 (仅 INFLATED 状态有效)
+ * [0x14] version         (4 字节) - 乐观并发版本号
+ * [0x18] dominant_biome  (2 字节)
+ * [0x1A] reserved        (2 字节)
+ * [0x1C] unified_complex_id (4 字节) - 统一复杂数据索引
+ * [0x20] reserved2       (32 字节) - 预留给未来扩展
  * 
- * 当 INFLATED 时，data_ 指向 SectionData，提供完整 FFM 访问
+ * 当 INFLATED 时，data_handle_ 通过 SectionDataPool 转换为指针访问
  */
 class Section {
 public:
@@ -52,6 +56,22 @@ public:
     
     void* operator new(size_t size);
     void operator delete(void* ptr) noexcept;
+    
+    // ========================================================================
+    // 静态工厂方法 (Handle-First, 推荐使用)
+    // ========================================================================
+    
+    /**
+     * 创建 Section 并同时返回句柄
+     * 
+     * 这是最高效的创建方式：
+     * - 直接从 TLS 缓存获取句柄 (O(1))
+     * - 通过句柄计算指针 (O(1) 算术运算)
+     * - 使用 placement new 构造对象
+     * 
+     * @return (Section*, handle) 对
+     */
+    static std::pair<Section*, uint32_t> createWithHandle();
     
     // ========================================================================
     // 构造与析构
@@ -116,10 +136,10 @@ public:
      * @return SectionData* 或 nullptr
      */
     SectionData* getSectionData() { 
-        return (state_ == SectionState::INFLATED) ? data_ : nullptr; 
+        return (state_ == SectionState::INFLATED) ? getDataPtr() : nullptr; 
     }
     const SectionData* getSectionData() const { 
-        return (state_ == SectionState::INFLATED) ? data_ : nullptr; 
+        return (state_ == SectionState::INFLATED) ? getDataPtr() : nullptr; 
     }
     
     /**
@@ -130,7 +150,7 @@ public:
         if (state_ != SectionState::INFLATED) {
             inflate();
         }
-        return data_;
+        return getDataPtr();
     }
     
     // ========================================================================
@@ -175,19 +195,21 @@ public:
      * 警告: 仅在 INFLATED 状态有效!
      */
     uint16_t* getBlockDataPtr() { 
-        return data_ ? data_->blocks : nullptr; 
+        SectionData* data = getDataPtr();
+        return data ? data->blocks : nullptr; 
     }
     const uint16_t* getBlockDataPtr() const { 
-        return data_ ? data_->blocks : nullptr; 
+        const SectionData* data = getDataPtr();
+        return data ? data->blocks : nullptr; 
     }
     
     // ========================================================================
-    // 脏标记
+    // 未保存标记 (与原版 ChunkAccess.unsaved 对应)
     // ========================================================================
     
-    bool isDirty() const { return (flags_ & FLAG_DIRTY) != 0; }
-    void markDirty() { flags_ |= FLAG_DIRTY; }
-    void clearDirty() { flags_ &= ~FLAG_DIRTY; }
+    bool isUnsaved() const { return (flags_ & FLAG_UNSAVED) != 0; }
+    void markUnsaved() { flags_ |= FLAG_UNSAVED; }
+    void clearUnsaved() { flags_ &= ~FLAG_UNSAVED; }
     
     // ========================================================================
     // 光照初始化标记
@@ -278,18 +300,60 @@ public:
     /** 设置 biome 调色板大小 */
     void setBiomePaletteSize(uint16_t size) { biome_palette_size_ = size; }
     
+    // ========================================================================
+    // 统一复杂数据访问 (BlockEntity, Structure, Entity, Tick)
+    // ========================================================================
+    
+    /** 获取统一复杂数据 ID */
+    uint32_t getUnifiedComplexId() const { return unified_complex_id_; }
+    
+    /** 设置统一复杂数据 ID */
+    void setUnifiedComplexId(uint32_t id) { unified_complex_id_ = id; }
+    
+    /** 检查是否有复杂数据 */
+    bool hasComplexData() const;
+    
+    /** 获取统一复杂数据 (只读，可能为 nullptr) */
+    UnifiedComplexData* getComplexData();
+    const UnifiedComplexData* getComplexData() const;
+    
+    /** 获取或创建统一复杂数据 */
+    UnifiedComplexData* getOrCreateComplexData();
+    
+    /** 释放复杂数据 */
+    void releaseComplexData();
+    
+    // 便捷方法 - BlockEntity
+    SectionComplexData* getBlockEntityData();
+    SectionComplexData* getOrCreateBlockEntityData();
+    
+    // 便捷方法 - Structure
+    SectionStructureData* getStructureData();
+    SectionStructureData* getOrCreateStructureData();
+    
+    // 便捷方法 - Entity
+    SectionEntityData* getEntityData();
+    SectionEntityData* getOrCreateEntityData();
+    
+    // 便捷方法 - Tick
+    SectionTickData* getTickData();
+    SectionTickData* getOrCreateTickData();
+    
 private:
     // ========================================================================
-    // 内存布局 (32 字节，FFM 兼容)
+    // 内存布局 (64 字节，FFM 兼容)
     // ========================================================================
     // 偏移 0x00: LODHeader (12 字节)
     // 偏移 0x0C: SectionState (1 字节)
     // 偏移 0x0D: flags (1 字节)
     // 偏移 0x0E: biome_palette_size (2 字节)
-    // 偏移 0x10: data_ 指针 (8 字节)
-    // 偏移 0x18: version (4 字节)
-    // 偏移 0x1C: dominant_biome_id (2 字节)
-    // 偏移 0x1E: reserved (2 字节)
+    // 偏移 0x10: data_handle_ (4 字节) - SectionData 句柄
+    // 偏移 0x14: version (4 字节)
+    // 偏移 0x18: dominant_biome_id (2 字节)
+    // 偏移 0x1A: reserved (2 字节)
+    // 偏移 0x1C: unified_complex_id_ (4 字节) - 统一复杂数据索引
+    // 偏移 0x20: reserved2_ (32 字节) - 预留给未来扩展
+    // 总计: 64 字节
     
     /** LOD 摘要 - 始终有效 */
     LODHeader lod_;
@@ -304,14 +368,11 @@ private:
     uint16_t biome_palette_size_;
     
     /**
-     * 数据指针
-     * - EMPTY/LOD_ONLY: nullptr
-     * - UNIFORM: 指向 GlobalPools 共享数据 (reinterpret as uint16_t*)
-     * - INFLATED: 指向 SectionData (完整数据)
-     * 
-     * 注意：UNIFORM 状态时，这里存储的是共享 blocks 指针而非 SectionData
+     * 数据句柄 (32位，节省内存)
+     * - EMPTY/LOD_ONLY/UNIFORM: INVALID_HANDLE
+     * - INFLATED: 有效句柄，通过 SectionDataPool::handleToPtr() 转换为指针
      */
-    SectionData* data_;
+    uint32_t data_handle_;
     
     /** 乐观并发版本号 */
     std::atomic<uint32_t> version_;
@@ -322,6 +383,12 @@ private:
     /** 保留 */
     uint16_t reserved_;
     
+    /** 统一复杂数据 ID (指向 UnifiedComplexDataStore) */
+    uint32_t unified_complex_id_;
+    
+    /** 保留区域 (32 字节) - 未来扩展使用 */
+    uint8_t reserved2_[32];
+    
     // ========================================================================
     // 内部辅助方法
     // ========================================================================
@@ -329,6 +396,11 @@ private:
     /** 计算数组索引 */
     static inline int getIndex(int x, int y, int z) {
         return (y << 8) | (z << 4) | x;
+    }
+    
+    /** 获取 SectionData 指针 (内部使用) */
+    SectionData* getDataPtr() const {
+        return SectionDataPool::getInstance().handleToPtr(data_handle_);
     }
     
     /** 检查是否为 uniform (所有方块相同) */
@@ -340,20 +412,15 @@ private:
     /** 从 LOD 上采样填充 blocks */
     void upsampleFromLOD();
     
-    /** 分配 SectionData */
-    SectionData* allocateSectionData();
+    /** 分配 SectionData 并同时设置 data_handle_ (避免 ptrToHandle 转换) */
+    SectionData* allocateSectionDataWithHandle();
     
-    /** 释放 SectionData */
-    void freeSectionData(SectionData* data);
-    
-    /** 获取共享 blocks 指针（UNIFORM 状态） */
-    uint16_t* getSharedBlocksPtr() const {
-        return reinterpret_cast<uint16_t*>(data_);
-    }
+    /** 释放 SectionData (使用 data_handle_) */
+    void freeSectionData();
     
     // 标志位常量
-    static constexpr uint8_t FLAG_DIRTY = 0x01;
-    static constexpr uint8_t FLAG_NEEDS_LIGHT_UPDATE = 0x02;
+    static constexpr uint8_t FLAG_UNSAVED = 0x01;            // 需要保存到磁盘 (与原版 ChunkAccess.unsaved 对应)
+    static constexpr uint8_t FLAG_NEEDS_LIGHT_UPDATE = 0x02; // 需要光照更新
     static constexpr uint8_t FLAG_LIGHT_INITIALIZED = 0x04;  // 光照已由引擎初始化
     
 public:
@@ -374,14 +441,18 @@ public:
             "flags_ must be at offset 0x0D (13 bytes)");
         static_assert(offsetof(Section, biome_palette_size_) == 0x0E, 
             "biome_palette_size_ must be at offset 0x0E (14 bytes)");
-        static_assert(offsetof(Section, data_) == 0x10, 
-            "data_ pointer must be at offset 0x10 (16 bytes)");
-        static_assert(offsetof(Section, version_) == 0x18, 
-            "version_ must be at offset 0x18 (24 bytes)");
-        static_assert(offsetof(Section, dominant_biome_id_) == 0x1C, 
-            "dominant_biome_id_ must be at offset 0x1C (28 bytes)");
-        static_assert(offsetof(Section, reserved_) == 0x1E, 
-            "reserved_ must be at offset 0x1E (30 bytes)");
+        static_assert(offsetof(Section, data_handle_) == 0x10, 
+            "data_handle_ must be at offset 0x10 (16 bytes)");
+        static_assert(offsetof(Section, version_) == 0x14, 
+            "version_ must be at offset 0x14 (20 bytes)");
+        static_assert(offsetof(Section, dominant_biome_id_) == 0x18, 
+            "dominant_biome_id_ must be at offset 0x18 (24 bytes)");
+        static_assert(offsetof(Section, reserved_) == 0x1A, 
+            "reserved_ must be at offset 0x1A (26 bytes)");
+        static_assert(offsetof(Section, unified_complex_id_) == 0x1C,
+            "unified_complex_id_ must be at offset 0x1C (28 bytes)");
+        static_assert(offsetof(Section, reserved2_) == 0x20,
+            "reserved2_ must be at offset 0x20 (32 bytes)");
     }
 };
 

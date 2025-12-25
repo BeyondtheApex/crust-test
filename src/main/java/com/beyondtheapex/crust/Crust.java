@@ -2,7 +2,9 @@ package com.beyondtheapex.crust;
 
 import org.slf4j.Logger;
 
-import com.beyondtheapex.crust.native_bridge.CrustNative;
+import com.beyondtheapex.crust.native_bridge.NativeLoader;
+import com.beyondtheapex.crust.native_bridge.CrustLogging;
+import com.beyondtheapex.crust.native_bridge.CrustBlockRegistry;
 import com.mojang.logging.LogUtils;
 
 import net.minecraft.core.BlockPos;
@@ -102,12 +104,12 @@ public class Crust {
 
         // === Crust Native Library Auto-Loading ===
         LOGGER.info("[Crust] Initializing native library...");
-        if (CrustNative.autoInitialize()) {
+        if (NativeLoader.autoInitialize()) {
             LOGGER.info("[Crust] Native library loaded successfully!");
             
             // 设置 C++ 核心日志级别为 DEBUG (用于调试光照传播问题)
             if (DEBUG) {
-                CrustNative.setNativeLogLevel(0);  // DEBUG
+                CrustLogging.setNativeLogLevel(0);  // DEBUG
                 LOGGER.info("[Crust] Native log level set to DEBUG");
             }
             
@@ -132,14 +134,14 @@ public class Crust {
      * 遍历所有 BlockState，注册它们的属性到 C++ 层
      */
     private void initializeBlockStateRegistry() {
-        if (!CrustNative.isInitialized()) return;
+        if (!NativeLoader.isInitialized()) return;
         
         // 获取最大 BlockState ID
         int maxStateId = Block.BLOCK_STATE_REGISTRY.size();
         LOGGER.info("[Crust] Initializing BlockStateRegistry with {} states", maxStateId);
         
         // 初始化 C++ 注册表
-        CrustNative.initBlockStateRegistry(maxStateId);
+        CrustBlockRegistry.initBlockStateRegistry(maxStateId);
         
         // 遍历所有 BlockState 并注册属性
         int emptyCount = 0, tickingCount = 0, fluidCount = 0;
@@ -147,39 +149,39 @@ public class Crust {
         for (BlockState state : Block.BLOCK_STATE_REGISTRY) {
             int stateId = Block.BLOCK_STATE_REGISTRY.getId(state);
             
-            byte flags = CrustNative.FLAG_NONE;
+            byte flags = CrustBlockRegistry.FLAG_NONE;
             
             // 检查是否为空气
             if (state.isAir()) {
-                flags |= CrustNative.FLAG_IS_EMPTY;
+                flags |= CrustBlockRegistry.FLAG_IS_EMPTY;
                 emptyCount++;
             }
             
             // 检查是否需要随机刻
             if (state.isRandomlyTicking()) {
-                flags |= CrustNative.FLAG_IS_RANDOMLY_TICKING;
+                flags |= CrustBlockRegistry.FLAG_IS_RANDOMLY_TICKING;
                 tickingCount++;
             }
             
             // 检查是否包含流体
             if (!state.getFluidState().isEmpty()) {
-                flags |= CrustNative.FLAG_HAS_FLUID;
+                flags |= CrustBlockRegistry.FLAG_HAS_FLUID;
                 fluidCount++;
             }
             
             // 检查是否为树叶
             if (state.getBlock() instanceof LeavesBlock) {
-                flags |= CrustNative.FLAG_IS_LEAF;
+                flags |= CrustBlockRegistry.FLAG_IS_LEAF;
             }
             
             // 检查是否阻挡移动
             if (state.blocksMotion()) {
-                flags |= CrustNative.FLAG_BLOCKS_MOTION;
+                flags |= CrustBlockRegistry.FLAG_BLOCKS_MOTION;
             }
             
             // 设置属性
-            if (flags != CrustNative.FLAG_NONE) {
-                CrustNative.setBlockFlags((short) stateId, flags);
+            if (flags != CrustBlockRegistry.FLAG_NONE) {
+                CrustBlockRegistry.setBlockFlags((short) stateId, flags);
             }
             
             // 设置光照属性
@@ -190,7 +192,7 @@ public class Crust {
             // 跳过 stateId=0（空气），C++ 已初始化
             // 对于其他方块，只要有发光或 opacity < 15，就需要注册
             if (stateId != 0 && (emission > 0 || opacity < 15)) {
-                CrustNative.setBlockLightProperties((short) stateId, (byte) emission, (byte) opacity);
+                CrustBlockRegistry.setBlockLightProperties((short) stateId, (byte) emission, (byte) opacity);
             }
         }
         

@@ -213,41 +213,46 @@ TEST_F(SectionLODEnhancedTest, SharedMemory_UniquePointers) {
     Section section2(1);  // Uniform Stone
     Section section3(2);  // Uniform Water
     
-    const uint16_t* ptr1 = section1.getBlockDataPtr();
-    const uint16_t* ptr2 = section2.getBlockDataPtr();
-    const uint16_t* ptr3 = section3.getBlockDataPtr();
+    // UNIFORM 状态下 getBlockDataPtr() 返回 nullptr (32 位句柄优化)
+    // 需要通过 getBlock() 访问方块
+    EXPECT_EQ(section1.getBlockDataPtr(), nullptr);
+    EXPECT_EQ(section2.getBlockDataPtr(), nullptr);
+    EXPECT_EQ(section3.getBlockDataPtr(), nullptr);
     
-    // 相同 blockId 应共享指针
-    EXPECT_EQ(ptr1, ptr2);
-    
-    // 不同 blockId 应不同指针
-    EXPECT_NE(ptr1, ptr3);
+    // 但 getBlock() 应该正确返回 dominant_block_id
+    EXPECT_EQ(section1.getBlock(0, 0, 0), 1);
+    EXPECT_EQ(section2.getBlock(0, 0, 0), 1);
+    EXPECT_EQ(section3.getBlock(0, 0, 0), 2);
 }
 
 TEST_F(SectionLODEnhancedTest, SharedMemory_COW_MultipleWrites) {
     Section section1(1);
     Section section2(1);
     
-    const uint16_t* ptr1_before = section1.getBlockDataPtr();
-    const uint16_t* ptr2_before = section2.getBlockDataPtr();
-    EXPECT_EQ(ptr1_before, ptr2_before);
+    // UNIFORM 状态下 getBlockDataPtr() 返回 nullptr (32 位句柄优化)
+    EXPECT_EQ(section1.getBlockDataPtr(), nullptr);
+    EXPECT_EQ(section2.getBlockDataPtr(), nullptr);
     
-    // 写入 section1
+    // 写入 section1 - 触发 inflate
     section1.setBlock(0, 0, 0, 2);
     const uint16_t* ptr1_after = section1.getBlockDataPtr();
     const uint16_t* ptr2_after = section2.getBlockDataPtr();
     
-    // section1 应该有新指针, section2 保持不变
-    EXPECT_NE(ptr1_after, ptr1_before);
-    EXPECT_EQ(ptr2_after, ptr2_before);
+    // section1 应该有新指针 (INFLATED), section2 仍为 nullptr (UNIFORM)
+    EXPECT_NE(ptr1_after, nullptr);
+    EXPECT_EQ(ptr2_after, nullptr);
     
-    // 写入 section2
+    // 验证数据正确
+    EXPECT_EQ(section1.getBlock(0, 0, 0), 2);
+    EXPECT_EQ(section2.getBlock(0, 0, 0), 1);  // 未改变
+    
+    // 写入 section2 - 触发 inflate
     section2.setBlock(0, 0, 0, 3);
     const uint16_t* ptr2_final = section2.getBlockDataPtr();
     
-    // section2 现在也应该有新指针
-    EXPECT_NE(ptr2_final, ptr2_before);
-    EXPECT_NE(ptr2_final, ptr1_after);
+    // section2 现在也应该有指针
+    EXPECT_NE(ptr2_final, nullptr);
+    EXPECT_NE(ptr2_final, ptr1_after);  // 不同的 SectionData
 }
 
 // ============================================================================

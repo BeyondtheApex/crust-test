@@ -16,13 +16,8 @@ protected:
     }
     
     void TearDown() override {
-        // 清理 Section
-        for (int sy = ChunkColumn::MIN_SECTION_Y; sy <= ChunkColumn::MAX_SECTION_Y; ++sy) {
-            Section* section = column->getSection(sy);
-            if (section) {
-                delete section;
-            }
-        }
+        // ChunkColumn 析构函数现在会自动删除所有 Section
+        // 不需要手动删除 Section，只需删除 ChunkColumn
         delete column;
     }
     

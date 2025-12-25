@@ -1,12 +1,16 @@
 package com.beyondtheapex.crust.native_bridge;
 
+import java.lang.foreign.AddressLayout;
 import java.lang.foreign.Arena;
+import java.lang.foreign.Linker;
 import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.util.Map;
 
 /**
  * FFM (Foreign Function & Memory) API 兼容层
@@ -16,6 +20,10 @@ import java.lang.invoke.MethodType;
  * 主要差异:
  * - Java 21: getUtf8String(long) / setUtf8String(long, String)
  * - Java 22+: getString(long) / setString(long, String)
+ * - Java 21: 无 canonicalLayouts() 方法
+ * - Java 22+: Linker.canonicalLayouts() 方法
+ * - Java 21: 无 SymbolLookup.findOrThrow() 方法
+ * - Java 22+: SymbolLookup.findOrThrow() 方法
  * 
  * 此类在运行时检测 Java 版本并使用正确的方法。
  */
@@ -29,6 +37,60 @@ public class FFMCompat {
     private static MethodHandle getStringHandle;
     private static MethodHandle setStringHandle;
     
+    // ========================================================================
+    // C 类型常量 (兼容 Java 21 和 Java 22)
+    // ========================================================================
+    
+    /**
+     * C bool 类型
+     */
+    public static final ValueLayout.OfBoolean C_BOOL;
+    
+    /**
+     * C char 类型
+     */
+    public static final ValueLayout.OfByte C_CHAR;
+    
+    /**
+     * C short 类型
+     */
+    public static final ValueLayout.OfShort C_SHORT;
+    
+    /**
+     * C int 类型
+     */
+    public static final ValueLayout.OfInt C_INT;
+    
+    /**
+     * C long long 类型 (64 位)
+     */
+    public static final ValueLayout.OfLong C_LONG_LONG;
+    
+    /**
+     * C float 类型
+     */
+    public static final ValueLayout.OfFloat C_FLOAT;
+    
+    /**
+     * C double 类型
+     */
+    public static final ValueLayout.OfDouble C_DOUBLE;
+    
+    /**
+     * C long 类型 (Windows 上为 32 位)
+     */
+    public static final ValueLayout.OfInt C_LONG;
+    
+    /**
+     * C long double 类型 (在大多数平台上与 double 相同)
+     */
+    public static final ValueLayout.OfDouble C_LONG_DOUBLE;
+    
+    /**
+     * C void* 指针类型
+     */
+    public static final AddressLayout C_POINTER;
+    
     static {
         // 获取 Java 版本
         String version = System.getProperty("java.version");
@@ -37,6 +99,45 @@ public class FFMCompat {
         
         // 初始化方法句柄
         initMethodHandles();
+        
+        // 初始化 C 类型常量
+        if (IS_JAVA_22_OR_LATER) {
+            // Java 22+: 使用 canonicalLayouts() (通过反射调用以避免编译时错误)
+            try {
+                java.lang.reflect.Method canonicalLayoutsMethod = 
+                    Linker.class.getMethod("canonicalLayouts");
+                @SuppressWarnings("unchecked")
+                Map<String, MemoryLayout> layouts = 
+                    (Map<String, MemoryLayout>) canonicalLayoutsMethod.invoke(Linker.nativeLinker());
+                    
+                C_BOOL = (ValueLayout.OfBoolean) layouts.get("bool");
+                C_CHAR = (ValueLayout.OfByte) layouts.get("char");
+                C_SHORT = (ValueLayout.OfShort) layouts.get("short");
+                C_INT = (ValueLayout.OfInt) layouts.get("int");
+                C_LONG_LONG = (ValueLayout.OfLong) layouts.get("long long");
+                C_FLOAT = (ValueLayout.OfFloat) layouts.get("float");
+                C_DOUBLE = (ValueLayout.OfDouble) layouts.get("double");
+                C_LONG = (ValueLayout.OfInt) layouts.get("long");
+                C_LONG_DOUBLE = (ValueLayout.OfDouble) layouts.get("double");
+                C_POINTER = ((AddressLayout) layouts.get("void*"))
+                        .withTargetLayout(MemoryLayout.sequenceLayout(Long.MAX_VALUE, ValueLayout.JAVA_BYTE));
+            } catch (Exception e) {
+                throw new RuntimeException("Failed to initialize C type layouts from canonicalLayouts()", e);
+            }
+        } else {
+            // Java 21: 使用 ValueLayout 常量
+            C_BOOL = ValueLayout.JAVA_BOOLEAN;
+            C_CHAR = ValueLayout.JAVA_BYTE;
+            C_SHORT = ValueLayout.JAVA_SHORT;
+            C_INT = ValueLayout.JAVA_INT;
+            C_LONG_LONG = ValueLayout.JAVA_LONG;
+            C_FLOAT = ValueLayout.JAVA_FLOAT;
+            C_DOUBLE = ValueLayout.JAVA_DOUBLE;
+            C_LONG = ValueLayout.JAVA_INT;  // Windows 上 C long 是 32 位
+            C_LONG_DOUBLE = ValueLayout.JAVA_DOUBLE;
+            C_POINTER = ValueLayout.ADDRESS
+                    .withTargetLayout(MemoryLayout.sequenceLayout(Long.MAX_VALUE, ValueLayout.JAVA_BYTE));
+        }
     }
     
     /**
@@ -239,5 +340,25 @@ public class FFMCompat {
         segment.copyFrom(MemorySegment.ofArray(bytes));
         segment.set(ValueLayout.JAVA_BYTE, bytes.length, (byte) 0);
         return segment;
+    }
+    
+    // ========================================================================
+    // SymbolLookup 兼容方法
+    // ========================================================================
+    
+    /**
+     * 查找符号并抛出异常（如果未找到）
+     * 兼容 Java 21 和 22 的 API 差异：
+     * - Java 22+: SymbolLookup.findOrThrow(String)
+     * - Java 21: SymbolLookup.find(String).orElseThrow()
+     * 
+     * @param lookup SymbolLookup 实例
+     * @param name 符号名称
+     * @return 符号的内存段
+     * @throws NoSuchElementException 如果符号未找到
+     */
+    public static MemorySegment findOrThrow(SymbolLookup lookup, String name) {
+        return lookup.find(name).orElseThrow(() -> 
+            new java.util.NoSuchElementException("Symbol not found: " + name));
     }
 }

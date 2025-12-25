@@ -17,6 +17,8 @@ if(ENABLE_ASAN)
         # MSVC AddressSanitizer
         # 注意: /fsanitize=address 需要 VS 2019 16.9+ 或 VS 2022
         add_compile_options(/fsanitize=address)
+        add_compile_options(/MP)
+
         # ASan 需要调试信息以显示源码位置
         add_compile_options(/Zi)
         add_link_options(/DEBUG)
@@ -71,6 +73,15 @@ if(USE_MIMALLOC)
     message(STATUS "Using mimalloc for memory allocation")
 endif()
 
+# ============================================================================
+# MSVC 编译优化
+# ============================================================================
+if(MSVC)
+    # /MP - 多处理器并行编译，加速编译
+    add_compile_options(/MP)
+    message(STATUS "MSVC multi-processor compilation enabled (/MP)")
+endif()
+
 # 头文件目录
 include_directories(${CMAKE_SOURCE_DIR}/include)
 
@@ -84,24 +95,35 @@ set(CRUST_SOURCES
     
     # Section 模块
     src/section/Section.cpp
-    src/section/Palette.cpp
+    # src/section/Palette.cpp  # 已废弃，移至 deprecated/
     
     # Memory 模块
     # src/memory/MemoryPool.cpp  # 暂时不用,依赖旧 API
     src/memory/GlobalPools.cpp
     src/memory/GlobalStats.cpp
-    src/memory/GlobalComplexDataStore.cpp
-    src/memory/SectionAllocator.cpp
+    # src/memory/GlobalComplexDataStore.cpp  # 已废弃，移至 deprecated/
+    # src/memory/SectionAllocator.cpp  # 已删除，直接使用 SectionDataPool
     src/memory/SectionComplexData.cpp
     src/memory/SectionDataPool.cpp
+    src/memory/SectionPool.cpp
     src/memory/ChunkColumnPool.cpp
     src/memory/SWMRNibbleArray.cpp
+    src/memory/SectionTickData.cpp
+    src/memory/SectionEntityData.cpp
+    src/memory/SectionStructureData.cpp
+    src/memory/OverflowPool.cpp
+    src/memory/UnifiedComplexData.cpp
+    src/memory/UnifiedComplexDataStore.cpp
+    
+    # Scheduler 模块
+    src/scheduler/TickScheduler.cpp
     
     # Spatial 模块
     # src/spatial/SectionIndex.cpp  # 暂时不用,依赖旧 API
     
     # Sync 模块
-    src/sync/DirtyTracker.cpp
+    # src/sync/DirtyTracker.cpp  # 已废弃，移至 deprecated/，使用 TypedDirtyTracker
+    src/sync/TypedDirtyTracker.cpp
     
     # World 模块
     src/world/World.cpp
@@ -117,6 +139,15 @@ set(CRUST_SOURCES
     src/io/CrustRegionMmapIO.cpp
     src/io/CrustRegionCompressedIO.cpp
     
+    # IO 网络编解码模块
+    src/io/VarInt.cpp
+    src/io/BitStorage.cpp
+    src/io/NetworkPalette.cpp
+    # src/io/SectionCodec.cpp  # 已废弃，移至 deprecated/io/
+    # src/io/LightCodec.cpp    # 已废弃，移至 deprecated/io/
+    src/io/NetworkCodec.cpp
+    src/io/SectionDirectCodec.cpp
+    
     # BlockState Registry
     src/BlockStateRegistry.cpp
     
@@ -131,6 +162,9 @@ set(CRUST_SOURCES
     src/api/api_blockentity.cpp
     src/api/api_lighting.cpp
     src/api/api_region_io.cpp
+    src/api/api_tick.cpp
+    src/api/api_entity.cpp
+    src/api/api_structure.cpp
 )
 
 # 创建动态库

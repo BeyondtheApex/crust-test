@@ -1,0 +1,1805 @@
+/**
+ * Crust API - 纯 C 头文件 (自动生成，供 jextract 使用)
+ * 
+ * 此文件由 generate_c_header.py 自动生成，请勿手动修改！
+ * 源文件: crust_api.h
+ * 
+ * 生成命令: python generate_c_header.py
+ */
+
+#ifndef CRUST_API_C_H
+#define CRUST_API_C_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+/* 导出宏 */
+#ifdef _WIN32
+    #ifdef CRUST_EXPORTS
+        #define CRUST_API __declspec(dllexport)
+    #else
+        #define CRUST_API __declspec(dllimport)
+    #endif
+#else
+    #define CRUST_API __attribute__((visibility("default")))
+#endif
+
+/* 从 crust_core.h 提取的常量 */
+#define CRUST_SECTION_SIZE 16
+#define CRUST_SECTION_VOLUME 4096
+#define CRUST_AIR_BLOCK_ID 0
+
+/* Section 对象大小 (64 字节) */
+#define CRUST_SECTION_OBJECT_SIZE 64
+
+/* SectionData 大小 (12416 字节) */
+#define CRUST_SECTION_DATA_SIZE 12416
+
+/* Section 对象内偏移量 */
+#define CRUST_SECTION_OFFSET_LOD_HEADER         0x00
+#define CRUST_SECTION_OFFSET_DOMINANT_BLOCK     0x00
+#define CRUST_SECTION_OFFSET_NON_EMPTY_COUNT    0x02
+#define CRUST_SECTION_OFFSET_TICKING_COUNT      0x04
+#define CRUST_SECTION_OFFSET_FLUID_COUNT        0x06
+#define CRUST_SECTION_OFFSET_STATE              0x0C
+#define CRUST_SECTION_OFFSET_FLAGS              0x0D
+#define CRUST_SECTION_OFFSET_BIOME_PALETTE_SIZE 0x0E
+#define CRUST_SECTION_OFFSET_DATA_HANDLE        0x10
+#define CRUST_SECTION_OFFSET_VERSION            0x14
+#define CRUST_SECTION_OFFSET_DOMINANT_BIOME     0x18
+#define CRUST_SECTION_OFFSET_UNIFIED_COMPLEX_ID 0x1C
+
+/* SectionData 内偏移量 */
+#define CRUST_SECTIONDATA_OFFSET_STATE          0x00
+#define CRUST_SECTIONDATA_OFFSET_BIOME_PALETTE  0x02
+#define CRUST_SECTIONDATA_OFFSET_VERSION        0x18
+#define CRUST_SECTIONDATA_OFFSET_BIOME_INDICES  0x20
+#define CRUST_SECTIONDATA_OFFSET_BIOME_PALETTE_DATA 0x60
+#define CRUST_SECTIONDATA_OFFSET_BLOCK_DATA     0x80
+#define CRUST_SECTIONDATA_OFFSET_BLOCK_LIGHT    0x2080
+#define CRUST_SECTIONDATA_OFFSET_SKY_LIGHT      0x2880
+
+/* SectionState 枚举 */
+#define CRUST_STATE_EMPTY     0
+#define CRUST_STATE_UNIFORM   1
+#define CRUST_STATE_LOD_ONLY  2
+#define CRUST_STATE_INFLATED  3
+
+/**
+ * Crust API - FFM 导出接口声明
+ * 
+ * 这些是给 Java 通过 FFM 调用的 C 接口
+ */
+
+// ============================================================================
+// 日志系统
+// ============================================================================
+
+/**
+ * 日志级别
+ */
+typedef enum {
+    CRUST_LOG_DEBUG = 0,    // 调试信息
+    CRUST_LOG_INFO = 1,     // 一般信息
+    CRUST_LOG_WARN = 2,     // 警告
+    CRUST_LOG_ERROR = 3     // 错误
+} CrustLogLevel;
+
+/**
+ * 日志回调函数类型
+ * 
+ * @param level 日志级别
+ * @param category 日志类别（如 "LightEngine", "Generator" 等）
+ * @param message 日志消息
+ */
+typedef void (*CrustLogCallback)(int level, const char* category, const char* message);
+
+/**
+ * 设置日志回调函数
+ * 
+ * @param callback 日志回调函数指针，NULL 表示禁用日志
+ */
+CRUST_API void crust_setLogCallback(CrustLogCallback callback);
+
+/**
+ * 设置日志级别（只输出大于等于此级别的日志）
+ * 
+ * @param level 最小日志级别（0=DEBUG, 1=INFO, 2=WARN, 3=ERROR）
+ */
+CRUST_API void crust_setLogLevel(int level);
+
+/**
+ * 获取当前日志级别
+ * 
+ * @return 当前日志级别
+ */
+CRUST_API int crust_getLogLevel();
+
+/**
+ * 手动输出日志（供测试使用）
+ * 
+ * @param level 日志级别
+ * @param category 日志类别
+ * @param message 日志消息
+ */
+CRUST_API void crust_log(int level, const char* category, const char* message);
+
+// ============================================================================
+// 世界管理
+// ============================================================================
+
+CRUST_API void* crust_createWorld(int worldId, int isClient);
+CRUST_API void crust_destroyWorld(int worldId);
+CRUST_API void crust_destroyAllWorlds();
+CRUST_API void* crust_getWorld(int worldId);
+CRUST_API int crust_getWorldCount();
+
+// ============================================================================
+// 方块操作
+// ============================================================================
+
+CRUST_API uint16_t crust_getBlock(int worldId, int x, int y, int z);
+CRUST_API void crust_setBlock(int worldId, int x, int y, int z, uint16_t blockId);
+CRUST_API void crust_getBlocksBulk(int worldId, int64_t* positions, int count, uint16_t* outBlocks);
+CRUST_API void crust_setBlocksBulk(int worldId, int64_t* positions, uint16_t* blockIds, int count);
+
+// ============================================================================
+// Section 管理 - 双层架构
+// ============================================================================
+
+/**
+ * 获取 Section 对象指针（轻量句柄，64 字节）
+ * 快速路径：先读 LODHeader，按需获取 SectionData
+ * 
+ * 内存布局:
+ *   [0x00] LODHeader       (12 字节)
+ *   [0x0C] state           (1 字节)
+ *   [0x0D] flags           (1 字节)
+ *   [0x0E] biome_palette_size (2 字节)
+ *   [0x10] data_handle_    (4 字节) - 32位句柄，需通过 API 转换
+ *   [0x14] version         (4 字节)
+ *   [0x18] dominant_biome  (2 字节)
+ *   [0x1A] reserved        (2 字节)
+ *   [0x1C] unified_complex_id (4 字节)
+ *   [0x20] reserved2       (32 字节)
+ */
+CRUST_API void* crust_getSection(int worldId, int sx, int sy, int sz);
+
+/**
+ * 获取 SectionData 指针（完整数据，12KB）
+ * 慢速路径：自动 inflate，返回完整结构
+ */
+CRUST_API void* crust_getSectionData(int worldId, int sx, int sy, int sz);
+
+/** [旧 API 兼容] 等同于 crust_getSectionData */
+CRUST_API void* crust_getSectionPtr(int worldId, int sx, int sy, int sz);
+
+CRUST_API void crust_loadSection(int worldId, int sx, int sy, int sz);
+
+/**
+ * 卸载 Section（释放 SectionData，保留句柄）
+ * Section 句柄的生命周期跟随 ChunkColumn，调用此方法只释放底层数据
+ */
+CRUST_API void crust_unloadSection(int worldId, int sx, int sy, int sz);
+
+/**
+ * 卸载整个 Chunk（释放 ChunkColumn 及其所有 Section）
+ * @param worldId 世界 ID
+ * @param cx Chunk X 坐标
+ * @param cz Chunk Z 坐标
+ */
+CRUST_API void crust_unloadChunk(int worldId, int cx, int cz);
+
+CRUST_API int crust_hasSection(int worldId, int sx, int sy, int sz);
+CRUST_API int crust_getSectionCount(int worldId);
+CRUST_API void crust_fillSection(int worldId, int sx, int sy, int sz, uint16_t blockId);
+
+// Section 计数器访问（FFM 直接内存访问优化）
+CRUST_API void* crust_getSectionObject(int worldId, int sx, int sy, int sz);
+CRUST_API uint16_t crust_getSectionNonEmptyCount(int worldId, int sx, int sy, int sz);
+CRUST_API uint16_t crust_getSectionTickingCount(int worldId, int sx, int sy, int sz);
+CRUST_API uint16_t crust_getSectionFluidCount(int worldId, int sx, int sy, int sz);
+
+// ============================================================================
+// Section Handle 管理 (安全指针替代)
+// ============================================================================
+
+/**
+ * 获取 Section 的句柄
+ * @param worldId 世界 ID
+ * @param sx Section X 坐标
+ * @param sy Section Y 坐标
+ * @param sz Section Z 坐标
+ * @return Section 句柄，失败返回 -1
+ */
+CRUST_API int crust_getSectionHandle(int worldId, int sx, int sy, int sz);
+
+/**
+ * 检查句柄是否有效
+ * @param handle Section 句柄
+ * @return 1 = 有效，0 = 无效
+ */
+CRUST_API int crust_isHandleValid(int handle);
+
+/**
+ * 通过句柄读取方块
+ * @param handle Section 句柄
+ * @param x 局部 X (0-15)
+ * @param y 局部 Y (0-15)
+ * @param z 局部 Z (0-15)
+ * @return BlockState ID
+ */
+CRUST_API uint16_t crust_getBlockByHandle(int handle, int x, int y, int z);
+
+/**
+ * 通过句柄写入方块
+ * @param handle Section 句柄
+ * @param x 局部 X (0-15)
+ * @param y 局部 Y (0-15)
+ * @param z 局部 Z (0-15)
+ * @param blockId BlockState ID
+ */
+CRUST_API void crust_setBlockByHandle(int handle, int x, int y, int z, uint16_t blockId);
+
+/**
+ * 释放句柄
+ * @param handle Section 句柄
+ */
+CRUST_API void crust_releaseHandle(int handle);
+
+// ============================================================================
+// Section 数据打包 (用于 Java PalettedContainer 同步)
+// ============================================================================
+
+/**
+ * 打包后的 Section 数据结构
+ * 用于一次性同步到 Java 的 PalettedContainer
+ */
+typedef struct {
+    uint16_t* paletteIds;      // 调色盘中的 BlockState ID 数组
+    int paletteSize;           // 调色盘大小 (唯一方块数)
+    int bitsPerEntry;          // 每个条目的位数
+    int64_t* packedData;       // 压缩后的方块数据 (long 数组)
+    int packedDataLength;      // packedData 数组长度
+} CrustPackedSection;
+
+/**
+ * 打包 Section 数据
+ * @param handle Section 句柄
+ * @param outPacked 输出的打包数据
+ * @return 1 = 成功，0 = 失败
+ */
+CRUST_API int crust_packSection(int handle, CrustPackedSection* outPacked);
+
+/**
+ * 释放打包数据
+ * @param packed 打包数据指针
+ */
+CRUST_API void crust_freePackedSection(CrustPackedSection* packed);
+
+/**
+ * 批量读取 Section 原始数据
+ * @param handle Section 句柄
+ * @param outData 输出缓冲区 (4096 个 uint16_t)
+ * @return 1 = 成功，0 = 失败
+ */
+CRUST_API int crust_getRawSectionData(int handle, uint16_t* outData);
+
+// ============================================================================
+// ChunkColumn 管理
+// ============================================================================
+
+/**
+ * 获取 ChunkColumn 的最高非空 Section Y
+ * @param worldId 世界 ID
+ * @param cx 区块 X 坐标
+ * @param cz 区块 Z 坐标
+ * @return 最高非空 Section Y，全空返回 -1025
+ */
+CRUST_API int crust_getColumnHighestSection(int worldId, int cx, int cz);
+
+/**
+ * 获取 ChunkColumn 的最低非空 Section Y
+ * @param worldId 世界 ID
+ * @param cx 区块 X 坐标
+ * @param cz 区块 Z 坐标
+ * @return 最低非空 Section Y，全空返回 1024
+ */
+CRUST_API int crust_getColumnLowestSection(int worldId, int cx, int cz);
+
+/**
+ * 获取 ChunkColumn 的 Section 数量
+ * @param worldId 世界 ID
+ * @param cx 区块 X 坐标
+ * @param cz 区块 Z 坐标
+ * @return Section 数量
+ */
+CRUST_API int crust_getColumnSectionCount(int worldId, int cx, int cz);
+
+/**
+ * 检查 ChunkColumn 是否存在
+ * @param worldId 世界 ID
+ * @param cx 区块 X 坐标
+ * @param cz 区块 Z 坐标
+ * @return 1 = 存在，0 = 不存在
+ */
+CRUST_API int crust_hasColumn(int worldId, int cx, int cz);
+
+// ============================================================================
+// 高度图 (Heightmap System)
+// ============================================================================
+
+/**
+ * 高度图类型常量 (对应 Java Heightmap.Types)
+ */
+#define HEIGHTMAP_WORLD_SURFACE          0
+#define HEIGHTMAP_MOTION_BLOCKING        1
+#define HEIGHTMAP_OCEAN_FLOOR            2
+#define HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES 3
+
+/**
+ * 获取指定位置的高度
+ * @param worldId 世界 ID
+ * @param x 世界 X 坐标
+ * @param z 世界 Z 坐标
+ * @param type 高度图类型 (HEIGHTMAP_* 常量)
+ * @return 第一个不透明方块上方的 Y 坐标
+ */
+CRUST_API int crust_getHeight(int worldId, int x, int z, int type);
+
+/**
+ * 获取区块高度图数组的内存指针
+ * @param worldId 世界 ID
+ * @param chunkX 区块 X 坐标
+ * @param chunkZ 区块 Z 坐标
+ * @param type 高度图类型 (HEIGHTMAP_* 常量)
+ * @return 高度图数组指针 (int16_t[256])，不存在返回 nullptr
+ */
+CRUST_API int16_t* crust_getHeightmapPtr(int worldId, int chunkX, int chunkZ, int type);
+
+/**
+ * 获取区块全部高度图数据的内存指针
+ * @param worldId 世界 ID
+ * @param chunkX 区块 X 坐标
+ * @param chunkZ 区块 Z 坐标
+ * @return 高度图数据指针 (int16_t[1024] = 4类型×256，共2048字节)，不存在返回 nullptr
+ * 
+ * 内存布局 (2048 字节):
+ *   [0x000-0x1FF] WORLD_SURFACE (256 × int16_t)
+ *   [0x200-0x3FF] MOTION_BLOCKING (256 × int16_t)
+ *   [0x400-0x5FF] OCEAN_FLOOR (256 × int16_t)
+ *   [0x600-0x7FF] MOTION_BLOCKING_NO_LEAVES (256 × int16_t)
+ */
+CRUST_API int16_t* crust_getHeightmapDataPtr(int worldId, int chunkX, int chunkZ);
+
+/**
+ * 更新单点高度 (setBlock 时调用)
+ * @param worldId 世界 ID
+ * @param x 世界 X 坐标
+ * @param y 世界 Y 坐标
+ * @param z 世界 Z 坐标
+ * @param blockId 新方块 ID
+ */
+CRUST_API void crust_updateHeight(int worldId, int x, int y, int z, uint16_t blockId);
+
+/**
+ * 重新计算区块的所有高度图 (生成/装饰完成后调用)
+ * @param worldId 世界 ID
+ * @param chunkX 区块 X 坐标
+ * @param chunkZ 区块 Z 坐标
+ */
+CRUST_API void crust_recalculateHeightmap(int worldId, int chunkX, int chunkZ);
+
+/**
+ * 设置区块高度图原始数据 (从存档加载时)
+ * @param worldId 世界 ID
+ * @param chunkX 区块 X 坐标
+ * @param chunkZ 区块 Z 坐标
+ * @param type 高度图类型
+ * @param data 高度值数组 (int16_t[256])
+ */
+CRUST_API void crust_setHeightmapData(int worldId, int chunkX, int chunkZ, int type, const int16_t* data);
+
+/**
+ * 获取区块高度图原始数据 (保存存档时)
+ * @param worldId 世界 ID
+ * @param chunkX 区块 X 坐标
+ * @param chunkZ 区块 Z 坐标
+ * @param type 高度图类型
+ * @param outData 输出数组 (int16_t[256])
+ * @return 1 = 成功，0 = 区块不存在
+ */
+CRUST_API int crust_getHeightmapData(int worldId, int chunkX, int chunkZ, int type, int16_t* outData);
+
+// ============================================================================
+// 同步 (服务端)
+// ============================================================================
+
+CRUST_API int crust_getDirtySections(int worldId, int64_t* outPositions, int maxCount);
+CRUST_API void crust_markSectionClean(int worldId, int sx, int sy, int sz);
+CRUST_API void crust_markSectionDirty(int worldId, int sx, int sy, int sz);
+
+// ============================================================================
+// 内存统计
+// ============================================================================
+
+CRUST_API int64_t crust_getMemoryUsage(int worldId);
+CRUST_API int64_t crust_getTotalSectionsAllocated();
+CRUST_API int64_t crust_getSectionsFree();
+
+// ============================================================================
+// 增强统计 API
+// ============================================================================
+
+/**
+ * 统计信息结构（供 FFM 直接访问）
+ * 布局与 C++ CrustStats 结构一致
+ */
+#pragma pack(push, 8)
+typedef struct {
+    // Section 计数
+    int64_t sectionsTotal;          // 当前 Section 句柄总数
+    int64_t sectionsEmpty;          // EMPTY 状态数量
+    int64_t sectionsUniform;        // UNIFORM 状态数量
+    int64_t sectionsLodOnly;        // LOD_ONLY 状态数量
+    int64_t sectionsInflated;       // INFLATED 状态数量
+    
+    // SectionData 计数
+    int64_t sectionDataAllocated;   // 当前分配的 SectionData 数量
+    int64_t sectionDataCumulative;  // 累计分配次数
+    int64_t sectionDataReleased;    // 累计释放次数
+    
+    // 操作统计
+    int64_t totalInflates;          // inflate() 调用次数
+    int64_t totalDeflates;          // deflate() 调用次数
+    int64_t cowTriggers;            // CoW 触发次数
+    
+    // 内存统计（字节）
+    int64_t memoryHandles;          // Section 句柄占用
+    int64_t memorySectionData;      // SectionData 占用
+    int64_t memoryTotal;            // 总内存占用
+    
+    // World 统计
+    int32_t worldCount;             // 当前 World 数量
+    int32_t padding;                // 对齐填充
+} CrustStatsFFM;
+#pragma pack(pop)
+
+/**
+ * 获取完整统计信息快照
+ * @param outStats 输出统计结构指针
+ */
+CRUST_API void crust_getStats(CrustStatsFFM* outStats);
+
+/**
+ * 获取各状态的 Section 数量
+ * @param state 状态 (0=EMPTY, 1=UNIFORM, 2=LOD_ONLY, 3=INFLATED)
+ * @return 该状态的 Section 数量
+ */
+CRUST_API int64_t crust_getSectionsByState(int state);
+
+/**
+ * 获取当前 SectionData 分配数量
+ */
+CRUST_API int64_t crust_getSectionDataCount();
+
+/**
+ * 获取 inflate 次数
+ */
+CRUST_API int64_t crust_getInflateCount();
+
+/**
+ * 获取 deflate 次数
+ */
+CRUST_API int64_t crust_getDeflateCount();
+
+/**
+ * 获取 CoW 触发次数
+ */
+CRUST_API int64_t crust_getCowCount();
+
+/**
+ * 重置所有统计信息
+ */
+CRUST_API void crust_resetStats();
+
+// ============================================================================
+// 版本信息
+// ============================================================================
+
+CRUST_API int crust_getVersion();
+CRUST_API const char* crust_getVersionString();
+
+// ============================================================================
+// 生成器管理
+// ============================================================================
+
+/**
+ * 为世界设置超平坦生成器
+ * @param worldId 世界 ID
+ * @param layerBlockIds 每层的方块 ID 数组（从下到上）
+ * @param layerHeights 每层的厚度数组
+ * @param layerCount 层数
+ * @param baseY 生成起始 Y 坐标
+ * @return 成功返回 1，失败返回 0
+ */
+CRUST_API int crust_setFlatGenerator(int worldId, uint16_t* layerBlockIds, 
+                                     int* layerHeights, int layerCount, int baseY);
+
+/**
+ * 生成 Section
+ * @param worldId 世界 ID
+ * @param chunkX 区块 X 坐标
+ * @param chunkZ 区块 Z 坐标
+ * @param sectionY Section Y 索引
+ * @param seed 世界种子
+ * @return 生成的方块数量，失败返回 -1
+ */
+CRUST_API int crust_generateSection(int worldId, int chunkX, int chunkZ, 
+                                    int sectionY, int64_t seed);
+
+/**
+ * 生成整个区块的所有 Section
+ * @param worldId 世界 ID
+ * @param chunkX 区块 X 坐标
+ * @param chunkZ 区块 Z 坐标
+ * @param seed 世界种子
+ * @param minSectionY 最小 Section Y
+ * @param maxSectionY 最大 Section Y
+ * @return 生成的方块数量，失败返回 -1
+ */
+CRUST_API int crust_generateChunk(int worldId, int chunkX, int chunkZ, 
+                                  int64_t seed, int minSectionY, int maxSectionY);
+
+/**
+ * 移除世界的生成器
+ */
+CRUST_API void crust_removeGenerator(int worldId);
+
+// ============================================================================
+// 方块属性注册 (BlockStateRegistry)
+// ============================================================================
+
+/**
+ * 初始化方块状态注册表
+ * @param maxStateId 最大方块状态 ID（通常约 26000+）
+ */
+CRUST_API void crust_initBlockStateRegistry(int maxStateId);
+
+/**
+ * 设置方块状态属性标志
+ * @param stateId 方块状态 ID
+ * @param flags 属性位掩码:
+ *              0x01 = IsEmpty (空气)
+ *              0x02 = IsRandomlyTicking (需要随机刻)
+ *              0x04 = HasFluid (包含流体)
+ *              0x08 = IsTransparent (透明)
+ */
+CRUST_API void crust_setBlockFlags(uint16_t stateId, uint8_t flags);
+
+/**
+ * 批量设置方块状态属性（性能优化）
+ * @param stateIds 方块状态 ID 数组
+ * @param flags 对应的属性标志数组
+ * @param count 数组长度
+ */
+CRUST_API void crust_setBlockFlagsBulk(uint16_t* stateIds, uint8_t* flags, int count);
+
+/**
+ * 设置方块光照属性 (发光度和不透明度)
+ * @param stateId 方块状态 ID
+ * @param emission 发光等级 (0-15, 0=不发光)
+ * @param opacity 不透明度 (0-15, 0=完全透明, 15=完全不透明)
+ */
+CRUST_API void crust_setBlockLightProperties(uint16_t stateId, uint8_t emission, uint8_t opacity);
+
+/**
+ * 批量设置方块光照属性（性能优化）
+ * @param stateIds 方块状态 ID 数组
+ * @param emissions 对应的发光等级数组
+ * @param opacities 对应的不透明度数组
+ * @param count 数组长度
+ */
+CRUST_API void crust_setBlockLightPropertiesBulk(uint16_t* stateIds, uint8_t* emissions, 
+                                                   uint8_t* opacities, int count);
+
+/**
+ * 设置方块面遮挡属性 (VoxelShape 优化)
+ * 用于处理楼梯、台阶等非完整方块的光照遮挡
+ * @param stateId 方块状态 ID
+ * @param faceOcclusion 6位面遮挡掩码 (bit0=-Y, bit1=+Y, bit2=-Z, bit3=+Z, bit4=-X, bit5=+X)
+ */
+CRUST_API void crust_setBlockFaceOcclusion(uint16_t stateId, uint8_t faceOcclusion);
+
+/**
+ * 批量设置方块面遮挡属性
+ * @param stateIds 方块状态 ID 数组
+ * @param faceOcclusions 对应的面遮挡掩码数组
+ * @param count 数组长度
+ */
+CRUST_API void crust_setBlockFaceOcclusionBulk(uint16_t* stateIds, uint8_t* faceOcclusions, int count);
+
+// ============================================================================
+// 光照引擎 API
+// ============================================================================
+
+/**
+ * 检查方块变化并加入光照更新队列
+ * @param worldId 世界 ID
+ * @param x, y, z 方块坐标
+ * @param oldBlockId 旧方块 ID
+ * @param newBlockId 新方块 ID
+ */
+CRUST_API void crust_checkBlockLight(int worldId, int x, int y, int z, 
+                                      uint16_t oldBlockId, uint16_t newBlockId);
+
+/**
+ * 批量执行光照更新
+ * @param worldId 世界 ID
+ * @param maxUpdates 最大更新数量 (0 = 无限制)
+ * @return 实际更新的方块数量
+ */
+CRUST_API int crust_runLightUpdates(int worldId, int maxUpdates);
+
+/**
+ * 检查是否有待处理的光照更新
+ * @param worldId 世界 ID
+ * @return 1 = 有待处理更新, 0 = 无更新
+ */
+CRUST_API int crust_hasLightWork(int worldId);
+
+/**
+ * 获取光照更新影响的 Section 列表（消耗性）
+ * 类似原版的 sectionsAffectedByLightUpdates
+ * @param worldId 世界 ID
+ * @param outPositions 输出数组（Minecraft SectionPos.asLong 格式）
+ * @param maxCount 最大数量
+ * @return 实际数量
+ */
+CRUST_API int crust_getLightAffectedSections(int worldId, int64_t* outPositions, int maxCount);
+
+/**
+ * 更新 Section 的空状态（用于光照优化）
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @param isEmpty 1 = 空, 0 = 非空
+ */
+CRUST_API void crust_updateSectionStatus(int worldId, int sx, int sy, int sz, int isEmpty);
+
+/**
+ * 检查区块边界光照一致性
+ * 当区块加载后调用，确保与相邻区块光照一致
+ * @param worldId 世界 ID
+ * @param chunkX 区块 X 坐标
+ * @param chunkZ 区块 Z 坐标
+ */
+CRUST_API void crust_checkChunkEdges(int worldId, int chunkX, int chunkZ);
+
+/**
+ * 获取方块光照等级
+ * @param worldId 世界 ID
+ * @param x, y, z 方块坐标
+ * @return 方块光照等级 (0-15)
+ */
+CRUST_API uint8_t crust_getBlockLight(int worldId, int x, int y, int z);
+
+/**
+ * 获取天空光照等级
+ * @param worldId 世界 ID
+ * @param x, y, z 方块坐标
+ * @return 天空光照等级 (0-15)
+ */
+CRUST_API uint8_t crust_getSkyLight(int worldId, int x, int y, int z);
+
+/**
+ * 初始化区块的天空光
+ * @param worldId 世界 ID
+ * @param chunkX 区块 X 坐标
+ * @param chunkZ 区块 Z 坐标
+ */
+CRUST_API void crust_initializeSkyLight(int worldId, int chunkX, int chunkZ);
+
+/**
+ * 完整初始化区块光照（装饰生成后调用）
+ * 
+ * 执行顺序：
+ * 1. 扫描所有光源方块（熔岩、发光方块等）加入 BFS 队列
+ * 2. 使用高度图 + bitmask 快速初始化天空光（仅表面以上）
+ * 
+ * 调用时机：ChunkStatus.INITIALIZE_LIGHT
+ * 
+ * @param worldId 世界 ID
+ * @param chunkX 区块 X 坐标
+ * @param chunkZ 区块 Z 坐标
+ */
+CRUST_API void crust_initializeChunkLight(int worldId, int chunkX, int chunkZ);
+
+/**
+ * 传播区块光照（初始化之后调用）
+ * 
+ * 执行顺序：
+ * 1. 运行所有待处理的光照 BFS 传播
+ * 2. 检查区块边界与邻居的光照一致性
+ * 3. 再次传播处理边界差异（洞穴入口光照）
+ * 
+ * 调用时机：ChunkStatus.LIGHT
+ * 
+ * @param worldId 世界 ID
+ * @param chunkX 区块 X 坐标
+ * @param chunkZ 区块 Z 坐标
+ */
+CRUST_API void crust_propagateChunkLight(int worldId, int chunkX, int chunkZ);
+
+/**
+ * 完整的区块光照初始化（ScalableLux方式）
+ * 
+ * 流程：
+ * 1. 清零该区块所有 Section 的光照数据
+ * 2. 扫描所有光源方块加入 BFS 队列
+ * 3. 初始化天空光
+ * 4. 传播光照 (BFS)
+ * 5. 检查边界一致性并再次传播
+ * 
+ * 调用时机：ChunkStatus.LIGHT (当区块未点亮时)
+ * 
+ * @param worldId 世界 ID
+ * @param chunkX 区块 X 坐标
+ * @param chunkZ 区块 Z 坐标
+ */
+CRUST_API void crust_lightChunk(int worldId, int chunkX, int chunkZ);
+
+// ============================================================================
+// 光照数据零拷贝访问 (FFM 直接读取 C++ 内存)
+// ============================================================================
+
+/**
+ * 获取 Section 方块光照数组的原始指针
+ * 返回 uint8_t[2048] 半字节数组，可通过 FFM 直接读取
+ * 
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @return 指向 block_light[2048] 的指针，失败返回 NULL
+ */
+CRUST_API void* crust_getSectionBlockLightPtr(int worldId, int sx, int sy, int sz);
+
+/**
+ * 设置 Section 方块光照数组
+ * 用于客户端接收服务端的光照数据
+ * 
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @param data 指向 2048 字节光照数据的指针
+ * @return 1 = 成功, 0 = 失败
+ */
+CRUST_API int crust_setSectionBlockLight(int worldId, int sx, int sy, int sz, const void* data);
+
+/**
+ * 设置 Section 天空光照数组
+ * 用于客户端接收服务端的光照数据
+ * 
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @param data 指向 2048 字节光照数据的指针
+ * @return 1 = 成功, 0 = 失败
+ */
+CRUST_API int crust_setSectionSkyLight(int worldId, int sx, int sy, int sz, const void* data);
+
+/**
+ * 获取 Section 天空光照数组的原始指针
+ * 返回 uint8_t[2048] 半字节数组，可通过 FFM 直接读取
+ * 
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @return 指向 sky_light[2048] 的指针，失败返回 NULL
+ */
+CRUST_API void* crust_getSectionSkyLightPtr(int worldId, int sx, int sy, int sz);
+
+/**
+ * 获取 SectionData 的完整原始指针
+ * 可通过 FFM 直接访问整个结构 (blocks, biomes, light, etc.)
+ * 
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @return 指向 SectionData 的指针，失败返回 NULL (Uniform Section 也返回 NULL)
+ */
+CRUST_API void* crust_getSectionDataPtr(int worldId, int sx, int sy, int sz);
+
+/**
+ * 检查 Section 是否为 Uniform 状态
+ * Uniform Section 没有 SectionData，使用 LOD 值
+ * 
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @return 1 = Uniform, 0 = 有 SectionData, -1 = 不存在
+ */
+CRUST_API int crust_isSectionUniform(int worldId, int sx, int sy, int sz);
+
+/**
+ * 获取 Uniform Section 的统一光照值
+ * 仅对 Uniform Section 有效
+ * 
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @param outBlockLight 输出方块光 (0-15)
+ * @param outSkyLight 输出天空光 (0-15)
+ * @return 1 = 成功, 0 = 失败 (非 Uniform 或不存在)
+ */
+CRUST_API int crust_getUniformLight(int worldId, int sx, int sy, int sz,
+                                     uint8_t* outBlockLight, uint8_t* outSkyLight);
+
+/**
+ * 调试用: 输出 Section 光照数据到日志
+ * 
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ */
+CRUST_API void crust_debugSectionLight(int worldId, int sx, int sy, int sz);
+
+// ============================================================================
+// Section 计数器增量更新 (性能优化)
+// ============================================================================
+
+/**
+ * 增量更新 Section 计数器
+ * 当方块从 oldId 变为 newId 时，根据属性变化更新计数器
+ * 比完整的 setBlock 更轻量，适合 Java 侧已经写入内存后调用
+ * 
+ * @param handle Section 句柄
+ * @param oldId 旧方块状态 ID
+ * @param newId 新方块状态 ID
+ * 
+ * @deprecated 使用 crust_updateCountersAndMask 来同时更新计数器和 nonEmptyMask
+ */
+CRUST_API void crust_updateCountersIncremental(int handle, uint16_t oldId, uint16_t newId);
+
+/**
+ * 同步 Section 的 nonEmptyMask 状态
+ * 
+ * 当 Java 通过直接内存写入修改计数器后，需要调用此函数来同步
+ * ChunkColumn 的 nonEmptyMask_ 位图。
+ * 
+ * @param worldId 世界 ID
+ * @param sx Section X 坐标
+ * @param sy Section Y 坐标
+ * @param sz Section Z 坐标
+ * @param isNonEmpty 是否包含非空气方块 (0=空, 非0=非空)
+ */
+CRUST_API void crust_syncNonEmptyMask(int worldId, int sx, int sy, int sz, int isNonEmpty);
+
+/**
+ * 增量更新计数器并同步 nonEmptyMask
+ * 
+ * 一次调用完成：
+ * 1. 更新 Section 的 LODHeader 计数器
+ * 2. 同步 ChunkColumn 的 nonEmptyMask_
+ * 
+ * 推荐使用此 API 替代 crust_updateCountersIncremental
+ * 
+ * @param worldId 世界 ID
+ * @param sx Section X 坐标  
+ * @param sy Section Y 坐标
+ * @param sz Section Z 坐标
+ * @param oldId 旧方块状态 ID
+ * @param newId 新方块状态 ID
+ */
+CRUST_API void crust_updateCountersAndMask(int worldId, int sx, int sy, int sz, 
+                                            uint16_t oldId, uint16_t newId);
+
+// ============================================================================
+// SectionData 分配 (对齐内存)
+// ============================================================================
+
+/**
+ * 分配一个 64 字节对齐的 SectionData
+ * @return 指向 SectionData 的指针，失败返回 nullptr
+ */
+CRUST_API void* crust_allocSection();
+
+/**
+ * 释放 SectionData
+ * @param section SectionData 指针
+ */
+CRUST_API void crust_freeSection(void* section);
+
+/**
+ * 分配并初始化为空 Section
+ * @return 指向 SectionData 的指针
+ */
+CRUST_API void* crust_allocSectionEmpty();
+
+/**
+ * 获取 SectionData 中的方块数据指针
+ * @param section SectionData 指针
+ * @return 指向 blocks[4096] 数组的指针
+ */
+CRUST_API uint16_t* crust_getSectionBlocks(void* section);
+
+/**
+ * 获取 SectionData 中的方块光照指针
+ * @param section SectionData 指针
+ * @return 指向 block_light[2048] 数组的指针
+ */
+CRUST_API uint8_t* crust_getSectionBlockLight(void* section);
+
+/**
+ * 获取 SectionData 中的天空光照指针
+ * @param section SectionData 指针
+ * @return 指向 sky_light[2048] 数组的指针
+ */
+CRUST_API uint8_t* crust_getSectionSkyLight(void* section);
+
+/**
+ * 获取 SectionData 头部偏移量常量
+ */
+CRUST_API int crust_getSectionHeaderSize();
+CRUST_API int crust_getSectionBlockDataOffset();
+CRUST_API int crust_getSectionBlockLightOffset();
+CRUST_API int crust_getSectionSkyLightOffset();
+CRUST_API int crust_getSectionTotalSize();
+
+// ============================================================================
+// [废弃] GlobalComplexDataStore API - 已被 UnifiedComplexData 替代
+// 现在应使用 Section 句柄的 unified_complex_id 来访问复杂数据
+// ============================================================================
+
+// [废弃] 使用 Section::getOrCreateBlockEntityData() 等替代
+// CRUST_API uint32_t crust_allocComplexData(uint8_t type);
+// CRUST_API void crust_freeComplexData(uint32_t id);
+// CRUST_API void crust_setSectionComplexId(void* section, uint32_t complexId);
+// CRUST_API uint32_t crust_getSectionComplexId(void* section);
+
+// ============================================================================
+// 乐观并发控制
+// ============================================================================
+
+/**
+ * 开始写入 Section（版本号变为奇数）
+ * @param section SectionData 指针
+ */
+CRUST_API void crust_sectionBeginWrite(void* section);
+
+/**
+ * 结束写入 Section（版本号变为偶数）
+ * @param section SectionData 指针
+ */
+CRUST_API void crust_sectionEndWrite(void* section);
+
+/**
+ * 获取 Section 版本号
+ * @param section SectionData 指针
+ * @return 版本号（奇数=正在写入，偶数=稳定）
+ */
+CRUST_API uint32_t crust_getSectionVersion(void* section);
+
+/**
+ * 获取版本号偏移量（供 Java FFM 直接访问）
+ */
+CRUST_API int crust_getSectionVersionOffset();
+
+// ============================================================================
+// Biome 访问
+// ============================================================================
+
+/**
+ * 设置 Section 的主导 biome
+ * @param section SectionData 指针
+ * @param biomeId biome ID
+ */
+CRUST_API void crust_setSectionDominantBiome(void* section, uint16_t biomeId);
+
+/**
+ * 获取 Section 的主导 biome
+ * @param section SectionData 指针
+ * @return biome ID
+ */
+CRUST_API uint16_t crust_getSectionDominantBiome(void* section);
+
+/**
+ * 设置 Section 的 biome 调色板大小
+ * @param section SectionData 指针
+ * @param size 调色板大小（1=单一biome，可直接读dominant）
+ */
+CRUST_API void crust_setSectionBiomePaletteSize(void* section, uint16_t size);
+
+/**
+ * 获取 Biome 偏移量（供 Java FFM 直接访问）
+ */
+CRUST_API int crust_getSectionDominantBiomeOffset();
+
+/**
+ * 获取 Biome 数据区偏移量
+ */
+CRUST_API int crust_getSectionBiomeDataOffset();
+
+/**
+ * 获取 Section 内指定位置的 Biome
+ * @param section SectionData 指针
+ * @param localX, localY, localZ 4x4x4 网格内坐标 (0-3)
+ * @return biome ID
+ */
+CRUST_API uint16_t crust_getSectionBiome(void* section, int localX, int localY, int localZ);
+
+/**
+ * 设置 Section 内指定位置的 Biome
+ * @param section SectionData 指针
+ * @param localX, localY, localZ 4x4x4 网格内坐标 (0-3)
+ * @param biomeId biome ID
+ */
+CRUST_API void crust_setSectionBiome(void* section, int localX, int localY, int localZ, uint16_t biomeId);
+
+/**
+ * 用单一 biome 填充整个 Section
+ * @param section SectionData 指针
+ * @param biomeId biome ID
+ */
+CRUST_API void crust_fillSectionBiome(void* section, uint16_t biomeId);
+
+/**
+ * 检查 Section 是否只有一种 biome（用于快速路径优化）
+ * @param section SectionData 指针
+ * @return 1 = 单一 biome，0 = 多 biome
+ */
+CRUST_API int crust_isSectionSingleBiome(void* section);
+
+/**
+ * 获取 Section 的 biome 调色板大小
+ * @param section SectionData 指针
+ * @return 调色板大小 (1-16)
+ */
+CRUST_API int crust_getSectionBiomePaletteSize(void* section);
+
+// ============================================================================
+// BlockEntity 复杂数据存储
+// ============================================================================
+
+/**
+ * 获取或创建 Section 的复杂数据容器
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @return complex_id，失败返回 0xFFFFFFFF
+ */
+CRUST_API uint32_t crust_getOrCreateComplexData(int worldId, int sx, int sy, int sz);
+
+/**
+ * 获取 Section 的 BlockEntity 数量
+ * @return BlockEntity 数量
+ */
+CRUST_API int crust_getBlockEntityCount(int worldId, int sx, int sy, int sz);
+
+/**
+ * 分配暂存区供 Java 直接写入 NBT
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @param size 需要的字节数
+ * @return 可写内存地址，失败返回 NULL
+ */
+CRUST_API void* crust_allocBlockEntityScratchpad(int worldId, int sx, int sy, int sz, int size);
+
+/**
+ * 提交暂存区数据为 BlockEntity
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @param localX, localY, localZ Section 内坐标 (0-15)
+ * @param actualSize 实际写入的 NBT 字节数
+ * @return 1 = 成功，0 = 失败
+ */
+CRUST_API int crust_commitBlockEntity(int worldId, int sx, int sy, int sz,
+                                       int localX, int localY, int localZ,
+                                       int actualSize);
+
+/**
+ * 直接设置 BlockEntity NBT 数据
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @param localX, localY, localZ Section 内坐标 (0-15)
+ * @param nbtData NBT 二进制数据
+ * @param nbtSize NBT 数据大小
+ * @return 1 = 成功，0 = 失败
+ */
+CRUST_API int crust_setBlockEntityNbt(int worldId, int sx, int sy, int sz,
+                                       int localX, int localY, int localZ,
+                                       const void* nbtData, int nbtSize);
+
+/**
+ * 获取 BlockEntity NBT 数据
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @param localX, localY, localZ Section 内坐标 (0-15)
+ * @param outSize [out] 输出数据大小
+ * @return NBT 数据指针，不存在返回 NULL
+ * @warning 返回的指针可能在后续操作后失效，建议使用 crust_copyBlockEntityNbt
+ */
+CRUST_API const void* crust_getBlockEntityNbt(int worldId, int sx, int sy, int sz,
+                                               int localX, int localY, int localZ,
+                                               int* outSize);
+
+/**
+ * 安全拷贝 BlockEntity NBT 数据到用户缓冲区
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @param localX, localY, localZ Section 内坐标 (0-15)
+ * @param outBuffer 用户提供的输出缓冲区
+ * @param maxSize 缓冲区最大大小
+ * @param outActualSize [out] 实际数据大小（即使缓冲区不够也会返回）
+ * @return 1 = 成功拷贝，0 = 不存在或缓冲区太小
+ */
+CRUST_API int crust_copyBlockEntityNbt(int worldId, int sx, int sy, int sz,
+                                        int localX, int localY, int localZ,
+                                        void* outBuffer, int maxSize, int* outActualSize);
+
+/**
+ * 移除 BlockEntity
+ * @return 1 = 成功，0 = 不存在
+ */
+CRUST_API int crust_removeBlockEntity(int worldId, int sx, int sy, int sz,
+                                       int localX, int localY, int localZ);
+
+/**
+ * 检查是否存在 BlockEntity
+ * @return 1 = 存在，0 = 不存在
+ */
+CRUST_API int crust_hasBlockEntity(int worldId, int sx, int sy, int sz,
+                                    int localX, int localY, int localZ);
+
+/**
+ * BlockEntity 条目结构（供枚举使用）
+ */
+typedef struct {
+    uint8_t localX;        // 0-15
+    uint8_t localY;        // 0-15
+    uint8_t localZ;        // 0-15
+    uint8_t flags;         // 标志位
+    int32_t nbtSize;       // NBT 数据大小
+    const void* nbtData;   // NBT 数据指针
+} CrustBlockEntityInfo;
+
+/**
+ * 枚举 Section 内所有 BlockEntity
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @param outEntries 输出数组
+ * @param maxCount 数组最大容量
+ * @return 实际数量
+ */
+CRUST_API int crust_enumerateBlockEntities(int worldId, int sx, int sy, int sz,
+                                            CrustBlockEntityInfo* outEntries,
+                                            int maxCount);
+
+/**
+ * 放弃暂存区
+ */
+CRUST_API void crust_discardBlockEntityScratchpad(int worldId, int sx, int sy, int sz);
+
+// ============================================================================
+// Tick 数据存储 (block_ticks, fluid_ticks)
+// ============================================================================
+
+/**
+ * Tick 类型
+ */
+typedef enum {
+    CRUST_TICK_BLOCK = 0,  // 方块 Tick
+    CRUST_TICK_FLUID = 1   // 流体 Tick
+} CrustTickType;
+
+/**
+ * Tick 优先级 (对应原版 TickPriority)
+ */
+typedef enum {
+    CRUST_TICK_PRIORITY_EXTREMELY_HIGH = -3,
+    CRUST_TICK_PRIORITY_VERY_HIGH = -2,
+    CRUST_TICK_PRIORITY_HIGH = -1,
+    CRUST_TICK_PRIORITY_NORMAL = 0,
+    CRUST_TICK_PRIORITY_LOW = 1,
+    CRUST_TICK_PRIORITY_VERY_LOW = 2,
+    CRUST_TICK_PRIORITY_EXTREMELY_LOW = 3
+} CrustTickPriority;
+
+/**
+ * Tick 条目信息 (供枚举使用)
+ * 与原版 ScheduledTick 完全兼容 (triggerTick 为 int64)
+ */
+typedef struct {
+    int16_t localX;        // Section 内 X (0-15)，Chunk 枚举时为世界 X & 15
+    int16_t localY;        // Section 内 Y (0-15)，Chunk 枚举时为世界 Y
+    int16_t localZ;        // Section 内 Z (0-15)，Chunk 枚举时为世界 Z & 15
+    int16_t reserved;
+    uint16_t targetId;     // Block/Fluid ID
+    int8_t priority;       // TickPriority
+    uint8_t tickType;      // 0=block, 1=fluid
+    int32_t padding;       // 对齐填充
+    int64_t triggerTick;   // 触发时间 (绝对 gameTime)，与 Java long 兼容
+    int64_t subTickOrder;  // 同 tick 内的排序序号
+} CrustTickInfo;
+
+/**
+ * 获取或创建 Section 的 Tick 数据容器
+ * @return tick_data_id，失败返回 0xFFFFFFFF
+ */
+CRUST_API uint32_t crust_getOrCreateTickData(int worldId, int sx, int sy, int sz);
+
+/**
+ * 获取 Section 的 Tick 数量
+ * @param tickType 类型 (CRUST_TICK_BLOCK 或 CRUST_TICK_FLUID)，-1 表示所有
+ */
+CRUST_API int crust_getTickCount(int worldId, int sx, int sy, int sz, int tickType);
+
+/**
+ * 添加 Tick
+ * 
+ * @param localX, localY, localZ Section 内坐标 (0-15)
+ * @param targetId Block/Fluid ID
+ * @param delay 延迟 tick 数
+ * @param gameTime 当前游戏时间
+ * @param subTickOrder 同 tick 内的排序序号
+ * @param priority 优先级
+ * @param tickType 类型 (0=block, 1=fluid)
+ * @return 1=成功, 0=已存在相同 tick
+ */
+CRUST_API int crust_addTick(int worldId, int sx, int sy, int sz,
+                            int localX, int localY, int localZ,
+                            uint16_t targetId, int32_t delay, int64_t gameTime,
+                            int64_t subTickOrder, int8_t priority, int tickType);
+
+/**
+ * 移除 Tick (按位置和类型)
+ */
+CRUST_API int crust_removeTick(int worldId, int sx, int sy, int sz,
+                               int localX, int localY, int localZ, int tickType);
+
+/**
+ * 移除 Tick (精确匹配位置+类型+ID)
+ */
+CRUST_API int crust_removeTickExact(int worldId, int sx, int sy, int sz,
+                                     int localX, int localY, int localZ,
+                                     uint16_t targetId, int tickType);
+
+/**
+ * 检查是否存在 Scheduled Tick
+ */
+CRUST_API int crust_hasScheduledTick(int worldId, int sx, int sy, int sz,
+                                      int localX, int localY, int localZ,
+                                      uint16_t targetId, int tickType);
+
+/**
+ * 枚举 Section 内所有 Tick
+ * @param tickType 类型，-1 表示所有
+ */
+CRUST_API int crust_enumerateTicks(int worldId, int sx, int sy, int sz,
+                                    int tickType, CrustTickInfo* outEntries, int maxCount);
+
+/**
+ * 获取到期的 Tick
+ * @param gameTime 当前游戏时间
+ */
+CRUST_API int crust_getExpiredTicks(int worldId, int sx, int sy, int sz,
+                                     int64_t gameTime, int tickType,
+                                     CrustTickInfo* outEntries, int maxCount);
+
+/**
+ * 移除到期的 Tick
+ * @return 移除的数量
+ */
+CRUST_API int crust_removeExpiredTicks(int worldId, int sx, int sy, int sz,
+                                        int64_t gameTime, int tickType);
+
+/**
+ * 清空 Section 的所有 Tick
+ * @param tickType 类型，-1 表示所有
+ */
+CRUST_API void crust_clearTicks(int worldId, int sx, int sy, int sz, int tickType);
+
+// ============================================================================
+// Chunk 级别 Tick 聚合 API
+// ============================================================================
+
+/**
+ * 获取 Chunk 的 Tick 总数 (聚合该 Chunk 下所有 Section)
+ */
+CRUST_API int crust_getChunkTickCount(int worldId, int cx, int cz, int tickType);
+
+/**
+ * 枚举 Chunk 内所有 Tick (聚合所有 Section)
+ * 
+ * @note 输出的 localY 是世界 Y 坐标，不是 Section 内坐标
+ */
+CRUST_API int crust_enumerateChunkTicks(int worldId, int cx, int cz,
+                                         int tickType, CrustTickInfo* outEntries, int maxCount);
+
+// ============================================================================
+// Entity 数据存储
+// ============================================================================
+
+/**
+ * Entity 条目信息 (供枚举使用)
+ */
+typedef struct {
+    uint64_t uuidHigh;     // UUID 高 64 位
+    uint8_t typeId;        // EntityType 注册 ID
+    uint8_t flags;         // 标志位
+    uint16_t reserved;
+    int32_t nbtSize;       // NBT 数据大小
+    const void* nbtData;   // NBT 数据指针
+} CrustEntityInfo;
+
+/**
+ * 获取或创建 Section 的 Entity 数据容器
+ * @return entity_data_id，失败返回 0xFFFFFFFF
+ */
+CRUST_API uint32_t crust_getOrCreateEntityData(int worldId, int sx, int sy, int sz);
+
+/**
+ * 获取 Section 的 Entity 数量
+ */
+CRUST_API int crust_getEntityCount(int worldId, int sx, int sy, int sz);
+
+/**
+ * 添加 Entity
+ * 
+ * @param uuidHigh UUID 高 64 位
+ * @param typeId EntityType 注册 ID
+ * @param nbtData NBT 二进制数据
+ * @param nbtSize NBT 数据大小
+ * @return 1=成功, 0=已存在
+ */
+CRUST_API int crust_addEntity(int worldId, int sx, int sy, int sz,
+                              uint64_t uuidHigh, uint8_t typeId,
+                              const void* nbtData, int nbtSize);
+
+/**
+ * 更新 Entity NBT
+ */
+CRUST_API int crust_updateEntity(int worldId, int sx, int sy, int sz,
+                                  uint64_t uuidHigh,
+                                  const void* nbtData, int nbtSize);
+
+/**
+ * 移除 Entity
+ */
+CRUST_API int crust_removeEntity(int worldId, int sx, int sy, int sz,
+                                  uint64_t uuidHigh);
+
+/**
+ * 检查 Entity 是否存在
+ */
+CRUST_API int crust_hasEntity(int worldId, int sx, int sy, int sz,
+                              uint64_t uuidHigh);
+
+/**
+ * 获取 Entity NBT 数据
+ * @return NBT 数据指针，不存在返回 NULL
+ */
+CRUST_API const void* crust_getEntityNbt(int worldId, int sx, int sy, int sz,
+                                          uint64_t uuidHigh, int* outSize);
+
+/**
+ * 枚举 Section 内所有 Entity
+ */
+CRUST_API int crust_enumerateEntities(int worldId, int sx, int sy, int sz,
+                                       CrustEntityInfo* outEntries, int maxCount);
+
+/**
+ * 按类型枚举 Entity
+ */
+CRUST_API int crust_enumerateEntitiesByType(int worldId, int sx, int sy, int sz,
+                                             uint8_t typeId,
+                                             CrustEntityInfo* outEntries, int maxCount);
+
+/**
+ * 分配 Entity 暂存区供 Java 直接写入
+ */
+CRUST_API void* crust_allocEntityScratchpad(int worldId, int sx, int sy, int sz, int size);
+
+/**
+ * 提交暂存区数据为 Entity
+ */
+CRUST_API int crust_commitEntity(int worldId, int sx, int sy, int sz,
+                                  uint64_t uuidHigh, uint8_t typeId, int actualSize);
+
+/**
+ * 放弃 Entity 暂存区
+ */
+CRUST_API void crust_discardEntityScratchpad(int worldId, int sx, int sy, int sz);
+
+/**
+ * 清空 Section 的所有 Entity
+ */
+CRUST_API void crust_clearEntities(int worldId, int sx, int sy, int sz);
+
+// ============================================================================
+// Chunk 级别 Entity 聚合 API
+// ============================================================================
+
+/**
+ * 获取 Chunk 的 Entity 总数 (聚合该 Chunk 下所有 Section)
+ */
+CRUST_API int crust_getChunkEntityCount(int worldId, int cx, int cz);
+
+/**
+ * 枚举 Chunk 内所有 Entity (聚合所有 Section)
+ */
+CRUST_API int crust_enumerateChunkEntities(int worldId, int cx, int cz,
+                                            CrustEntityInfo* outEntries, int maxCount);
+
+// ============================================================================
+// Structure 数据存储 API (Section 级别)
+// ============================================================================
+
+/**
+ * 设置 Section 的 StructureStart
+ * 
+ * 对应原版 NBT: structures/starts/<structure_id>
+ * 格式: {id, ChunkX, ChunkZ, references, Children[]}
+ * 
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @param structureTypeId 结构类型 ID (由注册表分配)
+ * @param startChunkX 结构起始区块 X
+ * @param startChunkZ 结构起始区块 Z
+ * @param references 引用计数
+ * @param childrenNbt Children 数组的 NBT 数据 (已序列化)
+ * @param childrenNbtSize NBT 数据大小
+ * @return 1=成功, 0=失败
+ */
+CRUST_API int crust_setStructureStart(int worldId, int sx, int sy, int sz,
+                                       uint16_t structureTypeId,
+                                       int32_t startChunkX, int32_t startChunkZ,
+                                       int32_t references,
+                                       const void* childrenNbt, int childrenNbtSize);
+
+/**
+ * 获取 Section 的 StructureStart
+ * 
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @param structureTypeId 结构类型 ID
+ * @param outStartChunkX 输出起始区块 X
+ * @param outStartChunkZ 输出起始区块 Z
+ * @param outReferences 输出引用计数
+ * @param outChildrenNbt 输出 Children NBT 指针
+ * @param outChildrenNbtSize 输出 NBT 大小
+ * @return 1=找到, 0=未找到
+ */
+CRUST_API int crust_getStructureStart(int worldId, int sx, int sy, int sz,
+                                       uint16_t structureTypeId,
+                                       int32_t* outStartChunkX, int32_t* outStartChunkZ,
+                                       int32_t* outReferences,
+                                       const void** outChildrenNbt, int* outChildrenNbtSize);
+
+/**
+ * 移除 Section 的 StructureStart
+ * 
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @param structureTypeId 结构类型 ID
+ * @return 1=已移除, 0=未找到
+ */
+CRUST_API int crust_removeStructureStart(int worldId, int sx, int sy, int sz,
+                                          uint16_t structureTypeId);
+
+/**
+ * 获取 Section 的 StructureStart 数量
+ */
+CRUST_API int crust_getStructureStartCount(int worldId, int sx, int sy, int sz);
+
+/**
+ * 添加 Structure 引用
+ * 
+ * 对应原版 NBT: structures/References/<structure_id> (LongArray)
+ * 每个 int64 是 ChunkPos.toLong() 格式
+ * 
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @param structureTypeId 结构类型 ID
+ * @param chunkPos ChunkPos.toLong() 格式的区块位置
+ * @return 1=成功, 0=失败
+ */
+CRUST_API int crust_addStructureReference(int worldId, int sx, int sy, int sz,
+                                           uint16_t structureTypeId, int64_t chunkPos);
+
+/**
+ * 批量设置 Structure 引用 (覆盖现有)
+ * 
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @param structureTypeId 结构类型 ID
+ * @param chunkPositions ChunkPos.toLong() 格式的区块位置数组
+ * @param count 数组长度
+ * @return 1=成功, 0=失败
+ */
+CRUST_API int crust_setStructureReferences(int worldId, int sx, int sy, int sz,
+                                            uint16_t structureTypeId,
+                                            const int64_t* chunkPositions, int count);
+
+/**
+ * 获取 Structure 引用
+ * 
+ * @param worldId 世界 ID
+ * @param sx, sy, sz Section 坐标
+ * @param structureTypeId 结构类型 ID
+ * @param outPositions 输出缓冲区
+ * @param maxCount 缓冲区最大容量
+ * @param outActualCount 输出实际数量
+ * @return 1=找到, 0=未找到
+ */
+CRUST_API int crust_getStructureReferences(int worldId, int sx, int sy, int sz,
+                                            uint16_t structureTypeId,
+                                            int64_t* outPositions, int maxCount,
+                                            int* outActualCount);
+
+/**
+ * 移除指定结构类型的所有引用
+ */
+CRUST_API int crust_removeStructureReferences(int worldId, int sx, int sy, int sz,
+                                               uint16_t structureTypeId);
+
+/**
+ * 清空 Section 的所有 Structure 数据
+ */
+CRUST_API void crust_clearStructureData(int worldId, int sx, int sy, int sz);
+
+/**
+ * 检查 Section 是否有 Structure 数据
+ */
+CRUST_API int crust_hasStructureData(int worldId, int sx, int sy, int sz);
+
+// ============================================================================
+// Region IO API - 区域转储
+// ============================================================================
+
+/**
+ * 转储区域到 .crust 文件
+ * 
+ * 高效地将指定区块范围导出到文件，包含：
+ * - 所有 Section 的方块数据
+ * - 所有 Section 的光照数据
+ * - 所有 Section 的 LODHeader
+ * 
+ * @param worldId 世界 ID
+ * @param minCx, minCz 最小区块坐标
+ * @param maxCx, maxCz 最大区块坐标
+ * @param path 输出文件路径 (UTF-8)
+ * @return 导出的区块数量，负数表示错误
+ *         -1 = 世界不存在
+ *         -2 = 文件创建失败
+ *         -3 = 写入失败
+ */
+CRUST_API int crust_dumpRegion(int worldId, 
+                                int minCx, int minCz,
+                                int maxCx, int maxCz,
+                                const char* path);
+
+/**
+ * 从 .crust 文件加载区域
+ * 
+ * @param worldId 目标世界 ID
+ * @param path 输入文件路径 (UTF-8)
+ * @param offsetX, offsetZ 偏移量（加载到不同位置）
+ * @return 加载的区块数量，负数表示错误
+ */
+CRUST_API int crust_loadRegion(int worldId,
+                                const char* path,
+                                int offsetX, int offsetZ);
+
+/**
+ * 导出方块注册表到文件
+ * 
+ * 用于离线测试，保存每个方块状态的属性（发光、不透明度等）
+ * 
+ * @param path 输出文件路径 (UTF-8), 建议使用 .crustregistry 扩展名
+ * @return 0=成功, -1=文件创建失败, -2=写入失败
+ */
+CRUST_API int crust_dumpBlockRegistry(const char* path);
+
+// ============================================================================
+// Crust IO 模块 - C API
+// 提供给 Java 通过 JNI/jextract 调用的网络编解码接口
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// Section 直接编解码 (使用 C++ Section 数据)
+// ----------------------------------------------------------------------------
+
+/**
+ * 编码 Section 到网络格式
+ * 
+ * @param outputBuffer 输出缓冲区
+ * @param outputBufferSize 缓冲区大小
+ * @param sectionHandle Section 句柄 (通过 crust_createSection 获取)
+ * @return 写入的字节数，失败返回-1
+ */
+CRUST_API int32_t crust_encodeSectionDirect(
+    uint8_t* outputBuffer,
+    int32_t outputBufferSize,
+    uint32_t sectionHandle
+);
+
+/**
+ * 从网络格式解码到 Section
+ * 
+ * @param inputBuffer 输入缓冲区
+ * @param inputBufferSize 缓冲区大小
+ * @param sectionHandle Section 句柄
+ * @return 读取的字节数，失败返回-1
+ */
+CRUST_API int32_t crust_decodeSectionDirect(
+    const uint8_t* inputBuffer,
+    int32_t inputBufferSize,
+    uint32_t sectionHandle
+);
+
+/**
+ * 计算 Section 编码后的大小
+ * 
+ * @param sectionHandle Section 句柄
+ * @return 编码后的字节数，失败返回-1
+ */
+CRUST_API int32_t crust_calculateSectionEncodedSizeDirect(uint32_t sectionHandle);
+
+// ----------------------------------------------------------------------------
+// 光照数据直接访问
+// ----------------------------------------------------------------------------
+
+/**
+ * 获取 Section 的 block light 数据指针
+ * 数据已经是 2048 字节 nibble array 格式
+ * 
+ * @param sectionHandle Section 句柄
+ * @return 指向 2048 字节光照数据的指针，失败返回 NULL
+ */
+CRUST_API const uint8_t* crust_getBlockLightDataDirect(uint32_t sectionHandle);
+
+/**
+ * 获取 Section 的 sky light 数据指针
+ * 
+ * @param sectionHandle Section 句柄
+ * @return 指向 2048 字节光照数据的指针，失败返回 NULL
+ */
+CRUST_API const uint8_t* crust_getSkyLightDataDirect(uint32_t sectionHandle);
+
+/**
+ * 写入 block light 数据
+ * 
+ * @param sectionHandle Section 句柄
+ * @param lightData 2048 字节光照数据
+ */
+CRUST_API void crust_setBlockLightDataDirect(uint32_t sectionHandle, const uint8_t* lightData);
+
+/**
+ * 写入 sky light 数据
+ * 
+ * @param sectionHandle Section 句柄
+ * @param lightData 2048 字节光照数据
+ */
+CRUST_API void crust_setSkyLightDataDirect(uint32_t sectionHandle, const uint8_t* lightData);
+
+// ----------------------------------------------------------------------------
+// Section 通用编解码 (使用外部数组，兼容旧接口)
+// ----------------------------------------------------------------------------
+
+/**
+ * 编码区段数据到网络格式
+ * 
+ * @param outputBuffer 输出缓冲区
+ * @param outputBufferSize 缓冲区大小
+ * @param nonEmptyBlockCount 非空方块数量
+ * @param blockStates 4096个方块状态ID (int32)
+ * @param biomes 64个生物群系ID (int32)
+ * @return 写入的字节数，失败返回-1
+ */
+CRUST_API int32_t crust_encodeSectionNetwork(
+    uint8_t* outputBuffer,
+    int32_t outputBufferSize,
+    int16_t nonEmptyBlockCount,
+    const int32_t* blockStates,
+    const int32_t* biomes
+);
+
+/**
+ * 从网络格式解码区段数据
+ * 
+ * @param inputBuffer 输入缓冲区
+ * @param inputBufferSize 缓冲区大小
+ * @param nonEmptyBlockCount 输出: 非空方块数量
+ * @param blockStates 输出: 4096个方块状态ID
+ * @param biomes 输出: 64个生物群系ID
+ * @return 读取的字节数，失败返回-1
+ */
+CRUST_API int32_t crust_decodeSectionNetwork(
+    const uint8_t* inputBuffer,
+    int32_t inputBufferSize,
+    int16_t* nonEmptyBlockCount,
+    int32_t* blockStates,
+    int32_t* biomes
+);
+
+/**
+ * 计算区段编码后的大小
+ * 
+ * @param blockStates 4096个方块状态ID
+ * @param biomes 64个生物群系ID
+ * @return 编码后的字节数
+ */
+CRUST_API int32_t crust_calculateSectionEncodedSize(
+    const int32_t* blockStates,
+    const int32_t* biomes
+);
+
+// ----------------------------------------------------------------------------
+// Light 编解码
+// ----------------------------------------------------------------------------
+
+/**
+ * 编码单个区段的光照数据 (4096 -> 2048字节 nibble array)
+ * 
+ * @param output 输出缓冲区 (至少2048字节)
+ * @param lightValues 4096个光照值 (0-15)
+ */
+CRUST_API void crust_encodeSectionLight(
+    uint8_t* output,
+    const uint8_t* lightValues
+);
+
+/**
+ * 解码单个区段的光照数据 (2048字节 -> 4096)
+ * 
+ * @param lightValues 输出: 4096个光照值
+ * @param input 输入缓冲区 (2048字节)
+ */
+CRUST_API void crust_decodeSectionLight(
+    uint8_t* lightValues,
+    const uint8_t* input
+);
+
+/**
+ * 获取指定位置的光照值
+ * 
+ * @param data 2048字节光照数据
+ * @param x 0-15
+ * @param y 0-15
+ * @param z 0-15
+ * @return 光照值 0-15
+ */
+CRUST_API uint8_t crust_getLight(const uint8_t* data, int32_t x, int32_t y, int32_t z);
+
+/**
+ * 设置指定位置的光照值
+ * 
+ * @param data 2048字节光照数据
+ * @param x 0-15
+ * @param y 0-15
+ * @param z 0-15
+ * @param value 光照值 0-15
+ */
+CRUST_API void crust_setLight(uint8_t* data, int32_t x, int32_t y, int32_t z, uint8_t value);
+
+// ----------------------------------------------------------------------------
+// VarInt 工具函数
+// ----------------------------------------------------------------------------
+
+/**
+ * 计算 VarInt 编码后的字节数
+ */
+CRUST_API int32_t crust_getVarIntSize(int32_t value);
+
+/**
+ * 写入 VarInt
+ * 
+ * @param buffer 输出缓冲区
+ * @param bufferSize 缓冲区大小
+ * @param value 值
+ * @return 写入的字节数，失败返回-1
+ */
+CRUST_API int32_t crust_writeVarInt(uint8_t* buffer, int32_t bufferSize, int32_t value);
+
+/**
+ * 读取 VarInt
+ * 
+ * @param buffer 输入缓冲区
+ * @param bufferSize 缓冲区大小
+ * @param value 输出: 读取的值
+ * @return 读取的字节数，失败返回-1
+ */
+CRUST_API int32_t crust_readVarInt(const uint8_t* buffer, int32_t bufferSize, int32_t* value);
+
+#endif /* CRUST_API_C_H */

@@ -357,7 +357,7 @@ TEST_F(BlockEntityExtendedTest, InvalidWorldId) {
 // Section 卸载后 BlockEntity 的状态
 // ============================================================================
 
-TEST_F(BlockEntityExtendedTest, SectionUnload_BlockEntityCleanup) {
+TEST_F(BlockEntityExtendedTest, SectionUnload_BlockEntityPreserved) {
     // 加载 Section 并添加 BlockEntity
     crust_loadSection(1, 0, 0, 0);
     
@@ -367,10 +367,32 @@ TEST_F(BlockEntityExtendedTest, SectionUnload_BlockEntityCleanup) {
     
     EXPECT_EQ(crust_getBlockEntityCount(1, 0, 0, 0), 2);
     
-    // 卸载 Section
+    // unloadSection 只释放 SectionData，BlockEntity 仍然存在
     crust_unloadSection(1, 0, 0, 0);
     
-    // 验证 BlockEntity 不再可访问
+    // 验证 BlockEntity 仍然可访问（Section 句柄仍存在）
+    EXPECT_EQ(crust_hasBlockEntity(1, 0, 0, 0, 5, 5, 5), 1);
+    EXPECT_EQ(crust_getBlockEntityCount(1, 0, 0, 0), 2);
+    
+    int outSize = 0;
+    const void* retrieved = crust_getBlockEntityNbt(1, 0, 0, 0, 5, 5, 5, &outSize);
+    EXPECT_NE(retrieved, nullptr);
+}
+
+TEST_F(BlockEntityExtendedTest, ChunkUnload_BlockEntityCleanup) {
+    // 加载 Section 并添加 BlockEntity
+    crust_loadSection(1, 0, 0, 0);
+    
+    std::vector<uint8_t> nbt = generateNbt(128);
+    crust_setBlockEntityNbt(1, 0, 0, 0, 5, 5, 5, nbt.data(), static_cast<int>(nbt.size()));
+    crust_setBlockEntityNbt(1, 0, 0, 0, 10, 10, 10, nbt.data(), static_cast<int>(nbt.size()));
+    
+    EXPECT_EQ(crust_getBlockEntityCount(1, 0, 0, 0), 2);
+    
+    // 使用 unloadChunk 删除整个 Chunk（包括 Section 句柄和 BlockEntity）
+    crust_unloadChunk(1, 0, 0);
+    
+    // 验证 BlockEntity 不再可访问（Section 句柄已删除）
     EXPECT_EQ(crust_hasBlockEntity(1, 0, 0, 0, 5, 5, 5), 0);
     EXPECT_EQ(crust_getBlockEntityCount(1, 0, 0, 0), 0);
     
@@ -379,7 +401,7 @@ TEST_F(BlockEntityExtendedTest, SectionUnload_BlockEntityCleanup) {
     EXPECT_EQ(retrieved, nullptr);
 }
 
-TEST_F(BlockEntityExtendedTest, SectionUnload_ReloadAndReuse) {
+TEST_F(BlockEntityExtendedTest, ChunkUnload_ReloadAndReuse) {
     // 加载 Section 并添加 BlockEntity
     crust_loadSection(1, 0, 0, 0);
     
@@ -387,8 +409,8 @@ TEST_F(BlockEntityExtendedTest, SectionUnload_ReloadAndReuse) {
     crust_setBlockEntityNbt(1, 0, 0, 0, 5, 5, 5, nbt1.data(), static_cast<int>(nbt1.size()));
     EXPECT_EQ(crust_getBlockEntityCount(1, 0, 0, 0), 1);
     
-    // 卸载
-    crust_unloadSection(1, 0, 0, 0);
+    // 使用 unloadChunk 删除 Chunk
+    crust_unloadChunk(1, 0, 0);
     
     // 重新加载
     crust_loadSection(1, 0, 0, 0);
@@ -451,15 +473,21 @@ TEST_F(BlockEntityExtendedTest, MemorySafety_UseAfterUnload) {
     const void* ptr1 = crust_getBlockEntityNbt(1, 0, 0, 0, 8, 8, 8, &outSize1);
     ASSERT_NE(ptr1, nullptr);
     
-    // 卸载 Section
+    // unloadSection 只释放 SectionData，BlockEntity 仍然存在
     crust_unloadSection(1, 0, 0, 0);
     
-    // 再次获取（应该返回 nullptr，不会访问已释放内存）
+    // BlockEntity 仍然可访问（Section 句柄仍存在）
     int outSize2 = 0;
     const void* ptr2 = crust_getBlockEntityNbt(1, 0, 0, 0, 8, 8, 8, &outSize2);
-    EXPECT_EQ(ptr2, nullptr);
+    EXPECT_NE(ptr2, nullptr);
     
-    // 注意：ptr1 现在是悬垂指针，不应该访问
+    // 使用 unloadChunk 删除整个 Chunk
+    crust_unloadChunk(1, 0, 0);
+    
+    // 现在 BlockEntity 应该不可访问
+    int outSize3 = 0;
+    const void* ptr3 = crust_getBlockEntityNbt(1, 0, 0, 0, 8, 8, 8, &outSize3);
+    EXPECT_EQ(ptr3, nullptr);
 }
 
 TEST_F(BlockEntityExtendedTest, MemorySafety_RapidAllocFree) {
@@ -497,12 +525,22 @@ TEST_F(BlockEntityExtendedTest, MemorySafety_ConcurrentSections) {
         EXPECT_EQ(crust_hasBlockEntity(1, i, 0, 0, 5, 5, 5), 1);
     }
     
-    // 卸载所有
+    // unloadSection 只释放 SectionData，BlockEntity 仍然存在
     for (int i = 0; i < 8; ++i) {
         crust_unloadSection(1, i, 0, 0);
     }
     
-    // 验证清理完成
+    // 验证 BlockEntity 仍然存在（Section 句柄仍存在）
+    for (int i = 0; i < 8; ++i) {
+        EXPECT_EQ(crust_hasBlockEntity(1, i, 0, 0, 5, 5, 5), 1);
+    }
+    
+    // 使用 unloadChunk 删除所有 Chunk
+    for (int i = 0; i < 8; ++i) {
+        crust_unloadChunk(1, i, 0);
+    }
+    
+    // 现在验证清理完成
     for (int i = 0; i < 8; ++i) {
         EXPECT_EQ(crust_hasBlockEntity(1, i, 0, 0, 5, 5, 5), 0);
     }

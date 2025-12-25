@@ -84,6 +84,56 @@ struct CompressionConfig {
 #pragma pack(push, 1)
 
 /**
+ * 复杂数据类型标志
+ */
+enum class SectionDataType : uint8_t {
+    BLOCK_ENTITY = 0x01,   // BlockEntity NBT 数据
+    STRUCTURE = 0x02,      // Structure 数据 (starts + references)
+    ENTITY = 0x04,         // Entity NBT 数据
+    BLOCK_TICKS = 0x08,    // ScheduledTick (方块)
+    FLUID_TICKS = 0x10,    // ScheduledTick (流体)
+};
+
+/**
+ * Section 复杂数据索引条目 (16 bytes)
+ * 
+ * 标识单个 Section 的某种复杂数据在复杂数据池中的位置
+ */
+struct SectionComplexIndex {
+    int32_t  chunkX;             // [0x00] 区块 X
+    int32_t  chunkZ;             // [0x04] 区块 Z
+    int8_t   sectionY;           // [0x08] Section Y
+    uint8_t  dataType;           // [0x09] SectionDataType
+    uint16_t reserved;           // [0x0A]
+    uint32_t dataOffset;         // [0x0C] 相对于 complexPoolOffset 的偏移
+    
+    SectionComplexIndex() {
+        std::memset(this, 0, sizeof(*this));
+    }
+    
+    SectionComplexIndex(int32_t cx, int32_t cz, int8_t sy, SectionDataType type, uint32_t offset)
+        : chunkX(cx), chunkZ(cz), sectionY(sy)
+        , dataType(static_cast<uint8_t>(type)), reserved(0)
+        , dataOffset(offset) {}
+};
+static_assert(sizeof(SectionComplexIndex) == 16, "SectionComplexIndex must be 16 bytes");
+
+/**
+ * 复杂数据块头部 (8 bytes)
+ * 
+ * 每个复杂数据块之前的头部，标识数据大小
+ */
+struct ComplexDataBlockHeader {
+    uint32_t dataSize;           // [0x00] 数据大小 (不含本头部)
+    uint16_t entryCount;         // [0x04] 条目数量 (如 BlockEntity 数量)
+    uint8_t  compressionType;    // [0x06] 压缩类型 (0=无)
+    uint8_t  flags;              // [0x07] 标志位
+    
+    ComplexDataBlockHeader() : dataSize(0), entryCount(0), compressionType(0), flags(0) {}
+};
+static_assert(sizeof(ComplexDataBlockHeader) == 8, "ComplexDataBlockHeader must be 8 bytes");
+
+/**
  * 区域文件头 (4096 bytes = 4KB, 页对齐)
  */
 struct RegionHeaderV3 {
@@ -117,18 +167,36 @@ struct RegionHeaderV3 {
     uint32_t headerCrc32;        // [0x50]
     uint32_t indexCrc32;         // [0x54]
     
-    // 保留 [0x58 - 0xFFF] = 4096 - 88 = 4008 bytes
-    uint8_t  reserved[4008];
+    // ===== 复杂数据扩展 (40 bytes) [0x58 - 0x7F] =====
+    uint64_t complexIndexOffset; // [0x58] 复杂数据索引表偏移 (0=无)
+    uint32_t complexIndexCount;  // [0x60] 复杂数据索引条目数量
+    uint32_t complexIndexSize;   // [0x64] 单个复杂索引条目大小 (=16)
+    uint64_t complexPoolOffset;  // [0x68] 复杂数据池偏移
+    uint64_t complexPoolSize;    // [0x70] 复杂数据池大小
+    uint32_t complexFlags;       // [0x78] 复杂数据标志 (哪些类型存在)
+    uint32_t reservedComplex;    // [0x7C]
+    
+    // 保留 [0x80 - 0xFFF] = 4096 - 128 = 3968 bytes
+    uint8_t  reserved[3968];
     
     RegionHeaderV3() {
         std::memset(this, 0, sizeof(*this));
         magic = CRUST3_MAGIC;
         version = CRUST3_VERSION;
         indexEntrySize = 32;  // sizeof(ChunkIndexEntry)
+        complexIndexSize = 16; // sizeof(SectionComplexIndex)
     }
     
     bool isValid() const {
         return magic == CRUST3_MAGIC && version == CRUST3_VERSION;
+    }
+    
+    bool hasComplexData() const {
+        return complexIndexOffset > 0 && complexIndexCount > 0;
+    }
+    
+    bool hasDataType(SectionDataType type) const {
+        return (complexFlags & static_cast<uint32_t>(type)) != 0;
     }
 };
 static_assert(sizeof(RegionHeaderV3) == 4096, "RegionHeaderV3 must be 4KB");

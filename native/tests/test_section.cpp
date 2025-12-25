@@ -66,15 +66,15 @@ TEST_F(SectionTest, Fill) {
     EXPECT_EQ(section->getTransparency(), Transparency::FULL_SOLID);
 }
 
-// 测试脏标记
-TEST_F(SectionTest, DirtyFlag) {
-    EXPECT_FALSE(section->isDirty());
+// 测试未保存标记
+TEST_F(SectionTest, UnsavedFlag) {
+    EXPECT_FALSE(section->isUnsaved());
     
     section->setBlock(0, 0, 0, 1);
-    EXPECT_TRUE(section->isDirty());
+    EXPECT_TRUE(section->isUnsaved());
     
-    section->clearDirty();
-    EXPECT_FALSE(section->isDirty());
+    section->clearUnsaved();
+    EXPECT_FALSE(section->isUnsaved());
 }
 
 // 测试光照

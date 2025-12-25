@@ -14,6 +14,12 @@
 #include <cstdlib>
 #include <cstring>  // for std::memcpy
 #include <new>      // for std::bad_alloc
+#include <atomic>   // for std::atomic_flag (SpinLock)
+#include <thread>   // for std::this_thread::yield
+
+#ifdef _MSC_VER
+#include <intrin.h>  // for _mm_pause
+#endif
 
 #ifdef CRUST_USE_MIMALLOC
 #include <mimalloc.h>
@@ -164,6 +170,80 @@ inline void deallocate_object(void* ptr) noexcept {
 }
 
 } // namespace memory
+
+// ============================================================================
+// SpinLock - 轻量级自旋锁 (1 字节)
+// ============================================================================
+
+/**
+ * 基于 std::atomic_flag 的自旋锁
+ * 
+ * 优点:
+ * - 仅 1 字节 vs std::mutex 40-80 字节
+ * - 无系统调用开销
+ * - 适合极短临界区（如 Tick/Entity 操作）
+ * 
+ * 注意:
+ * - 不适合长时间持有锁的场景
+ * - 不适合高争用场景
+ */
+class SpinLock {
+public:
+    SpinLock() noexcept = default;  // 使用默认构造，std::atomic_flag 默认清除
+    
+    // 禁止拷贝和移动
+    SpinLock(const SpinLock&) = delete;
+    SpinLock& operator=(const SpinLock&) = delete;
+    SpinLock(SpinLock&&) = delete;
+    SpinLock& operator=(SpinLock&&) = delete;
+    
+    void lock() noexcept {
+        while (flag_.test_and_set(std::memory_order_acquire)) {
+            // 自旋等待，使用 pause 指令减少 CPU 功耗
+            #if defined(_MSC_VER)
+                _mm_pause();
+            #elif defined(__x86_64__) || defined(__i386__)
+                __builtin_ia32_pause();
+            #else
+                // 无 pause 指令的平台
+                std::this_thread::yield();
+            #endif
+        }
+    }
+    
+    void unlock() noexcept {
+        flag_.clear(std::memory_order_release);
+    }
+    
+    bool try_lock() noexcept {
+        return !flag_.test_and_set(std::memory_order_acquire);
+    }
+
+private:
+    std::atomic_flag flag_ = ATOMIC_FLAG_INIT;
+};
+
+/**
+ * RAII 风格的锁保护器
+ */
+class SpinLockGuard {
+public:
+    explicit SpinLockGuard(SpinLock& lock) noexcept : lock_(lock) {
+        lock_.lock();
+    }
+    
+    ~SpinLockGuard() noexcept {
+        lock_.unlock();
+    }
+    
+    // 禁止拷贝和移动
+    SpinLockGuard(const SpinLockGuard&) = delete;
+    SpinLockGuard& operator=(const SpinLockGuard&) = delete;
+
+private:
+    SpinLock& lock_;
+};
+
 } // namespace crust
 
 #endif // CRUST_MEMORY_ALLOCATOR_H

@@ -324,10 +324,10 @@ TEST_F(GameFlowSimulationTest, Phase6_ChunkUnloadReload) {
     crust_setBlockEntityNbt(OVERWORLD_ID, 10, 0, 10, 0, 0, 0, nbt.data(), static_cast<int>(nbt.size()));
     EXPECT_EQ(crust_getBlockEntityCount(OVERWORLD_ID, 10, 0, 10), 1);
     
-    // 6.2 卸载区块
-    crust_unloadSection(OVERWORLD_ID, 10, 0, 10);
+    // 6.2 使用 unloadChunk 卸载整个 Chunk（删除 Section 句柄和 BlockEntity）
+    crust_unloadChunk(OVERWORLD_ID, 10, 10);
     
-    // 验证区块已卸载
+    // 验证区块已卸载（Section 句柄已删除）
     EXPECT_FALSE(crust_hasSection(OVERWORLD_ID, 10, 0, 10) != 0);
     EXPECT_EQ(crust_getBlock(OVERWORLD_ID, 160, 0, 160), SimBlockStates::AIR);  // 未加载返回空气
     EXPECT_EQ(crust_getBlockEntityCount(OVERWORLD_ID, 10, 0, 10), 0);

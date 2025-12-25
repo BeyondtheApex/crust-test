@@ -3,7 +3,7 @@
  * 
  * 顶层入口，管理一个世界的所有子系统:
  * - Section 存储 (std::unordered_map)
- * - 脏区块追踪 (DirtyTracker) [服务端]
+ * - 类型化脏区块追踪 (TypedDirtyTracker) [服务端]
  */
 
 #ifndef CRUST_WORLD_H
@@ -12,7 +12,7 @@
 #include "crust_core.h"
 #include "section/Section.h"
 #include "world/ChunkColumn.h"
-#include "sync/DirtyTracker.h"
+#include "sync/TypedDirtyTracker.h"
 #include <memory>
 #include <unordered_map>
 #include <mutex>
@@ -21,7 +21,7 @@
 namespace crust {
 
 // 前向声明
-class DirtyTracker;
+class TypedDirtyTracker;
 class LightEngine;
 
 /**
@@ -114,9 +114,17 @@ public:
     void loadSection(int sx, int sy, int sz);
     
     /**
-     * 卸载 Section
+     * 卸载 Section（释放 SectionData，保留句柄）
+     * Section 句柄的生命周期跟随 ChunkColumn
      */
     void unloadSection(int sx, int sy, int sz);
+    
+    /**
+     * 卸载整个 Chunk（释放 ChunkColumn 及其所有 Section）
+     * @param cx Chunk X 坐标
+     * @param cz Chunk Z 坐标
+     */
+    void unloadChunk(int cx, int cz);
     
     /**
      * 填充整个 Section
@@ -190,11 +198,11 @@ public:
     bool getHeightmapData(int chunkX, int chunkZ, int type, int16_t* outData) const;
     
     // ========================================================================
-    // 同步 (服务端)
+    // 类型化脏标记追踪 (服务端)
     // ========================================================================
     
     /**
-     * 获取脏 Section 列表
+     * 获取脏 Section 列表（默认获取 PERSISTENCE 类型）
      * @param outPositions 输出位置数组
      * @param maxCount 最大数量
      * @return 实际数量
@@ -202,24 +210,44 @@ public:
     int getDirtySections(int64_t* outPositions, int maxCount);
     
     /**
-     * 标记 Section 为干净
+     * 获取指定类型的脏 Section 列表
+     * @param type 脏标记类型
+     * @param outPositions 输出位置数组
+     * @param maxCount 最大数量
+     * @return 实际数量
+     */
+    int getDirtySections(DirtyType type, int64_t* outPositions, int maxCount);
+    
+    /**
+     * 标记 Section 为干净（默认 PERSISTENCE 类型）
      */
     void markSectionClean(int sx, int sy, int sz);
     
     /**
-     * 标记 Section 为脏
+     * 标记 Section 为干净（指定类型）
+     */
+    void markSectionClean(DirtyType type, int sx, int sy, int sz);
+    
+    /**
+     * 标记 Section 为脏（默认 PERSISTENCE 类型）
      */
     void markSectionDirty(int sx, int sy, int sz);
     
-    // ========================================================================
-    // 内存管理
-    // ========================================================================
+    /**
+     * 标记 Section 为脏（指定类型）
+     */
+    void markSectionDirty(DirtyType type, int sx, int sy, int sz);
     
     /**
-     * 刷新延迟删除队列
-     * 应在每帧结束或确保无其他线程访问时调用
+     * 标记 Section 光照已更新，需要通知 Java
+     * (用于将 LightEngine 的 affectedSections 统一到 TypedDirtyTracker)
      */
-    void flushDeletions();
+    void markSectionLightAffected(int sx, int sy, int sz);
+    
+    /**
+     * 获取光照已更新的 Section 列表 (对应原 LightEngine::consumeAffectedSections)
+     */
+    int getLightAffectedSections(int64_t* outPositions, int maxCount);
     
     // ========================================================================
     // 统计
@@ -286,12 +314,8 @@ private:
     
     ColumnShard shards_[SHARD_COUNT];
     
-    // 延迟删除队列 (避免悬垂指针)
-    std::vector<Section*> pendingDeletion_;
-    std::mutex deletionMutex_;
-    
-    // 脏区块追踪 (仅服务端)
-    std::unique_ptr<DirtyTracker> dirtyTracker_;
+    // 类型化脏区块追踪 (仅服务端)
+    std::unique_ptr<TypedDirtyTracker> dirtyTracker_;
     
     // 光照引擎 (客户端和服务端都需要)
     std::unique_ptr<LightEngine> lightEngine_;

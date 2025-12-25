@@ -26,23 +26,40 @@ set(CRUST_SOURCES
     ../src/Logger.cpp
     
     ../src/section/Section.cpp
-    ../src/section/Palette.cpp
+    # ../src/section/Palette.cpp  # 已废弃，移至 deprecated/
     # ../src/memory/MemoryPool.cpp  # 已移除
     ../src/memory/GlobalPools.cpp
     ../src/memory/GlobalStats.cpp
-    ../src/memory/GlobalComplexDataStore.cpp
-    ../src/memory/SectionAllocator.cpp
+    # ../src/memory/GlobalComplexDataStore.cpp  # 已废弃，移至 deprecated/
+    # ../src/memory/SectionAllocator.cpp  # 已删除，直接使用 SectionDataPool
     ../src/memory/SectionComplexData.cpp
     ../src/memory/SectionDataPool.cpp
     ../src/memory/ChunkColumnPool.cpp
+    ../src/memory/SectionStructureData.cpp
+    ../src/memory/UnifiedComplexDataStore.cpp
+    ../src/memory/UnifiedComplexData.cpp
+    ../src/memory/OverflowPool.cpp
+    ../src/scheduler/TickScheduler.cpp
+    ../src/memory/SectionEntityData.cpp
+    ../src/memory/SectionTickData.cpp
+    ../src/memory/SectionPool.cpp
     # ../src/spatial/SectionIndex.cpp  # 已移除，功能内联到World
-    ../src/sync/DirtyTracker.cpp
+    # ../src/sync/DirtyTracker.cpp  # 已废弃，移至 deprecated/，使用 TypedDirtyTracker
+    ../src/sync/TypedDirtyTracker.cpp
     ../src/world/World.cpp
     ../src/world/ChunkColumn.cpp
     ../src/lighting/LightEngine.cpp
     ../src/generator/ChunkGenerator.cpp
     ../src/io/CrustRegionMmapIO.cpp
     ../src/io/CrustRegionCompressedIO.cpp
+    # IO 网络编解码模块
+    ../src/io/VarInt.cpp
+    ../src/io/BitStorage.cpp
+    ../src/io/NetworkPalette.cpp
+    # ../src/io/SectionCodec.cpp  # 已废弃，移至 deprecated/io/
+    # ../src/io/LightCodec.cpp    # 已废弃，移至 deprecated/io/
+    ../src/io/NetworkCodec.cpp
+    ../src/io/SectionDirectCodec.cpp
     ../src/BlockStateRegistry.cpp
     ../src/api/api_world.cpp
     ../src/api/api_block.cpp
@@ -70,7 +87,7 @@ set(TEST_SOURCES
     test_game_flow_simulation.cpp   # 游戏完整流程模拟测试
     test_global_pools.cpp
     test_global_stats.cpp  # 全局统计测试
-    test_palette.cpp
+    # test_palette.cpp  # Palette 已废弃，移至 deprecated/
     # test_memory_pool.cpp  # MemoryPool已移除
     # test_section_index.cpp  # SectionIndex已移除
     test_world.cpp
@@ -87,11 +104,14 @@ set(TEST_SOURCES
     test_swmr_nibble_array.cpp  # SWMRNibbleArray 单写多读数组测试
     test_chunk_column_memory.cpp
     test_section_data_pool.cpp  # SectionDataPool 对象池性能测试
+    test_typed_dirty_tracker.cpp  # TypedDirtyTracker 类型化脏标记测试
     # test_crust_region.cpp  # v1 Region Format 测试已删除，使用 v2 mmap 格式
     test_crust_region_mmap.cpp  # v2 mmap Region Format 测试
     test_crust_region_compressed.cpp  # v3 压缩 Region Format 测试
     test_light_environment.cpp  # 光照环境测试 (使用导出的 .crust3 文件)
     test_light_removal_from_dump.cpp  # 光照移除测试 (模拟游戏流程)
+    test_network_codec.cpp  # 网络编解码测试 (VarInt, BitStorage, Palette, Section, Light)
+    test_client_server_codec.cpp  # 客户端-服务端网络编解码测试
     TestRegionLoader.cpp  # 测试用区域加载器
     main.cpp
 )

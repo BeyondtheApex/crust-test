@@ -2,7 +2,9 @@ package com.beyondtheapex.crust.command;
 
 import com.beyondtheapex.crust.Crust;
 import com.beyondtheapex.crust.CrustWorldManager;
-import com.beyondtheapex.crust.native_bridge.CrustNative;
+import com.beyondtheapex.crust.native_bridge.NativeLoader;
+import com.beyondtheapex.crust.native_bridge.CrustStats;
+import com.beyondtheapex.crust.native_bridge.CrustSection;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
@@ -81,10 +83,10 @@ public class CrustCommand {
         // 每 20 tick (1秒) 更新一次
         if (event.getServer().getTickCount() % 20 != 0) return;
         if (watchingPlayers.isEmpty()) return;
-        if (!CrustNative.isInitialized()) return;
+        if (!NativeLoader.isInitialized()) return;
         
         // 获取统计快照
-        CrustNative.CrustStats stats = CrustNative.getStats();
+        CrustStats.Snapshot stats = CrustStats.getStats();
         
         // 格式化统计信息
         String message = String.format(
@@ -115,14 +117,14 @@ public class CrustCommand {
     private static int briefStatus(CommandContext<CommandSourceStack> context) {
         CommandSourceStack source = context.getSource();
         
-        boolean nativeOk = CrustNative.isInitialized();
+        boolean nativeOk = NativeLoader.isInitialized();
         boolean managerOk = CrustWorldManager.isEnabled();
         int worldCount = CrustWorldManager.getRegisteredWorldCount();
         
         String status = (nativeOk && managerOk) ? "§a运行中" : "§c未就绪";
         source.sendSystemMessage(Component.literal(
             String.format("§6[Crust] %s §7| 世界: %d | 版本: %s", 
-                status, worldCount, CrustNative.getVersionString())
+                status, worldCount, CrustStats.getVersionString())
         ));
         
         return 1;
@@ -136,7 +138,7 @@ public class CrustCommand {
         
         source.sendSystemMessage(Component.literal("§6===== Crust 状态 ====="));
         source.sendSystemMessage(Component.literal(
-            "§7原生库: " + (CrustNative.isInitialized() ? "§a已加载" : "§c未加载")
+            "§7原生库: " + (NativeLoader.isInitialized() ? "§a已加载" : "§c未加载")
         ));
         source.sendSystemMessage(Component.literal(
             "§7世界管理: " + (CrustWorldManager.isEnabled() ? "§a已启用" : "§c未启用")
@@ -145,16 +147,16 @@ public class CrustCommand {
             "§7注册世界数: §f" + CrustWorldManager.getRegisteredWorldCount()
         ));
         
-        if (CrustNative.isInitialized()) {
+        if (NativeLoader.isInitialized()) {
             source.sendSystemMessage(Component.literal(
-                "§7原生库版本: §f" + CrustNative.getVersionString()
+                "§7原生库版本: §f" + CrustStats.getVersionString()
             ));
             
             // 当前世界的 Section 数
             if (source.getLevel() != null) {
                 int worldId = CrustWorldManager.getWorldId(source.getLevel());
                 if (worldId >= 0) {
-                    int sectionCount = CrustNative.getSectionCount(worldId);
+                    int sectionCount = CrustSection.getSectionCount(worldId);
                     source.sendSystemMessage(Component.literal(
                         "§7当前世界 Section 数: §f" + sectionCount
                     ));
@@ -171,13 +173,13 @@ public class CrustCommand {
     private static int memStats(CommandContext<CommandSourceStack> context) {
         CommandSourceStack source = context.getSource();
         
-        if (!CrustNative.isInitialized()) {
+        if (!NativeLoader.isInitialized()) {
             source.sendSystemMessage(Component.literal("§c[Crust] 原生库未加载"));
             return 0;
         }
         
         // 获取完整统计快照
-        CrustNative.CrustStats stats = CrustNative.getStats();
+        CrustStats.Snapshot stats = CrustStats.getStats();
         
         source.sendSystemMessage(Component.literal("§6===== Crust 内存统计 ====="));
         
@@ -224,7 +226,7 @@ public class CrustCommand {
     private static int toggleWatcher(CommandContext<CommandSourceStack> context) {
         CommandSourceStack source = context.getSource();
         
-        if (!CrustNative.isInitialized()) {
+        if (!NativeLoader.isInitialized()) {
             source.sendSystemMessage(Component.literal("§c[Crust] 原生库未加载"));
             return 0;
         }
@@ -253,7 +255,7 @@ public class CrustCommand {
     private static int checkLight(CommandContext<CommandSourceStack> context) {
         CommandSourceStack source = context.getSource();
         
-        if (!CrustNative.isInitialized()) {
+        if (!NativeLoader.isInitialized()) {
             source.sendSystemMessage(Component.literal("§c[Crust] 原生库未加载"));
             return 0;
         }
@@ -287,8 +289,8 @@ public class CrustCommand {
         ));
         
         // 直接从 C++ 读取光照指针
-        MemorySegment blockLightPtr = CrustNative.getSectionBlockLightPtr(worldId, sx, sy, sz);
-        MemorySegment skyLightPtr = CrustNative.getSectionSkyLightPtr(worldId, sx, sy, sz);
+        MemorySegment blockLightPtr = CrustSection.getSectionBlockLightPtr(worldId, sx, sy, sz);
+        MemorySegment skyLightPtr = CrustSection.getSectionSkyLightPtr(worldId, sx, sy, sz);
         
         boolean hasBlockLight = blockLightPtr != null && blockLightPtr.address() != 0L;
         boolean hasSkyLight = skyLightPtr != null && skyLightPtr.address() != 0L;
@@ -414,7 +416,7 @@ public class CrustCommand {
     private static int dumpSave(CommandContext<CommandSourceStack> context, String name) {
         CommandSourceStack source = context.getSource();
         
-        if (!CrustNative.isInitialized()) {
+        if (!NativeLoader.isInitialized()) {
             source.sendSystemMessage(Component.literal("§c[Crust] 原生库未加载"));
             return 0;
         }
@@ -454,7 +456,7 @@ public class CrustCommand {
     private static int dumpRegistry(CommandContext<CommandSourceStack> context, String name) {
         CommandSourceStack source = context.getSource();
         
-        if (!CrustNative.isInitialized()) {
+        if (!NativeLoader.isInitialized()) {
             source.sendSystemMessage(Component.literal("§c[Crust] 原生库未加载"));
             return 0;
         }

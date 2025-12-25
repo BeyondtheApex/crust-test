@@ -144,64 +144,65 @@ TEST_F(SectionComplexDataTest, Clear) {
 }
 
 // ============================================================================
-// SectionComplexDataPool 测试
+// UnifiedComplexDataStore 测试 (替代废弃的 SectionComplexDataPool)
 // ============================================================================
 
-class SectionComplexDataPoolTest : public ::testing::Test {
+#include "memory/UnifiedComplexDataStore.h"
+
+class UnifiedComplexDataStoreTest : public ::testing::Test {
 protected:
     void SetUp() override {
-        SectionComplexDataPool::instance().clear();
+        UnifiedComplexDataStore::instance().clear();
     }
     
     void TearDown() override {
-        SectionComplexDataPool::instance().clear();
+        UnifiedComplexDataStore::instance().clear();
     }
 };
 
-TEST_F(SectionComplexDataPoolTest, AllocateAndGet) {
-    uint32_t id = SectionComplexDataPool::instance().allocate();
-    EXPECT_NE(id, 0xFFFFFFFF);
+TEST_F(UnifiedComplexDataStoreTest, AllocateAndGet) {
+    uint32_t id = UnifiedComplexDataStore::instance().allocate();
+    EXPECT_NE(id, INVALID_COMPLEX_ID);
     
-    SectionComplexData* data = SectionComplexDataPool::instance().get(id);
+    UnifiedComplexData* data = UnifiedComplexDataStore::instance().get(id);
     ASSERT_NE(data, nullptr);
-    EXPECT_TRUE(data->isEmpty());
 }
 
-TEST_F(SectionComplexDataPoolTest, MultipleAllocations) {
+TEST_F(UnifiedComplexDataStoreTest, MultipleAllocations) {
     std::vector<uint32_t> ids;
     for (int i = 0; i < 100; ++i) {
-        ids.push_back(SectionComplexDataPool::instance().allocate());
+        ids.push_back(UnifiedComplexDataStore::instance().allocate());
     }
     
-    EXPECT_EQ(SectionComplexDataPool::instance().getUsedCount(), 100);
+    EXPECT_EQ(UnifiedComplexDataStore::instance().getUsedCount(), 100);
     
     // 验证所有 ID 不同且有效
     for (uint32_t id : ids) {
-        EXPECT_NE(SectionComplexDataPool::instance().get(id), nullptr);
+        EXPECT_NE(UnifiedComplexDataStore::instance().get(id), nullptr);
     }
 }
 
-TEST_F(SectionComplexDataPoolTest, ReleaseAndReuse) {
-    uint32_t id1 = SectionComplexDataPool::instance().allocate();
-    SectionComplexDataPool::instance().release(id1);
+TEST_F(UnifiedComplexDataStoreTest, ReleaseAndReuse) {
+    uint32_t id1 = UnifiedComplexDataStore::instance().allocate();
+    UnifiedComplexDataStore::instance().release(id1);
     
-    uint32_t id2 = SectionComplexDataPool::instance().allocate();
+    uint32_t id2 = UnifiedComplexDataStore::instance().allocate();
     
     // 可能复用旧槽位
-    EXPECT_NE(SectionComplexDataPool::instance().get(id2), nullptr);
-    EXPECT_EQ(SectionComplexDataPool::instance().getUsedCount(), 1);
+    EXPECT_NE(UnifiedComplexDataStore::instance().get(id2), nullptr);
+    EXPECT_EQ(UnifiedComplexDataStore::instance().getUsedCount(), 1);
 }
 
-TEST_F(SectionComplexDataPoolTest, InvalidId) {
-    EXPECT_EQ(SectionComplexDataPool::instance().get(0xFFFFFFFF), nullptr);
-    EXPECT_EQ(SectionComplexDataPool::instance().get(9999999), nullptr);
+TEST_F(UnifiedComplexDataStoreTest, InvalidId) {
+    EXPECT_EQ(UnifiedComplexDataStore::instance().get(INVALID_COMPLEX_ID), nullptr);
+    EXPECT_EQ(UnifiedComplexDataStore::instance().get(9999999), nullptr);
 }
 
 // ============================================================================
 // 分片锁并发测试
 // ============================================================================
 
-TEST_F(SectionComplexDataPoolTest, ConcurrentAllocateRelease) {
+TEST_F(UnifiedComplexDataStoreTest, ConcurrentAllocateRelease) {
     constexpr int NUM_THREADS = 8;
     constexpr int OPS_PER_THREAD = 100;
     
@@ -212,14 +213,14 @@ TEST_F(SectionComplexDataPoolTest, ConcurrentAllocateRelease) {
         threads.emplace_back([&]() {
             std::vector<uint32_t> myIds;
             for (int i = 0; i < OPS_PER_THREAD; ++i) {
-                uint32_t id = SectionComplexDataPool::instance().allocate();
+                uint32_t id = UnifiedComplexDataStore::instance().allocate();
                 myIds.push_back(id);
                 totalAllocated.fetch_add(1);
             }
             
             // 释放一半
             for (size_t i = 0; i < myIds.size() / 2; ++i) {
-                SectionComplexDataPool::instance().release(myIds[i]);
+                UnifiedComplexDataStore::instance().release(myIds[i]);
             }
         });
     }
@@ -231,7 +232,7 @@ TEST_F(SectionComplexDataPoolTest, ConcurrentAllocateRelease) {
     EXPECT_EQ(totalAllocated.load(), NUM_THREADS * OPS_PER_THREAD);
 }
 
-TEST_F(SectionComplexDataPoolTest, ConcurrentGetWhileAllocating) {
+TEST_F(UnifiedComplexDataStoreTest, ConcurrentGetWhileAllocating) {
     constexpr int NUM_READERS = 4;
     constexpr int NUM_WRITERS = 2;
     constexpr int OPS = 50;
@@ -246,7 +247,7 @@ TEST_F(SectionComplexDataPoolTest, ConcurrentGetWhileAllocating) {
     for (int w = 0; w < NUM_WRITERS; ++w) {
         threads.emplace_back([&]() {
             for (int i = 0; i < OPS; ++i) {
-                uint32_t id = SectionComplexDataPool::instance().allocate();
+                uint32_t id = UnifiedComplexDataStore::instance().allocate();
                 {
                     std::lock_guard<std::mutex> lock(idsMutex);
                     allocatedIds.push_back(id);
@@ -267,7 +268,7 @@ TEST_F(SectionComplexDataPoolTest, ConcurrentGetWhileAllocating) {
                 }
                 
                 for (uint32_t id : snapshot) {
-                    SectionComplexDataPool::instance().get(id);
+                    UnifiedComplexDataStore::instance().get(id);
                     reads.fetch_add(1);
                 }
                 std::this_thread::yield();

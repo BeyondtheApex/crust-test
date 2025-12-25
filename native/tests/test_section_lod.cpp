@@ -277,3 +277,26 @@ TEST_F(SectionLODTest, Performance_SetBlock_COW) {
     
     std::cout << "First setBlock() (inflate): " << duration.count() << " us" << std::endl;
 }
+
+// ============================================================================
+// FLAG_UNSAVED 标志测试
+// ============================================================================
+
+TEST_F(SectionLODTest, UnsavedFlag) {
+    Section section;
+    
+    // 新创建的 Section 默认不需要保存
+    EXPECT_FALSE(section.isUnsaved());
+    
+    // 设置方块后应自动标记为未保存
+    section.setBlock(0, 0, 0, 1);
+    EXPECT_TRUE(section.isUnsaved());
+    
+    // 清除未保存标记
+    section.clearUnsaved();
+    EXPECT_FALSE(section.isUnsaved());
+    
+    // 再次修改应重新标记
+    section.setBlock(1, 1, 1, 2);
+    EXPECT_TRUE(section.isUnsaved());
+}

@@ -2,7 +2,8 @@
 #include "memory/GlobalPools.h"
 #include "memory/Allocator.h"
 #include "memory/GlobalStats.h"
-#include "memory/SectionComplexData.h"  // for SectionComplexDataPool
+#include "memory/SectionPool.h"
+#include "memory/UnifiedComplexDataStore.h"
 #include "BlockStateRegistry.h"
 #include <new>
 #include <algorithm>
@@ -12,42 +13,42 @@
 namespace crust {
 
 // ============================================================================
-// 内存管理辅助 (Aligned Allocation)
+// 内存管理辅助 (使用 SectionDataPool)
 // ============================================================================
 
-SectionData* Section::allocateSectionData() {
-    // 分配 64 字节对齐的内存块
-    // 注意: 这里假设 memory::allocate_aligned 支持对齐分配
-    // 如果没有，可以使用 std::aligned_alloc 或 _mm_malloc
-    void* ptr = memory::allocate_aligned(sizeof(SectionData), alignof(SectionData));
-    if (!ptr) {
-        throw std::bad_alloc();
-    }
-    
-    // 构造对象 (POD 实际上不需要构造，但为了安全调用 initEmpty)
-    SectionData* data = new(ptr) SectionData();
-    data->initEmpty();
-    return data;
+SectionData* Section::allocateSectionDataWithHandle() {
+    // 使用 Handle-First API，直接获取句柄和指针
+    auto [ptr, handle] = SectionDataPool::getInstance().allocateWithHandle();
+    data_handle_ = handle;
+    return ptr;
 }
 
-void Section::freeSectionData(SectionData* ptr) {
-    if (ptr) {
-        // 调用析构 (对于 POD 可省略，但保持 C++ 语义)
-        ptr->~SectionData();
-        memory::deallocate_aligned(ptr);
+void Section::freeSectionData() {
+    if (data_handle_ != SectionDataPool::INVALID_HANDLE) {
+        SectionDataPool::getInstance().deallocateHandle(data_handle_);
+        data_handle_ = SectionDataPool::INVALID_HANDLE;
     }
 }
 
 // ============================================================================
-// 自定义内存分配 (Section 本身)
+// 自定义内存分配 (Section 本身使用 SectionPool)
 // ============================================================================
 
 void* Section::operator new(size_t size) {
-    return memory::allocate_object(size);
+    (void)size;  // Section 大小固定为 64 字节
+    return SectionPool::getInstance().allocate();
 }
 
 void Section::operator delete(void* ptr) noexcept {
-    memory::deallocate_object(ptr);
+    SectionPool::getInstance().deallocate(ptr);
+}
+
+// ============================================================================
+// 静态工厂方法 (Handle-First)
+// ============================================================================
+
+std::pair<Section*, uint32_t> Section::createWithHandle() {
+    return SectionPool::getInstance().allocateWithHandle();
 }
 
 // ============================================================================
@@ -59,10 +60,12 @@ Section::Section()
     , state_(SectionState::EMPTY)
     , flags_(0)
     , biome_palette_size_(1)
-    , data_(nullptr)
+    , data_handle_(SectionDataPool::INVALID_HANDLE)
     , version_(0)
     , dominant_biome_id_(0)
     , reserved_(0)
+    , unified_complex_id_(INVALID_COMPLEX_ID)
+    , reserved2_{}
 {
 }
 
@@ -71,17 +74,15 @@ Section::Section(uint16_t uniformBlockId)
     , state_(SectionState::UNIFORM)
     , flags_(0)
     , biome_palette_size_(1)
-    , data_(nullptr)
+    , data_handle_(SectionDataPool::INVALID_HANDLE)
     , version_(0)
     , dominant_biome_id_(0)
     , reserved_(0)
+    , unified_complex_id_(INVALID_COMPLEX_ID)
+    , reserved2_{}
 {
-    // 获取共享数据指针 (const uint16_t*)
-    const uint16_t* sharedPtr = GlobalPools::getInstance().getUniformBlock(uniformBlockId);
-    
-    // 【关键】指针伪装：将 uint16_t* 强转存入 SectionData* 槽位
-    // 在访问时必须先检查 state_ == INFLATED 才能解引用
-    data_ = reinterpret_cast<SectionData*>(const_cast<uint16_t*>(sharedPtr));
+    // UNIFORM 状态不再需要存储共享指针
+    // getBlock() 和 inflate() 都使用 lod_.dominant_block_id
     
     // 初始化 LOD
     auto& registry = BlockStateRegistry::instance();
@@ -97,24 +98,26 @@ Section::Section(const LODHeader& lod)
     , state_(SectionState::LOD_ONLY)
     , flags_(0)
     , biome_palette_size_(1)
-    , data_(nullptr)
+    , data_handle_(SectionDataPool::INVALID_HANDLE)
     , version_(0)
     , dominant_biome_id_(0)
     , reserved_(0)
+    , unified_complex_id_(INVALID_COMPLEX_ID)
+    , reserved2_{}
 {
 }
 
 Section::~Section() {
     // 只有 INFLATED 状态才拥有 data_ 的所有权
-    if (state_ == SectionState::INFLATED && data_ != nullptr) {
-        // 释放 complex_id (BlockEntity 数据)
-        if (data_->header.hasComplexData()) {
-            SectionComplexDataPool::instance().release(data_->header.complex_id);
-        }
-        freeSectionData(data_);
+    if (state_ == SectionState::INFLATED && data_handle_ != SectionDataPool::INVALID_HANDLE) {
+        freeSectionData();
         GlobalStats::getInstance().onSectionDataReleased();
     }
-    // UNIFORM 状态下的 data_ 是共享指针，无需释放
+    
+    // 释放统一复杂数据
+    if (unified_complex_id_ != INVALID_COMPLEX_ID) {
+        UnifiedComplexDataStore::instance().release(unified_complex_id_);
+    }
 }
 
 // 移动构造
@@ -123,27 +126,31 @@ Section::Section(Section&& other) noexcept
     , state_(other.state_)
     , flags_(other.flags_)
     , biome_palette_size_(other.biome_palette_size_)
-    , data_(other.data_)
+    , data_handle_(other.data_handle_)
     , dominant_biome_id_(other.dominant_biome_id_)
+    , unified_complex_id_(other.unified_complex_id_)
+    , reserved2_{}
 {
     // 原子变量不能拷贝/移动，重置为 0
     version_.store(0);
     
     // 窃取所有权后，置空源对象
-    other.data_ = nullptr;
+    other.data_handle_ = SectionDataPool::INVALID_HANDLE;
     other.state_ = SectionState::EMPTY;
+    other.unified_complex_id_ = INVALID_COMPLEX_ID;
 }
 
 // 移动赋值
 Section& Section::operator=(Section&& other) noexcept {
     if (this != &other) {
         // 1. 释放旧资源
-        if (state_ == SectionState::INFLATED && data_) {
-            // 释放 complex_id
-            if (data_->header.hasComplexData()) {
-                SectionComplexDataPool::instance().release(data_->header.complex_id);
-            }
-            freeSectionData(data_);
+        if (state_ == SectionState::INFLATED && data_handle_ != SectionDataPool::INVALID_HANDLE) {
+            freeSectionData();
+        }
+        
+        // 释放旧的 unified_complex_id_
+        if (unified_complex_id_ != INVALID_COMPLEX_ID) {
+            UnifiedComplexDataStore::instance().release(unified_complex_id_);
         }
         
         // 2. 移动数据
@@ -151,15 +158,17 @@ Section& Section::operator=(Section&& other) noexcept {
         state_ = other.state_;
         flags_ = other.flags_;
         biome_palette_size_ = other.biome_palette_size_;
-        data_ = other.data_;
+        data_handle_ = other.data_handle_;
         dominant_biome_id_ = other.dominant_biome_id_;
+        unified_complex_id_ = other.unified_complex_id_;
         
         // 版本号重置 (视为新对象)
         version_.store(0);
         
         // 3. 置空源对象
-        other.data_ = nullptr;
+        other.data_handle_ = SectionDataPool::INVALID_HANDLE;
         other.state_ = SectionState::EMPTY;
+        other.unified_complex_id_ = INVALID_COMPLEX_ID;
     }
     return *this;
 }
@@ -174,10 +183,10 @@ void Section::inflate() {
     // 乐观锁：开始写入状态变更
     beginWrite();
 
-    // 1. 分配完整的 SectionData
+    // 1. 分配完整的 SectionData (Handle-First: 直接设置 data_handle_)
     SectionData* newData = nullptr;
     try {
-        newData = allocateSectionData();
+        newData = allocateSectionDataWithHandle();
     } catch (...) {
         endWrite();  // 异常时也要释放锁
         throw;
@@ -186,7 +195,10 @@ void Section::inflate() {
     // 2. 填充数据
     switch (state_) {
         case SectionState::EMPTY:
-            // initEmpty 已在 allocate 中调用，无需操作
+            // EMPTY 状态：所有方块都是空气 (0)
+            // 由于 allocate() 不清空 blocks 以提高性能，这里必须显式填充
+            newData->fill(0);
+            // 光照已在 SectionDataPool::allocate() 中初始化
             break;
             
         case SectionState::UNIFORM:
@@ -220,7 +232,7 @@ void Section::inflate() {
     // 3. 同步 Header 信息到 SectionData
     // 保证 FFM 读取 SectionData 头部时数据正确
     newData->header.state = static_cast<uint8_t>(SectionState::INFLATED);
-    newData->header.flags = flags_;
+    // reserved_01 保持为 0（原 flags 字段已废弃，脏标记统一在 Section::flags_）
     newData->header.biome_palette_size = biome_palette_size_;
     newData->header.dominant_biome_id = dominant_biome_id_;
     // 版本号同步
@@ -231,9 +243,8 @@ void Section::inflate() {
     newData->fillBiome(dominant_biome_id_);
     newData->header.biome_flags = 0;
 
-    // 4. 切换指针所有权
+    // 4. 切换状态 (data_handle_ 已在 allocateSectionDataWithHandle 中设置)
     SectionState oldState = state_;
-    data_ = newData;
     state_ = SectionState::INFLATED;
     
     // 5. 更新统计
@@ -245,19 +256,20 @@ void Section::inflate() {
 }
 
 void Section::deflate() {
-    if (state_ != SectionState::INFLATED || !data_) return;
+    SectionData* data = getDataPtr();
+    if (state_ != SectionState::INFLATED || !data) return;
 
     // 乐观锁：开始写入
     beginWrite();
 
     // 检查数据均匀性
-    // 注意: 这里访问的是 data_->blocks，因为已经确定是 INFLATED
-    uint16_t firstBlock = data_->blocks[0];
+    // 注意: 这里访问的是 data->blocks，因为已经确定是 INFLATED
+    uint16_t firstBlock = data->blocks[0];
     bool isUniform = true;
     
     // 简单的 SIMD 优化 check (编译器通常会自动向量化)
     for (int i = 1; i < SECTION_VOLUME; ++i) {
-        if (data_->blocks[i] != firstBlock) {
+        if (data->blocks[i] != firstBlock) {
             isUniform = false;
             break;
         }
@@ -269,12 +281,12 @@ void Section::deflate() {
 
     if (isUniform) {
         // 检查天空光
-        uint8_t firstSky = data_->sky_light[0];
+        uint8_t firstSky = data->sky_light[0];
         if ((firstSky & 0xF) != (firstSky >> 4)) {
             isUniform = false;
         } else {
             for (int i = 1; i < SECTION_SKY_LIGHT_SIZE; ++i) {
-                if (data_->sky_light[i] != firstSky) {
+                if (data->sky_light[i] != firstSky) {
                     isUniform = false;
                     break;
                 }
@@ -285,12 +297,12 @@ void Section::deflate() {
 
     if (isUniform) {
         // 检查方块光
-        uint8_t firstBlockLight = data_->block_light[0];
+        uint8_t firstBlockLight = data->block_light[0];
         if ((firstBlockLight & 0xF) != (firstBlockLight >> 4)) {
             isUniform = false;
         } else {
             for (int i = 1; i < SECTION_BLOCK_LIGHT_SIZE; ++i) {
-                if (data_->block_light[i] != firstBlockLight) {
+                if (data->block_light[i] != firstBlockLight) {
                     isUniform = false;
                     break;
                 }
@@ -301,35 +313,32 @@ void Section::deflate() {
 
     if (isUniform) {
         // 检查 biome 是否也是均匀的，更新 dominant_biome_id
-        if (data_->isSingleBiome()) {
-            dominant_biome_id_ = data_->header.biome_palette[0];
+        if (data->isSingleBiome()) {
+            dominant_biome_id_ = data->header.biome_palette[0];
             biome_palette_size_ = 1;
         } else {
             // 多 biome 场景：计算最主要的 biome
-            dominant_biome_id_ = data_->recomputeDominantBiome();
-            biome_palette_size_ = data_->header.biome_palette_size;
+            dominant_biome_id_ = data->recomputeDominantBiome();
+            biome_palette_size_ = data->header.biome_palette_size;
         }
         
-        // 释放重型数据
-        freeSectionData(data_);
+        // 释放重型数据 (freeSectionData 会设置 data_handle_ 为 INVALID_HANDLE)
+        freeSectionData();
         GlobalStats::getInstance().onSectionDataReleased();
         
         if (firstBlock == 0) {
             // 归零为空
             GlobalStats::getInstance().onStateChange(SectionState::INFLATED, SectionState::EMPTY);
             state_ = SectionState::EMPTY;
-            data_ = nullptr;
             lod_ = LODHeader(); // Reset LOD to empty
             
             // 恢复光照值
             lod_.setUniformSkyLight(uniformSky);
             lod_.setUniformBlockLight(uniformBlock);
         } else {
-            // 归约为 UNIFORM (指针指向全局池)
+            // 归约为 UNIFORM (不再需要存储指针)
             GlobalStats::getInstance().onStateChange(SectionState::INFLATED, SectionState::UNIFORM);
             state_ = SectionState::UNIFORM;
-            const uint16_t* poolPtr = GlobalPools::getInstance().getUniformBlock(firstBlock);
-            data_ = reinterpret_cast<SectionData*>(const_cast<uint16_t*>(poolPtr));
             
             // 重建 Uniform LOD
             auto& reg = BlockStateRegistry::instance();
@@ -349,12 +358,11 @@ void Section::deflate() {
         computeLODFromBlocks(); // 确保 LOD 是最新的
         
         // 保存 biome 信息到句柄
-        dominant_biome_id_ = data_->recomputeDominantBiome();
-        biome_palette_size_ = data_->header.biome_palette_size;
+        dominant_biome_id_ = data->recomputeDominantBiome();
+        biome_palette_size_ = data->header.biome_palette_size;
         
-        freeSectionData(data_);
+        freeSectionData();
         GlobalStats::getInstance().onSectionDataReleased();
-        data_ = nullptr;
         GlobalStats::getInstance().onStateChange(SectionState::INFLATED, SectionState::LOD_ONLY);
         state_ = SectionState::LOD_ONLY;
         
@@ -372,9 +380,11 @@ uint16_t Section::getBlock(int x, int y, int z) const {
     // 读操作不需要全锁，但可以使用版本号做无锁检测 (这里为了简单省略)
     
     switch (state_) {
-        case SectionState::INFLATED:
-            // 只有 INFLATED 状态下，data_ 才是真正的 SectionData*
-            return data_->getBlock(x, y, z);
+        case SectionState::INFLATED: {
+            // 只有 INFLATED 状态下，句柄才是有效的
+            const SectionData* data = getDataPtr();
+            return data ? data->getBlock(x, y, z) : 0;
+        }
             
         case SectionState::UNIFORM:
         case SectionState::LOD_ONLY:
@@ -405,16 +415,16 @@ void Section::setBlock(int x, int y, int z, uint16_t blockId) {
     beginWrite();
 
     // 安全检查
-    if (state_ == SectionState::INFLATED && data_) {
-        uint16_t oldId = data_->getBlock(x, y, z);
+    SectionData* data = getDataPtr();
+    if (state_ == SectionState::INFLATED && data) {
+        uint16_t oldId = data->getBlock(x, y, z);
         
         if (oldId != blockId) {
-            data_->setBlock(x, y, z, blockId);
+            data->setBlock(x, y, z, blockId);
             updateCounters(oldId, blockId);
             
-            // 标记 Section 和 SectionData 都为脏
-            markDirty();
-            data_->header.markDirty();
+            // 标记为未保存 (脏标记统一在 Section::flags_)
+            markUnsaved();
         }
     }
 
@@ -424,21 +434,17 @@ void Section::setBlock(int x, int y, int z, uint16_t blockId) {
 void Section::fill(uint16_t blockId) {
     beginWrite();
 
-    if (state_ == SectionState::INFLATED) {
-        // 如果已经是膨胀状态，判断是否应该 deflate
-        freeSectionData(data_);
+    if (state_ == SectionState::INFLATED && data_handle_ != SectionDataPool::INVALID_HANDLE) {
+        // 如果已经是膨胀状态，释放数据
+        freeSectionData();
     }
 
     if (blockId == 0) {
         state_ = SectionState::EMPTY;
-        data_ = nullptr;
         lod_ = LODHeader();
     } else {
         state_ = SectionState::UNIFORM;
-        // 指向共享池
-        data_ = reinterpret_cast<SectionData*>(
-            const_cast<uint16_t*>(GlobalPools::getInstance().getUniformBlock(blockId))
-        );
+        data_handle_ = SectionDataPool::INVALID_HANDLE;
         
         auto& reg = BlockStateRegistry::instance();
         lod_ = LODHeader::createUniform(blockId, 
@@ -447,7 +453,7 @@ void Section::fill(uint16_t blockId) {
             reg.hasFluid(blockId));
     }
     
-    markDirty();
+    markUnsaved();
     endWrite();
 }
 
@@ -456,7 +462,8 @@ void Section::fill(uint16_t blockId) {
 // ============================================================================
 
 void Section::recomputeLOD() {
-    if (state_ != SectionState::INFLATED || !data_) return;
+    SectionData* data = getDataPtr();
+    if (state_ != SectionState::INFLATED || !data) return;
 
     beginWrite();
     computeLODFromBlocks();
@@ -465,7 +472,8 @@ void Section::recomputeLOD() {
 }
 
 void Section::computeLODFromBlocks() {
-    if (state_ != SectionState::INFLATED || !data_) return;
+    SectionData* data = getDataPtr();
+    if (state_ != SectionState::INFLATED || !data) return;
 
     auto& registry = BlockStateRegistry::instance();
     std::unordered_map<uint16_t, int> counts;
@@ -474,7 +482,7 @@ void Section::computeLODFromBlocks() {
     int fluid = 0;
 
     // 遍历 blocks 数组
-    const uint16_t* blocks = data_->blocks;
+    const uint16_t* blocks = data->blocks;
     for (int i = 0; i < SECTION_VOLUME; ++i) {
         uint16_t id = blocks[i];
         counts[id]++;
@@ -556,8 +564,9 @@ bool Section::isUniform(const uint16_t* data) const {
 void Section::upsampleFromLOD() {
     // 简化版本: 全部填充 dominant block
     // TODO: 实现真正的上采样算法 (噪声或从相邻 chunk 插值)
-    if (data_) {
-        data_->fill(lod_.dominant_block_id);
+    SectionData* data = getDataPtr();
+    if (data) {
+        data->fill(lod_.dominant_block_id);
     }
 }
 
@@ -565,9 +574,9 @@ void Section::upsampleFromLOD() {
 // 内存布局静态断言 (Java FFM 安全保证)
 // ============================================================================
 
-// 验证 Section 总大小为 32 字节
-static_assert(sizeof(Section) == 32, 
-    "Section size must be 32 bytes for Java FFM compatibility");
+// 验证 Section 总大小为 64 字节
+static_assert(sizeof(Section) == 64, 
+    "Section size must be 64 bytes for Java FFM compatibility");
 
 // 验证 std::atomic<uint32_t> 的大小与 uint32_t 一致
 static_assert(sizeof(std::atomic<uint32_t>) == sizeof(uint32_t), 
@@ -615,11 +624,12 @@ int Section::findHighestOpaque(int localX, int localZ) const {
     }
     
     // 慢速路径: INFLATED Section - 从上到下线性扫描
-    if (state_ == SectionState::INFLATED && data_) {
+    SectionData* data = getDataPtr();
+    if (state_ == SectionState::INFLATED && data) {
         // 块索引计算: index = y*256 + z*16 + x
         for (int y = 15; y >= 0; --y) {
             int index = (y << 8) | (localZ << 4) | localX;
-            uint16_t blockId = data_->blocks[index];
+            uint16_t blockId = data->blocks[index];
             
             // 检查是否为不透明方块
             if (blockId != 0) {  // 简化规则: 非空气即不透明
@@ -638,6 +648,79 @@ int Section::findHighestOpaque(int localX, int localZ) const {
     }
     
     return -1;  // 整列透明
+}
+
+// ============================================================================
+// 统一复杂数据访问
+// ============================================================================
+
+bool Section::hasComplexData() const {
+    return unified_complex_id_ != INVALID_COMPLEX_ID;
+}
+
+UnifiedComplexData* Section::getComplexData() {
+    if (unified_complex_id_ == INVALID_COMPLEX_ID) {
+        return nullptr;
+    }
+    return UnifiedComplexDataStore::instance().get(unified_complex_id_);
+}
+
+const UnifiedComplexData* Section::getComplexData() const {
+    if (unified_complex_id_ == INVALID_COMPLEX_ID) {
+        return nullptr;
+    }
+    return UnifiedComplexDataStore::instance().get(unified_complex_id_);
+}
+
+UnifiedComplexData* Section::getOrCreateComplexData() {
+    return UnifiedComplexDataStore::instance().getOrCreate(unified_complex_id_);
+}
+
+void Section::releaseComplexData() {
+    if (unified_complex_id_ != INVALID_COMPLEX_ID) {
+        UnifiedComplexDataStore::instance().release(unified_complex_id_);
+        unified_complex_id_ = INVALID_COMPLEX_ID;
+    }
+}
+
+// BlockEntity 便捷方法
+SectionComplexData* Section::getBlockEntityData() {
+    UnifiedComplexData* complex = getComplexData();
+    return complex ? complex->getBlockEntityData() : nullptr;
+}
+
+SectionComplexData* Section::getOrCreateBlockEntityData() {
+    return getOrCreateComplexData()->getOrCreateBlockEntityData();
+}
+
+// Structure 便捷方法
+SectionStructureData* Section::getStructureData() {
+    UnifiedComplexData* complex = getComplexData();
+    return complex ? complex->getStructureData() : nullptr;
+}
+
+SectionStructureData* Section::getOrCreateStructureData() {
+    return getOrCreateComplexData()->getOrCreateStructureData();
+}
+
+// Entity 便捷方法
+SectionEntityData* Section::getEntityData() {
+    UnifiedComplexData* complex = getComplexData();
+    return complex ? complex->getEntityData() : nullptr;
+}
+
+SectionEntityData* Section::getOrCreateEntityData() {
+    return getOrCreateComplexData()->getOrCreateEntityData();
+}
+
+// Tick 便捷方法
+SectionTickData* Section::getTickData() {
+    UnifiedComplexData* complex = getComplexData();
+    return complex ? complex->getTickData() : nullptr;
+}
+
+SectionTickData* Section::getOrCreateTickData() {
+    return getOrCreateComplexData()->getOrCreateTickData();
 }
 
 } // namespace crust

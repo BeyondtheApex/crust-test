@@ -28,6 +28,7 @@
 #define CRUST_CHUNK_COLUMN_H
 
 #include "crust_core.h"
+#include "memory/SectionPool.h"
 #include <cstdint>
 #include <cstring>
 #include <array>
@@ -153,6 +154,16 @@ public:
      * @param section Section 指针 (nullptr 表示删除)
      */
     void setSection(int sectionY, Section* section);
+    
+    /**
+     * [优化] 通过句柄设置 Section (避免 ptrToHandle 转换)
+     * @param sectionY Section Y 坐标
+     * @param section Section 指针
+     * @param handle 对应的 32 位句柄
+     * 
+     * 使用 Section::createWithHandle() 创建时可直接调用此方法
+     */
+    void setSectionByHandle(int sectionY, Section* section, uint32_t handle);
     
     /**
      * 移除 Section
@@ -297,10 +308,13 @@ private:
     //    每 bit 表示对应 Section 是否有非空气方块
     uint64_t nonEmptyMask_[BITMASK_LONGS];
     
-    // 3. 两级分页数组 (256 字节)
-    //    L1: pages_[32] - 指向 Page 的指针
-    //    L2: Section*[64] - 实际 Section 指针数组
-    Section** pages_[DIRECTORY_SIZE];
+    // 3. 两级分页数组 (128 字节)
+    //    L1: pages_[4] - 指向 Page 的指针
+    //    L2: uint32_t[64] - Section 句柄数组 (使用 SectionPool 句柄)
+    //    
+    //    使用 32位句柄替代 64位指针，节省一半内存
+    //    句柄通过 SectionPool::handleToSection() 转换为指针
+    uint32_t* pages_[DIRECTORY_SIZE];
     
     // 4. 坐标
     int chunkX_;

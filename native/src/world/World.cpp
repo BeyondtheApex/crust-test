@@ -4,7 +4,7 @@
 
 #include "world/World.h"
 #include "world/ChunkColumn.h"
-#include "sync/DirtyTracker.h"
+#include "sync/TypedDirtyTracker.h"
 #include "lighting/LightEngine.h"
 #include "memory/Allocator.h"
 #include "memory/GlobalStats.h"
@@ -19,9 +19,9 @@ World::World(int worldId, bool isClient)
     : worldId_(worldId)
     , isClient_(isClient)
 {
-    // 服务端创建脏区块追踪器
+    // 服务端创建类型化脏区块追踪器
     if (!isClient) {
-        dirtyTracker_ = std::make_unique<DirtyTracker>();
+        dirtyTracker_ = std::make_unique<TypedDirtyTracker>();
     }
     
     // 创建光照引擎 (客户端和服务端都需要)
@@ -34,17 +34,7 @@ World::~World() {
         // 不需要加锁，因为析构时不应该有其他线程访问
         for (auto& pair : shards_[i].columns) {
             ChunkColumn* column = pair.second;
-            // ChunkColumn 析构时不会释放 Section，因为 Section 由 World 管理
-            // 我们需要手动清理所有 Section
-            for (int sy = ChunkColumn::MIN_SECTION_Y; sy <= ChunkColumn::MAX_SECTION_Y; ++sy) {
-                Section* section = column->getSection(sy);
-                if (section) {
-                    SectionState state = section->getState();
-                    GlobalStats::getInstance().onSectionDestroyed(state);
-                    delete section;
-                    GlobalStats::getInstance().onSectionReleased();
-                }
-            }
+            // ChunkColumn 析构时会自动删除其所有 Section
             delete column;
         }
         shards_[i].columns.clear();
@@ -102,9 +92,9 @@ void World::setBlock(int x, int y, int z, uint16_t blockId) {
         }
     }
     
-    // 标记脏区块
+    // 标记持久化脏标记
     if (dirtyTracker_) {
-        dirtyTracker_->markDirty(sx, sy, sz);
+        dirtyTracker_->markDirty(DirtyType::PERSISTENCE, sx, sy, sz);
     }
 }
 
@@ -165,13 +155,13 @@ Section* World::getOrCreateSection(int sx, int sy, int sz) {
         return section;
     }
     
-    // 创建新 Section (EMPTY 状态)
-    section = new Section();
-    column->setSection(sy, section);
+    // 使用 Handle-First API 创建新 Section (EMPTY 状态)
+    auto [newSection, handle] = Section::createWithHandle();
+    column->setSectionByHandle(sy, newSection, handle);
     GlobalStats::getInstance().onSectionAllocated();
     GlobalStats::getInstance().onSectionCreated(SectionState::EMPTY);
     
-    return section;
+    return newSection;
 }
 
 SectionData* World::getSectionDataPtr(int sx, int sy, int sz) {
@@ -197,19 +187,31 @@ void World::unloadSection(int sx, int sy, int sz) {
     if (!column) return;
     
     Section* section = column->getSection(sy);
-    if (section) {
-        SectionState state = section->getState();
-        GlobalStats::getInstance().onSectionDestroyed(state);
-        
-        // 延迟删除: 先移除引用，再加入删除队列
-        column->removeSection(sy);
-        
-        {
-            std::lock_guard<std::mutex> lock(deletionMutex_);
-            pendingDeletion_.push_back(section);
+    if (section && section->isInflated()) {
+        // 只释放 SectionData，保留 Section 句柄
+        // Section 句柄的生命周期跟随 ChunkColumn
+        section->deflate();
+    }
+}
+
+void World::unloadChunk(int cx, int cz) {
+    int64_t key = packColumnPos(cx, cz);
+    size_t shardIdx = getShardIndex(cx, cz);
+    
+    ChunkColumn* column = nullptr;
+    
+    {
+        std::unique_lock<std::shared_mutex> lock(shards_[shardIdx].mutex);
+        auto it = shards_[shardIdx].columns.find(key);
+        if (it != shards_[shardIdx].columns.end()) {
+            column = it->second;
+            shards_[shardIdx].columns.erase(it);
         }
-        
-        GlobalStats::getInstance().onSectionReleased();
+    }
+    
+    if (column) {
+        // ChunkColumn 析构时会自动删除其所有 Section
+        delete column;
     }
 }
 
@@ -218,7 +220,7 @@ void World::fillSection(int sx, int sy, int sz, uint16_t blockId) {
     if (section) {
         section->fill(blockId);
         if (dirtyTracker_) {
-            dirtyTracker_->markDirty(sx, sy, sz);
+            dirtyTracker_->markDirty(DirtyType::PERSISTENCE, sx, sy, sz);
         }
     }
 }
@@ -337,24 +339,50 @@ bool World::getHeightmapData(int chunkX, int chunkZ, int type, int16_t* outData)
 }
 
 // ============================================================================
-// 同步
+// 类型化脏标记追踪
 // ============================================================================
 
 int World::getDirtySections(int64_t* outPositions, int maxCount) {
+    // 默认获取 PERSISTENCE 类型
+    return getDirtySections(DirtyType::PERSISTENCE, outPositions, maxCount);
+}
+
+int World::getDirtySections(DirtyType type, int64_t* outPositions, int maxCount) {
     if (!dirtyTracker_) return 0;
-    return dirtyTracker_->consumeDirtySections(outPositions, maxCount);
+    return dirtyTracker_->consumeDirtySections(type, outPositions, maxCount);
 }
 
 void World::markSectionClean(int sx, int sy, int sz) {
+    // 默认清除 PERSISTENCE 类型
+    markSectionClean(DirtyType::PERSISTENCE, sx, sy, sz);
+}
+
+void World::markSectionClean(DirtyType type, int sx, int sy, int sz) {
     if (dirtyTracker_) {
-        dirtyTracker_->markClean(sx, sy, sz);
+        dirtyTracker_->markClean(type, sx, sy, sz);
     }
 }
 
 void World::markSectionDirty(int sx, int sy, int sz) {
+    // 默认标记 PERSISTENCE 类型
+    markSectionDirty(DirtyType::PERSISTENCE, sx, sy, sz);
+}
+
+void World::markSectionDirty(DirtyType type, int sx, int sy, int sz) {
     if (dirtyTracker_) {
-        dirtyTracker_->markDirty(sx, sy, sz);
+        dirtyTracker_->markDirty(type, sx, sy, sz);
     }
+}
+
+void World::markSectionLightAffected(int sx, int sy, int sz) {
+    if (dirtyTracker_) {
+        dirtyTracker_->markDirty(DirtyType::LIGHT_AFFECTED, sx, sy, sz);
+    }
+}
+
+int World::getLightAffectedSections(int64_t* outPositions, int maxCount) {
+    if (!dirtyTracker_) return 0;
+    return dirtyTracker_->consumeDirtySections(DirtyType::LIGHT_AFFECTED, outPositions, maxCount);
 }
 
 // ============================================================================
@@ -530,24 +558,6 @@ void WorldManager::destroyAll() {
 size_t WorldManager::getWorldCount() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return worlds_.size();
-}
-
-// ============================================================================
-// World - 内存管理
-// ============================================================================
-
-void World::flushDeletions() {
-    std::vector<Section*> toDelete;
-    
-    {
-        std::lock_guard<std::mutex> lock(deletionMutex_);
-        toDelete.swap(pendingDeletion_);
-    }
-    
-    // 在锁外执行删除操作
-    for (Section* section : toDelete) {
-        delete section;
-    }
 }
 
 } // namespace crust

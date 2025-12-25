@@ -51,11 +51,8 @@ CRUST_API int crust_getLightAffectedSections(int worldId, int64_t* outPositions,
     World* world = static_cast<World*>(WorldManager::getInstance().getWorld(worldId));
     if (!world) return 0;
     
-    LightEngine* lightEngine = world->getLightEngine();
-    if (lightEngine) {
-        return lightEngine->consumeAffectedSections(outPositions, maxCount);
-    }
-    return 0;
+    // 使用 World 的 TypedDirtyTracker 获取光照受影响的 Section
+    return world->getLightAffectedSections(outPositions, maxCount);
 }
 
 CRUST_API void crust_updateSectionStatus(int worldId, int sx, int sy, int sz, int isEmpty) {

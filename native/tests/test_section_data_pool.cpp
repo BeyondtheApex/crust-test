@@ -6,7 +6,7 @@
 
 #include <gtest/gtest.h>
 #include "memory/SectionDataPool.h"
-#include "memory/SectionAllocator.h"
+
 #include <chrono>
 #include <vector>
 #include <random>
@@ -32,13 +32,13 @@ protected:
 // ============================================================================
 
 TEST_F(SectionDataPoolTest, SingleAllocation) {
-    SectionData* data = SectionAllocator::allocate();
+    SectionData* data = SectionDataPool::getInstance().allocate();
     ASSERT_NE(data, nullptr);
     
     // 验证对齐
     EXPECT_EQ(reinterpret_cast<uintptr_t>(data) % 128, 0);
     
-    SectionAllocator::deallocate(data);
+    SectionDataPool::getInstance().deallocate(data);
 }
 
 TEST_F(SectionDataPoolTest, MultipleAllocations) {
@@ -46,34 +46,34 @@ TEST_F(SectionDataPoolTest, MultipleAllocations) {
     
     // 分配 100 个
     for (int i = 0; i < 100; ++i) {
-        SectionData* data = SectionAllocator::allocate();
+        SectionData* data = SectionDataPool::getInstance().allocate();
         ASSERT_NE(data, nullptr);
         sections.push_back(data);
     }
     
-    EXPECT_EQ(SectionAllocator::getAllocatedCount(), 100);
+    EXPECT_EQ(SectionDataPool::getInstance().getAllocatedCount(), 100);
     
     // 全部释放
     for (auto* data : sections) {
-        SectionAllocator::deallocate(data);
+        SectionDataPool::getInstance().deallocate(data);
     }
     
-    EXPECT_EQ(SectionAllocator::getAllocatedCount(), 0);
+    EXPECT_EQ(SectionDataPool::getInstance().getAllocatedCount(), 0);
 }
 
 TEST_F(SectionDataPoolTest, ReuseAfterFree) {
-    SectionData* first = SectionAllocator::allocate();
+    SectionData* first = SectionDataPool::getInstance().allocate();
     void* firstAddr = first;
     
-    SectionAllocator::deallocate(first);
+    SectionDataPool::getInstance().deallocate(first);
     
-    SectionData* second = SectionAllocator::allocate();
+    SectionData* second = SectionDataPool::getInstance().allocate();
     void* secondAddr = second;
     
     // 应该复用相同的slot
     EXPECT_EQ(firstAddr, secondAddr);
     
-    SectionAllocator::deallocate(second);
+    SectionDataPool::getInstance().deallocate(second);
 }
 
 // ============================================================================
@@ -88,7 +88,7 @@ TEST_F(SectionDataPoolTest, Performance_AllocationSpeed) {
     auto start = std::chrono::high_resolution_clock::now();
     
     for (int i = 0; i < COUNT; ++i) {
-        sections.push_back(SectionAllocator::allocate());
+        sections.push_back(SectionDataPool::getInstance().allocate());
     }
     
     auto end = std::chrono::high_resolution_clock::now();
@@ -99,7 +99,7 @@ TEST_F(SectionDataPoolTest, Performance_AllocationSpeed) {
     
     // 清理
     for (auto* data : sections) {
-        SectionAllocator::deallocate(data);
+        SectionDataPool::getInstance().deallocate(data);
     }
     
     // 性能要求: 平均分配时间 < 1μs
@@ -112,13 +112,13 @@ TEST_F(SectionDataPoolTest, Performance_DeallocationSpeed) {
     
     // 先分配
     for (int i = 0; i < COUNT; ++i) {
-        sections.push_back(SectionAllocator::allocate());
+        sections.push_back(SectionDataPool::getInstance().allocate());
     }
     
     auto start = std::chrono::high_resolution_clock::now();
     
     for (auto* data : sections) {
-        SectionAllocator::deallocate(data);
+        SectionDataPool::getInstance().deallocate(data);
     }
     
     auto end = std::chrono::high_resolution_clock::now();
@@ -144,11 +144,11 @@ TEST_F(SectionDataPoolTest, Performance_AllocDeallocMixed) {
     for (int i = 0; i < ITERATIONS; ++i) {
         if (dis(gen) == 0 || sections.empty()) {
             // 分配
-            sections.push_back(SectionAllocator::allocate());
+            sections.push_back(SectionDataPool::getInstance().allocate());
         } else {
             // 释放
             size_t idx = gen() % sections.size();
-            SectionAllocator::deallocate(sections[idx]);
+            SectionDataPool::getInstance().deallocate(sections[idx]);
             sections.erase(sections.begin() + idx);
         }
     }
@@ -161,7 +161,7 @@ TEST_F(SectionDataPoolTest, Performance_AllocDeallocMixed) {
     
     // 清理
     for (auto* data : sections) {
-        SectionAllocator::deallocate(data);
+        SectionDataPool::getInstance().deallocate(data);
     }
 }
 
@@ -176,7 +176,7 @@ TEST_F(SectionDataPoolTest, ArenaExpansion) {
     const int COUNT = SectionDataPool::SLOTS_PER_ARENA + 100;
     
     for (int i = 0; i < COUNT; ++i) {
-        sections.push_back(SectionAllocator::allocate());
+        sections.push_back(SectionDataPool::getInstance().allocate());
     }
     
     auto stats = SectionDataPool::getInstance().getStats();
@@ -195,7 +195,7 @@ TEST_F(SectionDataPoolTest, ArenaExpansion) {
     
     // 清理
     for (auto* data : sections) {
-        SectionAllocator::deallocate(data);
+        SectionDataPool::getInstance().deallocate(data);
     }
     
     auto stats2 = SectionDataPool::getInstance().getStats();
@@ -217,7 +217,7 @@ TEST_F(SectionDataPoolTest, Statistics) {
     // 分配一些section
     std::vector<SectionData*> sections;
     for (int i = 0; i < 100; ++i) {
-        sections.push_back(SectionAllocator::allocate());
+        sections.push_back(SectionDataPool::getInstance().allocate());
     }
     
     auto stats2 = SectionDataPool::getInstance().getStats();
@@ -232,7 +232,7 @@ TEST_F(SectionDataPoolTest, Statistics) {
     
     // 清理
     for (auto* data : sections) {
-        SectionAllocator::deallocate(data);
+        SectionDataPool::getInstance().deallocate(data);
     }
 }
 
@@ -245,7 +245,7 @@ TEST_F(SectionDataPoolTest, Alignment) {
     
     // 分配多个section,验证全部128字节对齐
     for (int i = 0; i < 100; ++i) {
-        SectionData* data = SectionAllocator::allocate();
+        SectionData* data = SectionDataPool::getInstance().allocate();
         ASSERT_NE(data, nullptr);
         
         uintptr_t addr = reinterpret_cast<uintptr_t>(data);
@@ -256,7 +256,7 @@ TEST_F(SectionDataPoolTest, Alignment) {
     
     // 清理
     for (auto* data : sections) {
-        SectionAllocator::deallocate(data);
+        SectionDataPool::getInstance().deallocate(data);
     }
 }
 // ============================================================================
@@ -266,28 +266,29 @@ TEST_F(SectionDataPoolTest, Alignment) {
 TEST_F(SectionDataPoolTest, MultiThreadedStressTest) {
     constexpr int NUM_THREADS = 16;
     constexpr int OPS_PER_THREAD = 10000;
+    constexpr int MAX_HELD_PER_THREAD = 100;  // 限制每个线程最多持有的 SectionData 数量
     
-    auto worker = [OPS_PER_THREAD](int threadId) {
+    auto worker = [OPS_PER_THREAD, MAX_HELD_PER_THREAD](int threadId) {
         std::vector<SectionData*> localSections;
-        localSections.reserve(100);
+        localSections.reserve(MAX_HELD_PER_THREAD);
         
         // 每个线程执行 OPS_PER_THREAD 次分配/释放
         for (int i = 0; i < OPS_PER_THREAD; ++i) {
-            // 分配 10 个
-            for (int j = 0; j < 10; ++j) {
-                localSections.push_back(SectionAllocator::allocate());
+            // 分配 10 个，但不超过最大限制
+            for (int j = 0; j < 10 && localSections.size() < MAX_HELD_PER_THREAD; ++j) {
+                localSections.push_back(SectionDataPool::getInstance().allocate());
             }
             
             // 释放 5 个 (保持一定内存占用)
             for (int j = 0; j < 5 && !localSections.empty(); ++j) {
-                SectionAllocator::deallocate(localSections.back());
+                SectionDataPool::getInstance().deallocate(localSections.back());
                 localSections.pop_back();
             }
         }
         
         // 清理剩余
         for (auto* data : localSections) {
-            SectionAllocator::deallocate(data);
+            SectionDataPool::getInstance().deallocate(data);
         }
     };
     

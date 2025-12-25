@@ -56,19 +56,16 @@ FORCE_INLINE uint8_t getNibble(const uint8_t* array, int index) {
 }
 
 /**
- * 向半字节数组写入光照等级
+ * 向半字节数组写入光照等级 (无分支版本)
  * @param array 半字节数组
  * @param index 方块索引 (0-4095)
  * @param val 光照等级 (0-15)
  */
 FORCE_INLINE void setNibble(uint8_t* array, int index, uint8_t val) {
     int byteIdx = index >> 1;
-    uint8_t& byte = array[byteIdx];
-    if (index & 1) {
-        byte = (byte & 0x0F) | ((val & 0x0F) << 4);
-    } else {
-        byte = (byte & 0xF0) | (val & 0x0F);
-    }
+    int shift = (index & 1) << 2;  // 0 或 4
+    uint8_t mask = static_cast<uint8_t>(0x0F << shift);
+    array[byteIdx] = (array[byteIdx] & ~mask) | ((val & 0x0F) << shift);
 }
 
 // ============================================================================
@@ -105,21 +102,28 @@ constexpr uint8_t FLAG_HAS_SIDED_TRANSPARENT = 1 << 2;  // 有面向透明方块
 
 /**
  * 光照传播节点 (优化版)
- * 包含方向跳过优化和标志位
+ * 
+ * 内存布局 (16 字节对齐，缓存友好)：
+ * [0x00-0x07] packedPos   - BlockPos 打包坐标 (8 bytes)
+ * [0x08]      level       - 光照等级 0-15 (1 byte)
+ * [0x09]      directions  - 方向位掩码 (1 byte)
+ * [0x0A]      flags       - 标志位 (1 byte)
+ * [0x0B-0x0F] padding     - 对齐填充 (5 bytes)
  */
-struct LightNode {
-    int64_t packedPos;      // BlockPos 打包坐标
-    uint8_t level;          // 光照等级 (0-15)
-    uint8_t directions;     // 需要检查的方向位掩码 (跳过来源方向优化)
-    uint8_t flags;          // 标志位 (RECHECK/WRITE/SIDED_TRANSPARENT)
+struct alignas(16) LightNode {
+    int64_t packedPos;      // [0x00] BlockPos 打包坐标
+    uint8_t level;          // [0x08] 光照等级 (0-15)
+    uint8_t directions;     // [0x09] 需要检查的方向位掩码 (跳过来源方向优化)
+    uint8_t flags;          // [0x0A] 标志位 (RECHECK/WRITE/SIDED_TRANSPARENT)
+    uint8_t _padding[5];    // [0x0B-0x0F] 对齐填充
     
-    LightNode() : packedPos(0), level(0), directions(ALL_DIRECTIONS), flags(0) {}
+    LightNode() : packedPos(0), level(0), directions(ALL_DIRECTIONS), flags(0), _padding{} {}
     LightNode(int64_t pos, uint8_t lv) 
-        : packedPos(pos), level(lv), directions(ALL_DIRECTIONS), flags(0) {}
+        : packedPos(pos), level(lv), directions(ALL_DIRECTIONS), flags(0), _padding{} {}
     LightNode(int64_t pos, uint8_t lv, uint8_t dirs) 
-        : packedPos(pos), level(lv), directions(dirs), flags(0) {}
+        : packedPos(pos), level(lv), directions(dirs), flags(0), _padding{} {}
     LightNode(int64_t pos, uint8_t lv, uint8_t dirs, uint8_t f) 
-        : packedPos(pos), level(lv), directions(dirs), flags(f) {}
+        : packedPos(pos), level(lv), directions(dirs), flags(f), _padding{} {}
 };
 
 // ============================================================================
@@ -347,41 +351,34 @@ public:
     void propagateNeighbourLevels(World* world, int chunkX, int chunkZ, int fromSection, int toSection);
     
     // ========================================================================
-    // 光照更新通知（仿原版 sectionsAffectedByLightUpdates）
+    // 光照更新通知（已统一到 World::TypedDirtyTracker）
     // ========================================================================
     
-    /**
-     * 获取并清空受光照更新影响的 Section 列表
-     * @param outPositions 输出数组（Minecraft 格式）
-     * @param maxCount 最大数量
-     * @return 实际数量
-     */
-    int consumeAffectedSections(int64_t* outPositions, int maxCount);
-    
-    /**
-     * 获取受影响 Section 数量（不清空）
-     */
-    size_t getAffectedSectionCount() const;
+    // consumeAffectedSections() 和 getAffectedSectionCount() 已移至 World 类
+    // 请使用 World::getLightAffectedSections() 和 World::getLightAffectedSectionCount()
     
 private:
     // ========================================================================
-    // 光照更新影响追踪
+    // 光照更新影响追踪 - 已统一到 World::TypedDirtyTracker (LIGHT_AFFECTED)
     // ========================================================================
     
-    std::unordered_set<int64_t> affectedSections_;  // 受光照更新影响的 Section
-    mutable std::mutex affectedSectionsMutex_;      // 保护 affectedSections_
+    // 以下已移除，改用 World::markSectionLightAffected()
+    // std::unordered_set<int64_t> affectedSections_;
+    // mutable std::mutex affectedSectionsMutex_;
     
     /**
      * 标记 Section 受到光照更新影响（内部辅助）
-     * 使用内部坐标格式
+     * @param world World 指针，用于访问 TypedDirtyTracker
+     * @param sx, sy, sz Section 坐标
      */
-    void markSectionAffected(int sx, int sy, int sz);
+    void markSectionAffected(World* world, int sx, int sy, int sz);
     
     /**
      * 标记方块周围的 Section 受影响（类似原版 aroundAndAtBlockPos）
+     * @param world World 指针
      * @param x, y, z 方块坐标
      */
-    void markBlockAffected(int x, int y, int z);
+    void markBlockAffected(World* world, int x, int y, int z);
     
     // ========================================================================
     // BFS 传播队列 (分片设计，与 World 的 16 分片锁对齐)

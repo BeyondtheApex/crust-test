@@ -1,6 +1,6 @@
 {
   "required": true,
-  "package": "com.beyondtheapex.crust.mixin",
+  "package": "com.beyondtheapex.crust.mixin.server",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
     "LevelMixin",
@@ -16,7 +16,6 @@
     "HeightmapMixin"
   ],
   "client": [
-    "ClientPacketListenerMixin"
   ],
   "injectors": {
     "defaultRequire": 1

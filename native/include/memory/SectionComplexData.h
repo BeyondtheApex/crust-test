@@ -34,7 +34,7 @@ namespace crust {
 /** 最大 BlockEntity 数量 (每 Section) */
 constexpr uint16_t MAX_BLOCK_ENTITIES_PER_SECTION = 256;
 
-/** 默认暂存区大小 */
+/** 默认暂存区大小 (thread-local 全局共享，不属于每个 Section) */
 constexpr uint32_t DEFAULT_SCRATCHPAD_SIZE = 64 * 1024;  // 64KB
 
 // ============================================================================
@@ -169,12 +169,30 @@ public:
     /**
      * 获取 BlockEntity NBT 数据
      * 
+     * 警告：返回的指针指向内部 buffer，可能因其他线程扩容而失效！
+     * 建议使用 copyBlockEntityNbt() 代替
+     * 
      * @param localX, localY, localZ Section 内坐标 (0-15)
      * @param outSize [out] 输出数据大小
      * @return NBT 数据指针，不存在返回 nullptr
      */
     const void* getBlockEntity(int localX, int localY, int localZ, 
                                uint32_t* outSize) const;
+    
+    /**
+     * 安全地拷贝 BlockEntity NBT 数据到用户 buffer
+     * 
+     * 这是线程安全的获取方式，推荐使用
+     * 
+     * @param localX, localY, localZ Section 内坐标 (0-15)
+     * @param outBuffer 输出缓冲区
+     * @param maxSize 缓冲区最大大小
+     * @param outActualSize [out] 输出实际大小
+     * @return true=成功，false=不存在或缓冲区太小
+     */
+    bool copyBlockEntityNbt(int localX, int localY, int localZ,
+                            uint8_t* outBuffer, uint32_t maxSize,
+                            uint32_t* outActualSize) const;
     
     /**
      * 移除 BlockEntity
@@ -217,15 +235,26 @@ public:
     
     // ========================================================================
     // Scratchpad API (用于 Java 零拷贝写入)
+    // 注意: Scratchpad 使用 thread-local 存储，不属于每个 Section
     // ========================================================================
     
     /**
-     * 分配暂存区供 Java 直接写入
+     * 分配暂存区供 Java 直接写入 (使用 thread-local 存储)
      * 
      * @param size 需要的字节数
      * @return 可写内存地址，失败返回 nullptr
      */
-    void* allocateScratchpad(uint32_t size);
+    static void* allocateScratchpad(uint32_t size);
+    
+    /**
+     * 获取当前线程的暂存区指针
+     */
+    static void* getScratchpadPtr();
+    
+    /**
+     * 获取当前线程暂存区已用大小
+     */
+    static uint32_t getScratchpadUsed();
     
     /**
      * 提交暂存区数据为 BlockEntity
@@ -239,7 +268,7 @@ public:
     /**
      * 放弃暂存区
      */
-    void discardScratchpad();
+    static void discardScratchpad();
     
     // ========================================================================
     // 内存管理
@@ -282,97 +311,17 @@ private:
     std::vector<BlockEntityEntry> entries_;
     std::vector<uint8_t> data_;
     
-    // Scratchpad 状态
-    std::vector<uint8_t> scratchpad_;
-    uint32_t scratchpad_used_ = 0;
-    
     // 碎片追踪
     uint32_t fragmented_bytes_ = 0;  // 由删除操作产生的空洞
     
-    mutable std::mutex mutex_;
+    // 线程安全 (使用 SpinLock 节省内存)
+    mutable SpinLock mutex_;
 };
 
 // ============================================================================
-// SectionComplexDataPool - 复杂数据池（分片锁优化版）
+// [废弃] SectionComplexDataPool - 已被 UnifiedComplexDataStore 替代
+// 请使用 Section::getOrCreateBlockEntityData() 访问 BlockEntity 数据
 // ============================================================================
-
-/**
- * 全局复杂数据池
- * 
- * 管理所有 Section 的 SectionComplexData
- * 通过 complex_id (uint32_t) 索引
- * 
- * 锁优化策略:
- * 1. 分片锁 (Sharded Locks): 16 个分片，按 id % 16 分配
- * 2. 读写锁 (shared_mutex): get() 使用读锁，allocate/release 使用写锁
- * 3. 无锁快速路径: get() 先无锁检查边界，再加读锁
- */
-class SectionComplexDataPool {
-public:
-    static SectionComplexDataPool& instance();
-    
-    // 禁止拷贝
-    SectionComplexDataPool(const SectionComplexDataPool&) = delete;
-    SectionComplexDataPool& operator=(const SectionComplexDataPool&) = delete;
-    
-    /**
-     * 分配新的复杂数据容器
-     * @return complex_id
-     */
-    uint32_t allocate();
-    
-    /**
-     * 释放复杂数据容器
-     */
-    void release(uint32_t id);
-    
-    /**
-     * 获取复杂数据容器（读锁，高并发友好）
-     */
-    SectionComplexData* get(uint32_t id);
-    const SectionComplexData* get(uint32_t id) const;
-    
-    /**
-     * 获取使用数量
-     */
-    size_t getUsedCount() const;
-    
-    /**
-     * 清理所有
-     */
-    void clear();
-
-private:
-    SectionComplexDataPool();
-    ~SectionComplexDataPool();
-    
-    // 分片数量 (2^4 = 16)
-    static constexpr size_t SHARD_COUNT = 16;
-    static constexpr size_t SHARD_MASK = SHARD_COUNT - 1;
-    
-    // 分片结构
-    struct Shard {
-        std::vector<std::unique_ptr<SectionComplexData>> entries;
-        std::vector<uint32_t> free_list;
-        mutable std::shared_mutex mutex;  // 读写锁
-    };
-    
-    Shard shards_[SHARD_COUNT];
-    
-    // 全局分配器（用于生成唯一 ID）
-    std::atomic<uint32_t> next_id_{0};
-    
-    // 从 id 获取分片索引
-    static size_t getShardIndex(uint32_t id) { return id & SHARD_MASK; }
-    
-    // 从 id 获取分片内索引
-    static size_t getLocalIndex(uint32_t id) { return id >> 4; }
-    
-    // 从分片索引和本地索引生成 id
-    static uint32_t makeId(size_t shardIdx, size_t localIdx) {
-        return static_cast<uint32_t>((localIdx << 4) | shardIdx);
-    }
-};
 
 } // namespace crust
 

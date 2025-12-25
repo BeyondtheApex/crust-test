@@ -1,7 +1,8 @@
 package com.beyondtheapex.crust;
 
 import com.beyondtheapex.crust.native_bridge.CrustLightEngineBridge;
-import com.beyondtheapex.crust.native_bridge.CrustNative;
+import com.beyondtheapex.crust.native_bridge.CrustWorld;
+import com.beyondtheapex.crust.native_bridge.NativeLoader;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.lighting.LevelLightEngine;
@@ -96,7 +97,7 @@ public class CrustWorldManager {
      * 检查是否启用（只要有注册的世界就是启用状态）
      */
     public static boolean isEnabled() {
-        return CrustNative.isInitialized() && !levelToWorldId.isEmpty();
+        return NativeLoader.isInitialized() && !levelToWorldId.isEmpty();
     }
     
     /**
@@ -104,7 +105,7 @@ public class CrustWorldManager {
      * 在世界加载时调用
      */
     public static int registerWorld(Level level) {
-        if (!CrustNative.isInitialized()) {
+        if (!NativeLoader.isInitialized()) {
             LOGGER.warn("[Crust] Cannot register world: native not initialized");
             return -1;
         }
@@ -120,7 +121,7 @@ public class CrustWorldManager {
         boolean isClient = !(level instanceof ServerLevel);
         
         // 在 C++ 核心创建世界
-        long ptr = CrustNative.createWorld(worldId, isClient);
+        long ptr = CrustWorld.createWorld(worldId, isClient);
         if (ptr == 0) {
             LOGGER.error("[Crust] Failed to create native world for {}", level);
             return -1;
@@ -140,8 +141,16 @@ public class CrustWorldManager {
     
     /**
      * 绑定光照引擎到指定的 worldId
+     * 
+     * 注意：只对服务端世界绑定，客户端使用原版光照引擎
      */
     private static void bindLightEngine(Level level, int worldId) {
+        // 【关键】跳过客户端世界 - 客户端使用原版光照引擎接收服务端传来的光照数据
+        if (!(level instanceof ServerLevel)) {
+            LOGGER.debug("[Crust] Skipping LightEngine binding for client world {}", worldId);
+            return;
+        }
+        
         try {
             LevelLightEngine lightEngine = level.getLightEngine();
             if (lightEngine instanceof CrustLightEngineBridge bridge) {
@@ -164,7 +173,7 @@ public class CrustWorldManager {
         Integer worldId = levelToWorldId.remove(level);
         if (worldId != null) {
             worldIdToLevel.remove(worldId);
-            CrustNative.destroyWorld(worldId);
+            CrustWorld.destroyWorld(worldId);
             LOGGER.info("[Crust] Unregistered world: {} (worldId={})", 
                 level.dimension().location(), worldId);
         }
@@ -175,7 +184,7 @@ public class CrustWorldManager {
      * @return worldId，如果未注册返回 -1
      */
     public static int getWorldId(Level level) {
-        if (!CrustNative.isInitialized() || level == null) {
+        if (!NativeLoader.isInitialized() || level == null) {
             return -1;
         }
         Integer worldId = levelToWorldId.get(level);
@@ -204,7 +213,7 @@ public class CrustWorldManager {
         levelToWorldId.clear();
         worldIdToLevel.clear();
         currentThreadLevel.remove();
-        CrustNative.destroyAllWorlds();
+        CrustWorld.destroyAllWorlds();
         nextWorldId.set(0);
         LOGGER.info("[Crust] World manager cleanup complete");
     }

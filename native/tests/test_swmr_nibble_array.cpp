@@ -15,6 +15,7 @@
 #include <atomic>
 
 #include "memory/SWMRNibbleArray.h"
+#include "memory/Allocator.h"
 
 using namespace crust;
 
@@ -272,7 +273,7 @@ TEST(SWMRNibbleArrayTest, ToVanillaNibble) {
     // nibble[0]=5 在低位，nibble[1]=10 在高位
     EXPECT_EQ(vanilla[0], (10 << 4) | 5);
     
-    delete[] vanilla;
+    memory::deallocate(vanilla);
 }
 
 // ============================================================================

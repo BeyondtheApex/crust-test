@@ -8,7 +8,7 @@
 
 #include "CrustRegionMmap.h"
 #include "memory/SectionData.h"
-#include "memory/GlobalComplexDataStore.h"
+#include "memory/ComplexDataConstants.h"  // ComplexDataType
 #include <string>
 #include <vector>
 #include <memory>

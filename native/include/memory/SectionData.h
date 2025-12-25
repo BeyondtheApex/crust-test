@@ -13,12 +13,12 @@
  * ┌─────────────────────────────────────────────────────────────────┐
  * │ SectionHeader (128 字节，包含 Biome 数据)                        │
  * │  [0x00] state              (1 字节)  - SectionState             │
- * │  [0x01] flags              (1 字节)  - 标志位 (SectionFlags)    │
+ * │  [0x01] reserved_01        (1 字节)  - 保留                     │
  * │  [0x02] biome_palette_size (2 字节)  - 生物群系调色板大小        │
- * │  [0x04] complex_id         (4 字节)  - 复杂数据索引 (NBT/Entity)│
- * │  [0x08] light_flags        (1 字节)  - 光照标志                 │
- * │  [0x09] sky_light_valid    (1 字节)  - 天空光有效               │
- * │  [0x0A] block_light_valid  (1 字节)  - 方块光有效               │
+ * │  [0x04] reserved_04        (4 字节)  - 保留 (原 complex_id)     │
+ * │  [0x08] reserved_08        (1 字节)  - 保留                     │
+ * │  [0x09] reserved_09        (1 字节)  - 保留                     │
+ * │  [0x0A] reserved_0a        (1 字节)  - 保留                     │
  * │  [0x0B] biome_flags        (1 字节)  - Biome 标志位             │
  * │  [0x0C] timestamp          (8 字节)  - 最后修改时间戳            │
  * │  [0x14] checksum           (4 字节)  - 数据校验和               │
@@ -37,6 +37,10 @@
  * │  [0x2880 - 0x307F] SkyLight   (2048 字节，nibble)               │
  * └─────────────────────────────────────────────────────────────────┘
  * 
+ * 注意: 脏标记系统已统一到：
+ * - Section::flags_ (FLAG_UNSAVED, FLAG_NEEDS_LIGHT_UPDATE, FLAG_LIGHT_INITIALIZED)
+ * - World::TypedDirtyTracker (PERSISTENCE, LIGHT_AFFECTED)
+ * 
  * 乐观并发控制使用方式:
  *   1. 读取: v1 = version; 读取数据; v2 = version;
  *      if (v1 == v2 && (v1 & 1) == 0) 读取成功
@@ -51,8 +55,8 @@
 #define CRUST_SECTION_DATA_H
 
 #include "crust_core.h"  // SECTION_SIZE, SECTION_VOLUME
+#include "ComplexDataConstants.h"  // INVALID_COMPLEX_ID
 #include "LODHeader.h"
-#include "GlobalComplexDataStore.h"
 #include <cstdint>
 #include <cstring>
 #include <atomic>
@@ -122,17 +126,11 @@ namespace SectionOffsets {
     constexpr size_t SKY_LIGHT = BLOCK_LIGHT + SECTION_BLOCK_LIGHT_SIZE;  // 0x2880
 }
 
-/** 标志位定义 */
-namespace SectionFlags {
-    constexpr uint8_t DIRTY = 0x01;              // 需要同步到 Java
-    constexpr uint8_t NEEDS_LIGHT_UPDATE = 0x02; // 需要光照更新
-    constexpr uint8_t NEEDS_RENDER = 0x04;       // 需要重新渲染
-    constexpr uint8_t COMPRESSED = 0x08;         // 数据已压缩 (LOD模式)
-    constexpr uint8_t HAS_BLOCK_ENTITIES = 0x10; // 包含方块实体
-    constexpr uint8_t HAS_ENTITIES = 0x20;       // 包含实体
-}
+// 注意：SectionFlags 命名空间已废弃，所有脏标记统一使用：
+// - Section::flags_ (FLAG_UNSAVED, FLAG_NEEDS_LIGHT_UPDATE, FLAG_LIGHT_INITIALIZED)
+// - World::TypedDirtyTracker (PERSISTENCE, LIGHT_AFFECTED)
 
-// INVALID_COMPLEX_ID 已在 GlobalComplexDataStore.h 中定义
+// INVALID_COMPLEX_ID 定义在 UnifiedComplexData.h 中，此处不再重复定义
 
 // ============================================================================
 // SectionHeader - 64字节对齐的头部结构
@@ -147,16 +145,16 @@ namespace SectionFlags {
 struct alignas(128) SectionHeader {
     // ========== 状态信息 (4 字节) ==========
     uint8_t state;                    // [0x00] SectionState 枚举值
-    uint8_t flags;                    // [0x01] 标志位 (SectionFlags)
+    uint8_t reserved_01;              // [0x01] 保留 (原 flags，已废弃)
     uint16_t biome_palette_size;      // [0x02] 生物群系调色板大小
     
-    // ========== 复杂数据索引 (4 字节) ==========
-    uint32_t complex_id;              // [0x04] 指向 GlobalComplexDataStore
+    // ========== 保留 (4 字节) ==========
+    uint32_t reserved_04;             // [0x04] 保留 (原 complex_id，现用 Section.unified_complex_id_)
     
     // ========== 光照信息 (4 字节) ==========
-    uint8_t light_flags;              // [0x08] 光照状态标志
-    uint8_t sky_light_valid;          // [0x09] 天空光是否有效 (0=无效)
-    uint8_t block_light_valid;        // [0x0A] 方块光是否有效 (0=无效)
+    uint8_t reserved_08;              // [0x08] 保留 (原 light_flags，已废弃)
+    uint8_t reserved_09;              // [0x09] 保留 (原 sky_light_valid，已废弃)
+    uint8_t reserved_0a;              // [0x0A] 保留 (原 block_light_valid，已废弃)
     uint8_t biome_flags;              // [0x0B] Biome 标志位
     
     // ========== 时间戳 (8 字节) ==========
@@ -186,12 +184,12 @@ struct alignas(128) SectionHeader {
     /** 初始化为空 Section */
     void initEmpty() {
         state = static_cast<uint8_t>(SectionState::EMPTY);
-        flags = 0;
+        reserved_01 = 0;
         biome_palette_size = 1;  // 默认单一 biome
-        complex_id = INVALID_COMPLEX_ID;
-        light_flags = 0;
-        sky_light_valid = 0;
-        block_light_valid = 0;
+        reserved_04 = 0;  // 保留字段
+        reserved_08 = 0;
+        reserved_09 = 0;
+        reserved_0a = 0;
         biome_flags = 0;
         timestamp = 0;
         checksum = 0;
@@ -202,20 +200,11 @@ struct alignas(128) SectionHeader {
         std::memset(biome_palette, 0, sizeof(biome_palette));
     }
     
-    /** 检查是否有复杂数据 */
-    bool hasComplexData() const {
-        return complex_id != INVALID_COMPLEX_ID;
-    }
+    // 注意：hasComplexData() 已删除
+    // 请使用 Section::getUnifiedComplexId() != INVALID_COMPLEX_ID
     
-    /** 检查脏标记 */
-    bool isDirty() const { return flags & SectionFlags::DIRTY; }
-    void markDirty() { flags |= SectionFlags::DIRTY; }
-    void clearDirty() { flags &= ~SectionFlags::DIRTY; }
-    
-    /** 检查是否需要光照更新 */
-    bool needsLightUpdate() const { return flags & SectionFlags::NEEDS_LIGHT_UPDATE; }
-    void markNeedsLightUpdate() { flags |= SectionFlags::NEEDS_LIGHT_UPDATE; }
-    void clearNeedsLightUpdate() { flags &= ~SectionFlags::NEEDS_LIGHT_UPDATE; }
+    // 注意：isDirty/markDirty/needsLightUpdate 等方法已删除
+    // 请使用 Section::flags_ 和 World::TypedDirtyTracker
     
     // ========== 乐观并发控制 ==========
     
@@ -449,8 +438,7 @@ struct alignas(128) SectionData {
         std::memset(block_light, 0, sizeof(block_light));
         // 天空光默认最亮 (15 = 0xFF 每 nibble)
         std::memset(sky_light, 0xFF, sizeof(sky_light));
-        header.sky_light_valid = 1;
-        header.block_light_valid = 1;
+        // 保留字节保持为 0（已在 header.initEmpty() 中完成）
         
         // 初始化 biome 为单一默认 biome (plains = 0)
         // (已在 header.initEmpty() 中完成)
@@ -462,7 +450,7 @@ struct alignas(128) SectionData {
         for (int i = 0; i < SECTION_VOLUME; ++i) {
             blocks[i] = blockId;
         }
-        header.markDirty();
+        // 脏标记统一在 Section::flags_ 和 TypedDirtyTracker 中管理
     }
 };
 

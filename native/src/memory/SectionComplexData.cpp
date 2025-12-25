@@ -28,11 +28,8 @@ SectionComplexData::SectionComplexData(SectionComplexData&& other) noexcept
     : header_(other.header_)
     , entries_(std::move(other.entries_))
     , data_(std::move(other.data_))
-    , scratchpad_(std::move(other.scratchpad_))
-    , scratchpad_used_(other.scratchpad_used_)
     , fragmented_bytes_(other.fragmented_bytes_) {
     other.header_ = SectionComplexDataHeader{};
-    other.scratchpad_used_ = 0;
     other.fragmented_bytes_ = 0;
 }
 
@@ -41,12 +38,9 @@ SectionComplexData& SectionComplexData::operator=(SectionComplexData&& other) no
         header_ = other.header_;
         entries_ = std::move(other.entries_);
         data_ = std::move(other.data_);
-        scratchpad_ = std::move(other.scratchpad_);
-        scratchpad_used_ = other.scratchpad_used_;
         fragmented_bytes_ = other.fragmented_bytes_;
         
         other.header_ = SectionComplexDataHeader{};
-        other.scratchpad_used_ = 0;
         other.fragmented_bytes_ = 0;
     }
     return *this;
@@ -79,7 +73,7 @@ void SectionComplexData::ensureDataCapacity(uint32_t needed) {
 
 bool SectionComplexData::setBlockEntity(int localX, int localY, int localZ,
                                          const void* nbtData, uint32_t nbtSize) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<SpinLock> lock(mutex_);
     
     if (nbtSize > 65535) return false;  // 超过 uint16 最大值
     
@@ -134,7 +128,7 @@ bool SectionComplexData::setBlockEntity(int localX, int localY, int localZ,
 
 const void* SectionComplexData::getBlockEntity(int localX, int localY, int localZ,
                                                 uint32_t* outSize) const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<SpinLock> lock(mutex_);
     
     int idx = findEntry(localX, localY, localZ);
     if (idx < 0) {
@@ -147,8 +141,30 @@ const void* SectionComplexData::getBlockEntity(int localX, int localY, int local
     return data_.data() + entry.nbt_offset;
 }
 
+bool SectionComplexData::copyBlockEntityNbt(int localX, int localY, int localZ,
+                                             uint8_t* outBuffer, uint32_t maxSize,
+                                             uint32_t* outActualSize) const {
+    std::lock_guard<SpinLock> lock(mutex_);
+    
+    int idx = findEntry(localX, localY, localZ);
+    if (idx < 0) {
+        if (outActualSize) *outActualSize = 0;
+        return false;
+    }
+    
+    const auto& entry = entries_[idx];
+    if (outActualSize) *outActualSize = entry.nbt_size;
+    
+    if (!outBuffer || maxSize < entry.nbt_size) {
+        return false;  // 缓冲区太小
+    }
+    
+    std::memcpy(outBuffer, data_.data() + entry.nbt_offset, entry.nbt_size);
+    return true;
+}
+
 bool SectionComplexData::removeBlockEntity(int localX, int localY, int localZ) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<SpinLock> lock(mutex_);
     
     int idx = findEntry(localX, localY, localZ);
     if (idx < 0) return false;
@@ -167,49 +183,62 @@ bool SectionComplexData::removeBlockEntity(int localX, int localY, int localZ) {
 }
 
 bool SectionComplexData::hasBlockEntity(int localX, int localY, int localZ) const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<SpinLock> lock(mutex_);
     return findEntry(localX, localY, localZ) >= 0;
 }
 
+// ============================================================================
+// Thread-Local Scratchpad 实现
+// ============================================================================
+
+namespace {
+    // Thread-local scratchpad 存储
+    thread_local std::vector<uint8_t> t_scratchpad;
+    thread_local uint32_t t_scratchpad_used = 0;
+}
+
 void* SectionComplexData::allocateScratchpad(uint32_t size) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    
     if (size > DEFAULT_SCRATCHPAD_SIZE) {
-        scratchpad_.resize(size);
-    } else if (scratchpad_.size() < DEFAULT_SCRATCHPAD_SIZE) {
-        scratchpad_.resize(DEFAULT_SCRATCHPAD_SIZE);
+        t_scratchpad.resize(size);
+    } else if (t_scratchpad.size() < DEFAULT_SCRATCHPAD_SIZE) {
+        t_scratchpad.resize(DEFAULT_SCRATCHPAD_SIZE);
     }
     
-    scratchpad_used_ = size;
-    return scratchpad_.data();
+    t_scratchpad_used = size;
+    return t_scratchpad.data();
+}
+
+void* SectionComplexData::getScratchpadPtr() {
+    return t_scratchpad.data();
+}
+
+uint32_t SectionComplexData::getScratchpadUsed() {
+    return t_scratchpad_used;
 }
 
 bool SectionComplexData::commitScratchpad(int localX, int localY, int localZ, 
                                            uint32_t actualSize) {
-    // 不加锁，因为 setBlockEntity 会加锁
-    if (actualSize > scratchpad_.size()) return false;
+    if (actualSize > t_scratchpad.size()) return false;
     
     bool result = setBlockEntity(localX, localY, localZ, 
-                                  scratchpad_.data(), actualSize);
-    scratchpad_used_ = 0;
+                                  t_scratchpad.data(), actualSize);
+    t_scratchpad_used = 0;
     return result;
 }
 
 void SectionComplexData::discardScratchpad() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    scratchpad_used_ = 0;
+    t_scratchpad_used = 0;
 }
 
 size_t SectionComplexData::getMemoryUsage() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<SpinLock> lock(mutex_);
     return sizeof(SectionComplexData) + 
            entries_.capacity() * sizeof(BlockEntityEntry) +
-           data_.capacity() +
-           scratchpad_.capacity();
+           data_.capacity();
 }
 
 void SectionComplexData::compact() {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<SpinLock> lock(mutex_);
     
     if (fragmented_bytes_ == 0 || header_.entry_count == 0) return;
     
@@ -231,26 +260,24 @@ void SectionComplexData::compact() {
 }
 
 void SectionComplexData::clear() {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<SpinLock> lock(mutex_);
     
     entries_.clear();
     data_.clear();
-    scratchpad_.clear();
     header_.entry_count = 0;
     header_.data_size = 0;
-    scratchpad_used_ = 0;
     fragmented_bytes_ = 0;
 }
 
 size_t SectionComplexData::getSerializedSize() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<SpinLock> lock(mutex_);
     return sizeof(SectionComplexDataHeader) +
            header_.entry_count * sizeof(BlockEntityEntry) +
            header_.data_size;
 }
 
 size_t SectionComplexData::serialize(void* buffer, size_t bufferSize) const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<SpinLock> lock(mutex_);
     
     size_t needed = getSerializedSize();
     if (bufferSize < needed) return 0;
@@ -277,7 +304,7 @@ size_t SectionComplexData::serialize(void* buffer, size_t bufferSize) const {
 }
 
 bool SectionComplexData::deserialize(const void* buffer, size_t bufferSize) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<SpinLock> lock(mutex_);
     
     if (bufferSize < sizeof(SectionComplexDataHeader)) return false;
     
@@ -310,103 +337,7 @@ bool SectionComplexData::deserialize(const void* buffer, size_t bufferSize) {
 }
 
 // ============================================================================
-// SectionComplexDataPool 实现（分片锁优化版）
+// [废弃] SectionComplexDataPool 实现 - 已被 UnifiedComplexDataStore 替代
 // ============================================================================
-
-SectionComplexDataPool& SectionComplexDataPool::instance() {
-    static SectionComplexDataPool inst;
-    return inst;
-}
-
-SectionComplexDataPool::SectionComplexDataPool() {
-    // 每个分片预分配一些容量
-    for (auto& shard : shards_) {
-        shard.entries.reserve(16);
-    }
-}
-
-SectionComplexDataPool::~SectionComplexDataPool() {
-    clear();
-}
-
-uint32_t SectionComplexDataPool::allocate() {
-    // 轮询选择一个分片（基于原子计数器实现负载均衡）
-    uint32_t shardIdx = next_id_.fetch_add(1, std::memory_order_relaxed) & SHARD_MASK;
-    Shard& shard = shards_[shardIdx];
-    
-    std::unique_lock<std::shared_mutex> lock(shard.mutex);
-    
-    size_t localIdx;
-    if (!shard.free_list.empty()) {
-        // 复用已释放的槽位
-        localIdx = shard.free_list.back();
-        shard.free_list.pop_back();
-        shard.entries[localIdx] = std::make_unique<SectionComplexData>();
-    } else {
-        // 分配新槽位
-        localIdx = shard.entries.size();
-        shard.entries.push_back(std::make_unique<SectionComplexData>());
-    }
-    
-    return makeId(shardIdx, localIdx);
-}
-
-void SectionComplexDataPool::release(uint32_t id) {
-    size_t shardIdx = getShardIndex(id);
-    size_t localIdx = getLocalIndex(id);
-    
-    Shard& shard = shards_[shardIdx];
-    
-    std::unique_lock<std::shared_mutex> lock(shard.mutex);
-    
-    if (localIdx >= shard.entries.size() || !shard.entries[localIdx]) return;
-    
-    shard.entries[localIdx]->clear();
-    shard.entries[localIdx].reset();
-    shard.free_list.push_back(static_cast<uint32_t>(localIdx));
-}
-
-SectionComplexData* SectionComplexDataPool::get(uint32_t id) {
-    size_t shardIdx = getShardIndex(id);
-    size_t localIdx = getLocalIndex(id);
-    
-    Shard& shard = shards_[shardIdx];
-    
-    // 读锁：允许并发读取
-    std::shared_lock<std::shared_mutex> lock(shard.mutex);
-    
-    if (localIdx >= shard.entries.size()) return nullptr;
-    return shard.entries[localIdx].get();
-}
-
-const SectionComplexData* SectionComplexDataPool::get(uint32_t id) const {
-    size_t shardIdx = getShardIndex(id);
-    size_t localIdx = getLocalIndex(id);
-    
-    const Shard& shard = shards_[shardIdx];
-    
-    // 读锁：允许并发读取
-    std::shared_lock<std::shared_mutex> lock(shard.mutex);
-    
-    if (localIdx >= shard.entries.size()) return nullptr;
-    return shard.entries[localIdx].get();
-}
-
-size_t SectionComplexDataPool::getUsedCount() const {
-    size_t total = 0;
-    for (const auto& shard : shards_) {
-        std::shared_lock<std::shared_mutex> lock(shard.mutex);
-        total += shard.entries.size() - shard.free_list.size();
-    }
-    return total;
-}
-
-void SectionComplexDataPool::clear() {
-    for (auto& shard : shards_) {
-        std::unique_lock<std::shared_mutex> lock(shard.mutex);
-        shard.entries.clear();
-        shard.free_list.clear();
-    }
-}
 
 } // namespace crust

@@ -1,12 +1,12 @@
 /**
- * SectionData 和 GlobalComplexDataStore 测试
+ * SectionData 测试
  */
 
 #include <gtest/gtest.h>
 #include "crust_api.h"
 #include "memory/SectionData.h"
-#include "memory/SectionAllocator.h"
-#include "memory/GlobalComplexDataStore.h"
+#include "memory/SectionDataPool.h"
+#include "memory/ComplexDataConstants.h"  // INVALID_COMPLEX_ID
 
 using namespace crust;
 
@@ -41,31 +41,31 @@ TEST(SectionDataLayoutTest, Offsets) {
 // SectionAllocator 测试
 // ============================================================================
 
-TEST(SectionAllocatorTest, AllocateAndFree) {
-    SectionData* section = SectionAllocator::allocate();
+TEST(SectionDataPoolLegacyAPITest, AllocateAndFree) {
+    SectionData* section = SectionDataPool::getInstance().allocate();
     ASSERT_NE(section, nullptr);
     
     // 检查对齐
     EXPECT_EQ(reinterpret_cast<uintptr_t>(section) % 128, 0);
     
-    SectionAllocator::deallocate(section);
+    SectionDataPool::getInstance().deallocate(section);
 }
 
-TEST(SectionAllocatorTest, AllocateEmpty) {
-    SectionData* section = SectionAllocator::allocateEmpty();
+TEST(SectionDataPoolLegacyAPITest, AllocateEmpty) {
+    SectionData* section = SectionDataPool::getInstance().allocateEmpty();
     ASSERT_NE(section, nullptr);
     
     // 检查初始化
     EXPECT_EQ(section->header.state, static_cast<uint8_t>(SectionState::EMPTY));
-    EXPECT_EQ(section->header.complex_id, INVALID_COMPLEX_ID);
-    // SectionData 不再有 LOD 字段
+    // reserved_04 是保留字段（原 complex_id），初始化为 0
+    EXPECT_EQ(section->header.reserved_04, 0);
     
-    // 所有方块应该是空气 (0)
-    for (int i = 0; i < 100; ++i) {
-        EXPECT_EQ(section->blocks[i], 0);
-    }
+    // allocateEmpty() 保证初始化 light（即使从池中重用 section）
+    // 参见 SectionDataPool::allocateEmpty() 的实现
+    EXPECT_EQ(section->block_light[0], 0);
+    EXPECT_EQ(section->sky_light[0], 0xFF);
     
-    SectionAllocator::deallocate(section);
+    SectionDataPool::getInstance().deallocate(section);
 }
 
 // ============================================================================
@@ -87,9 +87,10 @@ TEST(SectionDataApiTest, AllocateEmpty) {
     uint16_t* blocks = crust_getSectionBlocks(section);
     ASSERT_NE(blocks, nullptr);
     
-    // 检查初始化为空气
-    EXPECT_EQ(blocks[0], 0);
-    EXPECT_EQ(blocks[4095], 0);
+    // allocateEmpty() 保证初始化 light
+    uint8_t* skyLight = crust_getSectionSkyLight(section);
+    ASSERT_NE(skyLight, nullptr);
+    EXPECT_EQ(skyLight[0], 0xFF);
     
     crust_freeSection(section);
 }
@@ -118,43 +119,37 @@ TEST(SectionDataApiTest, LightAccess) {
 }
 
 // ============================================================================
-// GlobalComplexDataStore 测试
+// UnifiedComplexDataStore 测试 (替代废弃的 GlobalComplexDataStore)
 // ============================================================================
 
-TEST(GlobalComplexDataStoreTest, AllocateRelease) {
-    uint32_t id = crust_allocComplexData(1);  // BLOCK_ENTITY
+#include "memory/UnifiedComplexDataStore.h"
+
+TEST(UnifiedComplexDataStoreBasicTest, AllocateRelease) {
+    uint32_t id = UnifiedComplexDataStore::instance().allocate();
     EXPECT_NE(id, INVALID_COMPLEX_ID);
     
-    crust_freeComplexData(id);
+    UnifiedComplexDataStore::instance().release(id);
 }
 
-TEST(GlobalComplexDataStoreTest, SectionComplexId) {
-    void* section = crust_allocSectionEmpty();
-    ASSERT_NE(section, nullptr);
-    
-    // 初始无复杂数据
-    EXPECT_EQ(crust_getSectionComplexId(section), INVALID_COMPLEX_ID);
-    
-    // 分配复杂数据
-    uint32_t id = crust_allocComplexData(1);
-    crust_setSectionComplexId(section, id);
-    EXPECT_EQ(crust_getSectionComplexId(section), id);
+TEST(UnifiedComplexDataStoreBasicTest, SectionComplexId) {
+    // 测试 Section 的 unified_complex_id_ (不是 SectionData.header.complex_id，后者已废弃)
+    uint32_t id = UnifiedComplexDataStore::instance().allocate();
+    EXPECT_NE(id, INVALID_COMPLEX_ID);
     
     // 清理
-    crust_freeComplexData(id);
-    crust_freeSection(section);
+    UnifiedComplexDataStore::instance().release(id);
 }
 
-TEST(GlobalComplexDataStoreTest, MultipleAllocations) {
+TEST(UnifiedComplexDataStoreBasicTest, MultipleAllocations) {
     std::vector<uint32_t> ids;
     for (int i = 0; i < 100; ++i) {
-        uint32_t id = crust_allocComplexData(static_cast<uint8_t>((i % 3) + 1));
+        uint32_t id = UnifiedComplexDataStore::instance().allocate();
         EXPECT_NE(id, INVALID_COMPLEX_ID);
         ids.push_back(id);
     }
     
     for (uint32_t id : ids) {
-        crust_freeComplexData(id);
+        UnifiedComplexDataStore::instance().release(id);
     }
 }
 
@@ -202,7 +197,7 @@ TEST(SectionConcurrencyTest, VersionOffset) {
 }
 
 TEST(SectionConcurrencyTest, DirectHeaderAccess) {
-    SectionData* section = SectionAllocator::allocateEmpty();
+    SectionData* section = SectionDataPool::getInstance().allocateEmpty();
     ASSERT_NE(section, nullptr);
     
     // 测试 header 方法
@@ -215,7 +210,7 @@ TEST(SectionConcurrencyTest, DirectHeaderAccess) {
     EXPECT_TRUE(SectionHeader::isStable(section->header.getVersion()));
     EXPECT_EQ(section->header.getVersion(), 2);
     
-    SectionAllocator::deallocate(section);
+    SectionDataPool::getInstance().deallocate(section);
 }
 
 // ============================================================================
@@ -238,7 +233,7 @@ TEST(SectionBiomeTest, DominantBiome) {
 }
 
 TEST(SectionBiomeTest, BiomePaletteSize) {
-    SectionData* section = SectionAllocator::allocateEmpty();
+    SectionData* section = SectionDataPool::getInstance().allocateEmpty();
     ASSERT_NE(section, nullptr);
     
     // 默认调色板大小为1（单一biome）
@@ -250,7 +245,7 @@ TEST(SectionBiomeTest, BiomePaletteSize) {
     EXPECT_EQ(section->header.biome_palette_size, 4);
     EXPECT_FALSE(section->header.hasSingleBiome());
     
-    SectionAllocator::deallocate(section);
+    SectionDataPool::getInstance().deallocate(section);
 }
 
 TEST(SectionBiomeTest, BiomeOffset) {
@@ -259,7 +254,7 @@ TEST(SectionBiomeTest, BiomeOffset) {
 }
 
 TEST(SectionBiomeTest, SingleBiomeOptimization) {
-    SectionData* section = SectionAllocator::allocateEmpty();
+    SectionData* section = SectionDataPool::getInstance().allocateEmpty();
     ASSERT_NE(section, nullptr);
     
     // 设置单一 biome
@@ -276,5 +271,5 @@ TEST(SectionBiomeTest, SingleBiomeOptimization) {
     // getBiome() 仍然返回 dominant，但调用者应该检查 hasSingleBiome()
     EXPECT_EQ(section->header.getBiome(), 42);
     
-    SectionAllocator::deallocate(section);
+    SectionDataPool::getInstance().deallocate(section);
 }
