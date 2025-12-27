@@ -27,6 +27,9 @@ protected:
     
     void SetUp() override {
         column = new ChunkColumn(0, 0);
+        // 初始化高度图 - 模拟世界生成/加载后的状态
+        // 新创建的 ChunkColumn 高度图未初始化，需要调用 recalculateHeightmap()
+        column->recalculateHeightmap();
     }
     
     void TearDown() override {

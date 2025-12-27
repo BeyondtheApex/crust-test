@@ -1,198 +1,42 @@
 /**
- * SectionComplexData 实现
+ * SectionComplexData.cpp - 方块实体句柄存储实现
  */
 
 #include "memory/SectionComplexData.h"
-#include "memory/Allocator.h"
-#include <algorithm>
+#include "memory/ContainerStorage.h"
 
 namespace crust {
 
 // ============================================================================
-// SectionComplexData 实现
+// 生命周期
 // ============================================================================
 
-SectionComplexData::SectionComplexData() {
-    header_.entry_count = 0;
-    header_.entry_capacity = 0;
-    header_.data_size = 0;
-    header_.data_capacity = 0;
-    header_.reserved = 0;
-}
-
-SectionComplexData::~SectionComplexData() {
-    clear();
-}
-
-SectionComplexData::SectionComplexData(SectionComplexData&& other) noexcept
-    : header_(other.header_)
-    , entries_(std::move(other.entries_))
-    , data_(std::move(other.data_))
-    , fragmented_bytes_(other.fragmented_bytes_) {
-    other.header_ = SectionComplexDataHeader{};
-    other.fragmented_bytes_ = 0;
-}
-
-SectionComplexData& SectionComplexData::operator=(SectionComplexData&& other) noexcept {
-    if (this != &other) {
-        header_ = other.header_;
-        entries_ = std::move(other.entries_);
-        data_ = std::move(other.data_);
-        fragmented_bytes_ = other.fragmented_bytes_;
-        
-        other.header_ = SectionComplexDataHeader{};
-        other.fragmented_bytes_ = 0;
-    }
-    return *this;
-}
-
-int SectionComplexData::findEntry(int localX, int localY, int localZ) const {
-    uint16_t packed = (static_cast<uint16_t>(localY & 0xF) << 8) | 
-                      (static_cast<uint16_t>(localZ & 0xF) << 4) | 
-                      static_cast<uint16_t>(localX & 0xF);
+void SectionComplexData::clearAndRelease() {
+    std::lock_guard<SpinLock> lock(mutex_);
     
-    for (int i = 0; i < header_.entry_count; ++i) {
-        if (entries_[i].getPackedPos() == packed) {
-            return i;
+    for (uint32_t handle : handles_) {
+        BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+        if (core) {
+            // 释放 NBT blob
+            if (core->nbt_blob_ref != BLOCK_ENTITY_NULL_BLOB) {
+                BlobStore::instance().release(core->nbt_blob_ref);
+            }
+            // 释放容器页
+            if (core->container_page_id != BLOCK_ENTITY_NULL_CONTAINER) {
+                ContainerPagePool::instance().freePage(core->container_page_id);
+            }
         }
+        BlockEntityRegistry::getInstance().release(handle);
     }
-    return -1;
-}
-
-void SectionComplexData::ensureEntryCapacity(uint16_t needed) {
-    if (entries_.capacity() < needed) {
-        entries_.reserve(std::max(static_cast<size_t>(needed), entries_.capacity() * 2));
-    }
-}
-
-void SectionComplexData::ensureDataCapacity(uint32_t needed) {
-    if (data_.capacity() < needed) {
-        data_.reserve(std::max(static_cast<size_t>(needed), data_.capacity() * 2));
-    }
-}
-
-bool SectionComplexData::setBlockEntity(int localX, int localY, int localZ,
-                                         const void* nbtData, uint32_t nbtSize) {
-    std::lock_guard<SpinLock> lock(mutex_);
-    
-    if (nbtSize > 65535) return false;  // 超过 uint16 最大值
-    
-    int idx = findEntry(localX, localY, localZ);
-    
-    if (idx >= 0) {
-        // 更新现有条目
-        auto& entry = entries_[idx];
-        uint32_t oldSize = entry.nbt_size;
-        
-        if (nbtSize <= oldSize) {
-            // 原地更新
-            std::memcpy(data_.data() + entry.nbt_offset, nbtData, nbtSize);
-            entry.nbt_size = static_cast<uint16_t>(nbtSize);
-            fragmented_bytes_ += (oldSize - nbtSize);
-        } else {
-            // 追加到末尾，旧位置变碎片
-            fragmented_bytes_ += oldSize;
-            entry.nbt_offset = static_cast<uint32_t>(data_.size());
-            entry.nbt_size = static_cast<uint16_t>(nbtSize);
-            
-            ensureDataCapacity(static_cast<uint32_t>(data_.size() + nbtSize));
-            data_.insert(data_.end(), 
-                        static_cast<const uint8_t*>(nbtData),
-                        static_cast<const uint8_t*>(nbtData) + nbtSize);
-            header_.data_size = static_cast<uint32_t>(data_.size());
-        }
-    } else {
-        // 新增条目
-        if (header_.entry_count >= MAX_BLOCK_ENTITIES_PER_SECTION) {
-            return false;
-        }
-        
-        BlockEntityEntry entry;
-        entry.setPos(localX, localY, localZ);
-        entry.nbt_offset = static_cast<uint32_t>(data_.size());
-        entry.nbt_size = static_cast<uint16_t>(nbtSize);
-        
-        ensureEntryCapacity(header_.entry_count + 1);
-        entries_.push_back(entry);
-        header_.entry_count++;
-        
-        ensureDataCapacity(static_cast<uint32_t>(data_.size() + nbtSize));
-        data_.insert(data_.end(),
-                    static_cast<const uint8_t*>(nbtData),
-                    static_cast<const uint8_t*>(nbtData) + nbtSize);
-        header_.data_size = static_cast<uint32_t>(data_.size());
-    }
-    
-    return true;
-}
-
-const void* SectionComplexData::getBlockEntity(int localX, int localY, int localZ,
-                                                uint32_t* outSize) const {
-    std::lock_guard<SpinLock> lock(mutex_);
-    
-    int idx = findEntry(localX, localY, localZ);
-    if (idx < 0) {
-        if (outSize) *outSize = 0;
-        return nullptr;
-    }
-    
-    const auto& entry = entries_[idx];
-    if (outSize) *outSize = entry.nbt_size;
-    return data_.data() + entry.nbt_offset;
-}
-
-bool SectionComplexData::copyBlockEntityNbt(int localX, int localY, int localZ,
-                                             uint8_t* outBuffer, uint32_t maxSize,
-                                             uint32_t* outActualSize) const {
-    std::lock_guard<SpinLock> lock(mutex_);
-    
-    int idx = findEntry(localX, localY, localZ);
-    if (idx < 0) {
-        if (outActualSize) *outActualSize = 0;
-        return false;
-    }
-    
-    const auto& entry = entries_[idx];
-    if (outActualSize) *outActualSize = entry.nbt_size;
-    
-    if (!outBuffer || maxSize < entry.nbt_size) {
-        return false;  // 缓冲区太小
-    }
-    
-    std::memcpy(outBuffer, data_.data() + entry.nbt_offset, entry.nbt_size);
-    return true;
-}
-
-bool SectionComplexData::removeBlockEntity(int localX, int localY, int localZ) {
-    std::lock_guard<SpinLock> lock(mutex_);
-    
-    int idx = findEntry(localX, localY, localZ);
-    if (idx < 0) return false;
-    
-    // 记录碎片
-    fragmented_bytes_ += entries_[idx].nbt_size;
-    
-    // 移除条目（交换删除）
-    if (idx < header_.entry_count - 1) {
-        entries_[idx] = entries_[header_.entry_count - 1];
-    }
-    entries_.pop_back();
-    header_.entry_count--;
-    
-    return true;
-}
-
-bool SectionComplexData::hasBlockEntity(int localX, int localY, int localZ) const {
-    std::lock_guard<SpinLock> lock(mutex_);
-    return findEntry(localX, localY, localZ) >= 0;
+    handles_.clear();
 }
 
 // ============================================================================
-// Thread-Local Scratchpad 实现
+// Thread-local Scratchpad
 // ============================================================================
 
 namespace {
-    // Thread-local scratchpad 存储
+    constexpr size_t DEFAULT_SCRATCHPAD_SIZE = 4096;
     thread_local std::vector<uint8_t> t_scratchpad;
     thread_local uint32_t t_scratchpad_used = 0;
 }
@@ -220,124 +64,339 @@ bool SectionComplexData::commitScratchpad(int localX, int localY, int localZ,
                                            uint32_t actualSize) {
     if (actualSize > t_scratchpad.size()) return false;
     
-    bool result = setBlockEntity(localX, localY, localZ, 
-                                  t_scratchpad.data(), actualSize);
+    uint32_t handle = setBlockEntity(localX, localY, localZ, 
+                                      t_scratchpad.data(), actualSize);
     t_scratchpad_used = 0;
-    return result;
+    return handle != INVALID_BLOCK_ENTITY_HANDLE;
 }
 
 void SectionComplexData::discardScratchpad() {
     t_scratchpad_used = 0;
 }
 
-size_t SectionComplexData::getMemoryUsage() const {
-    std::lock_guard<SpinLock> lock(mutex_);
-    return sizeof(SectionComplexData) + 
-           entries_.capacity() * sizeof(BlockEntityEntry) +
-           data_.capacity();
-}
+// ============================================================================
+// BlockEntity 操作
+// ============================================================================
 
-void SectionComplexData::compact() {
-    std::lock_guard<SpinLock> lock(mutex_);
+uint32_t SectionComplexData::setBlockEntity(int localX, int localY, int localZ, 
+                                             const void* nbtData, uint32_t nbtSize) {
+    // 先查找是否已存在
+    uint32_t existingHandle = findByLocalPosition(localX, localY, localZ);
     
-    if (fragmented_bytes_ == 0 || header_.entry_count == 0) return;
-    
-    // 创建新的紧凑数据区
-    std::vector<uint8_t> newData;
-    newData.reserve(header_.data_size - fragmented_bytes_);
-    
-    for (auto& entry : entries_) {
-        uint32_t newOffset = static_cast<uint32_t>(newData.size());
-        newData.insert(newData.end(),
-                      data_.begin() + entry.nbt_offset,
-                      data_.begin() + entry.nbt_offset + entry.nbt_size);
-        entry.nbt_offset = newOffset;
+    if (existingHandle != INVALID_BLOCK_ENTITY_HANDLE) {
+        // 更新现有的
+        BlockEntityCore* core = BlockEntityRegistry::getInstance().get(existingHandle);
+        if (core) {
+            // 释放旧的 NBT blob
+            if (core->nbt_blob_ref != 0xFFFFFFFF) {
+                BlobStore::instance().release(core->nbt_blob_ref);
+            }
+            // 存储新的 NBT
+            if (nbtData && nbtSize > 0) {
+                core->nbt_blob_ref = BlobStore::instance().intern(nbtData, nbtSize);
+            } else {
+                core->nbt_blob_ref = 0xFFFFFFFF;
+            }
+            return existingHandle;
+        }
     }
     
-    data_ = std::move(newData);
-    header_.data_size = static_cast<uint32_t>(data_.size());
-    fragmented_bytes_ = 0;
+    // 创建新的方块实体 (localX/Y/Z 用作世界坐标, 后续需要由调用者更新)
+    uint32_t handle = BlockEntityRegistry::getInstance().allocate(localX, localY, localZ, 0, 0);
+    if (handle == INVALID_BLOCK_ENTITY_HANDLE) return INVALID_BLOCK_ENTITY_HANDLE;
+    
+    BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+    if (!core) {
+        BlockEntityRegistry::getInstance().release(handle);
+        return INVALID_BLOCK_ENTITY_HANDLE;
+    }
+    
+    // 存储 NBT
+    if (nbtData && nbtSize > 0) {
+        core->nbt_blob_ref = BlobStore::instance().intern(nbtData, nbtSize);
+    } else {
+        core->nbt_blob_ref = 0xFFFFFFFF;
+    }
+    
+    // 添加句柄
+    addHandle(handle);
+    return handle;
 }
 
-void SectionComplexData::clear() {
-    std::lock_guard<SpinLock> lock(mutex_);
-    
-    entries_.clear();
-    data_.clear();
-    header_.entry_count = 0;
-    header_.data_size = 0;
-    fragmented_bytes_ = 0;
+const void* SectionComplexData::getBlockEntity(int localX, int localY, int localZ, 
+                                                uint32_t* outSize) const {
+    uint32_t handle = findByLocalPosition(localX, localY, localZ);
+    return getBlockEntityNbtByHandle(handle, outSize);
 }
+
+bool SectionComplexData::removeBlockEntity(int localX, int localY, int localZ) {
+    uint32_t handle = findByLocalPosition(localX, localY, localZ);
+    return removeBlockEntityByHandle(handle);
+}
+
+bool SectionComplexData::copyBlockEntityNbt(int localX, int localY, int localZ,
+                                             uint8_t* outBuffer, uint32_t maxSize, 
+                                             uint32_t* outActualSize) const {
+    if (outActualSize) *outActualSize = 0;
+    
+    uint32_t handle = findByLocalPosition(localX, localY, localZ);
+    if (handle == INVALID_BLOCK_ENTITY_HANDLE) return false;
+    
+    const BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+    if (!core || core->nbt_blob_ref == 0xFFFFFFFF) return false;
+    
+    uint32_t blobSize = 0;
+    const void* blobData = BlobStore::instance().get(core->nbt_blob_ref, &blobSize);
+    if (!blobData || blobSize == 0) return false;
+    
+    if (outActualSize) *outActualSize = blobSize;
+    
+    if (outBuffer && maxSize > 0) {
+        uint32_t copySize = (blobSize < maxSize) ? blobSize : maxSize;
+        std::memcpy(outBuffer, blobData, copySize);
+    }
+    
+    return true;
+}
+
+// ============================================================================
+// Handle-based BlockEntity 操作
+// ============================================================================
+
+bool SectionComplexData::updateBlockEntityByHandle(uint32_t handle, 
+                                                    const void* nbtData, uint32_t nbtSize) {
+    if (handle == INVALID_BLOCK_ENTITY_HANDLE) return false;
+    if (!hasHandle(handle)) return false;  // 验证 handle 属于此 section
+    
+    BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+    if (!core) return false;
+    
+    // 释放旧的 NBT
+    if (core->nbt_blob_ref != 0xFFFFFFFF) {
+        BlobStore::instance().release(core->nbt_blob_ref);
+    }
+    
+    // 存储新的 NBT
+    if (nbtData && nbtSize > 0) {
+        core->nbt_blob_ref = BlobStore::instance().intern(nbtData, nbtSize);
+    } else {
+        core->nbt_blob_ref = 0xFFFFFFFF;
+    }
+    
+    return true;
+}
+
+const void* SectionComplexData::getBlockEntityNbtByHandle(uint32_t handle, 
+                                                           uint32_t* outSize) const {
+    if (outSize) *outSize = 0;
+    if (handle == INVALID_BLOCK_ENTITY_HANDLE) return nullptr;
+    
+    const BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+    if (!core || core->nbt_blob_ref == 0xFFFFFFFF) return nullptr;
+    
+    return BlobStore::instance().get(core->nbt_blob_ref, outSize);
+}
+
+bool SectionComplexData::removeBlockEntityByHandle(uint32_t handle) {
+    if (handle == INVALID_BLOCK_ENTITY_HANDLE) return false;
+    
+    // 从句柄列表移除 (同时验证 handle 属于此 section)
+    if (!removeHandle(handle)) return false;
+    
+    // 释放 NBT blob
+    BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+    if (core) {
+        if (core->nbt_blob_ref != 0xFFFFFFFF) {
+            BlobStore::instance().release(core->nbt_blob_ref);
+        }
+        // 释放容器页
+        if (core->container_page_id != 0xFFFFFFFF) {
+            ContainerPagePool::instance().freePage(core->container_page_id);
+        }
+    }
+    
+    // 释放池中的对象
+    BlockEntityRegistry::getInstance().release(handle);
+    
+    return true;
+}
+
+uint32_t SectionComplexData::getBlockEntityContainerByHandle(uint32_t handle) const {
+    if (handle == INVALID_BLOCK_ENTITY_HANDLE) return 0xFFFFFFFF;
+    
+    const BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+    return core ? core->container_page_id : 0xFFFFFFFF;
+}
+
+bool SectionComplexData::setBlockEntityContainerByHandle(uint32_t handle, uint32_t pageId) {
+    if (handle == INVALID_BLOCK_ENTITY_HANDLE) return false;
+    
+    BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+    if (!core) return false;
+    
+    core->container_page_id = pageId;
+    return true;
+}
+
+// ============================================================================
+// 序列化实现
+// ============================================================================
+
+/**
+ * 方块实体序列化格式:
+ * 
+ * ┌─────────────────────────────────────────────────────────────┐
+ * │ Header (4 bytes)                                             │
+ * │  [0-3]   block_entity_count: uint32                          │
+ * ├─────────────────────────────────────────────────────────────┤
+ * │ 对于每个方块实体:                                             │
+ * │  [0-31]  BlockEntityCore: 32 bytes (完整属性)                │
+ * │          - 注意: nbt_blob_ref 和 container_page_id 是原始 ID │
+ * │  [32-35] nbt_size: uint32 (NBT 数据大小, 0 = 无 NBT)         │
+ * │  [36+]   nbt_data: nbt_size bytes (如果 nbt_size > 0)        │
+ * └─────────────────────────────────────────────────────────────┘
+ * 
+ * 注意: 
+ * - container_page_id 只保存原始 ID，容器数据由 ContainerSerializer 统一序列化
+ * - 反序列化后需调用 remapContainerIds() 重映射容器 ID
+ */
 
 size_t SectionComplexData::getSerializedSize() const {
     std::lock_guard<SpinLock> lock(mutex_);
-    return sizeof(SectionComplexDataHeader) +
-           header_.entry_count * sizeof(BlockEntityEntry) +
-           header_.data_size;
+    
+    // 基础: 4 字节数量
+    size_t size = 4;
+    
+    for (uint32_t handle : handles_) {
+        const BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+        if (!core) continue;
+        
+        // BlockEntityCore (32 字节)
+        size += sizeof(BlockEntityCore);
+        
+        // NBT 数据大小 (4 字节) + 数据
+        size += 4;
+        if (core->nbt_blob_ref != BLOCK_ENTITY_NULL_BLOB) {
+            uint32_t nbtSize = 0;
+            BlobStore::instance().get(core->nbt_blob_ref, &nbtSize);
+            size += nbtSize;
+        }
+    }
+    
+    return size;
 }
 
 size_t SectionComplexData::serialize(void* buffer, size_t bufferSize) const {
     std::lock_guard<SpinLock> lock(mutex_);
     
-    size_t needed = getSerializedSize();
-    if (bufferSize < needed) return 0;
-    
     uint8_t* ptr = static_cast<uint8_t*>(buffer);
+    uint8_t* end = ptr + bufferSize;
     
-    // 写入 header
-    std::memcpy(ptr, &header_, sizeof(header_));
-    ptr += sizeof(header_);
+    // 写入方块实体数量
+    if (ptr + 4 > end) return 0;
+    uint32_t count = static_cast<uint32_t>(handles_.size());
+    std::memcpy(ptr, &count, 4);
+    ptr += 4;
     
-    // 写入 entries
-    if (header_.entry_count > 0) {
-        std::memcpy(ptr, entries_.data(), 
-                   header_.entry_count * sizeof(BlockEntityEntry));
-        ptr += header_.entry_count * sizeof(BlockEntityEntry);
+    for (uint32_t handle : handles_) {
+        const BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+        if (!core) continue;
+        
+        // 1. 写入 BlockEntityCore (32 字节)
+        if (ptr + sizeof(BlockEntityCore) > end) return 0;
+        std::memcpy(ptr, core, sizeof(BlockEntityCore));
+        ptr += sizeof(BlockEntityCore);
+        
+        // 2. 写入 NBT 数据
+        uint32_t nbtSize = 0;
+        const void* nbtData = nullptr;
+        if (core->nbt_blob_ref != BLOCK_ENTITY_NULL_BLOB) {
+            nbtData = BlobStore::instance().get(core->nbt_blob_ref, &nbtSize);
+        }
+        
+        if (ptr + 4 > end) return 0;
+        std::memcpy(ptr, &nbtSize, 4);
+        ptr += 4;
+        
+        if (nbtSize > 0 && nbtData) {
+            if (ptr + nbtSize > end) return 0;
+            std::memcpy(ptr, nbtData, nbtSize);
+            ptr += nbtSize;
+        }
     }
     
-    // 写入 data
-    if (header_.data_size > 0) {
-        std::memcpy(ptr, data_.data(), header_.data_size);
-    }
-    
-    return needed;
+    return static_cast<size_t>(ptr - static_cast<uint8_t*>(buffer));
 }
 
 bool SectionComplexData::deserialize(const void* buffer, size_t bufferSize) {
-    std::lock_guard<SpinLock> lock(mutex_);
-    
-    if (bufferSize < sizeof(SectionComplexDataHeader)) return false;
+    if (bufferSize < 4) return false;
     
     const uint8_t* ptr = static_cast<const uint8_t*>(buffer);
+    const uint8_t* end = ptr + bufferSize;
     
-    // 读取 header
-    std::memcpy(&header_, ptr, sizeof(header_));
-    ptr += sizeof(header_);
+    // 读取数量
+    uint32_t count;
+    std::memcpy(&count, ptr, 4);
+    ptr += 4;
     
-    size_t entriesSize = header_.entry_count * sizeof(BlockEntityEntry);
-    if (bufferSize < sizeof(header_) + entriesSize + header_.data_size) {
-        return false;
+    std::lock_guard<SpinLock> lock(mutex_);
+    handles_.clear();
+    handles_.reserve(count);
+    
+    for (uint32_t i = 0; i < count; i++) {
+        // 检查是否有足够空间读取 BlockEntityCore
+        if (ptr + sizeof(BlockEntityCore) > end) return false;
+        
+        // 1. 读取 BlockEntityCore
+        BlockEntityCore tempCore;
+        std::memcpy(&tempCore, ptr, sizeof(BlockEntityCore));
+        ptr += sizeof(BlockEntityCore);
+        
+        // 2. 读取 NBT 大小
+        if (ptr + 4 > end) return false;
+        uint32_t nbtSize;
+        std::memcpy(&nbtSize, ptr, 4);
+        ptr += 4;
+        
+        // 读取 NBT 数据
+        const void* nbtData = nullptr;
+        if (nbtSize > 0) {
+            if (ptr + nbtSize > end) return false;
+            nbtData = ptr;
+            ptr += nbtSize;
+        }
+        
+        // 3. 分配新的 BlockEntityCore
+        uint32_t handle = BlockEntityRegistry::getInstance().allocate(
+            tempCore.world_x, tempCore.world_y, tempCore.world_z,
+            tempCore.world_id, tempCore.type_id);
+        if (handle == 0xFFFFFFFF) continue;
+        
+        // 4. 复制属性到新分配的 BlockEntityCore
+        BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+        if (!core) {
+            BlockEntityRegistry::getInstance().release(handle);
+            continue;
+        }
+        
+        // 复制其他属性
+        core->block_state = tempCore.block_state;
+        core->flags = tempCore.flags;
+        core->tick_priority = tempCore.tick_priority;
+        core->tick_delay = tempCore.tick_delay;
+        
+        // 保留原始 container_page_id (之后由 remapContainerIds 重映射)
+        core->container_page_id = tempCore.container_page_id;
+        
+        // 5. 存储 NBT 到 BlobStore
+        if (nbtData && nbtSize > 0) {
+            core->nbt_blob_ref = BlobStore::instance().intern(nbtData, nbtSize);
+        }
+        
+        handles_.push_back(handle);
     }
     
-    // 读取 entries
-    entries_.resize(header_.entry_count);
-    if (header_.entry_count > 0) {
-        std::memcpy(entries_.data(), ptr, entriesSize);
-        ptr += entriesSize;
-    }
-    
-    // 读取 data
-    data_.resize(header_.data_size);
-    if (header_.data_size > 0) {
-        std::memcpy(data_.data(), ptr, header_.data_size);
-    }
-    
-    fragmented_bytes_ = 0;
     return true;
 }
-
-// ============================================================================
-// [废弃] SectionComplexDataPool 实现 - 已被 UnifiedComplexDataStore 替代
-// ============================================================================
 
 } // namespace crust

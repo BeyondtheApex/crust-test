@@ -4,6 +4,7 @@
 
 #include "world/World.h"
 #include "world/ChunkColumn.h"
+#include "memory/ChunkColumnPool.h"
 #include "sync/TypedDirtyTracker.h"
 #include "lighting/LightEngine.h"
 #include "memory/Allocator.h"
@@ -30,12 +31,18 @@ World::World(int worldId, bool isClient)
 
 World::~World() {
     // 清理所有 ChunkColumn（遍历所有分片）
+    auto& pool = ChunkColumnPool::getInstance();
     for (size_t i = 0; i < SHARD_COUNT; ++i) {
         // 不需要加锁，因为析构时不应该有其他线程访问
-        for (auto& pair : shards_[i].columns) {
-            ChunkColumn* column = pair.second;
-            // ChunkColumn 析构时会自动删除其所有 Section
-            delete column;
+        for (auto& [key, handle] : shards_[i].columns) {
+            if (handle != INVALID_COLUMN_HANDLE) {
+                ChunkColumn* column = pool.handleToTyped(handle);
+                if (column) {
+                    // ChunkColumn 析构时会自动删除其所有 Section
+                    column->~ChunkColumn();
+                }
+                pool.deallocateHandle(handle);
+            }
         }
         shards_[i].columns.clear();
     }
@@ -198,20 +205,25 @@ void World::unloadChunk(int cx, int cz) {
     int64_t key = packColumnPos(cx, cz);
     size_t shardIdx = getShardIndex(cx, cz);
     
-    ChunkColumn* column = nullptr;
+    uint32_t handle = INVALID_COLUMN_HANDLE;
     
     {
         std::unique_lock<std::shared_mutex> lock(shards_[shardIdx].mutex);
         auto it = shards_[shardIdx].columns.find(key);
         if (it != shards_[shardIdx].columns.end()) {
-            column = it->second;
+            handle = it->second;
             shards_[shardIdx].columns.erase(it);
         }
     }
     
-    if (column) {
-        // ChunkColumn 析构时会自动删除其所有 Section
-        delete column;
+    if (handle != INVALID_COLUMN_HANDLE) {
+        auto& pool = ChunkColumnPool::getInstance();
+        ChunkColumn* column = pool.handleToTyped(handle);
+        if (column) {
+            // ChunkColumn 析构时会自动删除其所有 Section
+            column->~ChunkColumn();
+        }
+        pool.deallocateHandle(handle);
     }
 }
 
@@ -391,11 +403,15 @@ int World::getLightAffectedSections(int64_t* outPositions, int maxCount) {
 
 size_t World::getSectionCount() const {
     size_t count = 0;
+    const auto& pool = ChunkColumnPool::getInstance();
     // 遍历所有分片，使用读锁
     for (size_t i = 0; i < SHARD_COUNT; ++i) {
         std::shared_lock<std::shared_mutex> lock(shards_[i].mutex);
-        for (const auto& pair : shards_[i].columns) {
-            count += pair.second->getSectionCount();
+        for (const auto& [key, handle] : shards_[i].columns) {
+            ChunkColumn* column = pool.handleToTyped(handle);
+            if (column) {
+                count += column->getSectionCount();
+            }
         }
     }
     return count;
@@ -403,14 +419,17 @@ size_t World::getSectionCount() const {
 
 size_t World::getEstimatedMemoryUsage() const {
     size_t total = 0;
+    const auto& pool = ChunkColumnPool::getInstance();
     
     // 遍历所有分片
     for (size_t i = 0; i < SHARD_COUNT; ++i) {
         std::shared_lock<std::shared_mutex> lock(shards_[i].mutex);
         
         // 计算所有 Column 和 Section 的内存
-        for (const auto& columnPair : shards_[i].columns) {
-            ChunkColumn* column = columnPair.second;
+        for (const auto& [key, handle] : shards_[i].columns) {
+            ChunkColumn* column = pool.handleToTyped(handle);
+            if (!column) continue;
+            
             total += sizeof(ChunkColumn);
             
             // 遍历 Column 中的所有 Section
@@ -461,13 +480,14 @@ int64_t World::packColumnPos(int cx, int cz) {
 ChunkColumn* World::getOrCreateColumn(int cx, int cz) {
     int64_t key = packColumnPos(cx, cz);
     size_t shardIdx = getShardIndex(cx, cz);
+    auto& pool = ChunkColumnPool::getInstance();
     
     // 先使用读锁检查
     {
         std::shared_lock<std::shared_mutex> lock(shards_[shardIdx].mutex);
         auto it = shards_[shardIdx].columns.find(key);
         if (it != shards_[shardIdx].columns.end()) {
-            return it->second;
+            return pool.handleToTyped(it->second);
         }
     }
     
@@ -477,12 +497,19 @@ ChunkColumn* World::getOrCreateColumn(int cx, int cz) {
     // Double-check (防止竞争条件)
     auto it = shards_[shardIdx].columns.find(key);
     if (it != shards_[shardIdx].columns.end()) {
-        return it->second;
+        return pool.handleToTyped(it->second);
     }
     
-    // 创建新 ChunkColumn
-    ChunkColumn* column = new ChunkColumn(cx, cz);
-    shards_[shardIdx].columns[key] = column;
+    // 创建新 ChunkColumn (使用池分配)
+    auto [column, handle] = pool.allocateWithHandle();
+    if (!column || handle == ChunkColumnPoolImpl::INVALID_HANDLE) {
+        return nullptr;
+    }
+    
+    // 使用 ::new 绕过 ChunkColumn::operator new 重载
+    ::new (static_cast<void*>(column)) ChunkColumn(cx, cz);
+    
+    shards_[shardIdx].columns[key] = handle;
     
     return column;
 }
@@ -490,19 +517,27 @@ ChunkColumn* World::getOrCreateColumn(int cx, int cz) {
 ChunkColumn* World::getColumn(int cx, int cz) {
     int64_t key = packColumnPos(cx, cz);
     size_t shardIdx = getShardIndex(cx, cz);
+    auto& pool = ChunkColumnPool::getInstance();
     
     std::shared_lock<std::shared_mutex> lock(shards_[shardIdx].mutex);
     auto it = shards_[shardIdx].columns.find(key);
-    return it != shards_[shardIdx].columns.end() ? it->second : nullptr;
+    if (it != shards_[shardIdx].columns.end()) {
+        return pool.handleToTyped(it->second);
+    }
+    return nullptr;
 }
 
 const ChunkColumn* World::getColumn(int cx, int cz) const {
     int64_t key = packColumnPos(cx, cz);
     size_t shardIdx = getShardIndex(cx, cz);
+    const auto& pool = ChunkColumnPool::getInstance();
     
     std::shared_lock<std::shared_mutex> lock(shards_[shardIdx].mutex);
     auto it = shards_[shardIdx].columns.find(key);
-    return it != shards_[shardIdx].columns.end() ? it->second : nullptr;
+    if (it != shards_[shardIdx].columns.end()) {
+        return pool.handleToTyped(it->second);
+    }
+    return nullptr;
 }
 
 // ============================================================================

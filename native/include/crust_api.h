@@ -844,12 +844,6 @@ CRUST_API void* crust_allocSection();
 CRUST_API void crust_freeSection(void* section);
 
 /**
- * 分配并初始化为空 Section
- * @return 指向 SectionData 的指针
- */
-CRUST_API void* crust_allocSectionEmpty();
-
-/**
  * 获取 SectionData 中的方块数据指针
  * @param section SectionData 指针
  * @return 指向 blocks[4096] 数组的指针
@@ -1254,14 +1248,42 @@ CRUST_API int crust_enumerateChunkTicks(int worldId, int cx, int cz,
 
 /**
  * Entity 条目信息 (供枚举使用)
+ * 
+ * 与 EntityIndex (64B) 对应，包含常用物理属性
+ * 位置/速度/生命值等高频属性可直接访问，无需解析 NBT
  */
 typedef struct {
-    uint64_t uuidHigh;     // UUID 高 64 位
-    uint8_t typeId;        // EntityType 注册 ID
-    uint8_t flags;         // 标志位
-    uint16_t reserved;
-    int32_t nbtSize;       // NBT 数据大小
-    const void* nbtData;   // NBT 数据指针
+    // 基本标识
+    uint64_t uuidHigh;          // UUID 高 64 位
+    uint64_t uuidLow;           // UUID 低 64 位
+    uint8_t typeId;             // EntityType 注册 ID
+    uint8_t flags;              // 标志位 (EntityFlags)
+    uint8_t flags2;             // 扩展标志位 (EntityFlags2)
+    uint8_t bbWidth;            // 碰撞箱宽度 (×0.05m)
+    uint8_t bbHeight;           // 碰撞箱高度 (×0.05m)
+    uint8_t onGround;           // 是否在地面
+    uint8_t fallFlying;         // 鞘翅飞行
+    uint8_t reserved1;
+    uint32_t containerPageId;   // 容器页 ID (0xFFFFFFFF = 无容器)
+    
+    // 位置 (相对于 Section 原点)
+    float posX;
+    float posY;
+    float posZ;
+    
+    // 速度
+    float motionX;
+    float motionY;
+    float motionZ;
+    
+    // 状态
+    float health;               // 生命值 (LivingEntity)
+    int16_t fire;               // 燃烧时间
+    int16_t reserved2;
+    
+    // NBT 数据
+    int32_t nbtSize;            // NBT 数据大小
+    const void* nbtData;        // NBT 数据指针
 } CrustEntityInfo;
 
 /**
@@ -1279,40 +1301,133 @@ CRUST_API int crust_getEntityCount(int worldId, int sx, int sy, int sz);
  * 添加 Entity
  * 
  * @param uuidHigh UUID 高 64 位
+ * @param uuidLow UUID 低 64 位
  * @param typeId EntityType 注册 ID
  * @param nbtData NBT 二进制数据
  * @param nbtSize NBT 数据大小
  * @return 1=成功, 0=已存在
  */
 CRUST_API int crust_addEntity(int worldId, int sx, int sy, int sz,
-                              uint64_t uuidHigh, uint8_t typeId,
+                              uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId,
                               const void* nbtData, int nbtSize);
 
 /**
  * 更新 Entity NBT
  */
 CRUST_API int crust_updateEntity(int worldId, int sx, int sy, int sz,
-                                  uint64_t uuidHigh,
+                                  uint64_t uuidHigh, uint64_t uuidLow,
                                   const void* nbtData, int nbtSize);
 
 /**
  * 移除 Entity
  */
 CRUST_API int crust_removeEntity(int worldId, int sx, int sy, int sz,
-                                  uint64_t uuidHigh);
+                                  uint64_t uuidHigh, uint64_t uuidLow);
+
+/**
+ * 移动 Entity 到另一个 Section
+ * 用于实体跨 section 边界移动
+ * 
+ * @param worldId 世界 ID
+ * @param fromSx, fromSy, fromSz 源 section 坐标
+ * @param toSx, toSy, toSz 目标 section 坐标
+ * @param uuidHigh, uuidLow 实体 UUID
+ * @return 1=成功, 0=失败
+ */
+CRUST_API int crust_moveEntity(int worldId,
+                                int fromSx, int fromSy, int fromSz,
+                                int toSx, int toSy, int toSz,
+                                uint64_t uuidHigh, uint64_t uuidLow);
 
 /**
  * 检查 Entity 是否存在
  */
 CRUST_API int crust_hasEntity(int worldId, int sx, int sy, int sz,
-                              uint64_t uuidHigh);
+                              uint64_t uuidHigh, uint64_t uuidLow);
 
 /**
  * 获取 Entity NBT 数据
  * @return NBT 数据指针，不存在返回 NULL
  */
 CRUST_API const void* crust_getEntityNbt(int worldId, int sx, int sy, int sz,
-                                          uint64_t uuidHigh, int* outSize);
+                                          uint64_t uuidHigh, uint64_t uuidLow, int* outSize);
+
+/**
+ * 设置 Entity 的容器页 ID
+ */
+CRUST_API int crust_setEntityContainer(int worldId, int sx, int sy, int sz,
+                                        uint64_t uuidHigh, uint64_t uuidLow,
+                                        uint32_t containerPageId);
+
+/**
+ * 获取 Entity 的容器页 ID
+ * @return 容器页 ID，无容器返回 0xFFFFFFFF
+ */
+CRUST_API uint32_t crust_getEntityContainer(int worldId, int sx, int sy, int sz,
+                                             uint64_t uuidHigh, uint64_t uuidLow);
+
+// ============================================================================
+// Handle-based Entity API (O(1) 操作)
+// ============================================================================
+
+/**
+ * 添加 Entity 并返回 handle (扩展版本)
+ * 
+ * @return 成功返回 handle，失败返回 INVALID_ENTITY_HANDLE (0xFFFFFFFF)
+ */
+CRUST_API uint32_t crust_addEntityEx(int worldId, int sx, int sy, int sz,
+                                      uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId,
+                                      const void* nbtData, int nbtSize);
+
+/**
+ * 通过 UUID 查找 Entity handle
+ * 
+ * @return 成功返回 handle，失败返回 INVALID_ENTITY_HANDLE (0xFFFFFFFF)
+ */
+CRUST_API uint32_t crust_findEntityHandle(int worldId, int sx, int sy, int sz,
+                                           uint64_t uuidHigh, uint64_t uuidLow);
+
+/**
+ * 通过 handle 更新 Entity NBT (O(1))
+ */
+CRUST_API int crust_updateEntityByHandle(int worldId, int sx, int sy, int sz,
+                                          uint32_t handle,
+                                          const void* nbtData, int nbtSize);
+
+/**
+ * 通过 handle 移除 Entity (O(1))
+ */
+CRUST_API int crust_removeEntityByHandle(int worldId, int sx, int sy, int sz,
+                                          uint32_t handle);
+
+/**
+ * 通过 handle 移动 Entity 到另一个 Section (O(1))
+ */
+CRUST_API int crust_moveEntityByHandle(int worldId,
+                                        int fromSx, int fromSy, int fromSz,
+                                        int toSx, int toSy, int toSz,
+                                        uint32_t handle);
+
+/**
+ * 通过 handle 获取 Entity NBT (O(1))
+ * 注意：此函数不需要 section 坐标，因为 handle 是全局唯一的
+ */
+CRUST_API const void* crust_getEntityNbtByHandle(uint32_t handle, int* outSize);
+
+/**
+ * 通过 handle 设置 Entity 容器页 ID (O(1))
+ */
+CRUST_API int crust_setEntityContainerByHandle(uint32_t handle, uint32_t containerPageId);
+
+/**
+ * 通过 handle 获取 Entity 容器页 ID (O(1))
+ */
+CRUST_API uint32_t crust_getEntityContainerByHandle(uint32_t handle);
+
+/**
+ * 通过 handle 获取 Entity 完整信息 (O(1))
+ */
+CRUST_API int crust_getEntityInfoByHandle(uint32_t handle, CrustEntityInfo* outInfo);
 
 /**
  * 枚举 Section 内所有 Entity
@@ -1336,7 +1451,7 @@ CRUST_API void* crust_allocEntityScratchpad(int worldId, int sx, int sy, int sz,
  * 提交暂存区数据为 Entity
  */
 CRUST_API int crust_commitEntity(int worldId, int sx, int sy, int sz,
-                                  uint64_t uuidHigh, uint8_t typeId, int actualSize);
+                                  uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, int actualSize);
 
 /**
  * 放弃 Entity 暂存区
@@ -1347,6 +1462,67 @@ CRUST_API void crust_discardEntityScratchpad(int worldId, int sx, int sy, int sz
  * 清空 Section 的所有 Entity
  */
 CRUST_API void crust_clearEntities(int worldId, int sx, int sy, int sz);
+
+// ============================================================================
+// Entity 物理属性 API (内联属性，无需解析 NBT)
+// ============================================================================
+
+/**
+ * 获取 Entity 的完整信息 (按 UUID)
+ * @return 成功返回 1，不存在返回 0
+ */
+CRUST_API int crust_getEntityInfo(int worldId, int sx, int sy, int sz,
+                                   uint64_t uuidHigh, uint64_t uuidLow,
+                                   CrustEntityInfo* outInfo);
+
+/**
+ * 设置 Entity 的位置 (相对于 Section 原点)
+ */
+CRUST_API int crust_setEntityPosition(int worldId, int sx, int sy, int sz,
+                                       uint64_t uuidHigh, uint64_t uuidLow,
+                                       float posX, float posY, float posZ);
+
+/**
+ * 设置 Entity 的速度
+ */
+CRUST_API int crust_setEntityMotion(int worldId, int sx, int sy, int sz,
+                                     uint64_t uuidHigh, uint64_t uuidLow,
+                                     float motionX, float motionY, float motionZ);
+
+/**
+ * 设置 Entity 的生命值
+ */
+CRUST_API int crust_setEntityHealth(int worldId, int sx, int sy, int sz,
+                                     uint64_t uuidHigh, uint64_t uuidLow,
+                                     float health);
+
+/**
+ * 设置 Entity 的状态标志
+ * @param onGround 是否在地面
+ * @param fallFlying 鞘翅飞行状态
+ * @param fire 燃烧时间 (tick)
+ */
+CRUST_API int crust_setEntityState(int worldId, int sx, int sy, int sz,
+                                    uint64_t uuidHigh, uint64_t uuidLow,
+                                    uint8_t onGround, uint8_t fallFlying, int16_t fire);
+
+/**
+ * 设置 Entity 的碰撞箱尺寸
+ * @param bbWidth 碰撞箱宽度 (×0.05m)
+ * @param bbHeight 碰撞箱高度 (×0.05m)
+ */
+CRUST_API int crust_setEntityBoundingBox(int worldId, int sx, int sy, int sz,
+                                          uint64_t uuidHigh, uint64_t uuidLow,
+                                          uint8_t bbWidth, uint8_t bbHeight);
+
+/**
+ * 设置 Entity 的标志位
+ * @param flags 基本标志位 (EntityFlags)
+ * @param flags2 扩展标志位 (EntityFlags2)
+ */
+CRUST_API int crust_setEntityFlags(int worldId, int sx, int sy, int sz,
+                                    uint64_t uuidHigh, uint64_t uuidLow,
+                                    uint8_t flags, uint8_t flags2);
 
 // ============================================================================
 // Chunk 级别 Entity 聚合 API
@@ -1743,6 +1919,198 @@ CRUST_API int32_t crust_writeVarInt(uint8_t* buffer, int32_t bufferSize, int32_t
  * @return 读取的字节数，失败返回-1
  */
 CRUST_API int32_t crust_readVarInt(const uint8_t* buffer, int32_t bufferSize, int32_t* value);
+
+// ============================================================================
+// Container Storage API - 容器存储 (槽位/物品)
+// ============================================================================
+
+/**
+ * 分配容器页
+ * 
+ * @param slotCount 需要的槽位数 (5/9/27/54)
+ * @param ownerId 所属实体 ID (可选, 0xFFFFFFFF = 无)
+ * @return 页 ID，失败返回 0xFFFFFFFF
+ */
+CRUST_API uint32_t crust_allocContainerPage(uint8_t slotCount, uint32_t ownerId);
+
+/**
+ * 释放容器页
+ */
+CRUST_API void crust_freeContainerPage(uint32_t pageId);
+
+/**
+ * 获取容器槽位数量
+ */
+CRUST_API int crust_getContainerSlotCount(uint32_t pageId);
+
+/**
+ * 获取容器槽位数据指针 (零拷贝直接访问)
+ * 
+ * 返回的指针指向 SlotData 数组，每个槽位 16 字节:
+ * [0-1]  item_id   : uint16
+ * [2]    count     : uint8
+ * [3]    flags     : uint8
+ * [4-7]  aux_value : uint32 (耐久/药水ID等)
+ * [8-11] extra_ref : uint32 (BlobStore ID 或子容器页 ID)
+ * [12-15] reserved : uint32
+ * 
+ * @param pageId 容器页 ID
+ * @param outSlotCount 输出: 槽位数量
+ * @return 槽位数据指针，失败返回 NULL
+ */
+CRUST_API void* crust_getContainerSlotsPtr(uint32_t pageId, uint8_t* outSlotCount);
+
+/**
+ * 设置单个槽位
+ * 
+ * @param pageId 容器页 ID
+ * @param slotIndex 槽位索引
+ * @param itemId 物品 ID (0 = 清空)
+ * @param count 数量
+ * @param flags 标志位 (0x01=有额外数据, 0x02=嵌套容器, 0x04=有耐久)
+ * @param auxValue 附加值 (耐久/药水ID)
+ * @param extraRef BlobStore ID 或子容器页 ID
+ * @return 1=成功, 0=失败
+ */
+CRUST_API int crust_setContainerSlot(uint32_t pageId, uint8_t slotIndex,
+                                      uint16_t itemId, uint8_t count, uint8_t flags,
+                                      uint32_t auxValue, uint32_t extraRef);
+
+/**
+ * 获取单个槽位数据
+ * 
+ * @param pageId 容器页 ID
+ * @param slotIndex 槽位索引
+ * @param outItemId 输出: 物品 ID
+ * @param outCount 输出: 数量
+ * @param outFlags 输出: 标志位
+ * @param outAuxValue 输出: 附加值
+ * @param outExtraRef 输出: 额外引用
+ * @return 1=成功, 0=失败
+ */
+CRUST_API int crust_getContainerSlot(uint32_t pageId, uint8_t slotIndex,
+                                      uint16_t* outItemId, uint8_t* outCount, uint8_t* outFlags,
+                                      uint32_t* outAuxValue, uint32_t* outExtraRef);
+
+/**
+ * 清空槽位
+ */
+CRUST_API void crust_clearContainerSlot(uint32_t pageId, uint8_t slotIndex);
+
+/**
+ * 清空整个容器
+ */
+CRUST_API void crust_clearContainer(uint32_t pageId);
+
+// ============================================================================
+// BlobStore API - 二进制大对象存储 (附魔/组件等)
+// ============================================================================
+
+/**
+ * 存储或获取 Blob (自动去重)
+ * 
+ * 相同内容返回相同 ID，自动增加引用计数
+ * 
+ * @param data 二进制数据
+ * @param size 数据大小
+ * @return Blob ID，失败返回 0xFFFFFFFF
+ */
+CRUST_API uint32_t crust_internBlob(const void* data, uint32_t size);
+
+/**
+ * 获取 Blob 数据
+ * 
+ * @param blobId Blob ID
+ * @param outSize 输出: 数据大小
+ * @return 数据指针，不存在返回 NULL
+ */
+CRUST_API const void* crust_getBlob(uint32_t blobId, uint32_t* outSize);
+
+/**
+ * 增加 Blob 引用计数
+ */
+CRUST_API void crust_addBlobRef(uint32_t blobId);
+
+/**
+ * 减少 Blob 引用计数
+ */
+CRUST_API void crust_releaseBlobRef(uint32_t blobId);
+
+// ============================================================================
+// BlockEntity Container API - 方块实体容器
+// ============================================================================
+
+/**
+ * 设置方块实体的容器引用
+ * 
+ * @return 1=成功, 0=失败(方块实体不存在)
+ */
+CRUST_API int crust_setBlockEntityContainer(int worldId, int sx, int sy, int sz,
+                                             int localX, int localY, int localZ,
+                                             uint32_t containerPageId);
+
+/**
+ * 获取方块实体的容器引用
+ * 
+ * @return 容器页 ID，无容器返回 0xFFFFFFFF
+ */
+CRUST_API uint32_t crust_getBlockEntityContainer(int worldId, int sx, int sy, int sz,
+                                                  int localX, int localY, int localZ);
+
+// ============================================================================
+// Handle-based BlockEntity API (O(1) 操作)
+// ============================================================================
+
+/**
+ * 设置方块实体并返回 handle (扩展版本)
+ * 
+ * @return 成功返回 handle，失败返回 INVALID_BLOCK_ENTITY_HANDLE (0xFFFFFFFF)
+ */
+CRUST_API uint32_t crust_setBlockEntityEx(int worldId, int sx, int sy, int sz,
+                                           int localX, int localY, int localZ,
+                                           const void* nbtData, int nbtSize);
+
+/**
+ * 通过坐标查找方块实体 handle
+ * 
+ * @return 成功返回 handle，失败返回 INVALID_BLOCK_ENTITY_HANDLE (0xFFFFFFFF)
+ */
+CRUST_API uint32_t crust_findBlockEntityHandle(int worldId, int sx, int sy, int sz,
+                                                int localX, int localY, int localZ);
+
+/**
+ * 通过 handle 更新方块实体 NBT (O(1))
+ */
+CRUST_API int crust_updateBlockEntityByHandle(int worldId, int sx, int sy, int sz,
+                                               uint32_t handle,
+                                               const void* nbtData, int nbtSize);
+
+/**
+ * 通过 handle 移除方块实体 (O(1))
+ */
+CRUST_API int crust_removeBlockEntityByHandle(int worldId, int sx, int sy, int sz,
+                                               uint32_t handle);
+
+/**
+ * 通过 handle 获取方块实体 NBT (O(1))
+ * 注意：此函数不需要 section 坐标，因为 handle 是全局唯一的
+ */
+CRUST_API const void* crust_getBlockEntityNbtByHandle(uint32_t handle, int* outSize);
+
+/**
+ * 通过 handle 设置方块实体容器页 ID (O(1))
+ */
+CRUST_API int crust_setBlockEntityContainerByHandle(uint32_t handle, uint32_t containerPageId);
+
+/**
+ * 通过 handle 获取方块实体容器页 ID (O(1))
+ */
+CRUST_API uint32_t crust_getBlockEntityContainerByHandle(uint32_t handle);
+
+/**
+ * 通过 handle 获取方块实体完整信息 (O(1))
+ */
+CRUST_API int crust_getBlockEntityInfoByHandle(uint32_t handle, CrustBlockEntityInfo* outInfo);
 
 
 #ifdef __cplusplus

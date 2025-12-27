@@ -454,8 +454,10 @@ TEST(GeneratorHeightmapTest, FinalizeHeightmapsMultipleChunks) {
 }
 
 TEST(GeneratorHeightmapTest, HeightmapInitialValue) {
-    // 验证 ChunkColumn 初始化时高度图的默认值
+    // 验证 ChunkColumn 在调用 recalculateHeightmap() 后高度图的初始值
+    // 注意: 新创建的 ChunkColumn 高度图未初始化，必须调用 recalculateHeightmap()
     ChunkColumn column(0, 0);
+    column.recalculateHeightmap();  // 初始化高度图
     
     for (int z = 0; z < 16; ++z) {
         for (int x = 0; x < 16; ++x) {

@@ -6,6 +6,8 @@
 
 #include "crust_api.h"
 #include "memory/SectionComplexData.h"
+#include "memory/ContainerStorage.h"
+#include "entity/BlockEntityRegistry.h"
 #include "section/Section.h"
 #include "world/World.h"
 
@@ -130,29 +132,163 @@ CRUST_API int crust_enumerateBlockEntities(int worldId, int sx, int sy, int sz,
     SectionComplexData* complex = getBlockEntityData(worldId, sx, sy, sz);
     if (!complex || !outEntries || maxCount <= 0) return 0;
     
-    int count = complex->getCount();
-    if (count > maxCount) count = maxCount;
-    
-    for (int i = 0; i < count; ++i) {
-        const BlockEntityEntry* entry = complex->getEntry(i);
-        if (!entry) continue;
+    int index = 0;
+    complex->forEach([&](uint32_t handle, const BlockEntityCore* core) {
+        if (index >= maxCount) return false;  // 停止
         
-        outEntries[i].localX = entry->getLocalX();
-        outEntries[i].localY = entry->getLocalY();
-        outEntries[i].localZ = entry->getLocalZ();
-        outEntries[i].flags = entry->getFlags();
-        outEntries[i].nbtSize = entry->nbt_size;
-        outEntries[i].nbtData = complex->getEntryNbtData(entry);
-    }
+        outEntries[index].localX = core->getLocalX();
+        outEntries[index].localY = core->getLocalY();
+        outEntries[index].localZ = core->getLocalZ();
+        outEntries[index].flags = core->flags;
+        
+        // 获取 NBT 数据
+        if (core->nbt_blob_ref != 0xFFFFFFFF) {
+            uint32_t nbtSize = 0;
+            const void* nbtData = BlobStore::instance().get(core->nbt_blob_ref, &nbtSize);
+            outEntries[index].nbtSize = static_cast<int32_t>(nbtSize);
+            outEntries[index].nbtData = nbtData;
+        } else {
+            outEntries[index].nbtSize = 0;
+            outEntries[index].nbtData = nullptr;
+        }
+        
+        index++;
+        return true;  // 继续
+    });
     
-    return count;
+    return index;
 }
 
 CRUST_API void crust_discardBlockEntityScratchpad(int worldId, int sx, int sy, int sz) {
+    SectionComplexData::discardScratchpad();
+}
+
+CRUST_API int crust_setBlockEntityContainer(int worldId, int sx, int sy, int sz,
+                                             int localX, int localY, int localZ,
+                                             uint32_t containerPageId) {
+    SectionComplexData* complex = getOrCreateBlockEntityData(worldId, sx, sy, sz);
+    if (!complex) return -1;
+    
+    uint32_t handle = complex->findByLocalPosition(localX, localY, localZ);
+    if (handle == INVALID_BLOCK_ENTITY_HANDLE) return -2;
+    
+    BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+    if (!core) return -2;
+    
+    core->container_page_id = containerPageId;
+    return 0;
+}
+
+CRUST_API uint32_t crust_getBlockEntityContainer(int worldId, int sx, int sy, int sz,
+                                                  int localX, int localY, int localZ) {
     SectionComplexData* complex = getBlockEntityData(worldId, sx, sy, sz);
-    if (complex) {
-        complex->discardScratchpad();
+    if (!complex) return 0xFFFFFFFF;
+    
+    uint32_t handle = complex->findByLocalPosition(localX, localY, localZ);
+    if (handle == INVALID_BLOCK_ENTITY_HANDLE) return 0xFFFFFFFF;
+    
+    const BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+    return core ? core->container_page_id : 0xFFFFFFFF;
+}
+
+// ============================================================================
+// Handle-based BlockEntity API (O(1) 操作)
+// ============================================================================
+
+CRUST_API uint32_t crust_setBlockEntityEx(int worldId, int sx, int sy, int sz,
+                                           int localX, int localY, int localZ,
+                                           const void* nbtData, int nbtSize) {
+    SectionComplexData* complex = getOrCreateBlockEntityData(worldId, sx, sy, sz);
+    if (!complex) return INVALID_BLOCK_ENTITY_HANDLE;
+    
+    return complex->setBlockEntity(localX, localY, localZ, nbtData, 
+                                    static_cast<uint32_t>(nbtSize));
+}
+
+CRUST_API uint32_t crust_findBlockEntityHandle(int worldId, int sx, int sy, int sz,
+                                                int localX, int localY, int localZ) {
+    SectionComplexData* complex = getBlockEntityData(worldId, sx, sy, sz);
+    if (!complex) return INVALID_BLOCK_ENTITY_HANDLE;
+    
+    return complex->findByLocalPosition(localX, localY, localZ);
+}
+
+CRUST_API int crust_updateBlockEntityByHandle(int worldId, int sx, int sy, int sz,
+                                               uint32_t handle,
+                                               const void* nbtData, int nbtSize) {
+    SectionComplexData* complex = getBlockEntityData(worldId, sx, sy, sz);
+    if (!complex) return 0;
+    
+    return complex->updateBlockEntityByHandle(handle, nbtData, 
+                                               static_cast<uint32_t>(nbtSize)) ? 1 : 0;
+}
+
+CRUST_API int crust_removeBlockEntityByHandle(int worldId, int sx, int sy, int sz,
+                                               uint32_t handle) {
+    SectionComplexData* complex = getBlockEntityData(worldId, sx, sy, sz);
+    if (!complex) return 0;
+    
+    return complex->removeBlockEntityByHandle(handle) ? 1 : 0;
+}
+
+CRUST_API const void* crust_getBlockEntityNbtByHandle(uint32_t handle, int* outSize) {
+    if (handle == INVALID_BLOCK_ENTITY_HANDLE) {
+        if (outSize) *outSize = 0;
+        return nullptr;
     }
+    
+    const BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+    if (!core || core->nbt_blob_ref == 0xFFFFFFFF) {
+        if (outSize) *outSize = 0;
+        return nullptr;
+    }
+    
+    uint32_t size = 0;
+    const void* nbt = BlobStore::instance().get(core->nbt_blob_ref, &size);
+    if (outSize) *outSize = static_cast<int>(size);
+    return nbt;
+}
+
+CRUST_API int crust_setBlockEntityContainerByHandle(uint32_t handle, uint32_t containerPageId) {
+    if (handle == INVALID_BLOCK_ENTITY_HANDLE) return 0;
+    
+    BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+    if (!core) return 0;
+    
+    core->container_page_id = containerPageId;
+    return 1;
+}
+
+CRUST_API uint32_t crust_getBlockEntityContainerByHandle(uint32_t handle) {
+    if (handle == INVALID_BLOCK_ENTITY_HANDLE) return 0xFFFFFFFF;
+    
+    const BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+    return core ? core->container_page_id : 0xFFFFFFFF;
+}
+
+CRUST_API int crust_getBlockEntityInfoByHandle(uint32_t handle, CrustBlockEntityInfo* outInfo) {
+    if (handle == INVALID_BLOCK_ENTITY_HANDLE || !outInfo) return 0;
+    
+    const BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+    if (!core) return 0;
+    
+    outInfo->localX = core->getLocalX();
+    outInfo->localY = core->getLocalY();
+    outInfo->localZ = core->getLocalZ();
+    outInfo->flags = core->flags;
+    
+    // 获取 NBT 数据
+    if (core->nbt_blob_ref != 0xFFFFFFFF) {
+        uint32_t nbtSize = 0;
+        const void* nbtData = BlobStore::instance().get(core->nbt_blob_ref, &nbtSize);
+        outInfo->nbtSize = static_cast<int32_t>(nbtSize);
+        outInfo->nbtData = nbtData;
+    } else {
+        outInfo->nbtSize = 0;
+        outInfo->nbtData = nullptr;
+    }
+    
+    return 1;
 }
 
 } // extern "C"

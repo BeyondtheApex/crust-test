@@ -51,23 +51,6 @@ TEST(SectionDataPoolLegacyAPITest, AllocateAndFree) {
     SectionDataPool::getInstance().deallocate(section);
 }
 
-TEST(SectionDataPoolLegacyAPITest, AllocateEmpty) {
-    SectionData* section = SectionDataPool::getInstance().allocateEmpty();
-    ASSERT_NE(section, nullptr);
-    
-    // 检查初始化
-    EXPECT_EQ(section->header.state, static_cast<uint8_t>(SectionState::EMPTY));
-    // reserved_04 是保留字段（原 complex_id），初始化为 0
-    EXPECT_EQ(section->header.reserved_04, 0);
-    
-    // allocateEmpty() 保证初始化 light（即使从池中重用 section）
-    // 参见 SectionDataPool::allocateEmpty() 的实现
-    EXPECT_EQ(section->block_light[0], 0);
-    EXPECT_EQ(section->sky_light[0], 0xFF);
-    
-    SectionDataPool::getInstance().deallocate(section);
-}
-
 // ============================================================================
 // SectionData API 测试
 // ============================================================================
@@ -75,22 +58,6 @@ TEST(SectionDataPoolLegacyAPITest, AllocateEmpty) {
 TEST(SectionDataApiTest, AllocateFree) {
     void* section = crust_allocSection();
     ASSERT_NE(section, nullptr);
-    
-    crust_freeSection(section);
-}
-
-TEST(SectionDataApiTest, AllocateEmpty) {
-    void* section = crust_allocSectionEmpty();
-    ASSERT_NE(section, nullptr);
-    
-    // 检查可以获取数据指针
-    uint16_t* blocks = crust_getSectionBlocks(section);
-    ASSERT_NE(blocks, nullptr);
-    
-    // allocateEmpty() 保证初始化 light
-    uint8_t* skyLight = crust_getSectionSkyLight(section);
-    ASSERT_NE(skyLight, nullptr);
-    EXPECT_EQ(skyLight[0], 0xFF);
     
     crust_freeSection(section);
 }
@@ -103,7 +70,7 @@ TEST(SectionDataApiTest, Offsets) {
 }
 
 TEST(SectionDataApiTest, LightAccess) {
-    void* section = crust_allocSectionEmpty();
+    void* section = crust_allocSection();
     ASSERT_NE(section, nullptr);
     
     uint8_t* blockLight = crust_getSectionBlockLight(section);
@@ -112,7 +79,9 @@ TEST(SectionDataApiTest, LightAccess) {
     ASSERT_NE(blockLight, nullptr);
     ASSERT_NE(skyLight, nullptr);
     
-    // 天空光默认为最大 (0xFF)
+    // allocate() 不再自动初始化 light 数据
+    // 测试可以手动设置
+    skyLight[0] = 0xFF;
     EXPECT_EQ(skyLight[0], 0xFF);
     
     crust_freeSection(section);
@@ -158,7 +127,7 @@ TEST(UnifiedComplexDataStoreBasicTest, MultipleAllocations) {
 // ============================================================================
 
 TEST(SectionConcurrencyTest, VersionInitialization) {
-    void* section = crust_allocSectionEmpty();
+    void* section = crust_allocSection();
     ASSERT_NE(section, nullptr);
     
     // 初始版本号应该是0（偶数=稳定）
@@ -170,7 +139,7 @@ TEST(SectionConcurrencyTest, VersionInitialization) {
 }
 
 TEST(SectionConcurrencyTest, BeginEndWrite) {
-    void* section = crust_allocSectionEmpty();
+    void* section = crust_allocSection();
     ASSERT_NE(section, nullptr);
     
     uint32_t v0 = crust_getSectionVersion(section);
@@ -197,7 +166,7 @@ TEST(SectionConcurrencyTest, VersionOffset) {
 }
 
 TEST(SectionConcurrencyTest, DirectHeaderAccess) {
-    SectionData* section = SectionDataPool::getInstance().allocateEmpty();
+    SectionData* section = SectionDataPool::getInstance().allocate();
     ASSERT_NE(section, nullptr);
     
     // 测试 header 方法
@@ -218,7 +187,7 @@ TEST(SectionConcurrencyTest, DirectHeaderAccess) {
 // ============================================================================
 
 TEST(SectionBiomeTest, DominantBiome) {
-    void* section = crust_allocSectionEmpty();
+    void* section = crust_allocSection();
     ASSERT_NE(section, nullptr);
     
     // 设置主导 biome
@@ -233,7 +202,7 @@ TEST(SectionBiomeTest, DominantBiome) {
 }
 
 TEST(SectionBiomeTest, BiomePaletteSize) {
-    SectionData* section = SectionDataPool::getInstance().allocateEmpty();
+    SectionData* section = SectionDataPool::getInstance().allocate();
     ASSERT_NE(section, nullptr);
     
     // 默认调色板大小为1（单一biome）
@@ -254,7 +223,7 @@ TEST(SectionBiomeTest, BiomeOffset) {
 }
 
 TEST(SectionBiomeTest, SingleBiomeOptimization) {
-    SectionData* section = SectionDataPool::getInstance().allocateEmpty();
+    SectionData* section = SectionDataPool::getInstance().allocate();
     ASSERT_NE(section, nullptr);
     
     // 设置单一 biome

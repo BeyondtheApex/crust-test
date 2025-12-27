@@ -4,7 +4,6 @@
 
 #include "memory/OverflowPool.h"
 #include "memory/SectionTickData.h"
-#include "memory/SectionEntityData.h"
 
 namespace crust {
 
@@ -20,16 +19,6 @@ void releaseTickOverflow(OverflowVector<TickEntry>* vec) {
     OverflowPool<TickEntry>::instance().release(vec);
 }
 
-// ============================================================================
-// EntityIndex Overflow 辅助函数
-// ============================================================================
-
-OverflowVector<EntityIndex>* allocateEntityOverflow(size_t capacity) {
-    return OverflowPool<EntityIndex>::instance().allocate(capacity);
-}
-
-void releaseEntityOverflow(OverflowVector<EntityIndex>* vec) {
-    OverflowPool<EntityIndex>::instance().release(vec);
-}
+// EntityIndex Overflow 已弃用 - 实体现在使用 EntityRegistry 池
 
 } // namespace crust

@@ -1,20 +1,19 @@
 /**
- * SectionEntityData - Section 级别的实体数据存储
+ * SectionEntityData - Section 级别的实体句柄存储
  * 
  * 设计目标:
- * 1. 轻量级索引 - 内联 8 个实体，溢出时动态扩展
- * 2. NBT 数据共享 Buffer - 避免每个实体独立分配
- * 3. Section 级存储 - 对应原版 EntitySection<T> (16x16x16)
- * 4. 高频创建/销毁优化 - 生物生成、死亡、卸载
+ * 1. 句柄存储 - 只存储 EntityRegistry 的 32-bit 句柄
+ * 2. 实际数据在 EntityRegistry 池中
+ * 3. 实体跨 Section 移动只需移动句柄
+ * 4. Java-C++ 生命周期绑定
  * 
  * 原版对应:
  * - EntitySection<T> 按 SectionPos (16x16x16) 存储
  * - PersistentEntitySectionManager 管理持久化
  * 
  * 内存布局:
- * - EntityIndex 内联数组 (8 × 16B = 128B)
- * - 溢出时分配 vector
- * - NBT 数据存储在共享 NbtBuffer
+ * - std::vector<uint32_t> entity_handles_
+ * - 实际 EntityCore 数据在 EntityRegistry 池中
  */
 
 #ifndef CRUST_SECTION_ENTITY_DATA_H
@@ -24,11 +23,10 @@
 #include <cstring>
 #include <vector>
 #include <mutex>
-#include <memory>
-#include <atomic>
-#include <type_traits>
+#include <algorithm>
+#include <unordered_map>
 #include "Allocator.h"
-#include "OverflowPool.h"
+#include "entity/EntityRegistry.h"
 
 namespace crust {
 
@@ -36,327 +34,376 @@ namespace crust {
 // 常量定义
 // ============================================================================
 
-/** 内联存储的最大实体数量 */
-constexpr uint8_t INLINE_ENTITY_CAPACITY = 8;
-
-/** 无效的 NBT Buffer ID */
-constexpr uint32_t INVALID_NBT_BUFFER_ID = 0xFFFFFFFF;
+/** 无效句柄 */
+constexpr uint32_t INVALID_ENTITY_HANDLE = 0xFFFFFFFF;
 
 // ============================================================================
-// EntityIndex - 实体索引条目 (16 字节)
+// SectionEntityData - Section 的实体句柄容器
 // ============================================================================
 
 /**
- * 实体索引结构
- * 
- * 只存储实体的元数据和 NBT 引用，不存储完整 NBT
- * 位置信息由实体 NBT 的 Pos 字段提供
- */
-#pragma pack(push, 1)
-struct EntityIndex {
-    // UUID 标识 (8 字节 = 高 64 位)
-    uint64_t uuid_high;     // UUID 高 64 位
-    
-    // NBT 数据引用 (4 字节)
-    uint32_t nbt_offset;    // 在共享 Buffer 中的偏移
-    
-    // NBT 大小 (2 字节)
-    uint16_t nbt_size;      // NBT 数据大小 (最大 64KB)
-    
-    // 类型和标志 (2 字节)
-    uint8_t type_id;        // EntityType 注册 ID (低 8 位)
-    uint8_t flags;          // 标志位
-    
-    EntityIndex() 
-        : uuid_high(0), nbt_offset(0), nbt_size(0)
-        , type_id(0), flags(0) {}
-    
-    EntityIndex(uint64_t uuidHigh, uint32_t offset, uint16_t size, uint8_t typeId)
-        : uuid_high(uuidHigh), nbt_offset(offset), nbt_size(size)
-        , type_id(typeId), flags(0) {}
-    
-    bool isEmpty() const { return uuid_high == 0 && nbt_offset == 0; }
-    void clear() { uuid_high = 0; nbt_offset = 0; nbt_size = 0; type_id = 0; flags = 0; }
-};
-#pragma pack(pop)
-
-static_assert(sizeof(EntityIndex) == 16, "EntityIndex must be 16 bytes");
-static_assert(std::is_trivially_copyable<EntityIndex>::value, 
-              "EntityIndex must be trivially copyable for memcpy safety");
-
-/** 实体标志位 */
-namespace EntityFlags {
-    constexpr uint8_t NONE = 0x00;
-    constexpr uint8_t DIRTY = 0x01;           // 需要保存
-    constexpr uint8_t PENDING_REMOVE = 0x02;  // 待删除
-    constexpr uint8_t ALWAYS_TICKING = 0x04;  // 始终 tick (如玩家)
-    constexpr uint8_t PASSENGER = 0x08;       // 是乘客
-}
-
-// ============================================================================
-// SectionEntityData - Section 的实体数据容器
-// ============================================================================
-
-/**
- * Section 实体数据管理器
+ * Section 实体句柄管理器
  * 
  * 特性:
- * - 内联数组 (8 实体, 128B)
- * - 溢出时使用 vector
- * - NBT 数据外挂存储
- * - 线程安全 (mutex)
+ * - 只存储句柄列表
+ * - 实际数据在 EntityRegistry 池中
+ * - 实体跨 Section 移动只需移动句柄
+ * - 线程安全 (SpinLock)
  */
 class SectionEntityData {
 public:
-    SectionEntityData();
-    ~SectionEntityData();
+    SectionEntityData() : flags_(0) {}
+    
+    ~SectionEntityData() {
+        // 释放所有实体及其 NBT blob
+        clearAndRelease();
+    }
     
     // 禁止拷贝
     SectionEntityData(const SectionEntityData&) = delete;
     SectionEntityData& operator=(const SectionEntityData&) = delete;
     
     // 允许移动
-    SectionEntityData(SectionEntityData&& other) noexcept;
-    SectionEntityData& operator=(SectionEntityData&& other) noexcept;
+    SectionEntityData(SectionEntityData&& other) noexcept {
+        std::lock_guard<SpinLock> lock(other.mutex_);
+        handles_ = std::move(other.handles_);
+        flags_ = other.flags_;
+        other.flags_ = 0;
+    }
+    
+    SectionEntityData& operator=(SectionEntityData&& other) noexcept {
+        if (this != &other) {
+            std::lock_guard<SpinLock> lock1(mutex_);
+            std::lock_guard<SpinLock> lock2(other.mutex_);
+            handles_ = std::move(other.handles_);
+            flags_ = other.flags_;
+            other.flags_ = 0;
+        }
+        return *this;
+    }
     
     // ========================================================================
-    // 实体操作
+    // 句柄操作
+    // ========================================================================
+    
+    /**
+     * 添加实体句柄
+     * 
+     * @param handle EntityRegistry 的句柄
+     * @return true=成功, false=已存在
+     */
+    bool addHandle(uint32_t handle) {
+        if (handle == INVALID_ENTITY_HANDLE) return false;
+        
+        std::lock_guard<SpinLock> lock(mutex_);
+        
+        // 检查是否已存在
+        auto it = std::find(handles_.begin(), handles_.end(), handle);
+        if (it != handles_.end()) {
+            return false;  // 已存在
+        }
+        
+        handles_.push_back(handle);
+        return true;
+    }
+    
+    /**
+     * 移除实体句柄
+     * 
+     * @param handle EntityRegistry 的句柄
+     * @return true=成功, false=不存在
+     */
+    bool removeHandle(uint32_t handle) {
+        if (handle == INVALID_ENTITY_HANDLE) return false;
+        
+        std::lock_guard<SpinLock> lock(mutex_);
+        
+        auto it = std::find(handles_.begin(), handles_.end(), handle);
+        if (it == handles_.end()) {
+            return false;  // 不存在
+        }
+        
+        // 用最后一个元素替换，然后 pop_back (O(1) 删除)
+        *it = handles_.back();
+        handles_.pop_back();
+        return true;
+    }
+    
+    /**
+     * 检查句柄是否存在
+     */
+    bool hasHandle(uint32_t handle) const {
+        if (handle == INVALID_ENTITY_HANDLE) return false;
+        
+        std::lock_guard<SpinLock> lock(mutex_);
+        return std::find(handles_.begin(), handles_.end(), handle) != handles_.end();
+    }
+    
+    /**
+     * 通过 UUID 查找句柄
+     */
+    uint32_t findByUUID(uint64_t uuidHigh, uint64_t uuidLow) const {
+        std::lock_guard<SpinLock> lock(mutex_);
+        
+        for (uint32_t handle : handles_) {
+            const EntityCore* core = EntityRegistry::getInstance().get(handle);
+            if (core && core->uuid_high == uuidHigh && core->uuid_low == uuidLow) {
+                return handle;
+            }
+        }
+        return INVALID_ENTITY_HANDLE;
+    }
+    
+    /**
+     * 分离实体 (从本 section 移除但不释放资源)
+     * 用于实体跨 section 移动
+     * 
+     * @param uuidHigh UUID 高64位
+     * @param uuidLow UUID 低64位
+     * @return 分离的句柄，失败返回 INVALID_ENTITY_HANDLE
+     */
+    uint32_t detachByUUID(uint64_t uuidHigh, uint64_t uuidLow) {
+        std::lock_guard<SpinLock> lock(mutex_);
+        
+        for (auto it = handles_.begin(); it != handles_.end(); ++it) {
+            const EntityCore* core = EntityRegistry::getInstance().get(*it);
+            if (core && core->uuid_high == uuidHigh && core->uuid_low == uuidLow) {
+                uint32_t handle = *it;
+                // O(1) 删除：用最后一个元素替换
+                *it = handles_.back();
+                handles_.pop_back();
+                return handle;
+            }
+        }
+        return INVALID_ENTITY_HANDLE;
+    }
+    
+    // ========================================================================
+    // 遍历
+    // ========================================================================
+    
+    /**
+     * 获取句柄数量
+     */
+    size_t getCount() const {
+        std::lock_guard<SpinLock> lock(mutex_);
+        return handles_.size();
+    }
+    
+    /**
+     * 是否为空
+     */
+    bool isEmpty() const {
+        std::lock_guard<SpinLock> lock(mutex_);
+        return handles_.empty();
+    }
+    
+    /**
+     * 遍历所有实体 (回调方式)
+     * 
+     * @param callback 回调函数 (handle, EntityCore*) → bool (返回 false 停止遍历)
+     */
+    template<typename Func>
+    void forEach(Func&& callback) {
+        std::lock_guard<SpinLock> lock(mutex_);
+        
+        for (uint32_t handle : handles_) {
+            EntityCore* core = EntityRegistry::getInstance().get(handle);
+            if (core) {
+                if (!callback(handle, core)) {
+                    break;
+                }
+            }
+        }
+    }
+    
+    /**
+     * 遍历所有实体 (只读)
+     */
+    template<typename Func>
+    void forEach(Func&& callback) const {
+        std::lock_guard<SpinLock> lock(mutex_);
+        
+        for (uint32_t handle : handles_) {
+            const EntityCore* core = EntityRegistry::getInstance().get(handle);
+            if (core) {
+                if (!callback(handle, core)) {
+                    break;
+                }
+            }
+        }
+    }
+    
+    /**
+     * 获取所有句柄的副本 (用于外部遍历)
+     */
+    std::vector<uint32_t> getHandles() const {
+        std::lock_guard<SpinLock> lock(mutex_);
+        return handles_;
+    }
+    
+    // ========================================================================
+    // 高层 Entity API
     // ========================================================================
     
     /**
      * 添加实体
      * 
-     * @param uuidHigh UUID 高 64 位 (用于唯一标识)
-     * @param typeId EntityType 注册 ID
-     * @param nbtData NBT 二进制数据
-     * @param nbtSize NBT 数据大小
-     * @return true=成功, false=已存在相同 UUID
+     * @return 成功返回 handle，失败返回 INVALID_ENTITY_HANDLE
      */
-    bool addEntity(uint64_t uuidHigh, uint8_t typeId,
-                   const void* nbtData, uint32_t nbtSize);
+    uint32_t addEntity(uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId,
+                       const void* nbtData, uint32_t nbtSize);
     
     /**
-     * 更新实体 NBT
+     * 更新实体 NBT (通过 UUID 查找)
      */
-    bool updateEntity(uint64_t uuidHigh, const void* nbtData, uint32_t nbtSize);
+    bool updateEntity(uint64_t uuidHigh, uint64_t uuidLow,
+                      const void* nbtData, uint32_t nbtSize);
     
     /**
-     * 移除实体
+     * 更新实体 NBT (通过 handle，O(1))
      */
-    bool removeEntity(uint64_t uuidHigh);
+    bool updateEntityByHandle(uint32_t handle, const void* nbtData, uint32_t nbtSize);
+    
+    /**
+     * 移除实体 (通过 UUID 查找)
+     */
+    bool removeEntity(uint64_t uuidHigh, uint64_t uuidLow);
+    
+    /**
+     * 移除实体 (通过 handle，O(1))
+     * 注意：此方法会释放实体资源
+     */
+    bool removeEntityByHandle(uint32_t handle);
     
     /**
      * 检查实体是否存在
      */
-    bool hasEntity(uint64_t uuidHigh) const;
+    bool hasEntity(uint64_t uuidHigh, uint64_t uuidLow) const {
+        return findByUUID(uuidHigh, uuidLow) != INVALID_ENTITY_HANDLE;
+    }
     
     /**
-     * 获取实体 NBT 数据
+     * 获取实体 NBT 数据 (通过 UUID 查找)
+     */
+    const void* getEntityNbt(uint64_t uuidHigh, uint64_t uuidLow, 
+                             uint32_t* outSize) const;
+    
+    /**
+     * 获取实体 NBT 数据 (通过 handle，O(1))
+     */
+    const void* getEntityNbtByHandle(uint32_t handle, uint32_t* outSize) const;
+    
+    /**
+     * 获取实体容器页 ID (通过 UUID 查找)
+     */
+    uint32_t getEntityContainer(uint64_t uuidHigh, uint64_t uuidLow) const;
+    
+    /**
+     * 获取实体容器页 ID (通过 handle，O(1))
+     */
+    uint32_t getEntityContainerByHandle(uint32_t handle) const;
+    
+    /**
+     * 设置实体容器页 ID (通过 UUID 查找)
+     */
+    bool setEntityContainer(uint64_t uuidHigh, uint64_t uuidLow, uint32_t pageId);
+    
+    /**
+     * 设置实体容器页 ID (通过 handle，O(1))
+     */
+    bool setEntityContainerByHandle(uint32_t handle, uint32_t pageId);
+    
+    // ========================================================================
+    // 清理
+    // ========================================================================
+    
+    /**
+     * 清空所有句柄 (不释放实体)
+     */
+    void clear() {
+        std::lock_guard<SpinLock> lock(mutex_);
+        handles_.clear();
+    }
+    
+    /**
+     * 清空并释放所有实体（包括 NBT blob 和容器）
      * 
-     * @param uuidHigh UUID 高 64 位
-     * @param outSize [out] 输出数据大小
-     * @return NBT 数据指针，不存在返回 nullptr
-     */
-    const void* getEntityNbt(uint64_t uuidHigh, uint32_t* outSize) const;
-    
-    // ========================================================================
-    // 批量操作
-    // ========================================================================
-    
-    /**
-     * 获取实体数量
-     */
-    uint8_t getCount() const { return count_; }
-    
-    /**
-     * 检查是否为空
-     */
-    bool isEmpty() const { return count_ == 0; }
-    
-    /**
-     * 获取指定索引的实体
-     */
-    const EntityIndex* getEntityAt(int index) const;
-    
-    /**
-     * 获取指定索引的实体 NBT
-     */
-    const void* getEntityNbtAt(int index, uint32_t* outSize) const;
-    
-    /**
-     * 枚举所有实体
+     * 这是完整的清理方法，会：
+     * 1. 释放每个实体的 NBT blob (BlobStore::release)
+     * 2. 释放每个实体的容器页 (ContainerStorage::freePage)
+     * 3. 释放池中的 EntityCore 对象
      * 
-     * @param outEntries 输出数组
-     * @param maxCount 最大返回数量
-     * @return 实际返回数量
+     * 注意：应在区块卸载、保存完成后调用
      */
-    int enumerateEntities(EntityIndex* outEntries, int maxCount) const;
-    
-    /**
-     * 按类型枚举实体
-     */
-    int enumerateEntitiesByType(uint8_t typeId, EntityIndex* outEntries, int maxCount) const;
-    
-    /**
-     * 清空所有实体
-     */
-    void clear();
+    void clearAndRelease();
     
     // ========================================================================
-    // Scratchpad API (用于 Java 零拷贝写入)
+    // 序列化 (完整数据: EntityCore + NBT blob)
     // ========================================================================
     
     /**
-     * 分配暂存区供 Java 直接写入
+     * 获取序列化大小
+     * 
+     * 格式:
+     * [count:4]
+     * 对于每个实体:
+     *   [EntityCore:64]       - 完整的核心数据
+     *   [nbt_size:4]          - NBT blob 大小 (0 表示无 NBT)
+     *   [nbt_data:nbt_size]   - NBT 数据 (如果有)
+     *   [container_size:4]    - 容器数据大小 (0 表示无容器)
+     *   [container_data:size] - 容器数据 (如果有)
      */
-    void* allocateScratchpad(uint32_t size);
+    size_t getSerializedSize() const;
     
     /**
-     * 提交暂存区数据为实体
+     * 序列化到 buffer
      */
-    bool commitScratchpad(uint64_t uuidHigh, uint8_t typeId, uint32_t actualSize);
+    size_t serialize(void* buffer, size_t bufferSize) const;
     
     /**
-     * 放弃暂存区
+     * 从 buffer 反序列化
+     * 注意：会分配新的池对象和 BlobStore 条目
      */
-    void discardScratchpad();
+    bool deserialize(const void* buffer, size_t bufferSize);
+    
+    /**
+     * 重映射容器 ID (反序列化后调用)
+     */
+    void remapContainerIds(const std::unordered_map<uint32_t, uint32_t>& idMapping) {
+        if (idMapping.empty()) return;
+        
+        std::lock_guard<SpinLock> lock(mutex_);
+        
+        for (uint32_t handle : handles_) {
+            EntityCore* core = EntityRegistry::getInstance().get(handle);
+            if (core && core->hasContainer()) {
+                auto it = idMapping.find(core->container_page_id);
+                if (it != idMapping.end()) {
+                    core->container_page_id = it->second;
+                }
+            }
+        }
+    }
     
     // ========================================================================
     // 内存信息
     // ========================================================================
     
-    /**
-     * 是否使用了溢出存储
-     */
-    bool hasOverflow() const { return overflow_ != nullptr && !overflow_->empty(); }
-    
-    /**
-     * 获取内存使用量
-     */
-    size_t getMemoryUsage() const;
-    
-    /**
-     * 获取碎片字节数
-     */
-    uint32_t getFragmentedBytes() const { return fragmented_bytes_; }
-    
-    /**
-     * 检查是否需要整理 (碎片 > 4KB 或 > 50% 使用率)
-     */
-    bool needsCompaction() const;
-    
-    /**
-     * 整理 NBT 数据存储
-     * 
-     * 将有效 NBT 数据紧凑拷贝到新 buffer，消除碎片
-     * 当 fragmented_bytes_ > 4KB 或占用 > 50% 时建议调用
-     */
-    void compact();
-    
-    // ========================================================================
-    // 序列化
-    // ========================================================================
-    
-    size_t getSerializedSize() const;
-    size_t serialize(void* buffer, size_t bufferSize) const;
-    bool deserialize(const void* buffer, size_t bufferSize);
+    size_t getMemoryUsage() const {
+        std::lock_guard<SpinLock> lock(mutex_);
+        return sizeof(SectionEntityData) + handles_.capacity() * sizeof(uint32_t);
+    }
 
 private:
-    // ========================================================================
-    // 数据成员
-    // ========================================================================
-    
-    // 内联索引存储 (8 × 16B = 128 字节)
-    EntityIndex inline_[INLINE_ENTITY_CAPACITY];
-    
-    // 当前实体数量
-    uint8_t count_;
+    // 句柄列表
+    std::vector<uint32_t> handles_;
     
     // 标志位
     uint8_t flags_;
     
-    // 保留
-    uint16_t reserved_;
-    
-    // 溢出索引存储 (使用池化)
-    OverflowVector<EntityIndex>* overflow_;
-    
-    // NBT 数据存储
-    std::vector<uint8_t> nbt_data_;
-    
-    // Scratchpad
-    std::vector<uint8_t> scratchpad_;
-    uint32_t scratchpad_used_;
-    
-    // 碎片追踪
-    uint32_t fragmented_bytes_;
-    
-    // 线程安全 (使用 SpinLock 节省内存, 仅 1 字节 vs std::mutex 40-80 字节)
+    // 线程安全
     mutable SpinLock mutex_;
-    
-    // ========================================================================
-    // 内部方法
-    // ========================================================================
-    
-    /** 查找实体索引 */
-    int findEntity(uint64_t uuidHigh) const;
-    
-    /** 获取索引指针 */
-    EntityIndex* getIndexPtr(int index);
-    const EntityIndex* getIndexPtr(int index) const;
-    
-    /** 添加索引 */
-    bool appendIndex(const EntityIndex& index);
-    
-    /** 移除索引 (swap-pop) */
-    void removeIndexAt(int index);
-    
-    /** 追加 NBT 数据 */
-    uint32_t appendNbtData(const void* data, uint32_t size);
-    
-    // 标志位
-    static constexpr uint8_t FLAG_DIRTY = 0x01;
-};
-
-// ============================================================================
-// SectionEntityDataPool - 实体数据对象池
-// ============================================================================
-
-class SectionEntityDataPool {
-public:
-    static SectionEntityDataPool& instance();
-    
-    SectionEntityDataPool(const SectionEntityDataPool&) = delete;
-    SectionEntityDataPool& operator=(const SectionEntityDataPool&) = delete;
-    
-    uint32_t allocate();
-    void release(uint32_t id);
-    SectionEntityData* get(uint32_t id);
-    const SectionEntityData* get(uint32_t id) const;
-    size_t getUsedCount() const;
-    void clear();
-
-private:
-    SectionEntityDataPool();
-    ~SectionEntityDataPool();
-    
-    static constexpr size_t SHARD_COUNT = 16;
-    static constexpr size_t SHARD_MASK = SHARD_COUNT - 1;
-    
-    struct Shard {
-        std::vector<std::unique_ptr<SectionEntityData>> entries;
-        std::vector<uint32_t> free_list;
-        mutable std::mutex mutex;
-    };
-    
-    Shard shards_[SHARD_COUNT];
-    std::atomic<uint32_t> next_id_{0};
-    
-    static size_t getShardIndex(uint32_t id) { return id & SHARD_MASK; }
-    static size_t getLocalIndex(uint32_t id) { return id >> 4; }
-    static uint32_t makeId(size_t shardIdx, size_t localIdx) {
-        return static_cast<uint32_t>((localIdx << 4) | shardIdx);
-    }
 };
 
 } // namespace crust

@@ -6,6 +6,13 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # ============================================================================
+# 对象池构造配置
+# ============================================================================
+# 启用 Section 对象池的自动构造
+add_compile_definitions(CRUST_ENABLE_AUTO_CONSTRUCT)
+message(STATUS "Section pool auto-construction enabled (safe initialization)")
+
+# ============================================================================
 # AddressSanitizer 支持
 # ============================================================================
 option(ENABLE_ASAN "Enable AddressSanitizer for memory debugging" OFF)
@@ -104,9 +111,9 @@ set(CRUST_SOURCES
     # src/memory/GlobalComplexDataStore.cpp  # 已废弃，移至 deprecated/
     # src/memory/SectionAllocator.cpp  # 已删除，直接使用 SectionDataPool
     src/memory/SectionComplexData.cpp
-    src/memory/SectionDataPool.cpp
-    src/memory/SectionPool.cpp
-    src/memory/ChunkColumnPool.cpp
+    # src/memory/SectionDataPool.cpp  # 已废弃，移至 deprecated/，使用 FixedObjectPool 模板实现
+    # src/memory/SectionPool.cpp  # 已迁移到头文件，使用 FixedObjectPool 实现
+    # src/memory/ChunkColumnPool.cpp  # 已迁移到头文件，使用 FixedObjectPool 实现
     src/memory/SWMRNibbleArray.cpp
     src/memory/SectionTickData.cpp
     src/memory/SectionEntityData.cpp
@@ -114,6 +121,7 @@ set(CRUST_SOURCES
     src/memory/OverflowPool.cpp
     src/memory/UnifiedComplexData.cpp
     src/memory/UnifiedComplexDataStore.cpp
+    src/memory/ContainerStorage.cpp
     
     # Scheduler 模块
     src/scheduler/TickScheduler.cpp
@@ -165,6 +173,7 @@ set(CRUST_SOURCES
     src/api/api_tick.cpp
     src/api/api_entity.cpp
     src/api/api_structure.cpp
+    src/api/api_container.cpp
 )
 
 # 创建动态库
@@ -173,6 +182,9 @@ add_library(crust_native SHARED ${CRUST_SOURCES})
 # 链接 LZ4
 target_link_libraries(crust_native PRIVATE lz4)
 target_include_directories(crust_native PRIVATE ${CMAKE_SOURCE_DIR}/third_party/lz4)
+
+# 添加 ankerl::unordered_dense (header-only)
+target_include_directories(crust_native PRIVATE ${CMAKE_SOURCE_DIR}/third_party)
 
 # 链接 mimalloc
 if(USE_MIMALLOC)

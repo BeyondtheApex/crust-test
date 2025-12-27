@@ -35,7 +35,7 @@ TEST(BiomeTest, OffsetConstants) {
 }
 
 TEST(BiomeTest, InitEmpty) {
-    SectionData* data = SectionDataPool::getInstance().allocateEmpty();
+    SectionData* data = SectionDataPool::getInstance().allocate();
     ASSERT_NE(data, nullptr);
     
     // 默认 biome 应该是 0 (plains)
@@ -54,7 +54,7 @@ TEST(BiomeTest, InitEmpty) {
 }
 
 TEST(BiomeTest, Fill) {
-    SectionData* data = SectionDataPool::getInstance().allocateEmpty();
+    SectionData* data = SectionDataPool::getInstance().allocate();
     
     uint16_t testBiome = 42;  // 某个 biome ID
     data->fillBiome(testBiome);
@@ -73,7 +73,7 @@ TEST(BiomeTest, Fill) {
 }
 
 TEST(BiomeTest, GetSet) {
-    SectionData* data = SectionDataPool::getInstance().allocateEmpty();
+    SectionData* data = SectionDataPool::getInstance().allocate();
     
     // 初始填充为 biome 10
     data->fillBiome(10);
@@ -98,7 +98,7 @@ TEST(BiomeTest, GetSet) {
 }
 
 TEST(BiomeTest, PaletteManagement) {
-    SectionData* data = SectionDataPool::getInstance().allocateEmpty();
+    SectionData* data = SectionDataPool::getInstance().allocate();
     
     // fillBiome 先设置为第一个 biome，这样 palette_size = 1
     data->fillBiome(100);
@@ -134,7 +134,7 @@ TEST(BiomeTest, PaletteManagement) {
 }
 
 TEST(BiomeTest, RecomputeDominantBiome) {
-    SectionData* data = SectionDataPool::getInstance().allocateEmpty();
+    SectionData* data = SectionDataPool::getInstance().allocate();
     
     // 设置一些 biome，让 biome 50 占多数
     // 64 个位置：48 个设为 50，16 个设为其他
@@ -204,6 +204,9 @@ TEST(BiomeSectionTest, DeflatePreservesDominantBiome) {
     
     SectionData* data = section.getSectionData();
     ASSERT_NE(data, nullptr);
+    
+    // 显式初始化为空（清除池中的脏数据）
+    data->initEmpty();
     data->fillBiome(55);  // 填充 biome
     
     // deflate（因为全空气，应该变成 EMPTY）
@@ -220,7 +223,7 @@ TEST(BiomeSectionTest, DeflatePreservesDominantBiome) {
 // ============================================================================
 
 TEST(BiomeApiTest, BasicOperations) {
-    void* rawSection = crust_allocSectionEmpty();
+    void* rawSection = crust_allocSection();
     ASSERT_NE(rawSection, nullptr);
     
     // 测试 fillBiome

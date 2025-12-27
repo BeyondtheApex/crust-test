@@ -218,13 +218,12 @@ private:
 
 // 前向声明类型
 struct TickEntry;
-struct EntityIndex;
+// EntityIndex 已弃用 - 实体现在使用 EntityRegistry 池
 
 // 辅助函数声明 (实现在 OverflowPool.cpp 中)
 OverflowVector<TickEntry>* allocateTickOverflow(size_t capacity = 64);
 void releaseTickOverflow(OverflowVector<TickEntry>* vec);
-OverflowVector<EntityIndex>* allocateEntityOverflow(size_t capacity = 16);
-void releaseEntityOverflow(OverflowVector<EntityIndex>* vec);
+// EntityIndex 溢出函数已移除 - 实体使用池化句柄
 
 } // namespace crust
 

@@ -1,84 +1,42 @@
 /**
- * SectionDataPool - Section Data 对象池分配器
+ * SectionDataPool - SectionData 对象池（基于 FixedObjectPool 模板）
  * 
  * 设计目标:
- * - 使用 Arena 分配大块内存 (例如 64MB 一次)
- * - 切分为固定大小的 slot (12416B + 对齐到 128B 边界 = 12544B)
- * - 使用空闲链表 (Free List) 管理已释放的 slot
- * - 减少内存碎片化和系统调用次数
- * - 提供线程安全的分配/释放操作
+ * - 使用 FixedObjectPool 模板统一实现
+ * - Handle-First 设计，支持 32 位句柄
+ * - 128 字节对齐内存布局
+ * - Lazy 构造策略：只初始化 SectionHeader
  * 
  * 内存布局:
- * - 每个 Arena: 连续分配 N 个 slot
- * - 每个 slot: 12544B (12416B SectionData + 128B 对齐补齐)
- * - 空闲 slot 通过侵入式链表连接 (slot 首 8 字节存储 next 指针)
+ * - SectionHeader (128 字节) - 需要构造
+ * - blocks[4096] (8192 字节) - 不构造（Lazy）
+ * - block_light[2048] (2048 字节) - 不构造（Lazy）
+ * - sky_light[2048] (2048 字节) - 不构造（Lazy）
+ * - 实际大小: 12416 字节
+ * - 对齐大小: 12544 字节（128B 对齐）
  */
 
 #ifndef CRUST_SECTION_DATA_POOL_H
 #define CRUST_SECTION_DATA_POOL_H
 
 #include "memory/SectionData.h"
-#include <cstddef>
+#include "memory/FixedObjectPool.h"
 #include <cstdint>
 #include <utility>
-#include <vector>
-#include <shared_mutex>
-#include <atomic>
-#include <algorithm>
 
 namespace crust {
 
-/**
- * 线程局部缓存 (Handle-First 设计)
- * 
- * 存储 32 位句柄而非 64 位指针：
- * - 内存占用更小 (256B vs 512B for 64个槽位)
- * - 分配时无需 ptrToHandle 反向查找
- */
-struct SectionDataThreadLocalCache {
-    static constexpr size_t CACHE_SIZE = 64;  ///< 每个线程缓存64个句柄
-    static constexpr uint32_t INVALID_HANDLE = 0xFFFFFFFF;
-    
-    uint32_t handles[CACHE_SIZE];  ///< 句柄数组 (比指针数组省一半内存)
-    size_t count;                   ///< 当前缓存数量
-    uint64_t generation;            ///< Pool代数,用于检测Pool重启
-    
-    SectionDataThreadLocalCache() : count(0), generation(0) {
-        std::memset(handles, 0xFF, sizeof(handles));  // 初始化为 INVALID_HANDLE
-    }
-    
-    /** 从缓存获取一个句柄 */
-    uint32_t pop() {
-        if (count > 0) {
-            return handles[--count];
-        }
-        return INVALID_HANDLE;
-    }
-    
-    /** 归还句柄到缓存 */
-    bool push(uint32_t handle) {
-        if (count < CACHE_SIZE) {
-            handles[count++] = handle;
-            return true;
-        }
-        return false;  // 缓存已满
-    }
-    
-    /** 检查缓存是否为空 */
-    bool isEmpty() const { return count == 0; }
-    
-    /** 检查缓存是否已满 */
-    bool isFull() const { return count >= CACHE_SIZE; }
-    
-    /** 清空缓存 */
-    void clear() { count = 0; }
-};
+// ============================================================================
+// SectionDataPool - SectionData 专用对象池
+// ============================================================================
 
 /**
- * Section Data 对象池
+ * SectionData 对象池封装
  * 
- * 单例模式,全局共享
- * 支持 Thread-Local Cache 减少锁竞争
+ * 基于 FixedObjectPool 模板，提供：
+ * - 128 字节对齐
+ * - Handle-First API
+ * - 64MB Arena（5120 个 slot）
  */
 class SectionDataPool {
 public:
@@ -86,15 +44,40 @@ public:
     // 配置常量
     // ========================================================================
     
-    /** 每个 slot 的大小 (12416B 向上对齐到 128B) */
-    static constexpr size_t SLOT_SIZE = 12544;  // (12416 + 127) & ~127
+    /** 每个 slot 的大小 (12416B 向上对齐到 128B = 12544B) */
+    static constexpr size_t SLOT_SIZE = 12544;
     
-    /** 每个 Arena 包含的 slot 数量 (64MB / 12544 ≈ 5334 slots) */
-    static constexpr size_t SLOTS_PER_ARENA = 5120;  // 5120 * 12544 = 64MB
+    /** 每个 Arena 的大小（字节）- 64MB */
+    static constexpr size_t ARENA_SIZE_BYTES = 64 * 1024 * 1024;  // 64MB
     
-    /** Arena 总大小 */
-    static constexpr size_t ARENA_SIZE = SLOTS_PER_ARENA * SLOT_SIZE;
+    /** 无效句柄常量 */
+    static constexpr uint32_t INVALID_HANDLE = 0xFFFFFFFF;
     
+private:
+    // ========================================================================
+    // 内部池类型定义
+    // ========================================================================
+    
+    /**
+     * SectionData 内部对象池
+     * 
+     * 模板参数：
+     * - Type: SectionData
+     * - SlotSize: 12544 字节（对齐后）
+     * - ArenaSize: 64MB 字节（将被转换为约5120个slot）
+     * - TLSCacheSize: 64（默认TLS缓存大小）
+     * - AutoConstruct: CRUST_DEFAULT_AUTO_CONSTRUCT（宏控制）
+     */
+    using InternalPool = FixedObjectPool<
+        SectionData,
+        SLOT_SIZE,
+        ARENA_SIZE_BYTES,  // 使用字节数而非slot数
+        64  // TLS 缓存大小
+    >;
+    
+    InternalPool pool_;  ///< 底层对象池实例
+    
+public:
     // ========================================================================
     // 单例访问
     // ========================================================================
@@ -109,235 +92,104 @@ public:
     SectionDataPool& operator=(const SectionDataPool&) = delete;
     
     // ========================================================================
-    // 对象池操作 (Handle-First API)
+    // Handle-First API
     // ========================================================================
     
     /**
      * [推荐] 分配 SectionData，同时返回指针和句柄
-     * @return (SectionData*, handle) 对, 失败时返回 (nullptr, INVALID_HANDLE)
      * 
-     * 这是最高效的分配方式：
-     * - 直接从 TLS 缓存获取句柄 (O(1))
-     * - 通过句柄计算指针 (O(1) 算术运算)
+     * @return (SectionData*, handle) 对
+     * - 成功: (有效指针, 有效句柄)
+     * - 失败: (nullptr, INVALID_HANDLE)
      */
-    std::pair<SectionData*, uint32_t> allocateWithHandle();
+    std::pair<SectionData*, uint32_t> allocateWithHandle() {
+        return pool_.allocateWithHandle();
+    }
     
     /**
-     * 仅分配句柄 (不初始化数据)
-     * @return 32 位句柄, INVALID_HANDLE 表示失败
-     */
-    uint32_t allocateHandleOnly();
-    
-    /**
-     * 通过句柄释放内存 (优化版本)
+     * 通过句柄释放 SectionData
+     * 
      * @param handle 要释放的句柄
      */
-    void deallocateHandle(uint32_t handle);
+    void deallocateHandle(uint32_t handle) {
+        pool_.deallocateHandle(handle);
+    }
     
     /**
-     * [兼容性] 从对象池分配一个 SectionData
-     * @return 指向 128B 对齐的 SectionData 的指针
+     * 分配 SectionData（仅返回指针）
      * 
-     * @note 如果后续需要句柄，请优先使用 allocateWithHandle()
+     * @return SectionData 指针，失败返回 nullptr
      */
-    SectionData* allocate();
+    SectionData* allocate() {
+        return static_cast<SectionData*>(pool_.allocate());
+    }
     
     /**
-     * [兼容性] 将 SectionData 归还到对象池
-     * @param ptr 需要释放的指针 (必须来自 allocate())
-     */
-    void deallocate(SectionData* ptr);
-    
-    /**
-     * 分配并初始化为空 Section
-     */
-    SectionData* allocateEmpty();
-    
-    /**
-     * 分配并初始化为空 Section，同时返回句柄
-     */
-    std::pair<SectionData*, uint32_t> allocateEmptyWithHandle();
-    
-    // ========================================================================
-    // 池管理
-    // ========================================================================
-    
-    /**
-     * 初始化对象池 (预分配一个 Arena)
-     */
-    void initialize();
-    
-    /**
-     * 清理对象池 (释放所有 Arena)
-     */
-    void cleanup();
-    
-    /**
-     * 清零所有 Arena 的数据 (用于测试环境清理或调试)
+     * 通过指针释放 SectionData
      * 
-     * 这个方法会遍历所有已分配的 Arena,将内存全部清零。
-     * 适用场景:
-     * - 单元测试开始前清除脏数据
-     * - 调试时重置对象池状态
-     * - 需要确保数据完全清除的场景
-     * 
-     * 注意: 这是一个开销较大的操作 (64MB * Arena数量的memset)
+     * @param ptr 要释放的指针
      */
-    void clearAllData();
-    
-    // ========================================================================
-    // 统计信息
-    // ========================================================================
-    
-    struct PoolStats {
-        size_t arenasAllocated;     ///< 已分配的 Arena 数量
-        size_t totalCapacity;       ///< 总容量 (slots)
-        size_t activeSlots;         ///< 正在使用的 slots
-        size_t freeSlots;           ///< 空闲 slots (链表中)
-        size_t memoryUsed;          ///< 实际内存使用 (bytes)
-        double fragmentation;       ///< 碎片化率 (0.0 - 1.0)
-    };
+    void deallocate(SectionData* ptr) {
+        pool_.deallocate(ptr);
+    }
     
     /**
-     * 获取统计信息
+     * 句柄转指针（O(1)）
      */
-    PoolStats getStats() const;
+    SectionData* handleToPtr(uint32_t handle) {
+        return static_cast<SectionData*>(pool_.handleToPtr(handle));
+    }
     
     /**
-     * 获取已分配的 slot 数量
+     * 指针转句柄（O(1)）
      */
-    size_t getAllocatedCount() const;
+    uint32_t ptrToHandle(const SectionData* ptr) {
+        return pool_.ptrToHandle(const_cast<void*>(static_cast<const void*>(ptr)));
+    }
+    
+    /**
+     * 获取已分配数量
+     */
+    uint64_t getAllocatedCount() const {
+        return pool_.getAllocatedCount();
+    }
+    
+    /**
+     * 获取对象池统计信息
+     */
+    InternalPool::PoolStats getStats() const {
+        return pool_.getStats();
+    }
     
     // ========================================================================
-    // 句柄转换 (32位句柄节省内存)
+    // 池管理委托方法
     // ========================================================================
     
-    /** 无效句柄常量 */
-    static constexpr uint32_t INVALID_HANDLE = 0xFFFFFFFF;
+    /**
+     * 初始化对象池（为每个分片预分配 Arena）
+     */
+    void initialize() {
+        pool_.initialize();
+    }
     
     /**
-     * 将 SectionData 指针转换为 32 位句柄
-     * 句柄格式: (arenaIndex << 16) | slotIndex
-     * 
-     * @param ptr SectionData 指针 (必须来自本池)
-     * @return 32 位句柄, 无效指针返回 INVALID_HANDLE
+     * 清理对象池（释放所有 Arena）
      */
-    uint32_t ptrToHandle(SectionData* ptr) const;
+    void cleanup() {
+        pool_.cleanup();
+    }
     
     /**
-     * 将 32 位句柄转换为 SectionData 指针
-     * 
-     * @param handle 32 位句柄
-     * @return SectionData 指针, 无效句柄返回 nullptr
+     * 清零所有数据（用于测试环境）
      */
-    SectionData* handleToPtr(uint32_t handle) const;
-
+    void clearAllData() {
+        pool_.clearAllData();
+    }
+    
 private:
-    // ========================================================================
-    // 私有构造
-    // ========================================================================
-    
-    SectionDataPool();
-    ~SectionDataPool();
-    
-    // ========================================================================
-    // Arena 管理
-    // ========================================================================
-    
-    /**
-     * Arena 结构
-     */
-    struct Arena {
-        void* basePtr;          ///< Arena 起始地址
-        size_t capacity;        ///< 容量 (slots)
-        
-        Arena(void* ptr, size_t cap) : basePtr(ptr), capacity(cap) {}
-    };
-    
-    /**
-     * 分配一个新 Arena
-     * @return 是否成功
-     */
-    bool allocateArena();
-    
-    /**
-     * 释放所有 Arena
-     */
-    void freeAllArenas();
-    
-    // ========================================================================
-    // 空闲链表
-    // ========================================================================
-    
-    /**
-     * 空闲链表节点 (侵入式设计,存储在 slot 内部)
-     */
-    struct FreeNode {
-        FreeNode* next;
-    };
-    
-    /**
-     * 将 slot 加入空闲链表
-     */
-    void pushFreeSlot(void* slot);
-    
-    /**
-     * 从空闲链表取出一个 slot
-     */
-    void* popFreeSlot();
-    
-    // ========================================================================
-    // 批量操作 (用于 TLS 缓存)
-    // ========================================================================
-    
-    /**
-     * 批量分配多个 slot (无锁版本,调用者需持有锁)
-     * @param count 需要分配的数量
-     * @param outSlots 输出数组
-     * @return 实际分配的数量
-     */
-    size_t popFreeSlotBatch(size_t count, void** outSlots);
-    
-    /**
-     * 批量归还多个 slot (无锁版本,调用者需持有锁)
-     * @param count slot 数量
-     * @param slots slot 数组
-     */
-    void pushFreeSlotBatch(size_t count, void** slots);
-    
-    /**
-     * 获取线程本地缓存 (thread_local)
-     */
-    static SectionDataThreadLocalCache& getThreadCache();
-    
-    // ========================================================================
-    // 内部句柄转换 (无锁版本，调用者需已持有锁)
-    // ========================================================================
-    
-    uint32_t ptrToHandleLocked(SectionData* ptr) const;
-    SectionData* handleToPtrLocked(uint32_t handle) const;
-    
-    /**
-     * 初始化 SectionData 为空 Section
-     * 抽取公共初始化逻辑，避免代码重复
-     */
-    void initSectionData(SectionData* section);
-    
-    // ========================================================================
-    // 成员变量
-    // ========================================================================
-    
-    mutable std::shared_mutex mutex_;             ///< 读写锁 (读多写少优化)
-    std::vector<Arena> arenas_;                   ///< Arena 列表
-    
-    /// 按地址排序的 Arena (baseAddr, arenaIndex) 对, 用于 O(logN) 二分查找
-    std::vector<std::pair<uintptr_t, size_t>> sortedArenas_;
-    
-    FreeNode* freeListHead_;                      ///< 空闲链表头
-    std::atomic<size_t> allocatedCount_;          ///< 已分配计数器 (原子变量,快路径无锁)
-    size_t freeCount_;                            ///< 空闲slot计数器 (O(1)查询)
-    uint64_t generation_;                         ///< Pool代数,cleanup时递增使TLS缓存失效
-    bool initialized_;                            ///< 初始化标志
+    // 私有构造函数（单例模式）
+    SectionDataPool() = default;
+    ~SectionDataPool() = default;
 };
 
 } // namespace crust

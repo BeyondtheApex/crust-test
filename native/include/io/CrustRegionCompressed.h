@@ -92,6 +92,7 @@ enum class SectionDataType : uint8_t {
     ENTITY = 0x04,         // Entity NBT 数据
     BLOCK_TICKS = 0x08,    // ScheduledTick (方块)
     FLUID_TICKS = 0x10,    // ScheduledTick (流体)
+    CONTAINER = 0x20,      // Container 数据 (容器槽位 + BlobStore)
 };
 
 /**

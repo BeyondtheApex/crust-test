@@ -65,7 +65,6 @@ Section::Section()
     , dominant_biome_id_(0)
     , reserved_(0)
     , unified_complex_id_(INVALID_COMPLEX_ID)
-    , reserved2_{}
 {
 }
 
@@ -79,7 +78,7 @@ Section::Section(uint16_t uniformBlockId)
     , dominant_biome_id_(0)
     , reserved_(0)
     , unified_complex_id_(INVALID_COMPLEX_ID)
-    , reserved2_{}
+    // , reserved2_{} // 暂时不用
 {
     // UNIFORM 状态不再需要存储共享指针
     // getBlock() 和 inflate() 都使用 lod_.dominant_block_id
@@ -103,7 +102,7 @@ Section::Section(const LODHeader& lod)
     , dominant_biome_id_(0)
     , reserved_(0)
     , unified_complex_id_(INVALID_COMPLEX_ID)
-    , reserved2_{}
+    // , reserved2_{} // 暂时不用
 {
 }
 

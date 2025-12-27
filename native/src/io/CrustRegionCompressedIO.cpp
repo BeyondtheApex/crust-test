@@ -10,6 +10,9 @@
 #include "memory/SectionTickData.h"
 #include "memory/UnifiedComplexData.h"
 #include "memory/UnifiedComplexDataStore.h"
+#include "memory/ContainerStorage.h"
+#include "entity/EntityRegistry.h"
+#include "entity/BlockEntityRegistry.h"
 #include "world/World.h"
 #include "world/ChunkColumn.h"
 #include "section/Section.h"
@@ -48,6 +51,10 @@ static const CompressionConfig ENTITY_COMPRESSION =
 
 // Tick 计划刻数据 - 使用 LZ4 快速压缩
 static const CompressionConfig TICK_DATA_COMPRESSION = 
+    CompressionConfig(CompressionType::LZ4, CompressionLevel::DEFAULT);
+
+// Container 容器数据 - 使用 LZ4 快速压缩
+static const CompressionConfig CONTAINER_COMPRESSION = 
     CompressionConfig(CompressionType::LZ4, CompressionLevel::DEFAULT);
 
 // ============================================================================
@@ -363,6 +370,43 @@ void CrustRegionCompressedWriter::serializeSectionComplexData(Section* section,
                                  TICK_DATA_COMPRESSION);
             // 同时标记 FLUID_TICKS
             complexFlags_ |= static_cast<uint32_t>(SectionDataType::FLUID_TICKS);
+        }
+    }
+    
+    // 5. 序列化 Container 数据 (收集所有容器页)
+    std::vector<uint32_t> containerPageIds;
+    
+    // 从 BlockEntity 收集容器页 ID
+    SectionComplexData* beDataForContainer = unified->getBlockEntityData();
+    if (beDataForContainer) {
+        beDataForContainer->forEach([&containerPageIds](uint32_t handle, const BlockEntityCore* core) {
+            if (core && core->hasContainer()) {
+                containerPageIds.push_back(core->container_page_id);
+            }
+            return true;  // 继续遍历
+        });
+    }
+    
+    // 从 Entity 收集容器页 ID
+    SectionEntityData* entityDataForContainer = unified->getEntityData();
+    if (entityDataForContainer) {
+        entityDataForContainer->forEach([&containerPageIds](uint32_t handle, const EntityCore* core) {
+            if (core && core->hasContainer()) {
+                containerPageIds.push_back(core->container_page_id);
+            }
+            return true;  // 继续遍历
+        });
+    }
+    
+    // 序列化容器数据
+    if (!containerPageIds.empty()) {
+        std::vector<uint8_t> containerBuffer;
+        size_t serializedSize = ContainerSerializer::serialize(containerPageIds, containerBuffer);
+        if (serializedSize > 0) {
+            writeCompressedBlock(containerBuffer.data(), serializedSize,
+                                 static_cast<uint16_t>(containerPageIds.size()),
+                                 SectionDataType::CONTAINER,
+                                 CONTAINER_COMPRESSION);
         }
     }
 }
@@ -748,8 +792,12 @@ bool CrustRegionCompressedReader::deserializeComplexDataToSection(
     UnifiedComplexData* unified = section->getOrCreateComplexData();
     if (!unified) return false;
     
+    // 容器 ID 映射 (反序列化容器时更新)
+    std::unordered_map<uint32_t, uint32_t> containerIdMapping;
+    
     // 尝试加载各类型复杂数据
     static const SectionDataType dataTypes[] = {
+        SectionDataType::CONTAINER,     // 先加载容器，建立 ID 映射
         SectionDataType::BLOCK_ENTITY,
         SectionDataType::STRUCTURE,
         SectionDataType::ENTITY,
@@ -769,10 +817,21 @@ bool CrustRegionCompressedReader::deserializeComplexDataToSection(
         
         // 根据类型反序列化
         switch (dataType) {
+            case SectionDataType::CONTAINER: {
+                // 反序列化容器数据，建立 ID 映射
+                ContainerSerializer::deserialize(
+                    decompressed.data(), decompressed.size(), containerIdMapping);
+                anyLoaded = true;
+                break;
+            }
             case SectionDataType::BLOCK_ENTITY: {
                 SectionComplexData* blockEntityData = unified->getOrCreateBlockEntityData();
                 if (blockEntityData) {
                     blockEntityData->deserialize(decompressed.data(), decompressed.size());
+                    // 重映射容器 ID
+                    if (!containerIdMapping.empty()) {
+                        blockEntityData->remapContainerIds(containerIdMapping);
+                    }
                     anyLoaded = true;
                 }
                 break;
@@ -789,6 +848,10 @@ bool CrustRegionCompressedReader::deserializeComplexDataToSection(
                 SectionEntityData* entityData = unified->getOrCreateEntityData();
                 if (entityData) {
                     entityData->deserialize(decompressed.data(), decompressed.size());
+                    // 重映射容器 ID
+                    if (!containerIdMapping.empty()) {
+                        entityData->remapContainerIds(containerIdMapping);
+                    }
                     anyLoaded = true;
                 }
                 break;

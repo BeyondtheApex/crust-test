@@ -13,7 +13,8 @@
     "ServerLevelMixin",
     "LevelLightEngineMixin",
     "ThreadedLevelLightEngineMixin",
-    "HeightmapMixin"
+    "HeightmapMixin",
+    "BaseContainerBlockEntityMixin"
   ],
   "client": [
   ],

@@ -21,10 +21,6 @@ CRUST_API void crust_freeSection(void* section) {
     crust::SectionDataPool::getInstance().deallocate(static_cast<crust::SectionData*>(section));
 }
 
-CRUST_API void* crust_allocSectionEmpty() {
-    return crust::SectionDataPool::getInstance().allocateEmpty();
-}
-
 CRUST_API uint16_t* crust_getSectionBlocks(void* section) {
     if (!section) return nullptr;
     return static_cast<crust::SectionData*>(section)->blocks;

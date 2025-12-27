@@ -135,4 +135,51 @@ public class CrustBlockEntity {
             Crust.LOGGER.error("[Crust] discardBlockEntityScratchpad failed: {}", e.getMessage());
         }
     }
+    
+    // ========================================================================
+    // 容器关联 API
+    // ========================================================================
+    
+    /** 无效容器页 ID */
+    public static final int INVALID_CONTAINER = 0xFFFFFFFF;
+    
+    /**
+     * 设置 BlockEntity 的容器
+     * 
+     * @param worldId 世界 ID
+     * @param sx, sy, sz Section 坐标
+     * @param localX, localY, localZ 本地坐标 (0-15)
+     * @param containerPageId 容器页 ID
+     * @return 成功返回 true
+     */
+    public static boolean setContainer(int worldId, int sx, int sy, int sz,
+                                        int localX, int localY, int localZ,
+                                        int containerPageId) {
+        if (NativeLoader.isNotInitialized()) return false;
+        try {
+            int result = CrustNative.crust_setBlockEntityContainer(
+                worldId, sx, sy, sz, localX, localY, localZ, containerPageId);
+            return result != 0;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setBlockEntityContainer failed: {}", e.getMessage());
+            return false;
+        }
+    }
+    
+    /**
+     * 获取 BlockEntity 的容器
+     * 
+     * @return 容器页 ID，无容器返回 INVALID_CONTAINER
+     */
+    public static int getContainer(int worldId, int sx, int sy, int sz,
+                                    int localX, int localY, int localZ) {
+        if (NativeLoader.isNotInitialized()) return INVALID_CONTAINER;
+        try {
+            return CrustNative.crust_getBlockEntityContainer(
+                worldId, sx, sy, sz, localX, localY, localZ);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getBlockEntityContainer failed: {}", e.getMessage());
+            return INVALID_CONTAINER;
+        }
+    }
 }

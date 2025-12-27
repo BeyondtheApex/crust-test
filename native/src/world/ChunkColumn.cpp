@@ -59,17 +59,15 @@ void ChunkColumn_operator_delete_old(void* ptr) {
     ChunkColumn::ChunkColumn(int chunkX, int chunkZ)
         : chunkX_(chunkX), chunkZ_(chunkZ), sectionCount_(0), cachedTopY_(MIN_SECTION_Y - 1), cachedBottomY_(MAX_SECTION_Y + 1), flags_(FLAG_TOP_DIRTY | FLAG_BOTTOM_DIRTY)
     {
-        // 初始化 Bitmask 为全 0
+        // 初始化 Bitmask 为全 0 (必须清零，用于 hasSection/isSectionNonEmpty 判断)
         std::memset(existsMask_, 0, sizeof(existsMask_));
         std::memset(nonEmptyMask_, 0, sizeof(nonEmptyMask_));
 
-        // 初始化分页数组为全 nullptr
+        // 初始化分页数组为全 nullptr (必须清零，用于 getSection 判断)
         std::memset(pages_, 0, sizeof(pages_));
 
-        // 初始化高度图为世界最低点 (固定内存布局，无需分配)
-        std::fill_n(heightmapData_, 
-                    static_cast<int>(HeightmapType::COUNT) * 256, 
-                    static_cast<int16_t>(MIN_WORLD_Y));
+        // 高度图不需要初始化 - 无论是生成世界还是从存档加载，都会完全覆盖
+        // heightmapData_ 保持未初始化状态
     }
 
     ChunkColumn::~ChunkColumn()
@@ -653,5 +651,21 @@ void ChunkColumn_operator_delete_old(void* ptr) {
             return false;
         }
     }
+
+// ============================================================================
+// 编译时大小验证
+// ============================================================================
+
+/**
+ * ChunkColumn 内存布局验证
+ * 
+ * 确保 ChunkColumnLayout::SLOT_SIZE 与实际 sizeof(ChunkColumn) 匹配
+ * 如果此 static_assert 失败，需要更新 ChunkColumnPool.h 中的常量
+ */
+static_assert(sizeof(ChunkColumn) <= ChunkColumnLayout::SLOT_SIZE,
+    "ChunkColumn size exceeds allocated slot size! Update ChunkColumnLayout::SLOT_SIZE");
+
+static_assert(alignof(ChunkColumn) <= 64,
+    "ChunkColumn alignment exceeds 64 bytes!");
 
 } // namespace crust

@@ -12,9 +12,10 @@
 #include "crust_core.h"
 #include "section/Section.h"
 #include "world/ChunkColumn.h"
+#include "memory/ChunkColumnPool.h"
+#include "ankerl/unordered_dense.h"
 #include "sync/TypedDirtyTracker.h"
 #include <memory>
-#include <unordered_map>
 #include <mutex>
 #include <shared_mutex>
 
@@ -307,8 +308,11 @@ private:
     static constexpr size_t SHARD_COUNT = 16;
     static constexpr size_t SHARD_MASK = SHARD_COUNT - 1;
     
+    // 无效句柄常量
+    static constexpr uint32_t INVALID_COLUMN_HANDLE = 0xFFFFFFFF;
+    
     struct ColumnShard {
-        std::unordered_map<int64_t, ChunkColumn*> columns;
+        ankerl::unordered_dense::map<int64_t, uint32_t> columns;  // key → ChunkColumn 句柄
         mutable std::shared_mutex mutex;  // 读写锁
     };
     

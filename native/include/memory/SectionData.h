@@ -429,6 +429,28 @@ struct alignas(128) SectionData {
         return header.dominant_biome_id;
     }
     
+    // ========== 构造函数（Lazy 策略）==========
+    
+    /**
+     * 默认构造（Lazy：只初始化 header 128B，跳过数组 12KB）
+     */
+    SectionData() {
+        header.state = static_cast<uint8_t>(SectionState::EMPTY);
+        header.reserved_01 = 0;
+        header.biome_palette_size = 1;
+        header.reserved_04 = 0;
+        header.reserved_08 = 0;
+        header.reserved_09 = 0;
+        header.reserved_0a = 0;
+        header.biome_flags = 0;
+        header.timestamp = 0;
+        header.checksum = 0;
+        header.version.store(0, std::memory_order_relaxed);
+        header.dominant_biome_id = 0;
+        header.reserved = 0;
+        // Lazy: 跳过 blocks/lights/biomes 数组
+    }
+    
     // ========== 初始化方法 ==========
     
     /** 初始化为空 Section (全空气，全亮，默认 biome) */
