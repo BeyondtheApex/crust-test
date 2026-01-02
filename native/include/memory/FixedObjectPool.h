@@ -439,7 +439,9 @@ public:
      * @param x, y, z 坐标
      * @return Java 句柄 (int)，失败返回 -1
      * 
-     * 句柄格式: [generation(16bit)][slot(16bit)]
+     * 句柄格式: [generation(8bit)][slot(24bit)]
+     * - generation: 8位，0-255，用于检测过期句柄
+     * - slot: 24位，支持最多 16,777,215 个 slots
      */
     int allocateJavaHandle(T* object, int ownerId = -1, int x = 0, int y = 0, int z = 0) {
         std::lock_guard<std::mutex> lock(javaMutex_);
@@ -450,6 +452,10 @@ public:
             freeJavaSlots_.pop_back();
         } else {
             slot = static_cast<int>(javaEntries_.size());
+            // 检查 slot 是否超过 24 位限制
+            if (slot > 0xFFFFFF) {
+                return -1;  // 超过限制
+            }
             javaEntries_.emplace_back();
         }
         
@@ -460,21 +466,22 @@ public:
         entry.x = x;
         entry.y = y;
         entry.z = z;
-        entry.generation++;
+        entry.generation = (entry.generation + 1) & 0xFF;  // 8位循环
         entry.valid = true;
         
-        // 编码 Java 句柄: [generation(16bit)][slot(16bit)]
-        return static_cast<int>((entry.generation << 16) | static_cast<uint32_t>(slot));
+        // 编码 Java 句柄: [generation(8bit)][slot(24bit)]
+        return static_cast<int>((entry.generation << 24) | static_cast<uint32_t>(slot));
     }
     
     /**
      * 通过 Java 句柄获取对象指针
+     * 句柄格式: [generation(8bit)][slot(24bit)]
      */
     T* getByJavaHandle(int javaHandle) const {
         std::lock_guard<std::mutex> lock(javaMutex_);
         
-        int slot = javaHandle & 0xFFFF;
-        uint32_t gen = (javaHandle >> 16) & 0xFFFF;
+        int slot = javaHandle & 0xFFFFFF;  // 24位 slot
+        uint32_t gen = (javaHandle >> 24) & 0xFF;  // 8位 generation
         
         if (slot >= 0 && slot < static_cast<int>(javaEntries_.size())) {
             const JavaHandleEntry& entry = javaEntries_[slot];
@@ -493,13 +500,40 @@ public:
     }
     
     /**
+     * 获取 Java 句柄的元信息
+     * @param javaHandle Java 句柄
+     * @param outOwnerId 输出所有者 ID (worldId)
+     * @param outX, outY, outZ 输出坐标
+     * @return 是否成功获取
+     */
+    bool getJavaHandleInfo(int javaHandle, int* outOwnerId, int* outX = nullptr, int* outY = nullptr, int* outZ = nullptr) const {
+        std::lock_guard<std::mutex> lock(javaMutex_);
+        
+        int slot = javaHandle & 0xFFFFFF;
+        uint32_t gen = (javaHandle >> 24) & 0xFF;
+        
+        if (slot >= 0 && slot < static_cast<int>(javaEntries_.size())) {
+            const JavaHandleEntry& entry = javaEntries_[slot];
+            if (entry.valid && entry.generation == gen) {
+                if (outOwnerId) *outOwnerId = entry.ownerId;
+                if (outX) *outX = entry.x;
+                if (outY) *outY = entry.y;
+                if (outZ) *outZ = entry.z;
+                return true;
+            }
+        }
+        return false;
+    }
+    
+    /**
      * 释放 Java 句柄
+     * 句柄格式: [generation(8bit)][slot(24bit)]
      */
     void releaseJavaHandle(int javaHandle) {
         std::lock_guard<std::mutex> lock(javaMutex_);
         
-        int slot = javaHandle & 0xFFFF;
-        uint32_t gen = (javaHandle >> 16) & 0xFFFF;
+        int slot = javaHandle & 0xFFFFFF;  // 24位 slot
+        uint32_t gen = (javaHandle >> 24) & 0xFF;  // 8位 generation
         
         if (slot >= 0 && slot < static_cast<int>(javaEntries_.size())) {
             JavaHandleEntry& entry = javaEntries_[slot];

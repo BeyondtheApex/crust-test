@@ -124,22 +124,22 @@ def merge_files():
     # 检测主类名
     MAIN_CLASS = detect_main_class()
     if not MAIN_CLASS:
-        print("错误: 找不到 jextract 生成的主类文件")
+        print("Error: Cannot find jextract generated main class file")
         return False
     SHARED_CLASS = f"{MAIN_CLASS}$shared"
-    print(f"检测到主类: {MAIN_CLASS}")
+    print(f"Detected main class: {MAIN_CLASS}")
     
     # 读取 shared 类
     shared_path = GENERATED_DIR / f"{SHARED_CLASS}.java"
     if not shared_path.exists():
-        print(f"错误: 找不到 {shared_path}")
+        print(f"Error: Cannot find {shared_path}")
         return False
     shared_content = read_file(shared_path)
     
     # 读取主类
     main_path = GENERATED_DIR / f"{MAIN_CLASS}.java"
     if not main_path.exists():
-        print(f"错误: 找不到 {main_path}")
+        print(f"Error: Cannot find {main_path}")
         return False
     main_content = read_file(main_path)
     
@@ -208,9 +208,9 @@ def merge_files():
             nested_class = convert_to_nested_class(struct_content, struct_class, MAIN_CLASS)
             output_lines.insert(-1, "")
             output_lines.insert(-1, nested_class)
-            print(f"  合并: {struct_class}")
+            print(f"  Merged: {struct_class}")
         else:
-            print(f"  跳过 (不存在): {struct_class}")
+            print(f"  Skipped (not exist): {struct_class}")
     
     # 写入输出文件
     output_content = "\n".join(output_lines)
@@ -312,20 +312,20 @@ def cleanup_old_files(main_class: str, shared_class: str):
         path = GENERATED_DIR / filename
         if path.exists():
             os.remove(path)
-            print(f"  删除: {filename}")
+            print(f"  Deleted: {filename}")
 
 
 if __name__ == "__main__":
-    print("合并 jextract 生成的文件...")
-    print(f"输入目录: {GENERATED_DIR}")
+    print("Merging jextract generated files...")
+    print(f"Input directory: {GENERATED_DIR}")
     print()
     
     result = merge_files()
     if result and result[0]:
         _, main_class, shared_class = result
-        print("\n清理旧文件...")
+        print("\nCleaning old files...")
         cleanup_old_files(main_class, shared_class)
-        print("\n完成!")
+        print("\nDone!")
     else:
-        print("\n合并失败!")
+        print("\nMerge failed!")
         exit(1)

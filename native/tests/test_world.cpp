@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 #include "world/World.h"
+#include "sync/GlobalDirtyTracker.h"
 
 using namespace crust;
 
@@ -54,33 +55,8 @@ TEST_F(WorldTest, SectionManagement) {
     EXPECT_FALSE(world->hasSection(0, 0, 0));
 }
 
-// 测试脏区块追踪
-TEST_F(WorldTest, DirtyTracking) {
-    world->setBlock(0, 0, 0, 1);
-    
-    int64_t dirtyPos[10];
-    int count = world->getDirtySections(dirtyPos, 10);
-    EXPECT_EQ(count, 1);
-    
-    // 再次获取应该为空
-    count = world->getDirtySections(dirtyPos, 10);
-    EXPECT_EQ(count, 0);
-}
 
-// 测试客户端世界
-TEST(WorldClientTest, NoDirtyTracker) {
-    World* clientWorld = new World(1, true);
-    
-    EXPECT_TRUE(clientWorld->isClient());
-    
-    // 客户端没有脏区块追踪
-    clientWorld->setBlock(0, 0, 0, 1);
-    int64_t dirtyPos[10];
-    int count = clientWorld->getDirtySections(dirtyPos, 10);
-    EXPECT_EQ(count, 0);
-    
-    delete clientWorld;
-}
+
 
 // 测试世界管理器
 class WorldManagerTest : public ::testing::Test {

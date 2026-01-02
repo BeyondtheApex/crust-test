@@ -70,10 +70,11 @@ TEST_F(SectionTest, Fill) {
 TEST_F(SectionTest, UnsavedFlag) {
     EXPECT_FALSE(section->isUnsaved());
     
-    section->setBlock(0, 0, 0, 1);
+    // 手动设置脏标记（因为 Section::setBlock 不再自动设置）
+    section->setFlag(Section::FLAG_UNSAVED);
     EXPECT_TRUE(section->isUnsaved());
     
-    section->clearUnsaved();
+    section->clearFlag(Section::FLAG_UNSAVED);
     EXPECT_FALSE(section->isUnsaved());
 }
 

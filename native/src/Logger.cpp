@@ -8,7 +8,7 @@
 
 namespace crust {
 
-Logger::Logger() : callback_(nullptr), minLevel_(LogLevel::INFO) {
+Logger::Logger() : callback_(nullptr), minLevel_(LogLevel::LOG_INFO) {
 }
 
 Logger::~Logger() {

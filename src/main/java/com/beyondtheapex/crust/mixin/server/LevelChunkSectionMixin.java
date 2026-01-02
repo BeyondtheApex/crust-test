@@ -20,11 +20,14 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
+import java.lang.foreign.MemorySegment;
+
 /**
  * LevelChunkSection Mixin - 服务端拦截层
  * 
  * 只负责拦截方法调用，业务逻辑委托给 SectionCore
  */
+@SuppressWarnings("preview")
 @Mixin(LevelChunkSection.class)
 public abstract class LevelChunkSectionMixin implements ICrustSection {
     
@@ -41,8 +44,13 @@ public abstract class LevelChunkSectionMixin implements ICrustSection {
     // ========================================================================
     
     @Override
-    public void ba_crust$bind(int worldId, int sectionX, int sectionY, int sectionZ) {
-        ba_crust$core.bind(worldId, sectionX, sectionY, sectionZ);
+    public void ba_crust$bindDirectWithCoords(MemorySegment sectionPtr, int worldId, int sx, int sy, int sz) {
+        ba_crust$core.bindDirectWithCoords(sectionPtr, worldId, sx, sy, sz);
+    }
+    
+    @Override
+    public void ba_crust$bindDirect(MemorySegment sectionPtr) {
+        ba_crust$core.bindDirect(sectionPtr);
     }
     
     @Override

@@ -7,6 +7,7 @@
 #include "world/ChunkColumn.h"
 #include "section/Section.h"
 #include "memory/SectionData.h"
+#include "sync/GlobalDirtyTracker.h"
 #include "BlockStateRegistry.h"
 #include "Logger.h"
 #include <algorithm>
@@ -57,17 +58,20 @@ void LightEngine::updateSectionStatus(int sx, int sy, int sz, bool isEmpty) {
 }
 
 // ============================================================================
-// 光照更新通知 (已统一到 World::TypedDirtyTracker LIGHT_AFFECTED)
+// 光照更新通知 (使用 GlobalDirtyTracker 的临时状态追踪)
 // ============================================================================
 
 void LightEngine::markSectionAffected(World* world, int sx, int sy, int sz) {
-    if (world) {
-        world->markSectionLightAffected(sx, sy, sz);
-    }
+    (void)world;  // 不再需要查找 Section，直接用坐标
+    // 使用坐标直接标记
+    GlobalDirtyTracker::getInstance().markDirty(
+        DirtyType::LIGHT_AFFECTED, 
+        GlobalDirtyTracker::packSectionPos(sx, sy, sz)
+    );
 }
 
 void LightEngine::markBlockAffected(World* world, int x, int y, int z) {
-    if (!world) return;
+    (void)world;  // 不再需要查找 Section，直接用坐标
     
     // 类似原版的 SectionPos.aroundAndAtBlockPos
     // 标记方块所在的 Section 及其相邻 Section（跨边界时）
@@ -80,16 +84,24 @@ void LightEngine::markBlockAffected(World* world, int x, int y, int z) {
     int ly = y & 15;
     int lz = z & 15;
     
+    // 辅助 lambda - 直接使用坐标
+    auto markSection = [](int sectionX, int sectionY, int sectionZ) {
+        GlobalDirtyTracker::getInstance().markDirty(
+            DirtyType::LIGHT_AFFECTED, 
+            GlobalDirtyTracker::packSectionPos(sectionX, sectionY, sectionZ)
+        );
+    };
+    
     // 始终标记当前 Section
-    world->markSectionLightAffected(sx, sy, sz);
+    markSection(sx, sy, sz);
     
     // 如果在边界，标记相邻 Section
-    if (lx == 0)  world->markSectionLightAffected(sx - 1, sy, sz);
-    if (lx == 15) world->markSectionLightAffected(sx + 1, sy, sz);
-    if (ly == 0)  world->markSectionLightAffected(sx, sy - 1, sz);
-    if (ly == 15) world->markSectionLightAffected(sx, sy + 1, sz);
-    if (lz == 0)  world->markSectionLightAffected(sx, sy, sz - 1);
-    if (lz == 15) world->markSectionLightAffected(sx, sy, sz + 1);
+    if (lx == 0)  markSection(sx - 1, sy, sz);
+    if (lx == 15) markSection(sx + 1, sy, sz);
+    if (ly == 0)  markSection(sx, sy - 1, sz);
+    if (ly == 15) markSection(sx, sy + 1, sz);
+    if (lz == 0)  markSection(sx, sy, sz - 1);
+    if (lz == 15) markSection(sx, sy, sz + 1);
 }
 
 // consumeAffectedSections() 和 getAffectedSectionCount() 已移至 World 类
@@ -117,7 +129,7 @@ void LightEngine::checkBlock(World* world, int x, int y, int z,
     
     // 打包坐标
     int64_t packedPos;
-    world->packBlockPos(x, y, z, packedPos);
+    World::packBlockPos(x, y, z, packedPos);
     
     // 计算队列分片索引（与 World 的分片锁对齐）
     size_t shardIndex = getQueueShardIndex(x, z);
@@ -440,7 +452,7 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
         const LightNode& node = localQueue[localQueueReadPos++];
         
         int x, y, z;
-        world->unpackBlockPos(node.packedPos, x, y, z);
+        World::unpackBlockPos(node.packedPos, x, y, z);
         
         int sx = x >> 4;
         int sy = y >> 4;
@@ -812,7 +824,7 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
                         int nz = (nSz << 4) | nLocalZ;
                         
                         int64_t neighborPos;
-                        world->packBlockPos(nx, ny, nz, neighborPos);
+                        World::packBlockPos(nx, ny, nz, neighborPos);
                         
                         size_t targetShard = getQueueShardIndex(nx, nz);
                         trackActiveShard(targetShard, true);
@@ -868,7 +880,7 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
                 int nz = (nSz << 4) | nLocalZ;
                 
                 int64_t neighborPos;
-                world->packBlockPos(nx, ny, nz, neighborPos);
+                World::packBlockPos(nx, ny, nz, neighborPos);
                 size_t targetShard = getQueueShardIndex(nx, nz);
                 uint8_t nextDirs = ALL_DIRECTIONS & ~OPPOSITE_DIR[dir];
                 
@@ -993,15 +1005,16 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
     }
     
     // 6. 批量标记受光照更新影响的 Section（先排序去重）
-    if (world && !dirtySectionsVec.empty()) {
+    if (!dirtySectionsVec.empty()) {
         std::sort(dirtySectionsVec.begin(), dirtySectionsVec.end());
         dirtySectionsVec.erase(std::unique(dirtySectionsVec.begin(), dirtySectionsVec.end()), dirtySectionsVec.end());
         
-        for (int64_t sectionPos : dirtySectionsVec) {
-            int sx, sy, sz;
-            unpackSectionPos(sectionPos, sx, sy, sz);
-            world->markSectionLightAffected(sx, sy, sz);
-        }
+        // 直接批量标记坐标
+        GlobalDirtyTracker::getInstance().markDirtyBulk(
+            DirtyType::LIGHT_AFFECTED, 
+            dirtySectionsVec.data(), 
+            static_cast<int>(dirtySectionsVec.size())
+        );
     }
     
     return updates;
@@ -1046,7 +1059,7 @@ void LightEngine::recalculateSkyLightColumn(World* world, ChunkColumn* column) {
             // 从高度开始向下传播
             if (height > ChunkColumn::MIN_WORLD_Y) {
                 int64_t pos;
-                world->packBlockPos(x, height, z, pos);
+                World::packBlockPos(x, height, z, pos);
                 
                 // 根据坐标选择分片
                 size_t shardIndex = getQueueShardIndex(x, z);
@@ -1088,7 +1101,7 @@ void LightEngine::recalculateBlockLightSection(World* world, int sx, int sy, int
                     int z = (sz << 4) | localZ;
                     
                     int64_t pos;
-                    world->packBlockPos(x, y, z, pos);
+                    World::packBlockPos(x, y, z, pos);
                     
                     // 根据坐标选择分片
                     size_t shardIndex = getQueueShardIndex(x, z);
@@ -1112,7 +1125,7 @@ void LightEngine::propagateUniformLight(World* world, int sx, int sy, int sz, ui
     
     auto push = [&](int x, int y, int z) {
         int64_t pos;
-        world->packBlockPos(x, y, z, pos);
+        World::packBlockPos(x, y, z, pos);
         size_t shard = getQueueShardIndex(x, z);
         std::lock_guard<std::mutex> lock(queueShards_[shard].mutex);
         if (isSky) {
@@ -1871,7 +1884,7 @@ void LightEngine::lightChunk(World* world, int chunkX, int chunkZ) {
         if (!section) continue;
 
         // 清除光照初始化标记 (准备重新初始化)
-        section->clearLightInitialized();
+        section->clearFlag(Section::FLAG_LIGHT_INITIALIZED);
 
         SectionData* data = section->getSectionData();
         if (data) {
@@ -1886,7 +1899,7 @@ void LightEngine::lightChunk(World* world, int chunkX, int chunkZ) {
         section->getLODMutable().setUniformSkyLight(0);
 
         // 标记此 Section 的光照已初始化
-        section->markLightInitialized();
+        section->setFlag(Section::FLAG_LIGHT_INITIALIZED);
     }
 
     // ========================================================================

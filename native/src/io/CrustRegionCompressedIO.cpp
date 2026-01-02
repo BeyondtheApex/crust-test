@@ -707,9 +707,8 @@ bool CrustRegionCompressedReader::deserializeChunk(World* world, const std::vect
         std::memcpy(&dataFlags, ptr + 4, sizeof(uint32_t));
         ptr += 8;
         
-        // 确保 Section 存在
-        world->loadSection(targetCx, sectionY, targetCz);
-        Section* section = world->getSection(targetCx, sectionY, targetCz);
+        // 获取或创建 Section
+        Section* section = world->getOrCreateSection(targetCx, sectionY, targetCz);
         if (!section) continue;
         
         section->inflate();

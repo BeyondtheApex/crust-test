@@ -5,6 +5,8 @@ import com.beyondtheapex.crust.CrustWorldManager;
 import com.beyondtheapex.crust.native_bridge.NativeLoader;
 import com.beyondtheapex.crust.native_bridge.CrustStats;
 import com.beyondtheapex.crust.native_bridge.CrustSection;
+import com.beyondtheapex.crust.native_bridge.CrustMemory;
+import com.beyondtheapex.crust.api.ICrustSection;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
@@ -14,6 +16,11 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
@@ -32,6 +39,7 @@ import java.util.UUID;
  * /crust stats    - 查看内存统计
  * /crust watcher  - 切换实时统计监控（Action Bar）
  * /crust checklight - 检查当前 Section 的 C++ 光照数据
+ * /crust checkblock - 检查玩家脚下方块的 C++ 数据 vs 服务端 API
  */
 @EventBusSubscriber(modid = Crust.MODID)
 public class CrustCommand {
@@ -54,6 +62,8 @@ public class CrustCommand {
                     .executes(CrustCommand::toggleWatcher))
                 .then(Commands.literal("checklight")
                     .executes(CrustCommand::checkLight))
+                .then(Commands.literal("checkblock")
+                    .executes(CrustCommand::checkBlock))
                 .then(Commands.literal("dump")
                     .executes(CrustCommand::dumpStatus)
                     .then(Commands.literal("pos1")
@@ -357,6 +367,152 @@ public class CrustCommand {
         source.sendSystemMessage(Component.literal(
             "§7提示: 此数据直接从 C++ 内存读取，绕过客户端渲染"
         ));
+        
+        return 1;
+    }
+    
+    /**
+     * /crust checkblock - 调试方块数据
+     * 直接从 C++ 内存读取当前玩家脚下位置的方块数据
+     * 对比 C++ 内存、Java Section、和服务端 getBlockState() 的结果
+     */
+    private static int checkBlock(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        
+        if (!NativeLoader.isInitialized()) {
+            source.sendSystemMessage(Component.literal("§c[Crust] 原生库未加载"));
+            return 0;
+        }
+        
+        if (!(source.getEntity() instanceof ServerPlayer player)) {
+            source.sendSystemMessage(Component.literal("§c[Crust] 该命令只能由玩家执行"));
+            return 0;
+        }
+        
+        // 获取世界ID
+        ServerLevel serverLevel = player.serverLevel();
+        int worldId = CrustWorldManager.getWorldId(serverLevel);
+        if (worldId < 0) {
+            source.sendSystemMessage(Component.literal("§c[Crust] 当前世界未注册"));
+            return 0;
+        }
+        
+        // 获取玩家脚下位置
+        BlockPos pos = player.blockPosition().below();
+        int chunkX = SectionPos.blockToSectionCoord(pos.getX());
+        int sy = SectionPos.blockToSectionCoord(pos.getY());
+        int chunkZ = SectionPos.blockToSectionCoord(pos.getZ());
+        
+        int localX = pos.getX() & 15;
+        int localY = pos.getY() & 15;
+        int localZ = pos.getZ() & 15;
+        
+        source.sendSystemMessage(Component.literal(
+            String.format("§6===== 方块数据调试 (World=%d) =====", worldId)
+        ));
+        source.sendSystemMessage(Component.literal(
+            String.format("§7玩家脚下位置: §f(%d, %d, %d)", pos.getX(), pos.getY(), pos.getZ())
+        ));
+        source.sendSystemMessage(Component.literal(
+            String.format("§7Section: §f(%d, %d, %d) §7Local: §f(%d, %d, %d)", 
+                chunkX, sy, chunkZ, localX, localY, localZ)
+        ));
+        
+        // 1. 从服务端 API 获取方块状态 (通过 Mixin 拦截)
+        BlockState serverApiState = serverLevel.getBlockState(pos);
+        int serverApiId = Block.getId(serverApiState);
+        source.sendSystemMessage(Component.literal(
+            String.format("§7[1] 服务端 API: §f%s §7(id=%d)", 
+                serverApiState.getBlock().getDescriptionId(), serverApiId)
+        ));
+        
+        // 2. 直接从 C++ Section 内存读取
+        MemorySegment sectionData = CrustSection.getSectionData(worldId, chunkX, sy, chunkZ);
+        if (sectionData != null && sectionData.address() != 0L) {
+            int cppBlockId = CrustMemory.readBlockId(sectionData, localX, localY, localZ);
+            BlockState cppState = Block.stateById(cppBlockId);
+            source.sendSystemMessage(Component.literal(
+                String.format("§7[2] C++ 内存: §f%s §7(id=%d, ptr=0x%X)", 
+                    cppState.getBlock().getDescriptionId(), cppBlockId, sectionData.address())
+            ));
+            
+            // 对比是否一致
+            if (cppBlockId != serverApiId) {
+                source.sendSystemMessage(Component.literal(
+                    "§c[警告] C++ 内存与服务端 API 不一致!"
+                ));
+            } else {
+                source.sendSystemMessage(Component.literal(
+                    "§a[OK] C++ 内存与服务端 API 一致"
+                ));
+            }
+        } else {
+            source.sendSystemMessage(Component.literal(
+                "§c[2] C++ 内存: §4不可用 §7(Section 未加载或未初始化)"
+            ));
+        }
+        
+        // 3. 获取 Section 绑定状态
+        LevelChunk chunk = serverLevel.getChunk(chunkX, chunkZ);
+        int sectionIndex = serverLevel.getSectionIndexFromSectionY(sy);
+        if (sectionIndex >= 0 && sectionIndex < chunk.getSections().length) {
+            LevelChunkSection section = chunk.getSections()[sectionIndex];
+            if (section instanceof ICrustSection crustSection) {
+                boolean bound = crustSection.ba_crust$isBound();
+                source.sendSystemMessage(Component.literal(
+                    String.format("§7[3] Section 绑定状态: %s", 
+                        bound ? "§a已绑定" : "§c未绑定")
+                ));
+            } else {
+                source.sendSystemMessage(Component.literal(
+                    "§c[3] Section 不是 ICrustSection"
+                ));
+            }
+        } else {
+            source.sendSystemMessage(Component.literal(
+                "§c[3] Section 索引无效"
+            ));
+        }
+        
+        // 4. Section 句柄信息
+        int handle = CrustSection.getSectionHandle(worldId, chunkX, sy, chunkZ);
+        boolean handleValid = handle >= 0 && CrustSection.isHandleValid(handle);
+        source.sendSystemMessage(Component.literal(
+            String.format("§7[4] C++ Handle: §f%d §7(%s)", 
+                handle, handleValid ? "§a有效" : "§c无效")
+        ));
+        
+        // 5. 计数器检查 - 关键！
+        short cppNonEmpty = CrustSection.getSectionNonEmptyCount(worldId, chunkX, sy, chunkZ);
+        short cppTicking = CrustSection.getSectionTickingCount(worldId, chunkX, sy, chunkZ);
+        short cppFluid = CrustSection.getSectionFluidCount(worldId, chunkX, sy, chunkZ);
+        source.sendSystemMessage(Component.literal(
+            String.format("§7[5] C++ 计数器: §fnonEmpty=%d §7ticking=%d fluid=%d", 
+                cppNonEmpty, cppTicking, cppFluid)
+        ));
+        
+        // 6. Java Section 的 hasOnlyAir 状态
+        if (sectionIndex >= 0 && sectionIndex < chunk.getSections().length) {
+            LevelChunkSection section = chunk.getSections()[sectionIndex];
+            boolean hasOnlyAir = section.hasOnlyAir();
+            source.sendSystemMessage(Component.literal(
+                String.format("§7[6] Java hasOnlyAir(): %s", 
+                    hasOnlyAir ? "§ctrue (阻止放置!)" : "§afalse")
+            ));
+            
+            // 如果 C++ 显示全是空气但 hasOnlyAir 返回 false，说明计数器不一致
+            // 如果 C++ 计数器是 0 但 hasOnlyAir 返回 false，说明 Java 计数器没同步
+            if (cppNonEmpty == 0 && !hasOnlyAir) {
+                source.sendSystemMessage(Component.literal(
+                    "§e[提示] C++ nonEmpty=0 但 hasOnlyAir()=false，可能是计数器同步问题"
+                ));
+            }
+            if (cppNonEmpty > 0 && hasOnlyAir) {
+                source.sendSystemMessage(Component.literal(
+                    "§c[警告] C++ nonEmpty>0 但 hasOnlyAir()=true! 计数器未同步!"
+                ));
+            }
+        }
         
         return 1;
     }

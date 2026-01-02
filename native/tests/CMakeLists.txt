@@ -23,6 +23,12 @@ add_definitions(-DCRUST_EXPORTS)
 
 # 定义 CRUST_ENABLE_AUTO_CONSTRUCT 启用对象池自动构造（仅测试环境需要）
 add_definitions(-DCRUST_ENABLE_AUTO_CONSTRUCT)
+
+# 定义压缩库宏
+add_definitions(-DCRUST_USE_LZ4)
+add_definitions(-DCRUST_USE_LZ4_HC)
+add_definitions(-DCRUST_USE_ZSTD)
+
 # Crust 源文件 (直接编译，不链接 DLL)
 set(CRUST_SOURCES
     # Logger 模块
@@ -48,14 +54,19 @@ set(CRUST_SOURCES
     # ../src/memory/SectionPool.cpp  # 已迁移到头文件
     ../src/memory/ContainerStorage.cpp
     # ../src/spatial/SectionIndex.cpp  # 已移除，功能内联到World
-    # ../src/sync/DirtyTracker.cpp  # 已废弃，移至 deprecated/，使用 TypedDirtyTracker
-    ../src/sync/TypedDirtyTracker.cpp
+    # ../src/sync/DirtyTracker.cpp  # 已废弃
+    # ../src/sync/TypedDirtyTracker.cpp  # 已废弃，使用 GlobalDirtyTracker
+    ../src/sync/GlobalDirtyTracker.cpp
     ../src/world/World.cpp
     ../src/world/ChunkColumn.cpp
     ../src/lighting/LightEngine.cpp
     ../src/generator/ChunkGenerator.cpp
     ../src/io/CrustRegionMmapIO.cpp
     ../src/io/CrustRegionCompressedIO.cpp
+    # V4 LMDB 存储
+    ../src/io/CrustLMDB.cpp
+    ../src/io/CrustRegionV4.cpp
+    ../src/io/CrustRegionManagerV4.cpp
     # IO 网络编解码模块
     ../src/io/VarInt.cpp
     ../src/io/BitStorage.cpp
@@ -75,6 +86,7 @@ set(CRUST_SOURCES
     ../src/api/api_blockentity.cpp
     ../src/api/api_lighting.cpp
     ../src/api/api_region_io.cpp
+    ../src/api/api_region_manager_v4.cpp  # V4 RegionManager API
     ../src/memory/SWMRNibbleArray.cpp
 )
 
@@ -108,10 +120,11 @@ set(TEST_SOURCES
     test_swmr_nibble_array.cpp  # SWMRNibbleArray 单写多读数组测试
     test_chunk_column_memory.cpp
     # test_section_data_pool.cpp  # SectionDataPool 对象池性能测试 (已禁用：不符合实际使用规范，应通过 Section::inflate() 使用)
-    test_typed_dirty_tracker.cpp  # TypedDirtyTracker 类型化脏标记测试
+    # test_typed_dirty_tracker.cpp  # TypedDirtyTracker 类型化脏标记测试
     # test_crust_region.cpp  # v1 Region Format 测试已删除，使用 v2 mmap 格式
     test_crust_region_mmap.cpp  # v2 mmap Region Format 测试
     test_crust_region_compressed.cpp  # v3 压缩 Region Format 测试
+    test_region_manager_v4.cpp  # v4 LMDB Region Format 测试
     test_light_environment.cpp  # 光照环境测试 (使用导出的 .crust3 文件)
     # test_light_removal_from_dump.cpp  # 光照移除测试 (模拟游戏流程)
     test_network_codec.cpp  # 网络编解码测试 (VarInt, BitStorage, Palette, Section, Light)
@@ -129,6 +142,14 @@ target_link_libraries(crust_tests PRIVATE GTest::gtest GTest::gtest_main)
 # 链接 LZ4
 target_link_libraries(crust_tests PRIVATE lz4)
 target_include_directories(crust_tests PRIVATE ${CMAKE_SOURCE_DIR}/third_party/lz4)
+
+# 链接 ZSTD
+target_link_libraries(crust_tests PRIVATE zstd)
+target_include_directories(crust_tests PRIVATE ${CMAKE_SOURCE_DIR}/third_party/zstd/lib)
+
+# 链接 LMDB
+target_link_libraries(crust_tests PRIVATE lmdb)
+target_include_directories(crust_tests PRIVATE ${CMAKE_SOURCE_DIR}/third_party/lmdb)
 
 # 添加 ankerl::unordered_dense (header-only)
 target_include_directories(crust_tests PRIVATE ${CMAKE_SOURCE_DIR}/third_party)

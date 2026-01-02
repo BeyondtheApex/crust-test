@@ -4,11 +4,16 @@
 
 #include "world/World.h"
 #include "world/ChunkColumn.h"
+#include "io/CrustRegionManagerV4.h"
 #include "memory/ChunkColumnPool.h"
-#include "sync/TypedDirtyTracker.h"
+#include "memory/SectionPool.h"
+#include "sync/GlobalDirtyTracker.h"
 #include "lighting/LightEngine.h"
 #include "memory/Allocator.h"
 #include "memory/GlobalStats.h"
+#include "Logger.h"
+
+static const char* const LOG_CAT = "World";
 
 namespace crust {
 
@@ -19,12 +24,8 @@ namespace crust {
 World::World(int worldId, bool isClient)
     : worldId_(worldId)
     , isClient_(isClient)
+    , regionManager_(nullptr)
 {
-    // 服务端创建类型化脏区块追踪器
-    if (!isClient) {
-        dirtyTracker_ = std::make_unique<TypedDirtyTracker>();
-    }
-    
     // 创建光照引擎 (客户端和服务端都需要)
     lightEngine_ = std::make_unique<LightEngine>();
 }
@@ -49,94 +50,12 @@ World::~World() {
 }
 
 // ============================================================================
-// 方块操作
+// RegionManager 关联
 // ============================================================================
 
-uint16_t World::getBlock(int x, int y, int z) const {
-    int sx, sy, sz, lx, ly, lz;
-    worldToSection(x, y, z, sx, sy, sz);
-    lx = x & 15;
-    ly = y & 15;
-    lz = z & 15;
-    
-    const Section* section = getSection(sx, sy, sz);
-    return section ? section->getBlock(lx, ly, lz) : 0;
-}
-
-void World::setBlock(int x, int y, int z, uint16_t blockId) {
-    int sx, sy, sz, lx, ly, lz;
-    worldToSection(x, y, z, sx, sy, sz);
-    lx = x & 15;
-    ly = y & 15;
-    lz = z & 15;
-    
-    Section* section = getOrCreateSection(sx, sy, sz);
-    if (section) {
-        // 获取旧方块 ID (用于高度图和光照更新)
-        uint16_t oldBlockId = section->getBlock(lx, ly, lz);
-        
-        // 设置新方块
-        section->setBlock(lx, ly, lz, blockId);
-        
-        // 更新 ChunkColumn 的非空状态
-        ChunkColumn* column = getColumn(sx, sz);
-        if (column) {
-            // 检查 Section 是否非空（nonEmptyCount > 0）
-            const LODHeader& lod = section->getLOD();
-            bool isNonEmpty = (lod.nonEmptyCount > 0);
-            column->updateNonEmptyStatus(sy, isNonEmpty);
-            
-            // 更新高度图 (根据方块ID和高度图类型判断)
-            if (oldBlockId != blockId) {
-                // 方块变化 → 触发3种高度图的增量更新
-                column->updateHeight(lx, lz, y, blockId);
-            }
-        }
-        
-        // 更新光照 (加入光照更新队列)
-        if (lightEngine_) {
-            lightEngine_->checkBlock(this, x, y, z, oldBlockId, blockId);
-        }
-    }
-    
-    // 标记持久化脏标记
-    if (dirtyTracker_) {
-        dirtyTracker_->markDirty(DirtyType::PERSISTENCE, sx, sy, sz);
-    }
-}
-
-void World::packBlockPos(int x, int y, int z, int64_t& packed) {
-    // 原版格式: X (26-bit), Y (12-bit), Z (26-bit)
-    // Layout: X << 38 | Z << 12 | Y << 0
-    // 支持范围: X/Z = ±33,554,432 (覆盖 ±30,000,000), Y = ±2048
-    int64_t i = 0;
-    i |= (static_cast<int64_t>(x) & 0x3FFFFFF) << 38;  // X: 26 bits, offset 38
-    i |= (static_cast<int64_t>(y) & 0xFFF) << 0;       // Y: 12 bits, offset 0
-    i |= (static_cast<int64_t>(z) & 0x3FFFFFF) << 12;  // Z: 26 bits, offset 12
-    packed = i;
-}
-
-void World::unpackBlockPos(int64_t packed, int& x, int& y, int& z) {
-    // 原版解包: 使用算术右移恢复符号位
-    x = static_cast<int>(packed << (64 - 38 - 26) >> (64 - 26));  // X: bits [63:38]
-    y = static_cast<int>(packed << (64 - 12) >> (64 - 12));       // Y: bits [11:0]
-    z = static_cast<int>(packed << (64 - 12 - 26) >> (64 - 26));  // Z: bits [37:12]
-}
-
-void World::getBlocksBulk(const int64_t* positions, int count, uint16_t* outBlocks) const {
-    for (int i = 0; i < count; ++i) {
-        int x, y, z;
-        unpackBlockPos(positions[i], x, y, z);
-        outBlocks[i] = getBlock(x, y, z);
-    }
-}
-
-void World::setBlocksBulk(const int64_t* positions, const uint16_t* blockIds, int count) {
-    for (int i = 0; i < count; ++i) {
-        int x, y, z;
-        unpackBlockPos(positions[i], x, y, z);
-        setBlock(x, y, z, blockIds[i]);
-    }
+void World::bindRegionManager(io::RegionManagerV4* manager) {
+    regionManager_ = manager;
+    LOG_INFO(LOG_CAT, "World %d bound to RegionManager %p", worldId_, (void*)manager);
 }
 
 // ============================================================================
@@ -171,36 +90,6 @@ Section* World::getOrCreateSection(int sx, int sy, int sz) {
     return newSection;
 }
 
-SectionData* World::getSectionDataPtr(int sx, int sy, int sz) {
-    Section* section = getOrCreateSection(sx, sy, sz);
-    if (!section) return nullptr;
-    
-    // Java FFM访问需要INFLATED状态,自动inflate
-    if (section->getState() != SectionState::INFLATED) {
-        section->inflate();
-    }
-    
-    // 返回完整的 SectionData 指针
-    return section->getSectionData();
-}
-
-void World::loadSection(int sx, int sy, int sz) {
-    // 确保 Section 存在
-    getOrCreateSection(sx, sy, sz);
-}
-
-void World::unloadSection(int sx, int sy, int sz) {
-    ChunkColumn* column = getColumn(sx, sz);
-    if (!column) return;
-    
-    Section* section = column->getSection(sy);
-    if (section && section->isInflated()) {
-        // 只释放 SectionData，保留 Section 句柄
-        // Section 句柄的生命周期跟随 ChunkColumn
-        section->deflate();
-    }
-}
-
 void World::unloadChunk(int cx, int cz) {
     int64_t key = packColumnPos(cx, cz);
     size_t shardIdx = getShardIndex(cx, cz);
@@ -224,16 +113,6 @@ void World::unloadChunk(int cx, int cz) {
             column->~ChunkColumn();
         }
         pool.deallocateHandle(handle);
-    }
-}
-
-void World::fillSection(int sx, int sy, int sz, uint16_t blockId) {
-    Section* section = getOrCreateSection(sx, sy, sz);
-    if (section) {
-        section->fill(blockId);
-        if (dirtyTracker_) {
-            dirtyTracker_->markDirty(DirtyType::PERSISTENCE, sx, sy, sz);
-        }
     }
 }
 
@@ -351,53 +230,6 @@ bool World::getHeightmapData(int chunkX, int chunkZ, int type, int16_t* outData)
 }
 
 // ============================================================================
-// 类型化脏标记追踪
-// ============================================================================
-
-int World::getDirtySections(int64_t* outPositions, int maxCount) {
-    // 默认获取 PERSISTENCE 类型
-    return getDirtySections(DirtyType::PERSISTENCE, outPositions, maxCount);
-}
-
-int World::getDirtySections(DirtyType type, int64_t* outPositions, int maxCount) {
-    if (!dirtyTracker_) return 0;
-    return dirtyTracker_->consumeDirtySections(type, outPositions, maxCount);
-}
-
-void World::markSectionClean(int sx, int sy, int sz) {
-    // 默认清除 PERSISTENCE 类型
-    markSectionClean(DirtyType::PERSISTENCE, sx, sy, sz);
-}
-
-void World::markSectionClean(DirtyType type, int sx, int sy, int sz) {
-    if (dirtyTracker_) {
-        dirtyTracker_->markClean(type, sx, sy, sz);
-    }
-}
-
-void World::markSectionDirty(int sx, int sy, int sz) {
-    // 默认标记 PERSISTENCE 类型
-    markSectionDirty(DirtyType::PERSISTENCE, sx, sy, sz);
-}
-
-void World::markSectionDirty(DirtyType type, int sx, int sy, int sz) {
-    if (dirtyTracker_) {
-        dirtyTracker_->markDirty(type, sx, sy, sz);
-    }
-}
-
-void World::markSectionLightAffected(int sx, int sy, int sz) {
-    if (dirtyTracker_) {
-        dirtyTracker_->markDirty(DirtyType::LIGHT_AFFECTED, sx, sy, sz);
-    }
-}
-
-int World::getLightAffectedSections(int64_t* outPositions, int maxCount) {
-    if (!dirtyTracker_) return 0;
-    return dirtyTracker_->consumeDirtySections(DirtyType::LIGHT_AFFECTED, outPositions, maxCount);
-}
-
-// ============================================================================
 // 统计
 // ============================================================================
 
@@ -468,6 +300,22 @@ void World::worldToSection(int x, int y, int z, int& sx, int& sy, int& sz) {
     sx = x >> 4;
     sy = y >> 4;
     sz = z >> 4;
+}
+
+void World::packBlockPos(int x, int y, int z, int64_t& packed) {
+    // 打包格式: [X: 22 bits signed] [Y: 20 bits signed] [Z: 22 bits signed]
+    // Layout: X << 42 | Z << 20 | (Y & 0xFFFFF)
+    packed = 0;
+    packed |= (static_cast<int64_t>(x) & 0x3FFFFF) << 42;  // X: 22 bits, offset 42
+    packed |= (static_cast<int64_t>(z) & 0x3FFFFF) << 20;  // Z: 22 bits, offset 20
+    packed |= (static_cast<int64_t>(y) & 0xFFFFF);         // Y: 20 bits, offset 0
+}
+
+void World::unpackBlockPos(int64_t packed, int& x, int& y, int& z) {
+    // 解包并符号扩展
+    x = static_cast<int>(packed >> 42);           // 直接使用算术右移保留符号
+    z = static_cast<int>((packed >> 20) << 42 >> 42);  // 符号扩展 22-bit
+    y = static_cast<int>((packed << 44) >> 44);        // 符号扩展 20-bit
 }
 
 int64_t World::packColumnPos(int cx, int cz) {
@@ -559,6 +407,7 @@ World* WorldManager::createWorld(int worldId, bool isClient) {
     // 检查是否已存在
     auto it = worlds_.find(worldId);
     if (it != worlds_.end()) {
+        LOG_WARN("WorldManager", "createWorld - worldId=%d already exists", worldId);
         return it->second.get();
     }
     
@@ -566,6 +415,9 @@ World* WorldManager::createWorld(int worldId, bool isClient) {
     auto world = std::make_unique<World>(worldId, isClient);
     World* ptr = world.get();
     worlds_[worldId] = std::move(world);
+    
+    LOG_INFO("WorldManager", "createWorld - created worldId=%d, isClient=%d, total worlds: %zu", 
+             worldId, (int)isClient, worlds_.size());
     
     return ptr;
 }
@@ -582,12 +434,31 @@ World* WorldManager::getWorld(int worldId) {
 
 void WorldManager::destroyWorld(int worldId) {
     std::lock_guard<std::mutex> lock(mutex_);
-    worlds_.erase(worldId);
+    
+    auto it = worlds_.find(worldId);
+    if (it != worlds_.end()) {
+        LOG_INFO("WorldManager", "destroyWorld - destroying worldId=%d", worldId);
+        // 释放该世界关联的所有 Java 句柄
+        SectionPool::getInstance().releaseJavaHandlesForWorld(worldId);
+        worlds_.erase(it);
+        LOG_INFO("WorldManager", "destroyWorld - worldId=%d destroyed, remaining worlds: %zu", 
+                 worldId, worlds_.size());
+    } else {
+        LOG_WARN("WorldManager", "destroyWorld - worldId=%d not found", worldId);
+    }
 }
 
 void WorldManager::destroyAll() {
     std::lock_guard<std::mutex> lock(mutex_);
+    size_t count = worlds_.size();
+    
+    // 释放所有世界的 Java 句柄
+    for (auto& [worldId, world] : worlds_) {
+        SectionPool::getInstance().releaseJavaHandlesForWorld(worldId);
+    }
+    
     worlds_.clear();
+    LOG_INFO("WorldManager", "destroyAll - destroyed %zu worlds", count);
 }
 
 size_t WorldManager::getWorldCount() const {

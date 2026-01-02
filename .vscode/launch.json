@@ -54,7 +54,8 @@
       "cwd": "${workspaceFolder}\\run",
       "env": {},
       "console": "internalConsole",
-      "shortenCommandLine": "none"
+      "shortenCommandLine": "none",
+      "preLaunchTask": "Build Native"
     },
     {
       "type": "java",

@@ -64,6 +64,31 @@ extern "C" int32_t crust_calculateSectionEncodedSizeDirect(uint32_t sectionHandl
 }
 
 // ============================================================================
+// Section 网络编码 (使用指针)
+// ============================================================================
+
+extern "C" int32_t crust_calculateEncodedSizeByPtr(void* sectionPtr) {
+    if (!sectionPtr) return -1;
+    
+    Section* section = static_cast<Section*>(sectionPtr);
+    return SectionDirectCodec::calculateEncodedSize(section);
+}
+
+extern "C" int32_t crust_encodeSectionByPtr(
+    void* sectionPtr,
+    uint8_t* outputBuffer,
+    int32_t outputBufferSize
+) {
+    if (!sectionPtr || !outputBuffer) return -10;
+    
+    Section* section = static_cast<Section*>(sectionPtr);
+    ByteBuffer buffer(outputBuffer, outputBufferSize);
+    int result = SectionDirectCodec::encode(buffer, section);
+    if (result < 0) return -30 + result;
+    return result;
+}
+
+// ============================================================================
 // 光照数据直接访问
 // ============================================================================
 

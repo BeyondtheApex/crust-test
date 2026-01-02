@@ -1,6 +1,7 @@
 package com.beyondtheapex.crust;
 
 import com.beyondtheapex.crust.native_bridge.CrustLightEngineBridge;
+import com.beyondtheapex.crust.native_bridge.CrustRegionManager;
 import com.beyondtheapex.crust.native_bridge.CrustWorld;
 import com.beyondtheapex.crust.native_bridge.NativeLoader;
 import net.minecraft.server.level.ServerLevel;
@@ -9,6 +10,7 @@ import net.minecraft.world.level.lighting.LevelLightEngine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -22,6 +24,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 1. Level 注册/注销
  * 2. worldId 查询
  * 3. 线程局部世界上下文（用于世界生成）
+ * 4. RegionManager 管理 (V4 LMDB 存档)
  */
 public class CrustWorldManager {
     
@@ -32,6 +35,9 @@ public class CrustWorldManager {
     
     // worldId -> Level 反向映射（快速查询）
     private static final Map<Integer, Level> worldIdToLevel = new ConcurrentHashMap<>();
+    
+    // worldId -> RegionManager 映射 (V4 存档)
+    private static final Map<Integer, CrustRegionManager> worldRegionManagers = new ConcurrentHashMap<>();
     
     // worldId 生成器
     private static final AtomicInteger nextWorldId = new AtomicInteger(0);
@@ -133,10 +139,55 @@ public class CrustWorldManager {
         // 绑定光照引擎到 worldId
         bindLightEngine(level, worldId);
         
+        // 创建 RegionManager (仅服务端)
+        if (level instanceof ServerLevel serverLevel) {
+            createRegionManager(serverLevel, worldId);
+        }
+        
         LOGGER.info("[Crust] Registered world: {} -> worldId={} (client={})", 
             level.dimension().location(), worldId, isClient);
         
         return worldId;
+    }
+    
+    /**
+     * 为服务端世界创建 RegionManager
+     */
+    private static void createRegionManager(ServerLevel level, int worldId) {
+        try {
+            // 获取存档路径 - region 目录
+            Path worldPath = level.getServer().getWorldPath(
+                net.minecraft.world.level.storage.LevelResource.ROOT);
+            Path dimensionPath = level.dimension() == Level.OVERWORLD 
+                ? worldPath 
+                : worldPath.resolve(level.dimension().location().getNamespace())
+                          .resolve(level.dimension().location().getPath());
+            Path regionPath = dimensionPath.resolve("crust");
+            
+            // 确保目录存在
+            java.nio.file.Files.createDirectories(regionPath);
+            
+            // 获取 Y 范围 (section 坐标)
+            int minSectionY = level.getMinSection();
+            int maxSectionY = level.getMaxSection() - 1;  // getMaxSection 返回 exclusive
+            
+            CrustRegionManager manager = new CrustRegionManager(
+                regionPath.toString(), 
+                minSectionY, 
+                maxSectionY
+            );
+            worldRegionManagers.put(worldId, manager);
+            
+            // 绑定 World 到 RegionManager，实现按需加载
+            manager.bindWorld(worldId);
+            
+            LOGGER.info("[Crust] Created RegionManager for world {} at {}, sections [{}, {}]",
+                worldId, regionPath, minSectionY, maxSectionY);
+                
+        } catch (Exception e) {
+            LOGGER.error("[Crust] Failed to create RegionManager for world {}: {}", 
+                worldId, e.getMessage(), e);
+        }
     }
     
     /**
@@ -173,6 +224,18 @@ public class CrustWorldManager {
         Integer worldId = levelToWorldId.remove(level);
         if (worldId != null) {
             worldIdToLevel.remove(worldId);
+            
+            // 关闭 RegionManager
+            CrustRegionManager manager = worldRegionManagers.remove(worldId);
+            if (manager != null) {
+                try {
+                    manager.close();
+                    LOGGER.info("[Crust] Closed RegionManager for world {}", worldId);
+                } catch (Exception e) {
+                    LOGGER.error("[Crust] Failed to close RegionManager: {}", e.getMessage());
+                }
+            }
+            
             CrustWorld.destroyWorld(worldId);
             LOGGER.info("[Crust] Unregistered world: {} (worldId={})", 
                 level.dimension().location(), worldId);
@@ -200,6 +263,24 @@ public class CrustWorldManager {
     }
     
     /**
+     * 获取世界的 RegionManager
+     * @return RegionManager，如果不存在返回 null
+     */
+    public static CrustRegionManager getRegionManager(Level level) {
+        Integer worldId = levelToWorldId.get(level);
+        if (worldId == null) return null;
+        return worldRegionManagers.get(worldId);
+    }
+    
+    /**
+     * 根据 worldId 获取 RegionManager
+     * @return RegionManager，如果不存在返回 null
+     */
+    public static CrustRegionManager getRegionManagerById(int worldId) {
+        return worldRegionManagers.get(worldId);
+    }
+    
+    /**
      * 获取已注册的世界数量
      */
     public static int getRegisteredWorldCount() {
@@ -210,6 +291,16 @@ public class CrustWorldManager {
      * 清理所有世界
      */
     public static void cleanup() {
+        // 关闭所有 RegionManager
+        for (CrustRegionManager manager : worldRegionManagers.values()) {
+            try {
+                manager.close();
+            } catch (Exception e) {
+                LOGGER.error("[Crust] Failed to close RegionManager during cleanup: {}", e.getMessage());
+            }
+        }
+        worldRegionManagers.clear();
+        
         levelToWorldId.clear();
         worldIdToLevel.clear();
         currentThreadLevel.remove();

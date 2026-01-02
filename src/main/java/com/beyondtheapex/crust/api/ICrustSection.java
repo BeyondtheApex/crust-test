@@ -4,6 +4,8 @@ import net.minecraft.core.IdMap;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.biome.Biome;
 
+import java.lang.foreign.MemorySegment;
+
 /**
  * Crust Section 绑定接口
  * 
@@ -11,16 +13,32 @@ import net.minecraft.world.level.biome.Biome;
  * 
  * 注意：此接口不能放在 mixin 包中，否则无法被外部代码引用
  */
+@SuppressWarnings("preview")
 public interface ICrustSection {
     
     /**
-     * 绑定此 Section 到 C++ 核心
+     * [新] 直接绑定到 C++ Section 指针（带坐标）
+     * 
+     * 这是推荐的绑定方式，由 Chunk 批量获取指针后调用。
+     * 坐标用于网络编码时获取 sectionHandle。
+     * 
+     * @param sectionPtr C++ Section 指针（从 CrustChunk.ensureColumnAndGetSections 获取）
      * @param worldId 世界 ID
-     * @param sectionX Section X 坐标
-     * @param sectionY Section Y 坐标  
-     * @param sectionZ Section Z 坐标
+     * @param sx Section X
+     * @param sy Section Y
+     * @param sz Section Z
      */
-    void ba_crust$bind(int worldId, int sectionX, int sectionY, int sectionZ);
+    void ba_crust$bindDirectWithCoords(MemorySegment sectionPtr, int worldId, int sx, int sy, int sz);
+    
+    /**
+     * [新] 直接绑定到 C++ Section 指针（无坐标）
+     * 
+     * 注意：此方式不存储坐标，网络编码可能无法工作。
+     * 仅用于不需要网络编码的场景。
+     * 
+     * @param sectionPtr C++ Section 指针（从 CrustChunk.ensureColumnAndGetSections 获取）
+     */
+    void ba_crust$bindDirect(MemorySegment sectionPtr);
     
     /**
      * 设置 Biome 注册表 ID 映射（用于 Biome ID <-> Holder 转换）

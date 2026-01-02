@@ -422,8 +422,8 @@ void Section::setBlock(int x, int y, int z, uint16_t blockId) {
             data->setBlock(x, y, z, blockId);
             updateCounters(oldId, blockId);
             
-            // 标记为未保存 (脏标记统一在 Section::flags_)
-            markUnsaved();
+            // 脏标记由 GlobalDirtyTracker 负责
+            // 不在 Section 内部直接修改 flags_
         }
     }
 
@@ -452,7 +452,7 @@ void Section::fill(uint16_t blockId) {
             reg.hasFluid(blockId));
     }
     
-    markUnsaved();
+    // 脏标记由 GlobalDirtyTracker 负责
     endWrite();
 }
 

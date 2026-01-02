@@ -14,84 +14,106 @@ import net.minecraft.world.level.material.FluidState;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
-import java.util.HashSet;
-import java.util.Set;
-import java.util.function.Predicate;
 
 /**
- * SectionCore - Section 操作的核心业务逻辑
+ * SectionCore - Section 操作的核心业务逻辑（简化版）
  * 
- * 从 LevelChunkSectionMixin 抽取，提供纯业务逻辑。
- * 不包含客户端/服务端判断（由调用方处理）。
+ * 设计原则：
+ * 1. 不存储坐标 - Section 通过 C++ 指针直接访问
+ * 2. 不存储句柄 - 使用 Direct API，指针由 Chunk 生命周期管理
+ * 3. 惰性膨胀 - SectionData 在需要时才获取
+ * 
+ * 生命周期：
+ * - 由 LevelChunk 构造时批量绑定
+ * - 由 LevelChunk 卸载时批量释放
  */
 @SuppressWarnings("preview")
 public class SectionCore {
     
     // ========================================================================
-    // 状态字段
+    // 状态字段（简化）
     // ========================================================================
     
-    /** C++ Section 数据段 */
+    /** C++ Section 对象指针 (64 字节头部) */
+    private MemorySegment sectionPtr = null;
+    
+    /** C++ SectionData 指针 (12KB, 惰性获取) */
     private MemorySegment dataSegment = null;
-    
-    /** 世界 ID */
-    private int worldId = -1;
-    
-    /** Section 坐标 */
-    private int sectionX, sectionY, sectionZ;
-    
-    /** Section 句柄（用于 C++ API 调用）*/
-    private int sectionHandle = -1;
     
     /** Biome ID 映射 */
     private IdMap<Holder<Biome>> biomeIdMap = null;
     
-    /** Biome 脏标记 */
-    private boolean biomeDirty = false;
-    
-    /** 已释放标记 */
-    private volatile boolean released = false;
+    // 坐标（用于网络编码和调试）
+    private int worldId = -1;
+    private int sectionX = 0;
+    private int sectionY = 0;
+    private int sectionZ = 0;
     
     // ========================================================================
     // 绑定/释放
     // ========================================================================
     
     /**
-     * 绑定到 C++ Section
+     * 直接绑定到 C++ Section 指针（新方式）
+     * 
+     * 由 Chunk 批量获取指针后调用。
+     * 注意：此方式不存储坐标，网络编码时需要通过其他方式获取。
+     * 
+     * @param sectionPtr Section 指针（从 CrustChunk.ensureColumnAndGetSections 获取）
      */
-    public void bind(int worldId, int sectionX, int sectionY, int sectionZ) {
-        // 防止重复绑定
-        if (dataSegment != null && !released) {
-            if (this.worldId == worldId && 
-                this.sectionX == sectionX && 
-                this.sectionY == sectionY && 
-                this.sectionZ == sectionZ) {
-                return;
-            }
-        }
-        
+    public void bindDirect(MemorySegment sectionPtr) {
+        this.sectionPtr = sectionPtr;
+        this.dataSegment = null;  // 惰性获取
+    }
+    
+    /**
+     * 直接绑定到 C++ Section 指针，同时存储坐标
+     * 
+     * @param sectionPtr Section 指针
+     * @param worldId 世界 ID
+     * @param sx Section X
+     * @param sy Section Y  
+     * @param sz Section Z
+     */
+    public void bindDirectWithCoords(MemorySegment sectionPtr, int worldId, int sx, int sy, int sz) {
+        this.sectionPtr = sectionPtr;
+        this.dataSegment = null;
         this.worldId = worldId;
-        this.sectionX = sectionX;
-        this.sectionY = sectionY;
-        this.sectionZ = sectionZ;
-        
-        this.dataSegment = CrustSection.getSectionData(worldId, sectionX, sectionY, sectionZ);
-        this.sectionHandle = CrustSection.getSectionHandle(worldId, sectionX, sectionY, sectionZ);
-        this.released = false;
+        this.sectionX = sx;
+        this.sectionY = sy;
+        this.sectionZ = sz;
     }
     
     public boolean isBound() {
-        return dataSegment != null && !released;
+        return sectionPtr != null && sectionPtr.address() != 0L;
     }
     
     public void release() {
-        this.released = true;
+        this.sectionPtr = null;
         this.dataSegment = null;
         this.biomeIdMap = null;
+        this.worldId = -1;
+        this.sectionX = 0;
+        this.sectionY = 0;
+        this.sectionZ = 0;
     }
     
     public void setBiomeIdMap(IdMap<Holder<Biome>> biomeHolderIdMap) {
         this.biomeIdMap = biomeHolderIdMap;
+    }
+    
+    // ========================================================================
+    // 数据访问
+    // ========================================================================
+    
+    /**
+     * 确保 SectionData 已膨胀并返回
+     */
+    private MemorySegment ensureData() {
+        if (dataSegment == null && sectionPtr != null) {
+            dataSegment = CrustChunk.inflateSectionDirect(sectionPtr);
+        }
+        return dataSegment;
     }
     
     // ========================================================================
@@ -105,7 +127,8 @@ public class SectionCore {
     public BlockState getBlockState(int x, int y, int z) {
         if (!isBound()) return null;
         
-        int blockStateId = CrustMemory.readBlockId(dataSegment, x, y, z);
+        // 使用 Direct API 读取方块（支持快速路径）
+        int blockStateId = CrustChunk.getBlockDirect(sectionPtr, x, y, z);
         return Block.stateById(blockStateId);
     }
     
@@ -115,7 +138,7 @@ public class SectionCore {
     public FluidState getFluidState(int x, int y, int z) {
         if (!isBound()) return null;
         
-        int blockStateId = CrustMemory.readBlockId(dataSegment, x, y, z);
+        int blockStateId = CrustChunk.getBlockDirect(sectionPtr, x, y, z);
         BlockState state = Block.stateById(blockStateId);
         return state.getFluidState();
     }
@@ -129,10 +152,10 @@ public class SectionCore {
      * @return 旧状态，如果未绑定返回 null
      */
     public BlockState setBlockState(int x, int y, int z, BlockState newState) {
-        if (!isBound() || sectionHandle < 0) return null;
+        if (!isBound()) return null;
         
         // 读取旧状态
-        int oldBlockStateId = CrustMemory.readBlockId(dataSegment, x, y, z);
+        int oldBlockStateId = CrustChunk.getBlockDirect(sectionPtr, x, y, z);
         BlockState oldState = Block.stateById(oldBlockStateId);
         
         int newBlockStateId = Block.getId(newState);
@@ -140,19 +163,8 @@ public class SectionCore {
             return oldState;
         }
         
-        // 写入 C++ 内存
-        CrustMemory.writeBlockId(dataSegment, x, y, z, newBlockStateId);
-        
-        // 更新计数器和 mask
-        CrustBlockRegistry.updateCountersAndMask(worldId, 
-            sectionX, sectionY, sectionZ,
-            (short) oldBlockStateId, (short) newBlockStateId);
-        
-        // 更新高度图
-        int worldY = (sectionY << 4) | y;
-        CrustHeightmap.updateHeight(worldId, 
-            (sectionX << 4) | x, worldY, (sectionZ << 4) | z, 
-            (short) newBlockStateId);
+        // 使用 Direct API 写入方块（自动 inflate + 更新计数器）
+        CrustChunk.setBlockDirect(sectionPtr, x, y, z, newBlockStateId);
         
         return oldState;
     }
@@ -164,7 +176,10 @@ public class SectionCore {
     public Holder<Biome> getNoiseBiome(int x, int y, int z) {
         if (!isBound() || biomeIdMap == null) return null;
         
-        short biomeId = CrustBiome.getSectionBiome(dataSegment, x, y, z);
+        MemorySegment data = ensureData();
+        if (data == null) return null;
+        
+        short biomeId = CrustBiome.getSectionBiome(data, x, y, z);
         return biomeIdMap.byId(biomeId);
     }
     
@@ -176,23 +191,27 @@ public class SectionCore {
                                         int x, int y, int z) {
         if (!isBound() || biomeIdMap == null) return false;
         
+        MemorySegment data = ensureData();
+        if (data == null) return false;
+        
         for (int j = 0; j < 4; j++) {
             for (int k = 0; k < 4; k++) {
                 for (int l = 0; l < 4; l++) {
                     var biomeHolder = resolver.getNoiseBiome(x + l, y + j, z + k, sampler);
                     int biomeId = biomeIdMap.getId(biomeHolder);
-                    CrustBiome.setSectionBiome(dataSegment, l, j, k, (short) biomeId);
+                    CrustBiome.setSectionBiome(data, l, j, k, (short) biomeId);
                 }
             }
         }
-        biomeDirty = true;
+        
+        // 标记全局脏状态
+        GlobalDirtyFlag.markDirty();
+        
         return true;
     }
     
     public void syncBiomesToCpp() {
-        if (!isBound() || biomeIdMap == null) return;
         // 实际同步逻辑由调用方提供 biomes 容器
-        biomeDirty = false;
     }
     
     public void onGetBiomes() {
@@ -204,115 +223,49 @@ public class SectionCore {
         syncBiomesToCpp();
     }
     
-    // ========================================================================
-    // 序列化
-    // ========================================================================
-    
     /**
-     * 获取序列化大小
-     * @return 大小，null 表示走原版
+     * 网络包反序列化后钩子（read方法）
      */
-    public Integer getSerializedSize() {
-        if (!isBound() || sectionHandle < 0) return null;
-        
-        int size = CrustNetworkCodec.calculateSectionEncodedSize(sectionHandle);
-        if (size > 0) {
-            return size;
-        }
-        Crust.LOGGER.error("[Crust] getSerializedSize failed for handle {}", sectionHandle);
-        return null;
-    }
-    
-    /**
-     * 写入网络流
-     * @return true 如果处理了
-     */
-    public boolean write(FriendlyByteBuf buffer) {
-        if (!isBound() || sectionHandle < 0) return false;
-        
-        io.netty.buffer.ByteBuf nettybuf = buffer;
-        
-        int estimatedSize = CrustNetworkCodec.calculateSectionEncodedSize(sectionHandle);
-        if (estimatedSize <= 0) {
-            Crust.LOGGER.error("[Crust] Failed to calculate section size for handle {}", sectionHandle);
-            return false;
-        }
-        
-        nettybuf.ensureWritable(estimatedSize);
-        int writerIndex = nettybuf.writerIndex();
-        
-        if (nettybuf.hasMemoryAddress()) {
-            // 直接缓冲区：零拷贝写入
-            long memoryAddress = nettybuf.memoryAddress() + writerIndex;
-            MemorySegment segment = MemorySegment.ofAddress(memoryAddress)
-                .reinterpret(nettybuf.writableBytes());
-            
-            int bytesWritten = CrustNetworkCodec.encodeSectionDirect(segment, sectionHandle);
-            if (bytesWritten > 0) {
-                nettybuf.writerIndex(writerIndex + bytesWritten);
-                return true;
-            }
-        } else {
-            // 堆缓冲区
-            try (var arena = java.lang.foreign.Arena.ofConfined()) {
-                MemorySegment segment = arena.allocate(estimatedSize);
-                int bytesWritten = CrustNetworkCodec.encodeSectionDirect(segment, sectionHandle);
-                if (bytesWritten > 0) {
-                    for (int i = 0; i < bytesWritten; i++) {
-                        nettybuf.writeByte(segment.get(ValueLayout.JAVA_BYTE, i));
-                    }
-                    return true;
-                }
-            }
-        }
-        
-        Crust.LOGGER.error("[Crust] encodeSectionDirect failed for handle {}", sectionHandle);
-        return false;
-    }
-    
-    // ========================================================================
-    // 其他操作
-    // ========================================================================
-    
-    /**
-     * 重新计算方块计数
-     * @return true 如果处理了
-     */
-    public boolean recalcBlockCounts() {
-        if (!isBound()) return false;
-        // 计数器由 C++ 维护，直接返回（同步由 syncCounters 处理）
-        return true;
-    }
-    
-    /**
-     * 检查是否可能存在匹配的方块
-     * @return 结果，null 走原版
-     */
-    public Boolean maybeHas(Predicate<BlockState> predicate) {
-        if (!isBound()) return null;
-        
-        Set<Integer> checkedIds = new HashSet<>();
-        
-        for (int i = 0; i < 4096; i++) {
-            int blockStateId = CrustMemory.readBlockId(dataSegment, i);
-            
-            if (checkedIds.contains(blockStateId)) continue;
-            checkedIds.add(blockStateId);
-            
-            BlockState state = Block.stateById(blockStateId);
-            if (predicate.test(state)) {
-                return true;
-            }
-        }
-        return false;
-    }
-    
     public void onReadReturn() {
         // 反序列化后同步钩子
     }
     
     // ========================================================================
-    // 计数器同步（供外部调用）
+    // 序列化（使用指针）
+    // ========================================================================
+    
+    /**
+     * 获取序列化大小（使用指针）
+     * @return 大小，null 表示走原版
+     */
+    public Integer getSerializedSize() {
+        if (!isBound()) return null;
+        
+        int size = CrustNetworkCodec.calculateSectionEncodedSizeByPtr(sectionPtr);
+        return size > 0 ? size : null;
+    }
+    
+    /**
+     * 写入网络流（使用指针）
+     * @return true 如果处理了
+     */
+    public boolean write(FriendlyByteBuf buffer) {
+        if (!isBound()) return false;
+        
+        // 使用指针编码
+        io.netty.buffer.ByteBuf nettybuf = buffer;
+        
+        int bytesWritten = CrustNetworkCodec.encodeSectionToNettyByPtr(nettybuf, sectionPtr);
+        if (bytesWritten > 0) {
+            return true;
+        }
+        
+        Crust.LOGGER.error("[Crust] Section encode failed for ptr {}", sectionPtr);
+        return false;
+    }
+    
+    // ========================================================================
+    // 计数器同步
     // ========================================================================
     
     /**
@@ -320,32 +273,43 @@ public class SectionCore {
      * @return [nonEmpty, ticking, fluid]
      */
     public short[] syncCountersFromCore() {
-        if (dataSegment == null || dataSegment.address() == 0L) {
-            return null;
-        }
+        if (!isBound()) return new short[]{0, 0, 0};
         
-        try {
-            short nonEmpty = dataSegment.get(ValueLayout.JAVA_SHORT, CrustMemory.SECTION_OFFSET_NON_EMPTY_COUNT);
-            short ticking = dataSegment.get(ValueLayout.JAVA_SHORT, CrustMemory.SECTION_OFFSET_TICKING_COUNT);
-            short fluid = dataSegment.get(ValueLayout.JAVA_SHORT, CrustMemory.SECTION_OFFSET_FLUID_COUNT);
-            return new short[]{nonEmpty, ticking, fluid};
-        } catch (Exception e) {
-            // 回退到 C API
-            short nonEmpty = CrustSection.getSectionNonEmptyCount(worldId, sectionX, sectionY, sectionZ);
-            short ticking = CrustSection.getSectionTickingCount(worldId, sectionX, sectionY, sectionZ);
-            short fluid = CrustSection.getSectionFluidCount(worldId, sectionX, sectionY, sectionZ);
-            return new short[]{nonEmpty, ticking, fluid};
-        }
+        short nonEmpty = (short) CrustChunk.getNonEmptyCountDirect(sectionPtr);
+        short ticking = (short) CrustChunk.getTickingCountDirect(sectionPtr);
+        short fluid = (short) CrustChunk.getFluidCountDirect(sectionPtr);
+        return new short[]{nonEmpty, ticking, fluid};
+    }
+    
+    // ========================================================================
+    // 其他操作
+    // ========================================================================
+    
+    public boolean recalcBlockCounts() {
+        if (!isBound()) return false;
+        return true;
+    }
+    
+    /**
+     * 检查 Section 是否可能包含匹配的方块
+     * @return null 表示走原版，true/false 表示结果
+     */
+    public Boolean maybeHas(java.util.function.Predicate<BlockState> predicate) {
+        if (!isBound()) return null;
+        
+        // TODO: 优化 - 目前走原版
+        // 理想情况下应该扫描 C++ 的方块数据
+        return null;
     }
     
     // ========================================================================
     // Getters
     // ========================================================================
     
+    public MemorySegment getSectionPtr() { return sectionPtr; }
+    public MemorySegment getDataSegment() { return dataSegment; }
     public int getWorldId() { return worldId; }
     public int getSectionX() { return sectionX; }
     public int getSectionY() { return sectionY; }
     public int getSectionZ() { return sectionZ; }
-    public int getSectionHandle() { return sectionHandle; }
-    public MemorySegment getDataSegment() { return dataSegment; }
 }

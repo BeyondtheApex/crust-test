@@ -7,6 +7,9 @@
 #include "lighting/LightEngine.h"
 #include "section/Section.h"
 #include "memory/SectionData.h"
+#include "memory/SectionPool.h"
+#include "sync/GlobalDirtyTracker.h"
+#include <vector>
 
 using namespace crust;
 
@@ -48,11 +51,13 @@ CRUST_API int crust_hasLightWork(int worldId) {
 }
 
 CRUST_API int crust_getLightAffectedSections(int worldId, int64_t* outPositions, int maxCount) {
-    World* world = static_cast<World*>(WorldManager::getInstance().getWorld(worldId));
-    if (!world) return 0;
+    (void)worldId;  // worldId 现在不需要了，因为使用全局追踪器
     
-    // 使用 World 的 TypedDirtyTracker 获取光照受影响的 Section
-    return world->getLightAffectedSections(outPositions, maxCount);
+    if (!outPositions || maxCount <= 0) return 0;
+    
+    // 直接获取并消费脏坐标
+    return GlobalDirtyTracker::getInstance().consumeDirtyPositions(
+        DirtyType::LIGHT_AFFECTED, outPositions, maxCount);
 }
 
 CRUST_API void crust_updateSectionStatus(int worldId, int sx, int sy, int sz, int isEmpty) {

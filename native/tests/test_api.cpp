@@ -92,39 +92,6 @@ TEST_F(ApiTest, SectionManagement) {
     EXPECT_EQ(crust_hasSection(0, 0, 0, 0), 0);
 }
 
-// 同步 API 测试
-TEST_F(ApiTest, SyncOperations) {
-    crust_createWorld(0, 0);  // 服务端
-    
-    // 设置方块会标记脏
-    crust_setBlock(0, 0, 0, 0, 1);
-    
-    // 获取脏 Section
-    int64_t dirtyPos[10];
-    int count = crust_getDirtySections(0, dirtyPos, 10);
-    EXPECT_EQ(count, 1);
-    
-    // 再次获取应该为空
-    count = crust_getDirtySections(0, dirtyPos, 10);
-    EXPECT_EQ(count, 0);
-    
-    // 手动标记脏
-    crust_markSectionDirty(0, 1, 1, 1);
-    count = crust_getDirtySections(0, dirtyPos, 10);
-    EXPECT_EQ(count, 1);
-}
-
-// 客户端世界无脏追踪
-TEST_F(ApiTest, ClientNoDirtyTracking) {
-    crust_createWorld(0, 1);  // 客户端
-    
-    crust_setBlock(0, 0, 0, 0, 1);
-    
-    int64_t dirtyPos[10];
-    int count = crust_getDirtySections(0, dirtyPos, 10);
-    EXPECT_EQ(count, 0);  // 客户端没有脏追踪
-}
-
 // 内存统计 API 测试
 TEST_F(ApiTest, MemoryStats) {
     crust_createWorld(0, 0);

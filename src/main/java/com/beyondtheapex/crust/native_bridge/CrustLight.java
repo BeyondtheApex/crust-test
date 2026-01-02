@@ -14,10 +14,9 @@ import java.lang.foreign.*;
 @SuppressWarnings("preview")
 public class CrustLight {
     
-    // 脏 Section 查询的全局缓冲区 (避免频繁分配)
+    // 光照受影响 Section 查询的全局缓冲区 (避免频繁分配)
     private static final int MAX_DIRTY_SECTIONS_BUFFER = 512;
     private static final Arena arena = Arena.ofShared();
-    private static MemorySegment dirtySectionsBuffer;
     private static MemorySegment lightAffectedBuffer;
 
     /**
@@ -59,38 +58,6 @@ public class CrustLight {
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] hasLightWork failed: {}", e.getMessage());
             return false;
-        }
-    }
-
-    public static int getDirtySections(int worldId, long[] outPositions) {
-        if (NativeLoader.isNotInitialized() || outPositions == null || outPositions.length == 0) return 0;
-        
-        // 延迟初始化全局缓冲区
-        if (dirtySectionsBuffer == null) {
-            dirtySectionsBuffer = arena.allocate(
-                ValueLayout.JAVA_LONG.byteSize() * MAX_DIRTY_SECTIONS_BUFFER,
-                ValueLayout.JAVA_LONG.byteAlignment()
-            );
-        }
-        
-        try {
-            int maxCount = Math.min(outPositions.length, MAX_DIRTY_SECTIONS_BUFFER);
-            int count = CrustNative.crust_getDirtySections(worldId, dirtySectionsBuffer, maxCount);
-            
-            // 安全检查
-            if (count > maxCount) {
-                Crust.LOGGER.warn("[Crust] getDirtySections returned {} but buffer is {}, clamping", count, maxCount);
-                count = maxCount;
-            }
-            
-            // 复制结果到 Java 数组
-            for (int i = 0; i < count; i++) {
-                outPositions[i] = dirtySectionsBuffer.getAtIndex(ValueLayout.JAVA_LONG, i);
-            }
-            return count;
-        } catch (Throwable e) {
-            Crust.LOGGER.error("[Crust] getDirtySections failed: {}", e.getMessage());
-            return 0;
         }
     }
 

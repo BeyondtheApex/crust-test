@@ -57,6 +57,14 @@ public:
     void* operator new(size_t size);
     void operator delete(void* ptr) noexcept;
     
+    // Placement new 重载（允许在预分配内存上构造）
+    void* operator new(size_t size, void* ptr) noexcept { return ptr; }
+    void operator delete(void* ptr, void* place) noexcept { /* no-op */ }
+    
+    // 对齐版本的 placement new (C++17)
+    void* operator new(size_t size, std::align_val_t align, void* ptr) noexcept { return ptr; }
+    void operator delete(void* ptr, std::align_val_t align, void* place) noexcept { /* no-op */ }
+    
     // ========================================================================
     // 静态工厂方法 (Handle-First, 推荐使用)
     // ========================================================================
@@ -102,6 +110,15 @@ public:
     
     /** 获取当前状态 */
     SectionState getState() const { return state_; }
+    
+    /** 设置状态 (仅用于反序列化) */
+    void setState(SectionState state) { state_ = state; }
+    
+    /** 获取原始标志位 (用于序列化) */
+    uint8_t getFlags() const { return flags_; }
+    
+    /** 设置原始标志位 (仅用于反序列化) */
+    void setFlags(uint8_t flags) { flags_ = flags; }
     
     /** 检查是否需要膨胀 */
     bool needsInflation() const { 
@@ -208,8 +225,6 @@ public:
     // ========================================================================
     
     bool isUnsaved() const { return (flags_ & FLAG_UNSAVED) != 0; }
-    void markUnsaved() { flags_ |= FLAG_UNSAVED; }
-    void clearUnsaved() { flags_ &= ~FLAG_UNSAVED; }
     
     // ========================================================================
     // 光照初始化标记
@@ -218,11 +233,25 @@ public:
     /** 检查此Section的光照是否已由引擎初始化 */
     bool isLightInitialized() const { return (flags_ & FLAG_LIGHT_INITIALIZED) != 0; }
     
-    /** 标记此Section的光照已初始化 */
-    void markLightInitialized() { flags_ |= FLAG_LIGHT_INITIALIZED; }
+    // ========================================================================
+    // 需要光照更新标记
+    // ========================================================================
     
-    /** 清除光照初始化标记（重新计算时使用）*/
-    void clearLightInitialized() { flags_ &= ~FLAG_LIGHT_INITIALIZED; }
+    /** 检查此Section是否需要光照更新 */
+    bool needsLightUpdate() const { return (flags_ & FLAG_NEEDS_LIGHT_UPDATE) != 0; }
+    
+    // ========================================================================
+    // 通用 Flag 操作 (供 TypedDirtyTracker 使用)
+    // ========================================================================
+    
+    /** 设置指定的 flag 位 */
+    void setFlag(uint8_t flag) { flags_ |= flag; }
+    
+    /** 清除指定的 flag 位 */
+    void clearFlag(uint8_t flag) { flags_ &= ~flag; }
+    
+    /** 检查指定的 flag 位是否设置 */
+    bool hasFlag(uint8_t flag) const { return (flags_ & flag) != 0; }
     
     /**
      * 增量更新计数器（用于 Java 侧直接写入内存后调用）
@@ -418,12 +447,15 @@ private:
     /** 释放 SectionData (使用 data_handle_) */
     void freeSectionData();
     
-    // 标志位常量
+public:
+    // ========================================================================
+    // 标志位常量 (public 供 TypedDirtyTracker 访问)
+    // ========================================================================
+    
     static constexpr uint8_t FLAG_UNSAVED = 0x01;            // 需要保存到磁盘 (与原版 ChunkAccess.unsaved 对应)
     static constexpr uint8_t FLAG_NEEDS_LIGHT_UPDATE = 0x02; // 需要光照更新
     static constexpr uint8_t FLAG_LIGHT_INITIALIZED = 0x04;  // 光照已由引擎初始化
     
-public:
     // ========================================================================
     // 内存布局验证 (Java FFM 安全保证)
     // ========================================================================

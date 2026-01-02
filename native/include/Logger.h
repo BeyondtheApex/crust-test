@@ -14,14 +14,19 @@
 
 namespace crust {
 
+// Windows.h 定义了 ERROR 宏，需要取消定义以避免与 LogLevel::ERROR 冲突
+#ifdef ERROR
+#undef ERROR
+#endif
+
 /**
  * 日志级别
  */
 enum class LogLevel {
-    DEBUG = 0,
-    INFO = 1,
-    WARN = 2,
-    ERROR = 3
+    LOG_DEBUG = 0,
+    LOG_INFO = 1,
+    LOG_WARN = 2,
+    LOG_ERROR = 3
 };
 
 /**
@@ -98,16 +103,16 @@ private:
 // ============================================================================
 
 #define LOG_DEBUG(category, ...) \
-    crust::Logger::instance().log(crust::LogLevel::DEBUG, category, __VA_ARGS__)
+    crust::Logger::instance().log(crust::LogLevel::LOG_DEBUG, category, __VA_ARGS__)
 
 #define LOG_INFO(category, ...) \
-    crust::Logger::instance().log(crust::LogLevel::INFO, category, __VA_ARGS__)
+    crust::Logger::instance().log(crust::LogLevel::LOG_INFO, category, __VA_ARGS__)
 
 #define LOG_WARN(category, ...) \
-    crust::Logger::instance().log(crust::LogLevel::WARN, category, __VA_ARGS__)
+    crust::Logger::instance().log(crust::LogLevel::LOG_WARN, category, __VA_ARGS__)
 
 #define LOG_ERROR(category, ...) \
-    crust::Logger::instance().log(crust::LogLevel::ERROR, category, __VA_ARGS__)
+    crust::Logger::instance().log(crust::LogLevel::LOG_ERROR, category, __VA_ARGS__)
 
 } // namespace crust
 

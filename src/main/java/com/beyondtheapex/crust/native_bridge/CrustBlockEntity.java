@@ -182,4 +182,108 @@ public class CrustBlockEntity {
             return INVALID_CONTAINER;
         }
     }
+    
+    // ========================================================================
+    // Handle-based API (基于 Section)
+    // ========================================================================
+    
+    /** 无效 Handle */
+    public static final int INVALID_HANDLE = 0xFFFFFFFF;
+    
+    /**
+     * 设置 BlockEntity 并返回 handle（扩展版本）
+     * 
+     * @param worldId 世界 ID
+     * @param sx, sy, sz Section 坐标
+     * @param localX, localY, localZ 本地坐标 (0-15)
+     * @param nbtData NBT 二进制数据（可为 null）
+     * @param nbtSize NBT 数据大小
+     * @return 成功返回 handle，失败返回 INVALID_HANDLE
+     */
+    public static int setBlockEntityEx(int worldId, int sx, int sy, int sz,
+                                        int localX, int localY, int localZ,
+                                        MemorySegment nbtData, int nbtSize) {
+        if (NativeLoader.isNotInitialized()) return INVALID_HANDLE;
+        try {
+            return CrustNative.crust_setBlockEntityEx(
+                worldId, sx, sy, sz, localX, localY, localZ,
+                nbtData != null ? nbtData : MemorySegment.NULL, nbtSize);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setBlockEntityEx failed: {}", e.getMessage());
+            return INVALID_HANDLE;
+        }
+    }
+    
+    /**
+     * 通过 handle 移除 BlockEntity
+     * 
+     * @param worldId 世界 ID
+     * @param sx, sy, sz Section 坐标
+     * @param handle BlockEntity handle
+     * @return 成功返回 true
+     */
+    public static boolean removeBlockEntityByHandle(int worldId, int sx, int sy, int sz, int handle) {
+        if (NativeLoader.isNotInitialized()) return false;
+        if (handle == INVALID_HANDLE) return false;
+        try {
+            int result = CrustNative.crust_removeBlockEntityByHandle(worldId, sx, sy, sz, handle);
+            return result != 0;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] removeBlockEntityByHandle failed: {}", e.getMessage());
+            return false;
+        }
+    }
+    
+    /**
+     * 通过 handle 设置 BlockEntity 容器
+     */
+    public static boolean setContainerByHandle(int handle, int containerPageId) {
+        if (NativeLoader.isNotInitialized()) return false;
+        if (handle == INVALID_HANDLE) return false;
+        try {
+            int result = CrustNative.crust_setBlockEntityContainerByHandle(handle, containerPageId);
+            return result != 0;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setContainerByHandle failed: {}", e.getMessage());
+            return false;
+        }
+    }
+    
+    /**
+     * 通过 handle 更新 BlockEntity NBT 数据
+     * 
+     * @param worldId 世界 ID
+     * @param sx, sy, sz Section 坐标
+     * @param handle BlockEntity handle
+     * @param nbtData NBT 二进制数据
+     * @param nbtSize NBT 数据大小
+     * @return 成功返回 true
+     */
+    public static boolean updateNbtByHandle(int worldId, int sx, int sy, int sz,
+                                             int handle, MemorySegment nbtData, int nbtSize) {
+        if (NativeLoader.isNotInitialized()) return false;
+        if (handle == INVALID_HANDLE) return false;
+        try {
+            int result = CrustNative.crust_updateBlockEntityByHandle(
+                worldId, sx, sy, sz, handle, nbtData, nbtSize);
+            return result != 0;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] updateNbtByHandle failed: {}", e.getMessage());
+            return false;
+        }
+    }
+    
+    /**
+     * 通过 handle 获取 BlockEntity 容器
+     */
+    public static int getContainerByHandle(int handle) {
+        if (NativeLoader.isNotInitialized()) return INVALID_CONTAINER;
+        if (handle == INVALID_HANDLE) return INVALID_CONTAINER;
+        try {
+            return CrustNative.crust_getBlockEntityContainerByHandle(handle);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getContainerByHandle failed: {}", e.getMessage());
+            return INVALID_CONTAINER;
+        }
+    }
 }

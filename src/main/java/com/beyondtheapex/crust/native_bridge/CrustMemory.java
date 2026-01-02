@@ -96,6 +96,14 @@ public class CrustMemory {
     public static final int STATE_LOD_ONLY = 2;
     public static final int STATE_INFLATED = 3;
     
+    /** 
+     * Section flags 标志位常量 (对应 C++ Section::FLAG_*)
+     * 存储在 Section 对象的 [0x0D] 位置
+     */
+    public static final int FLAG_UNSAVED = 0x01;            // 需要保存到磁盘
+    public static final int FLAG_NEEDS_LIGHT_UPDATE = 0x02; // 需要光照更新
+    public static final int FLAG_LIGHT_INITIALIZED = 0x04;  // 光照已由引擎初始化
+    
     // ========================================================================
     // SectionData 布局（12KB 完整数据，慢速路径）
     // ========================================================================
@@ -406,6 +414,55 @@ public class CrustMemory {
      */
     public static int readDominantBiome(MemorySegment sectionData) {
         return sectionData.get(ValueLayout.JAVA_SHORT, OFFSET_DOMINANT_BIOME_ID) & 0xFFFF;
+    }
+    
+    // ========================================================================
+    // Section Flags 读写 (通过 Section* 指针，不是 SectionData*)
+    // ========================================================================
+    
+    /**
+     * 读取 Section 的 flags 字节
+     * @param section Section* 指针的 MemorySegment
+     * @return flags 字节 (0-255)
+     */
+    public static int readSectionFlags(MemorySegment section) {
+        return section.get(ValueLayout.JAVA_BYTE, SECTION_OFFSET_FLAGS) & 0xFF;
+    }
+    
+    /**
+     * 写入 Section 的 flags 字节
+     * @param section Section* 指针的 MemorySegment
+     * @param flags flags 值 (0-255)
+     */
+    public static void writeSectionFlags(MemorySegment section, int flags) {
+        section.set(ValueLayout.JAVA_BYTE, SECTION_OFFSET_FLAGS, (byte) flags);
+    }
+    
+    /**
+     * 检查 Section 是否需要保存 (FLAG_UNSAVED)
+     * @param section Section* 指针的 MemorySegment
+     * @return true 如果需要保存
+     */
+    public static boolean isSectionUnsaved(MemorySegment section) {
+        return (readSectionFlags(section) & FLAG_UNSAVED) != 0;
+    }
+    
+    /**
+     * 标记 Section 需要保存
+     * @param section Section* 指针的 MemorySegment
+     */
+    public static void markSectionUnsaved(MemorySegment section) {
+        int flags = readSectionFlags(section);
+        writeSectionFlags(section, flags | FLAG_UNSAVED);
+    }
+    
+    /**
+     * 清除 Section 的保存标记
+     * @param section Section* 指针的 MemorySegment
+     */
+    public static void clearSectionUnsaved(MemorySegment section) {
+        int flags = readSectionFlags(section);
+        writeSectionFlags(section, flags & ~FLAG_UNSAVED);
     }
     
     // ========================================================================

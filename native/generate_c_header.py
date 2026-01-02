@@ -75,6 +75,7 @@ HEADER_TEMPLATE = """/**
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 
 /* 导出宏 */
 #ifdef _WIN32
@@ -214,7 +215,7 @@ def expand_includes(content: str, base_dir: Path) -> str:
 
 
 def main():
-    print(f"读取: {INPUT_FILE}")
+    print(f"Reading: {INPUT_FILE}")
     
     with open(INPUT_FILE, 'r', encoding='utf-8') as f:
         cpp_content = f.read()
@@ -235,15 +236,15 @@ def main():
     # 清理多余空行
     output = re.sub(r'\n{3,}', '\n\n', output)
     
-    print(f"写入: {OUTPUT_FILE}")
+    print(f"Writing: {OUTPUT_FILE}")
     with open(OUTPUT_FILE, 'w', encoding='utf-8') as f:
         f.write(output)
     
-    print("完成!")
+    print("Done!")
     
     # 统计
     func_count = len(re.findall(r'CRUST_API\s+\w+', output))
-    print(f"提取了 {func_count} 个 CRUST_API 函数/类型")
+    print(f"Extracted {func_count} CRUST_API functions/types")
 
 
 if __name__ == '__main__':

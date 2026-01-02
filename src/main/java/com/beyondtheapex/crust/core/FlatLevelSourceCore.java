@@ -50,7 +50,7 @@ public class FlatLevelSourceCore {
         int blocksGenerated = CrustGenerator.generateChunk(worldId, chunkX, chunkZ, 0, minSection, maxSection);
         
         if (blocksGenerated >= 0) {
-            updateSectionCounters(chunk, minSection, maxSection);
+            updateSectionCounters(chunk, minSection, maxSection, worldId);
             return true;
         }
         return false;
@@ -114,12 +114,19 @@ public class FlatLevelSourceCore {
         }
     }
     
-    private static void updateSectionCounters(ChunkAccess chunk, int minSection, int maxSection) {
+    /**
+     * 更新 Section 计数器
+     * 
+     * C++ 生成完成后，同步计数器到 Java Section。
+     * 注意：Section 绑定由 ChunkAccessMixin.onInit() 在 Chunk 构造时完成。
+     */
+    private static void updateSectionCounters(ChunkAccess chunk, int minSection, int maxSection, int worldId) {
         try {
             for (int sectionY = minSection; sectionY <= maxSection; sectionY++) {
                 var section = chunk.getSection(sectionY - minSection);
                 
                 if (section instanceof ICrustSection crustSection && crustSection.ba_crust$isBound()) {
+                    // Section 已由 ChunkAccessMixin 绑定，只需同步计数器
                     crustSection.ba_crust$syncCountersFromCore();
                 }
             }

@@ -6,6 +6,7 @@
 #include "section/Section.h"
 #include "world/World.h"
 #include "world/ChunkColumn.h"
+#include "sync/GlobalDirtyTracker.h"
 #include <algorithm>
 #include <cstring>  // for memset
 
@@ -37,13 +38,18 @@ GenerationResult ChunkGenerator::generateChunk(const GenerationContext& ctx,
         totalBlocks += result.blocksGenerated;
         
         // 【修复】更新 nonEmptyMask_
-        // 如果生成了方块，标记该 Section 为非空
+        // 如果生成了方块，标记该 Section 为非空和需要保存
         if (result.blocksGenerated > 0) {
             // 在 Section 创建后获取 Column，确保 Column 已存在
             ChunkColumn* column = ctx.world->getColumn(ctx.chunkX, ctx.chunkZ);
             if (column) {
                 column->updateNonEmptyStatus(sy, true);
             }
+            // 标记 Chunk 需要保存
+            GlobalDirtyTracker::getInstance().markDirty(
+    DirtyType::UNSAVED, 
+    GlobalDirtyTracker::packSectionPos(ctx.chunkX, sy, ctx.chunkZ)
+);
         }
     }
     

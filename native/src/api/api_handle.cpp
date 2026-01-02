@@ -9,6 +9,7 @@
 #include "world/World.h"
 #include "memory/Allocator.h"
 #include "memory/SectionPool.h"
+#include "sync/GlobalDirtyTracker.h"
 #include <vector>
 #include <mutex>
 #include <unordered_map>
@@ -22,18 +23,14 @@ using namespace crust;
 // ============================================================================
 
 CRUST_API int crust_getSectionHandle(int worldId, int sx, int sy, int sz) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return -1;
-    
-    // 确保 Section 存在
-    if (!world->hasSection(sx, sy, sz)) {
-        world->loadSection(sx, sy, sz);
-    }
-    
-    Section* section = world->getSection(sx, sy, sz);
-    if (!section) return -1;
-    
-    return SectionPool::getInstance().allocateJavaHandle(section, worldId, sx, sy, sz);
+        World* world = WorldManager::getInstance().getWorld(worldId);
+        if (!world) return -1;
+        
+        // 获取或创建 Section
+        Section* section = world->getOrCreateSection(sx, sy, sz);
+        if (!section) return -1;
+        
+        return SectionPool::getInstance().allocateJavaHandle(section, worldId, sx, sy, sz);
 }
 
 CRUST_API int crust_isHandleValid(int handle) {
@@ -41,15 +38,27 @@ CRUST_API int crust_isHandleValid(int handle) {
 }
 
 CRUST_API uint16_t crust_getBlockByHandle(int handle, int x, int y, int z) {
-    Section* section = SectionPool::getInstance().getByJavaHandle(handle);
-    if (!section) return 0;  // AIR
-    return section->getBlock(x, y, z);
+        Section* section = SectionPool::getInstance().getByJavaHandle(handle);
+        if (!section) return 0;  // AIR
+        return section->getBlock(x, y, z);
 }
 
 CRUST_API void crust_setBlockByHandle(int handle, int x, int y, int z, uint16_t blockId) {
-    Section* section = SectionPool::getInstance().getByJavaHandle(handle);
-    if (!section) return;
-    section->setBlock(x, y, z, blockId);
+        auto& pool = SectionPool::getInstance();
+        Section* section = pool.getByJavaHandle(handle);
+        if (!section) return;
+        
+        // 设置方块
+        section->setBlock(x, y, z, blockId);
+        
+        // 获取坐标信息用于标记脏
+        int sx, sy, sz;
+        if (pool.getJavaHandleInfo(handle, nullptr, &sx, &sy, &sz)) {
+            GlobalDirtyTracker::getInstance().markDirty(
+    DirtyType::UNSAVED, 
+    GlobalDirtyTracker::packSectionPos(sx, sy, sz)
+);
+        }
 }
 
 CRUST_API void crust_releaseHandle(int handle) {

@@ -16,6 +16,7 @@
 #define CRUST_SECTION_POOL_H
 
 #include "memory/FixedObjectPool.h"
+#include "memory/Allocator.h"  // for SpinLock
 #include "section/Section.h"
 #include <cstddef>
 #include <cstdint>
@@ -59,6 +60,7 @@ public:
     // 内部池类型定义
     // AutoConstruct 参数使用默认值（由 CRUST_ENABLE_AUTO_CONSTRUCT 宏控制）
     using InternalPool = FixedObjectPool<Section, SLOT_SIZE, ARENA_SIZE, 64>;
+
     
     // ========================================================================
     // 单例访问
@@ -202,6 +204,7 @@ public:
     Section* handleToSection(uint32_t handle) const {
         return pool_.handleToTyped(handle);
     }
+
     
     // ========================================================================
     // Java 安全句柄 API (用于 Java-C++ 桥接)
@@ -236,6 +239,13 @@ public:
      */
     bool isJavaHandleValid(int javaHandle) const {
         return pool_.isJavaHandleValid(javaHandle);
+    }
+    
+    /**
+     * 获取 Java 句柄的元信息 (worldId, 坐标)
+     */
+    bool getJavaHandleInfo(int javaHandle, int* outWorldId, int* outX = nullptr, int* outY = nullptr, int* outZ = nullptr) const {
+        return pool_.getJavaHandleInfo(javaHandle, outWorldId, outX, outY, outZ);
     }
     
     /**

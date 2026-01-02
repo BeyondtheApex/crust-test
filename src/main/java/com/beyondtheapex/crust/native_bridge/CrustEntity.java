@@ -365,4 +365,136 @@ public class CrustEntity {
             return 0;
         }
     }
+    
+    // ========================================================================
+    // Handle-based API (基于 Section)
+    // ========================================================================
+    
+    /** 无效 Handle */
+    public static final int INVALID_HANDLE = 0xFFFFFFFF;
+    
+    /**
+     * 添加实体并返回 handle（扩展版本）
+     * 
+     * @param worldId 世界 ID
+     * @param sx, sy, sz Section 坐标
+     * @param uuidHigh UUID 高 64 位
+     * @param uuidLow UUID 低 64 位
+     * @param typeId 实体类型 ID
+     * @param nbtData NBT 二进制数据（可为 null）
+     * @param nbtSize NBT 数据大小
+     * @return 成功返回 handle，失败返回 INVALID_HANDLE
+     */
+    public static int addEntityEx(int worldId, int sx, int sy, int sz,
+                                   long uuidHigh, long uuidLow, int typeId,
+                                   MemorySegment nbtData, int nbtSize) {
+        if (NativeLoader.isNotInitialized()) return INVALID_HANDLE;
+        try {
+            return CrustNative.crust_addEntityEx(
+                worldId, sx, sy, sz,
+                uuidHigh, uuidLow, (byte) typeId,
+                nbtData != null ? nbtData : MemorySegment.NULL, nbtSize);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] addEntityEx failed: {}", e.getMessage());
+            return INVALID_HANDLE;
+        }
+    }
+    
+    /**
+     * 通过 handle 移除实体
+     * 
+     * @param worldId 世界 ID
+     * @param sx, sy, sz Section 坐标
+     * @param handle 实体 handle
+     * @return 成功返回 true
+     */
+    public static boolean removeEntityByHandle(int worldId, int sx, int sy, int sz, int handle) {
+        if (NativeLoader.isNotInitialized()) return false;
+        if (handle == INVALID_HANDLE) return false;
+        try {
+            int result = CrustNative.crust_removeEntityByHandle(worldId, sx, sy, sz, handle);
+            return result != 0;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] removeEntityByHandle failed: {}", e.getMessage());
+            return false;
+        }
+    }
+    
+    /**
+     * 通过 handle 移动实体到另一个 Section
+     * 
+     * @param worldId 世界 ID
+     * @param fromSx, fromSy, fromSz 源 Section 坐标
+     * @param toSx, toSy, toSz 目标 Section 坐标
+     * @param handle 实体 handle
+     * @return 成功返回 true
+     */
+    public static boolean moveEntityByHandle(int worldId,
+                                              int fromSx, int fromSy, int fromSz,
+                                              int toSx, int toSy, int toSz,
+                                              int handle) {
+        if (NativeLoader.isNotInitialized()) return false;
+        if (handle == INVALID_HANDLE) return false;
+        try {
+            int result = CrustNative.crust_moveEntityByHandle(
+                worldId, fromSx, fromSy, fromSz, toSx, toSy, toSz, handle);
+            return result != 0;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] moveEntityByHandle failed: {}", e.getMessage());
+            return false;
+        }
+    }
+    
+    /**
+     * 通过 handle 设置实体容器
+     */
+    public static boolean setContainerByHandle(int handle, int containerPageId) {
+        if (NativeLoader.isNotInitialized()) return false;
+        if (handle == INVALID_HANDLE) return false;
+        try {
+            int result = CrustNative.crust_setEntityContainerByHandle(handle, containerPageId);
+            return result != 0;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setContainerByHandle failed: {}", e.getMessage());
+            return false;
+        }
+    }
+    
+    /**
+     * 通过 handle 更新实体 NBT 数据
+     * 
+     * @param worldId 世界 ID
+     * @param sx, sy, sz Section 坐标
+     * @param handle 实体 handle
+     * @param nbtData NBT 二进制数据
+     * @param nbtSize NBT 数据大小
+     * @return 成功返回 true
+     */
+    public static boolean updateNbtByHandle(int worldId, int sx, int sy, int sz,
+                                             int handle, MemorySegment nbtData, int nbtSize) {
+        if (NativeLoader.isNotInitialized()) return false;
+        if (handle == INVALID_HANDLE) return false;
+        try {
+            int result = CrustNative.crust_updateEntityByHandle(
+                worldId, sx, sy, sz, handle, nbtData, nbtSize);
+            return result != 0;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] updateNbtByHandle failed: {}", e.getMessage());
+            return false;
+        }
+    }
+    
+    /**
+     * 通过 handle 获取实体容器
+     */
+    public static int getContainerByHandle(int handle) {
+        if (NativeLoader.isNotInitialized()) return INVALID_CONTAINER;
+        if (handle == INVALID_HANDLE) return INVALID_CONTAINER;
+        try {
+            return CrustNative.crust_getEntityContainerByHandle(handle);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] getContainerByHandle failed: {}", e.getMessage());
+            return INVALID_CONTAINER;
+        }
+    }
 }

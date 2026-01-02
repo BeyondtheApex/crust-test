@@ -3,7 +3,11 @@
  * 
  * 顶层入口，管理一个世界的所有子系统:
  * - Section 存储 (std::unordered_map)
- * - 类型化脏区块追踪 (TypedDirtyTracker) [服务端]
+ * - ChunkColumn 管理
+ * - 光照引擎
+ * - RegionManager 关联 (用于按需加载数据)
+ * 
+ * 注意：脏标记追踪已移至全局单例 GlobalDirtyTracker
  */
 
 #ifndef CRUST_WORLD_H
@@ -14,7 +18,6 @@
 #include "world/ChunkColumn.h"
 #include "memory/ChunkColumnPool.h"
 #include "ankerl/unordered_dense.h"
-#include "sync/TypedDirtyTracker.h"
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -22,8 +25,8 @@
 namespace crust {
 
 // 前向声明
-class TypedDirtyTracker;
 class LightEngine;
+namespace io { class RegionManagerV4; }
 
 /**
  * 世界实例
@@ -50,42 +53,28 @@ public:
     bool isClient() const { return isClient_; }
     
     // ========================================================================
-    // 方块操作
+    // RegionManager 关联 (用于按需从 LMDB 加载数据)
     // ========================================================================
     
     /**
-     * 获取方块
-     * @param x 世界 X 坐标
-     * @param y 世界 Y 坐标
-     * @param z 世界 Z 坐标
-     * @return BlockState ID
+     * 绑定 RegionManager
+     * 
+     * 绑定后，getSectionDataPtr() 在创建新 Section 时会自动尝试从 LMDB 加载数据。
+     * 
+     * @param manager RegionManager 指针 (不获取所有权)
      */
-    uint16_t getBlock(int x, int y, int z) const;
+    void bindRegionManager(io::RegionManagerV4* manager);
     
     /**
-     * 设置方块
-     * @param x 世界 X 坐标
-     * @param y 世界 Y 坐标
-     * @param z 世界 Z 坐标
-     * @param blockId BlockState ID
+     * 获取绑定的 RegionManager
+     * @return RegionManager 指针，未绑定返回 nullptr
      */
-    void setBlock(int x, int y, int z, uint16_t blockId);
+    io::RegionManagerV4* getRegionManager() const { return regionManager_; }
     
     /**
-     * 批量获取方块
-     * @param positions 坐标数组 (每个 int64_t 包含 x, y, z)
-     * @param count 数量
-     * @param outBlocks 输出数组
+     * 检查是否已绑定 RegionManager
      */
-    void getBlocksBulk(const int64_t* positions, int count, uint16_t* outBlocks) const;
-    
-    /**
-     * 批量设置方块
-     * @param positions 坐标数组
-     * @param blockIds 方块 ID 数组
-     * @param count 数量
-     */
-    void setBlocksBulk(const int64_t* positions, const uint16_t* blockIds, int count);
+    bool hasRegionManager() const { return regionManager_ != nullptr; }
     
     // ========================================================================
     // Section 操作
@@ -103,39 +92,11 @@ public:
     Section* getOrCreateSection(int sx, int sy, int sz);
     
     /**
-     * 获取 SectionData 指针（用于 FFM 直接访问）
-     * 会自动 inflate Section 到 INFLATED 状态
-     * @return 指向完整 SectionData (12KB)，不存在返回 nullptr
-     */
-    SectionData* getSectionDataPtr(int sx, int sy, int sz);
-    
-    /**
-     * 加载 Section
-     */
-    void loadSection(int sx, int sy, int sz);
-    
-    /**
-     * 卸载 Section（释放 SectionData，保留句柄）
-     * Section 句柄的生命周期跟随 ChunkColumn
-     */
-    void unloadSection(int sx, int sy, int sz);
-    
-    /**
      * 卸载整个 Chunk（释放 ChunkColumn 及其所有 Section）
      * @param cx Chunk X 坐标
      * @param cz Chunk Z 坐标
      */
     void unloadChunk(int cx, int cz);
-    
-    /**
-     * 填充整个 Section
-     * 如果 Section 不存在会先创建
-     * @param sx Section X 坐标
-     * @param sy Section Y 坐标
-     * @param sz Section Z 坐标
-     * @param blockId 填充的方块 ID
-     */
-    void fillSection(int sx, int sy, int sz, uint16_t blockId);
     
     /**
      * 检查 Section 是否存在
@@ -199,58 +160,6 @@ public:
     bool getHeightmapData(int chunkX, int chunkZ, int type, int16_t* outData) const;
     
     // ========================================================================
-    // 类型化脏标记追踪 (服务端)
-    // ========================================================================
-    
-    /**
-     * 获取脏 Section 列表（默认获取 PERSISTENCE 类型）
-     * @param outPositions 输出位置数组
-     * @param maxCount 最大数量
-     * @return 实际数量
-     */
-    int getDirtySections(int64_t* outPositions, int maxCount);
-    
-    /**
-     * 获取指定类型的脏 Section 列表
-     * @param type 脏标记类型
-     * @param outPositions 输出位置数组
-     * @param maxCount 最大数量
-     * @return 实际数量
-     */
-    int getDirtySections(DirtyType type, int64_t* outPositions, int maxCount);
-    
-    /**
-     * 标记 Section 为干净（默认 PERSISTENCE 类型）
-     */
-    void markSectionClean(int sx, int sy, int sz);
-    
-    /**
-     * 标记 Section 为干净（指定类型）
-     */
-    void markSectionClean(DirtyType type, int sx, int sy, int sz);
-    
-    /**
-     * 标记 Section 为脏（默认 PERSISTENCE 类型）
-     */
-    void markSectionDirty(int sx, int sy, int sz);
-    
-    /**
-     * 标记 Section 为脏（指定类型）
-     */
-    void markSectionDirty(DirtyType type, int sx, int sy, int sz);
-    
-    /**
-     * 标记 Section 光照已更新，需要通知 Java
-     * (用于将 LightEngine 的 affectedSections 统一到 TypedDirtyTracker)
-     */
-    void markSectionLightAffected(int sx, int sy, int sz);
-    
-    /**
-     * 获取光照已更新的 Section 列表 (对应原 LightEngine::consumeAffectedSections)
-     */
-    int getLightAffectedSections(int64_t* outPositions, int maxCount);
-    
-    // ========================================================================
     // 统计
     // ========================================================================
     
@@ -282,27 +191,31 @@ public:
     const LightEngine* getLightEngine() const { return lightEngine_.get(); }
     
     // ========================================================================
-    // 坐标打包/解包 (Public - LightEngine 需要使用)
+    // 坐标打包/解包 (Public - 供其他模块使用)
     // ========================================================================
-    
-    /**
-     * 打包方块坐标 (BlockPos 格式: X 26-bit, Y 12-bit, Z 26-bit)
-     */
-    static void packBlockPos(int x, int y, int z, int64_t& packed);
-    
-    /**
-     * 解包方块坐标
-     */
-    static void unpackBlockPos(int64_t packed, int& x, int& y, int& z);
     
     /**
      * 世界坐标转 Section 坐标
      */
     static void worldToSection(int x, int y, int z, int& sx, int& sy, int& sz);
     
+    /**
+     * 打包方块坐标为 64 位整数 (用于光照引擎队列)
+     * 格式: [X: 22 bits signed] [Y: 20 bits signed] [Z: 22 bits signed]
+     */
+    static void packBlockPos(int x, int y, int z, int64_t& packed);
+    
+    /**
+     * 解包 64 位整数为方块坐标
+     */
+    static void unpackBlockPos(int64_t packed, int& x, int& y, int& z);
+    
 private:
     int worldId_;
     bool isClient_;
+    
+    // 关联的 RegionManager (用于按需从 LMDB 加载数据，不获取所有权)
+    io::RegionManagerV4* regionManager_ = nullptr;
     
     // 分片锁优化: 16 个独立的 Map，减少锁竞争
     static constexpr size_t SHARD_COUNT = 16;
@@ -317,9 +230,6 @@ private:
     };
     
     ColumnShard shards_[SHARD_COUNT];
-    
-    // 类型化脏区块追踪 (仅服务端)
-    std::unique_ptr<TypedDirtyTracker> dirtyTracker_;
     
     // 光照引擎 (客户端和服务端都需要)
     std::unique_ptr<LightEngine> lightEngine_;

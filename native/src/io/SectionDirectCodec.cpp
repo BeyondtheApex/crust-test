@@ -44,10 +44,10 @@ int SectionDirectCodec::encodeData(ByteBuffer& buffer, const SectionData* data) 
         std::ostringstream oss;
         oss << "Section encode: nonEmptyCount=" << nonEmptyCount 
             << ", unique blocks=" << blockCounts.size();
-        Logger::instance().log(LogLevel::INFO, "SectionCodec", "%s", oss.str().c_str());
+        Logger::instance().log(LogLevel::LOG_INFO, "SectionCodec", "%s", oss.str().c_str());
         
         for (const auto& [blockId, count] : blockCounts) {
-            Logger::instance().log(LogLevel::INFO, "SectionCodec", 
+            Logger::instance().log(LogLevel::LOG_INFO, "SectionCodec", 
                 "  blockId=%u, count=%d", blockId, count);
         }
     }

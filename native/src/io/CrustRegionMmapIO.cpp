@@ -483,9 +483,8 @@ int CrustRegionMmapReader::loadToWorld(World* world, int offsetX, int offsetZ) {
         int targetCx = cx + offsetX;
         int targetCz = cz + offsetZ;
         
-        // 确保 Section 存在
-        world->loadSection(targetCx, sy, targetCz);
-        Section* section = world->getSection(targetCx, sy, targetCz);
+        // 获取或创建 Section
+        Section* section = world->getOrCreateSection(targetCx, sy, targetCz);
         if (!section) return;
         
         // 膨胀并复制数据

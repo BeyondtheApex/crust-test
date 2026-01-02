@@ -80,6 +80,69 @@ public class CrustNetworkCodec {
     }
     
     /**
+     * 直接从 C++ Section 编码到 Netty ByteBuf
+     * 
+     * @param buf Netty ByteBuf
+     * @param sectionHandle Section 句柄
+     * @return 写入的字节数，失败返回 -1
+     */
+    public static int encodeSectionToNetty(io.netty.buffer.ByteBuf buf, int sectionHandle) {
+        if (NativeLoader.isNotInitialized()) return -100;
+        
+        // 确定编码大小
+        int encodedSize = calculateSectionEncodedSize(sectionHandle);
+        if (encodedSize <= 0) {
+            return -1;
+        }
+        
+        // 确保容量
+        buf.ensureWritable(encodedSize);
+        
+        int writerIndex = buf.writerIndex();
+        
+        // 尝试使用 direct buffer 如果可用
+        if (buf.hasMemoryAddress()) {
+            // 直接写入 native memory
+            long address = buf.memoryAddress() + writerIndex;
+            MemorySegment segment = MemorySegment.ofAddress(address).reinterpret(encodedSize);
+            int bytesWritten = encodeSectionDirect(segment, sectionHandle);
+            if (bytesWritten > 0) {
+                buf.writerIndex(writerIndex + bytesWritten);
+                return bytesWritten;
+            }
+            return bytesWritten;
+        }
+        
+        // 回退：使用 nio buffer
+        if (buf.nioBufferCount() > 0) {
+            ByteBuffer nioBuffer = buf.internalNioBuffer(writerIndex, encodedSize);
+            if (nioBuffer.isDirect()) {
+                MemorySegment segment = MemorySegment.ofBuffer(nioBuffer);
+                int bytesWritten = encodeSectionDirect(segment, sectionHandle);
+                if (bytesWritten > 0) {
+                    buf.writerIndex(writerIndex + bytesWritten);
+                    return bytesWritten;
+                }
+                return bytesWritten;
+            }
+        }
+        
+        // 最后回退：分配临时 direct buffer
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment tempBuffer = arena.allocate(encodedSize);
+            int bytesWritten = encodeSectionDirect(tempBuffer, sectionHandle);
+            if (bytesWritten > 0) {
+                // 复制到 ByteBuf
+                for (int i = 0; i < bytesWritten; i++) {
+                    buf.writeByte(tempBuffer.get(java.lang.foreign.ValueLayout.JAVA_BYTE, i));
+                }
+                return bytesWritten;
+            }
+            return bytesWritten;
+        }
+    }
+    
+    /**
      * 从网络格式解码到 C++ Section
      * 
      * @param inputBuffer 输入缓冲区
@@ -113,6 +176,113 @@ public class CrustNetworkCodec {
         } catch (Throwable t) {
             t.printStackTrace();
             return -1;
+        }
+    }
+    
+    // ========================================================================
+    // 基于指针的 Section 编解码 API（新版）
+    // ========================================================================
+    
+    /**
+     * 计算 Section 编码后的大小（基于指针）
+     * 
+     * @param sectionPtr Section 指针
+     * @return 编码后的字节数，失败返回 -1
+     */
+    public static int calculateSectionEncodedSizeByPtr(MemorySegment sectionPtr) {
+        if (NativeLoader.isNotInitialized()) return -1;
+        if (sectionPtr == null || sectionPtr.equals(MemorySegment.NULL)) return -1;
+        try {
+            return CrustNative.crust_calculateEncodedSizeByPtr(sectionPtr);
+        } catch (Throwable t) {
+            t.printStackTrace();
+            return -1;
+        }
+    }
+    
+    /**
+     * 直接从 C++ Section 编码到 MemorySegment（基于指针）
+     * 
+     * @param outputBuffer 输出缓冲区
+     * @param sectionPtr Section 指针
+     * @return 写入的字节数，失败返回 -1
+     */
+    public static int encodeSectionByPtr(MemorySegment outputBuffer, MemorySegment sectionPtr) {
+        if (NativeLoader.isNotInitialized()) return -100;
+        if (sectionPtr == null || sectionPtr.equals(MemorySegment.NULL)) return -1;
+        try {
+            return CrustNative.crust_encodeSectionByPtr(
+                sectionPtr,
+                outputBuffer,
+                (int) outputBuffer.byteSize()
+            );
+        } catch (Throwable t) {
+            com.beyondtheapex.crust.Crust.LOGGER.error("[Crust] encodeSectionByPtr exception: {}", t.getMessage(), t);
+            return -200;
+        }
+    }
+    
+    /**
+     * 直接从 C++ Section 编码到 Netty ByteBuf（基于指针）
+     * 
+     * @param buf Netty ByteBuf
+     * @param sectionPtr Section 指针
+     * @return 写入的字节数，失败返回 -1
+     */
+    public static int encodeSectionToNettyByPtr(io.netty.buffer.ByteBuf buf, MemorySegment sectionPtr) {
+        if (NativeLoader.isNotInitialized()) return -100;
+        if (sectionPtr == null || sectionPtr.equals(MemorySegment.NULL)) return -1;
+        
+        // 确定编码大小
+        int encodedSize = calculateSectionEncodedSizeByPtr(sectionPtr);
+        if (encodedSize <= 0) {
+            return -1;
+        }
+        
+        // 确保容量
+        buf.ensureWritable(encodedSize);
+        
+        int writerIndex = buf.writerIndex();
+        
+        // 尝试使用 direct buffer 如果可用
+        if (buf.hasMemoryAddress()) {
+            // 直接写入 native memory
+            long address = buf.memoryAddress() + writerIndex;
+            MemorySegment segment = MemorySegment.ofAddress(address).reinterpret(encodedSize);
+            int bytesWritten = encodeSectionByPtr(segment, sectionPtr);
+            if (bytesWritten > 0) {
+                buf.writerIndex(writerIndex + bytesWritten);
+                return bytesWritten;
+            }
+            return bytesWritten;
+        }
+        
+        // 回退：使用 nio buffer
+        if (buf.nioBufferCount() > 0) {
+            ByteBuffer nioBuffer = buf.internalNioBuffer(writerIndex, encodedSize);
+            if (nioBuffer.isDirect()) {
+                MemorySegment segment = MemorySegment.ofBuffer(nioBuffer);
+                int bytesWritten = encodeSectionByPtr(segment, sectionPtr);
+                if (bytesWritten > 0) {
+                    buf.writerIndex(writerIndex + bytesWritten);
+                    return bytesWritten;
+                }
+                return bytesWritten;
+            }
+        }
+        
+        // 最后回退：分配临时 direct buffer
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment tempBuffer = arena.allocate(encodedSize);
+            int bytesWritten = encodeSectionByPtr(tempBuffer, sectionPtr);
+            if (bytesWritten > 0) {
+                // 复制到 ByteBuf
+                for (int i = 0; i < bytesWritten; i++) {
+                    buf.writeByte(tempBuffer.get(java.lang.foreign.ValueLayout.JAVA_BYTE, i));
+                }
+                return bytesWritten;
+            }
+            return bytesWritten;
         }
     }
     

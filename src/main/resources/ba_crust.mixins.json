@@ -6,15 +6,18 @@
     "LevelMixin",
     "LevelChunkMixin",
     "ProtoChunkMixin",
-    "ChunkSerializerMixin",
     "FlatLevelSourceMixin",
     "LevelChunkSectionMixin",
     "ChunkAccessMixin",
-    "ServerLevelMixin",
     "LevelLightEngineMixin",
     "ThreadedLevelLightEngineMixin",
     "HeightmapMixin",
-    "BaseContainerBlockEntityMixin"
+    "BaseContainerBlockEntityMixin",
+    "EntityMixin",
+    "BlockEntityMixin",
+    "IOWorkerMixin",
+    "ChunkMapMixin",
+    "ServerChunkCacheMixin"
   ],
   "client": [
   ],

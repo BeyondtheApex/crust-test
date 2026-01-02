@@ -77,16 +77,20 @@ CRUST_API void* crust_getWorld(int worldId);
 CRUST_API int crust_getWorldCount();
 
 // ============================================================================
-// 方块操作
+// 方块操作 (已弃用 - 使用 Direct API)
 // ============================================================================
 
+/** @deprecated 使用 crust_getBlockDirect 替代 */
 CRUST_API uint16_t crust_getBlock(int worldId, int x, int y, int z);
+/** @deprecated 使用 crust_setBlockDirect 替代 */
 CRUST_API void crust_setBlock(int worldId, int x, int y, int z, uint16_t blockId);
+/** @deprecated 使用 Direct API 替代 */
 CRUST_API void crust_getBlocksBulk(int worldId, int64_t* positions, int count, uint16_t* outBlocks);
+/** @deprecated 使用 Direct API 替代 */
 CRUST_API void crust_setBlocksBulk(int worldId, int64_t* positions, uint16_t* blockIds, int count);
 
 // ============================================================================
-// Section 管理 - 双层架构
+// Section 管理
 // ============================================================================
 
 /**
@@ -107,21 +111,16 @@ CRUST_API void crust_setBlocksBulk(int worldId, int64_t* positions, uint16_t* bl
  */
 CRUST_API void* crust_getSection(int worldId, int sx, int sy, int sz);
 
-/**
- * 获取 SectionData 指针（完整数据，12KB）
- * 慢速路径：自动 inflate，返回完整结构
- */
+/** @deprecated 使用 crust_inflateSectionDirect 替代 */
 CRUST_API void* crust_getSectionData(int worldId, int sx, int sy, int sz);
 
-/** [旧 API 兼容] 等同于 crust_getSectionData */
+/** @deprecated 使用 crust_inflateSectionDirect 替代 */
 CRUST_API void* crust_getSectionPtr(int worldId, int sx, int sy, int sz);
 
+/** @deprecated 使用 crust_ensureColumnAndGetSections 替代 */
 CRUST_API void crust_loadSection(int worldId, int sx, int sy, int sz);
 
-/**
- * 卸载 Section（释放 SectionData，保留句柄）
- * Section 句柄的生命周期跟随 ChunkColumn，调用此方法只释放底层数据
- */
+/** @deprecated Section 生命周期现在跟随 Chunk */
 CRUST_API void crust_unloadSection(int worldId, int sx, int sy, int sz);
 
 /**
@@ -132,8 +131,22 @@ CRUST_API void crust_unloadSection(int worldId, int sx, int sy, int sz);
  */
 CRUST_API void crust_unloadChunk(int worldId, int cx, int cz);
 
+/**
+ * 保存并卸载整个 Chunk
+ * 
+ * 在卸载之前先保存脏数据，确保数据不丢失。
+ * 这是推荐的卸载方式，比分开调用 saveChunk + unloadChunk 更高效。
+ * 
+ * @param managerId RegionManager ID
+ * @param worldId 世界 ID
+ * @param cx Chunk X 坐标
+ * @param cz Chunk Z 坐标
+ */
+CRUST_API void crust_saveAndUnloadChunk(int managerId, int worldId, int cx, int cz);
+
 CRUST_API int crust_hasSection(int worldId, int sx, int sy, int sz);
 CRUST_API int crust_getSectionCount(int worldId);
+/** @deprecated 使用 Section 指针直接操作 */
 CRUST_API void crust_fillSection(int worldId, int sx, int sy, int sz, uint16_t blockId);
 
 // Section 计数器访问（FFM 直接内存访问优化）
@@ -141,6 +154,150 @@ CRUST_API void* crust_getSectionObject(int worldId, int sx, int sy, int sz);
 CRUST_API uint16_t crust_getSectionNonEmptyCount(int worldId, int sx, int sy, int sz);
 CRUST_API uint16_t crust_getSectionTickingCount(int worldId, int sx, int sy, int sz);
 CRUST_API uint16_t crust_getSectionFluidCount(int worldId, int sx, int sy, int sz);
+
+// ============================================================================
+// Chunk 批量操作 API (用于 Java LevelChunk 生命周期绑定)
+// ============================================================================
+
+/**
+ * 确保 Column 存在，并返回所有 Section 指针
+ * 
+ * 此 API 用于 LevelChunk 构造时批量获取 Section 指针：
+ * 1. 如果 Column 不存在，创建新的 Column
+ * 2. 尝试从 LMDB 加载数据（如果有 RegionManager）
+ * 3. 为每个 sectionY 创建 Section（如果不存在）
+ * 4. 返回所有 Section 的指针数组
+ * 
+ * @param worldId 世界 ID
+ * @param cx Chunk X 坐标
+ * @param cz Chunk Z 坐标
+ * @param minSectionY 最小 Section Y（包含）
+ * @param sectionCount Section 数量
+ * @param outSectionPtrs 输出数组 (Section*[sectionCount])
+ * @return 1 = 成功（数据从 LMDB 加载），0 = 成功（新区块），-1 = 失败
+ */
+CRUST_API int crust_ensureColumnAndGetSections(
+    int worldId, int cx, int cz,
+    int minSectionY, int sectionCount,
+    void** outSectionPtrs);
+
+/**
+ * 膨胀 Section 并返回 SectionData 指针
+ * 
+ * 通过 Section 指针直接膨胀，不需要坐标查询。
+ * 如果已经是 INFLATED 状态，直接返回 SectionData 指针。
+ * 
+ * @param section Section 指针（从 crust_ensureColumnAndGetSections 获取）
+ * @return SectionData* (12KB)，失败返回 nullptr
+ */
+CRUST_API void* crust_inflateSectionDirect(void* section);
+
+/**
+ * 获取 Section 的 SectionData 指针（如果已膨胀）
+ * 
+ * 不会触发膨胀，只返回当前状态的数据指针。
+ * 用于检查 Section 是否已膨胀。
+ * 
+ * @param section Section 指针
+ * @return SectionData* 如果已膨胀，否则 nullptr
+ */
+CRUST_API void* crust_getSectionDataDirect(void* section);
+
+/**
+ * 通过 Section 指针写入方块
+ * 
+ * 自动处理 inflate（如果需要），并更新计数器/高度图。
+ * 
+ * @param section Section 指针
+ * @param x 局部 X (0-15)
+ * @param y 局部 Y (0-15)
+ * @param z 局部 Z (0-15)
+ * @param blockId BlockState ID
+ */
+CRUST_API void crust_setBlockDirect(void* section, int x, int y, int z, uint16_t blockId);
+
+/**
+ * 通过 Section 指针读取方块
+ * 
+ * 对于 EMPTY/UNIFORM 状态可以快速返回，不需要 inflate。
+ * 
+ * @param section Section 指针
+ * @param x 局部 X (0-15)
+ * @param y 局部 Y (0-15)
+ * @param z 局部 Z (0-15)
+ * @return BlockState ID
+ */
+CRUST_API uint16_t crust_getBlockDirect(void* section, int x, int y, int z);
+
+/**
+ * 通过 Section 指针获取非空方块计数
+ * @param section Section 指针
+ * @return 非空方块数量
+ */
+CRUST_API uint16_t crust_getNonEmptyCountDirect(void* section);
+
+/**
+ * 通过 Section 指针获取随机刻方块计数
+ * @param section Section 指针
+ * @return 随机刻方块数量
+ */
+CRUST_API uint16_t crust_getTickingCountDirect(void* section);
+
+/**
+ * 通过 Section 指针获取流体计数
+ * @param section Section 指针
+ * @return 流体数量
+ */
+CRUST_API uint16_t crust_getFluidCountDirect(void* section);
+
+// ============================================================================
+// Section 网络编码 (使用指针，推荐新代码使用)
+// ============================================================================
+
+/**
+ * 计算 Section 编码后的大小（使用指针）
+ * 
+ * @param section Section 指针
+ * @return 编码后的字节数，失败返回-1
+ */
+CRUST_API int32_t crust_calculateEncodedSizeByPtr(void* section);
+
+/**
+ * 编码 Section 到网络格式（使用指针）
+ * 
+ * @param section Section 指针
+ * @param outputBuffer 输出缓冲区
+ * @param outputBufferSize 缓冲区大小
+ * @return 写入的字节数，失败返回-1
+ */
+CRUST_API int32_t crust_encodeSectionByPtr(
+    void* section,
+    uint8_t* outputBuffer,
+    int32_t outputBufferSize
+);
+
+// ============================================================================
+// Chunk/Section Unsaved 标志管理 (与 Java ChunkAccess.unsaved 同步)
+// ============================================================================
+
+/**
+ * 检查 Chunk 是否有任何 Section 需要保存
+ * @param worldId 世界 ID
+ * @param cx Chunk X 坐标
+ * @param cz Chunk Z 坐标
+ * @return 1 = 有未保存数据，0 = 无
+ */
+CRUST_API int crust_chunkHasUnsavedSections(int worldId, int cx, int cz);
+
+/**
+ * 检查单个 Section 是否需要保存
+ * @param worldId 世界 ID
+ * @param sx Section X 坐标
+ * @param sy Section Y 坐标
+ * @param sz Section Z 坐标
+ * @return 1 = 需要保存，0 = 不需要
+ */
+CRUST_API int crust_isSectionUnsaved(int worldId, int sx, int sy, int sz);
 
 // ============================================================================
 // Section Handle 管理 (安全指针替代)
@@ -354,12 +511,15 @@ CRUST_API void crust_setHeightmapData(int worldId, int chunkX, int chunkZ, int t
 CRUST_API int crust_getHeightmapData(int worldId, int chunkX, int chunkZ, int type, int16_t* outData);
 
 // ============================================================================
-// 同步 (服务端)
+// 同步 (服务端) - 基于句柄的 API
 // ============================================================================
 
-CRUST_API int crust_getDirtySections(int worldId, int64_t* outPositions, int maxCount);
-CRUST_API void crust_markSectionClean(int worldId, int sx, int sy, int sz);
-CRUST_API void crust_markSectionDirty(int worldId, int sx, int sy, int sz);
+/**
+ * DirtyType 枚举值 (与 DirtyType.h 对应)
+ * 0 = UNSAVED - 需要保存
+ * 
+ * 注意: LIGHT_AFFECTED 现在使用独立的临时状态 API (crust_getLightAffectedSections)
+ */
 
 // ============================================================================
 // 内存统计
@@ -1708,6 +1868,160 @@ CRUST_API int crust_loadRegion(int worldId,
  * @return 0=成功, -1=文件创建失败, -2=写入失败
  */
 CRUST_API int crust_dumpBlockRegistry(const char* path);
+
+// ============================================================================
+// RegionManager - V4 区域管理器 (LMDB 后端，支持单 chunk 随机读写)
+// ============================================================================
+
+/**
+ * 获取区域大小常量 (每个区域文件包含 REGION_SIZE × REGION_SIZE 个 chunks)
+ * @return 区域大小 (默认 32)
+ */
+CRUST_API int32_t crust_getRegionSize();
+
+/**
+ * 从 chunk 坐标计算 region 坐标
+ * @param chunkX, chunkZ Chunk 坐标
+ * @param outRegionX, outRegionZ 输出: Region 坐标
+ */
+CRUST_API void crust_chunkToRegion(int32_t chunkX, int32_t chunkZ,
+                                    int32_t* outRegionX, int32_t* outRegionZ);
+
+/**
+ * 创建 RegionManager (V4 格式，LMDB 后端)
+ * 
+ * @param basePath 区域文件存储目录 (UTF-8)
+ * @param minSectionY 最小 Section Y (如 -4)
+ * @param maxSectionY 最大 Section Y (如 19)
+ * @return Manager ID，失败返回 -1
+ */
+CRUST_API int crust_createRegionManager(const char* basePath,
+                                         int8_t minSectionY,
+                                         int8_t maxSectionY);
+
+/**
+ * 销毁 RegionManager
+ */
+CRUST_API void crust_destroyRegionManager(int managerId);
+
+/**
+ * 绑定 World 到 RegionManager
+ * 
+ * 绑定后，World 在 inflate Section 时会自动从 LMDB 加载数据。
+ * 这是实现按需加载的关键 API。
+ * 
+ * @param worldId World ID
+ * @param managerId RegionManager ID
+ * @return 成功返回 true
+ */
+CRUST_API bool crust_bindWorldToRegionManager(int worldId, int managerId);
+
+/**
+ * 检查区域数据库是否存在
+ */
+CRUST_API bool crust_regionFileExists(int managerId, 
+                                       int32_t chunkX, int32_t chunkZ);
+
+/**
+ * 检查 chunk 是否存在于文件中
+ */
+CRUST_API bool crust_chunkExistsInFile(int managerId,
+                                        int32_t chunkX, int32_t chunkZ);
+
+/**
+ * 保存单个 chunk (V4 核心功能 - 真正的单 chunk 随机写入)
+ * 
+ * @param managerId RegionManager ID
+ * @param worldId World ID
+ * @param chunkX Chunk X 坐标
+ * @param chunkZ Chunk Z 坐标
+ * @return 成功返回 true
+ */
+CRUST_API bool crust_saveChunk(int managerId, int worldId,
+                                int32_t chunkX, int32_t chunkZ);
+
+/**
+ * 删除单个 chunk (V4 新功能)
+ * 
+ * @param managerId RegionManager ID
+ * @param chunkX Chunk X 坐标
+ * @param chunkZ Chunk Z 坐标
+ * @return 成功返回 true
+ */
+CRUST_API bool crust_deleteChunk(int managerId,
+                                  int32_t chunkX, int32_t chunkZ);
+
+/**
+ * 保存单个区域
+ * @return 保存的 chunk 数量，失败返回 -1
+ */
+CRUST_API int crust_saveRegion(int managerId, int worldId,
+                                int32_t regionX, int32_t regionZ);
+
+/**
+ * 保存所有脏 Section（基于 GlobalDirtyTracker）
+ * 
+ * 从 GlobalDirtyTracker 获取所有标记为 UNSAVED 的 Section，
+ * 按 Chunk 聚合后保存。这是推荐的保存方式。
+ * 
+ * @param managerId RegionManager ID
+ * @param worldId 世界 ID
+ * @return 保存的 Section 数量，失败返回 -1
+ */
+CRUST_API int crust_saveDirtySections(int managerId, int worldId);
+
+/**
+ * 检查是否有脏 Section 需要保存
+ * @param worldId 世界 ID (未使用，保留用于未来多世界支持)
+ * @return 1 = 有脏数据，0 = 无
+ */
+CRUST_API int crust_hasDirtySections(int worldId);
+
+/**
+ * 保存 World 中所有 chunks (已废弃，使用 crust_saveDirtySections)
+ * @return 保存的 chunk 数量，失败返回 -1
+ */
+CRUST_API int crust_saveAllChunks(int managerId, int worldId);
+
+/**
+ * 保存指定范围内的 chunks
+ * @return 保存的 chunk 数量，失败返回 -1
+ */
+CRUST_API int crust_saveChunksInRange(int managerId, int worldId,
+                                       int32_t minCx, int32_t minCz,
+                                       int32_t maxCx, int32_t maxCz);
+
+/**
+ * 加载单个 chunk
+ * @return 成功返回 true
+ */
+CRUST_API bool crust_loadChunk(int managerId, int worldId,
+                                int32_t chunkX, int32_t chunkZ);
+
+/**
+ * 加载单个区域 (注意: 这个与 crust_loadRegion 老 API 不同)
+ * @return 加载的 chunk 数量，失败返回 -1
+ */
+CRUST_API int crust_loadRegionEx(int managerId, int worldId,
+                                  int32_t regionX, int32_t regionZ);
+
+/**
+ * 加载指定范围内的 chunks
+ * @return 加载的 chunk 数量，失败返回 -1
+ */
+CRUST_API int crust_loadChunksInRange(int managerId, int worldId,
+                                       int32_t minCx, int32_t minCz,
+                                       int32_t maxCx, int32_t maxCz);
+
+/**
+ * 刷新所有缓存的数据库到磁盘 (V4)
+ */
+CRUST_API void crust_flushRegionManager(int managerId);
+
+/**
+ * 关闭指定区域的数据库缓存 (V4)
+ */
+CRUST_API void crust_closeRegion(int managerId, int32_t regionX, int32_t regionZ);
 
 // ============================================================================
 // Crust IO 模块 - C API

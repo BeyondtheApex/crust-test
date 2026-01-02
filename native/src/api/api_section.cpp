@@ -4,6 +4,9 @@
 
 #include "crust_api.h"
 #include "world/World.h"
+#include "section/Section.h"
+#include "sync/GlobalDirtyTracker.h"
+#include "memory/GlobalStats.h"
 
 using namespace crust;
 
@@ -40,43 +43,64 @@ CRUST_API void* crust_getSection(int worldId, int sx, int sy, int sz) {
 }
 
 /**
- * 获取 SectionData 指针（完整数据，12480 字节）
- * 
- * 这是双层架构的慢速路径：
- * - 会自动 inflate Section 到 INFLATED 状态
- * - 返回完整的 SectionData 结构（Header + BlockData + LightData）
- * 
- * 注意：频繁调用会触发 inflate，应该优先使用 crust_getSection + 快速路径判断
- * 
- * @return SectionData* 指针，失败返回 nullptr
+ * [旧 API 兼容] 获取 SectionData 指针
+ * @deprecated 使用 crust_inflateSectionDirect 替代
  */
-CRUST_API void* crust_getSectionData(int worldId, int sx, int sy, int sz) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return nullptr;
-    return world->getSectionDataPtr(sx, sy, sz);
+CRUST_API void* crust_getSectionPtr(int worldId, int sx, int sy, int sz) {
+    // 已弃用，返回 nullptr
+    return nullptr;
 }
 
 /**
- * [旧 API 兼容] 获取 SectionData 指针
- * @deprecated 使用 crust_getSection (快速) 或 crust_getSectionData (完整)
+ * [旧 API] 获取 SectionData 指针
+ * @deprecated 使用 crust_inflateSectionDirect 替代
  */
-CRUST_API void* crust_getSectionPtr(int worldId, int sx, int sy, int sz) {
-    return crust_getSectionData(worldId, sx, sy, sz);
+CRUST_API void* crust_getSectionData(int worldId, int sx, int sy, int sz) {
+    // 已弃用，返回 nullptr
+    return nullptr;
 }
 
+/**
+ * [旧 API] 加载 Section
+ * @deprecated 使用 crust_ensureColumnAndGetSections 替代
+ */
 CRUST_API void crust_loadSection(int worldId, int sx, int sy, int sz) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return;
-    world->loadSection(sx, sy, sz);
+    // 已弃用，无操作
 }
 
+/**
+ * [旧 API] 卸载 Section
+ * @deprecated Section 生命周期现在跟随 Chunk
+ */
 CRUST_API void crust_unloadSection(int worldId, int sx, int sy, int sz) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return;
-    world->unloadSection(sx, sy, sz);
+    // 已弃用，无操作
 }
 
 CRUST_API void crust_unloadChunk(int worldId, int cx, int cz) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return;
+    world->unloadChunk(cx, cz);
+}
+
+// 外部声明（实现在 api_region_manager_v4.cpp）
+extern "C" bool crust_saveChunk(int managerId, int worldId, int chunkX, int chunkZ);
+
+/**
+ * 保存并卸载区块
+ * 
+ * 在卸载区块之前先保存脏数据，确保数据不丢失。
+ * 这是推荐的卸载方式。
+ * 
+ * @param managerId RegionManager ID
+ * @param worldId World ID
+ * @param cx Chunk X 坐标
+ * @param cz Chunk Z 坐标
+ */
+CRUST_API void crust_saveAndUnloadChunk(int managerId, int worldId, int cx, int cz) {
+    // 先保存
+    crust_saveChunk(managerId, worldId, cx, cz);
+    
+    // 再卸载
     World* world = WorldManager::getInstance().getWorld(worldId);
     if (!world) return;
     world->unloadChunk(cx, cz);
@@ -94,10 +118,12 @@ CRUST_API int crust_getSectionCount(int worldId) {
     return static_cast<int>(world->getSectionCount());
 }
 
+/**
+ * [旧 API] 填充 Section
+ * @deprecated 使用 Section 指针直接操作
+ */
 CRUST_API void crust_fillSection(int worldId, int sx, int sy, int sz, uint16_t blockId) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return;
-    world->fillSection(sx, sy, sz, blockId);
+    // 已弃用，无操作
 }
 
 // ============================================================================
@@ -232,4 +258,194 @@ CRUST_API void crust_updateCountersAndMask(int worldId, int sx, int sy, int sz,
             column->updateNonEmptyStatus(sy, isNonEmpty);
         }
     }
+}
+
+// ============================================================================
+// Unsaved 标志管理 API (与 Java ChunkAccess.unsaved 同步)
+// ============================================================================
+
+/**
+ * 检查 Chunk 是否有任何 Section 需要保存
+ * 
+ * 遍历所有 Section 检查 FLAG_UNSAVED。只要有一个 Section 标记为脏，
+ * 就返回 true。这与原版 ChunkAccess.isUnsaved() 语义对应。
+ * 
+ * 注意：markChunkUnsaved 只标记 MIN_SECTION_Y 的 Section，
+ * 但实际方块写入会标记对应 Section。此函数检查所有 Section。
+ */
+CRUST_API int crust_chunkHasUnsavedSections(int worldId, int cx, int cz) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return 0;
+    
+    ChunkColumn* column = world->getColumn(cx, cz);
+    if (!column) return 0;
+    
+    // 遍历所有 section 检查 FLAG_UNSAVED
+    for (int sy = ChunkColumn::MIN_SECTION_Y; sy <= ChunkColumn::MAX_SECTION_Y; ++sy) {
+        Section* section = column->getSection(sy);
+        if (section && section->isUnsaved()) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/**
+ * 检查单个 Section 是否需要保存
+ * 
+ * 注意：此 API 一般不需要从 Java 调用，chunkHasUnsavedSections 更常用。
+ */
+CRUST_API int crust_isSectionUnsaved(int worldId, int sx, int sy, int sz) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return 0;
+    
+    Section* section = world->getSection(sx, sy, sz);
+    if (!section) return 0;
+    
+    return section->isUnsaved() ? 1 : 0;
+}
+
+// ============================================================================
+// Chunk 批量操作 API (用于 Java LevelChunk 生命周期绑定)
+// ============================================================================
+
+/**
+ * 确保 Column 存在，并返回所有 Section 指针
+ * 
+ * 此 API 用于 LevelChunk 构造时批量获取 Section 指针：
+ * 1. 如果 Column 不存在，创建新的 Column
+ * 2. 尝试从 LMDB 加载数据（如果有 RegionManager）
+ * 3. 为每个 sectionY 创建 Section（如果不存在）
+ * 4. 返回所有 Section 的指针数组
+ * 
+ * @param worldId 世界 ID
+ * @param cx Chunk X 坐标
+ * @param cz Chunk Z 坐标
+ * @param minSectionY 最小 Section Y（包含）
+ * @param sectionCount Section 数量
+ * @param outSectionPtrs 输出数组 (Section*[sectionCount])
+ * @return 1 = 成功（数据从 LMDB 加载），0 = 成功（新区块），-1 = 失败
+ */
+CRUST_API int crust_ensureColumnAndGetSections(
+    int worldId, int cx, int cz,
+    int minSectionY, int sectionCount,
+    void** outSectionPtrs) {
+    
+    if (!outSectionPtrs || sectionCount <= 0) return -1;
+    
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return -1;
+    
+    // 检查 Column 是否已存在（用于判断是否从 LMDB 加载）
+    bool existedBefore = (world->getColumn(cx, cz) != nullptr);
+    
+    // 获取或创建 Column
+    ChunkColumn* column = world->getOrCreateColumn(cx, cz);
+    if (!column) return -1;
+    
+    // 如果 Column 是新创建的，尝试从 LMDB 加载
+    bool loadedFromLmdb = false;
+    if (!existedBefore) {
+        // TODO: 这里应该调用 RegionManager 加载 chunk 数据
+        // 目前 World::getSectionDataPtr 会在需要时自动从 LMDB 加载
+        // 但我们可以在这里提前批量加载
+    }
+    
+    // 为每个 sectionY 获取或创建 Section
+    for (int i = 0; i < sectionCount; i++) {
+        int sy = minSectionY + i;
+        Section* section = column->getSection(sy);
+        
+        if (!section) {
+            // 创建新的 EMPTY Section
+            auto [newSection, handle] = Section::createWithHandle();
+            column->setSectionByHandle(sy, newSection, handle);
+            section = newSection;
+        }
+        
+        outSectionPtrs[i] = section;
+    }
+    
+    // 返回值：1 = 从 LMDB 加载，0 = 新区块
+    return existedBefore ? 1 : 0;
+}
+
+/**
+ * 膨胀 Section 并返回 SectionData 指针
+ * 
+ * 通过 Section 指针直接膨胀，不需要坐标查询。
+ * 如果已经是 INFLATED 状态，直接返回 SectionData 指针。
+ */
+CRUST_API void* crust_inflateSectionDirect(void* sectionPtr) {
+    if (!sectionPtr) return nullptr;
+    
+    Section* section = static_cast<Section*>(sectionPtr);
+    return section->ensureInflated();
+}
+
+/**
+ * 获取 Section 的 SectionData 指针（如果已膨胀）
+ * 
+ * 不会触发膨胀，只返回当前状态的数据指针。
+ */
+CRUST_API void* crust_getSectionDataDirect(void* sectionPtr) {
+    if (!sectionPtr) return nullptr;
+    
+    Section* section = static_cast<Section*>(sectionPtr);
+    return section->getSectionData();
+}
+
+/**
+ * 通过 Section 指针写入方块
+ * 
+ * 自动处理 inflate（如果需要），并更新计数器。
+ * 注意：此 API 不更新高度图，需要另外调用高度图更新。
+ */
+CRUST_API void crust_setBlockDirect(void* sectionPtr, int x, int y, int z, uint16_t blockId) {
+    if (!sectionPtr) return;
+    
+    Section* section = static_cast<Section*>(sectionPtr);
+    section->setBlock(x, y, z, blockId);
+}
+
+/**
+ * 通过 Section 指针读取方块
+ * 
+ * 对于 EMPTY/UNIFORM 状态可以快速返回，不需要 inflate。
+ */
+CRUST_API uint16_t crust_getBlockDirect(void* sectionPtr, int x, int y, int z) {
+    if (!sectionPtr) return 0;
+    
+    Section* section = static_cast<Section*>(sectionPtr);
+    return section->getBlock(x, y, z);
+}
+
+/**
+ * 通过 Section 指针获取非空方块计数
+ */
+CRUST_API uint16_t crust_getNonEmptyCountDirect(void* sectionPtr) {
+    if (!sectionPtr) return 0;
+    
+    Section* section = static_cast<Section*>(sectionPtr);
+    return section->getNonEmptyCount();
+}
+
+/**
+ * 通过 Section 指针获取随机刻方块计数
+ */
+CRUST_API uint16_t crust_getTickingCountDirect(void* sectionPtr) {
+    if (!sectionPtr) return 0;
+    
+    Section* section = static_cast<Section*>(sectionPtr);
+    return section->getTickingCount();
+}
+
+/**
+ * 通过 Section 指针获取流体计数
+ */
+CRUST_API uint16_t crust_getFluidCountDirect(void* sectionPtr) {
+    if (!sectionPtr) return 0;
+    
+    Section* section = static_cast<Section*>(sectionPtr);
+    return section->getFluidCount();
 }

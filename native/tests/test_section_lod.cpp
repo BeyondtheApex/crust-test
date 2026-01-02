@@ -288,15 +288,15 @@ TEST_F(SectionLODTest, UnsavedFlag) {
     // 新创建的 Section 默认不需要保存
     EXPECT_FALSE(section.isUnsaved());
     
-    // 设置方块后应自动标记为未保存
-    section.setBlock(0, 0, 0, 1);
+    // 手动设置脏标记（Section::setBlock 不再自动设置，由 World 层负责）
+    section.setFlag(Section::FLAG_UNSAVED);
     EXPECT_TRUE(section.isUnsaved());
     
     // 清除未保存标记
-    section.clearUnsaved();
+    section.clearFlag(Section::FLAG_UNSAVED);
     EXPECT_FALSE(section.isUnsaved());
     
-    // 再次修改应重新标记
-    section.setBlock(1, 1, 1, 2);
+    // 再次标记
+    section.setFlag(Section::FLAG_UNSAVED);
     EXPECT_TRUE(section.isUnsaved());
 }

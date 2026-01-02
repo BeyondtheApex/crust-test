@@ -57,6 +57,63 @@ add_compile_definitions(CRUST_USE_LZ4_HC)
 message(STATUS "Using LZ4 for compression")
 
 # ============================================================================
+# ZSTD 压缩库 (高压缩比，适合 Section 存储)
+# ============================================================================
+set(ZSTD_DIR ${CMAKE_SOURCE_DIR}/third_party/zstd/lib)
+add_library(zstd STATIC
+    # Common
+    ${ZSTD_DIR}/common/debug.c
+    ${ZSTD_DIR}/common/entropy_common.c
+    ${ZSTD_DIR}/common/error_private.c
+    ${ZSTD_DIR}/common/fse_decompress.c
+    ${ZSTD_DIR}/common/pool.c
+    ${ZSTD_DIR}/common/threading.c
+    ${ZSTD_DIR}/common/xxhash.c
+    ${ZSTD_DIR}/common/zstd_common.c
+    # Compress
+    ${ZSTD_DIR}/compress/fse_compress.c
+    ${ZSTD_DIR}/compress/hist.c
+    ${ZSTD_DIR}/compress/huf_compress.c
+    ${ZSTD_DIR}/compress/zstd_compress.c
+    ${ZSTD_DIR}/compress/zstd_compress_literals.c
+    ${ZSTD_DIR}/compress/zstd_compress_sequences.c
+    ${ZSTD_DIR}/compress/zstd_compress_superblock.c
+    ${ZSTD_DIR}/compress/zstd_double_fast.c
+    ${ZSTD_DIR}/compress/zstd_fast.c
+    ${ZSTD_DIR}/compress/zstd_lazy.c
+    ${ZSTD_DIR}/compress/zstd_ldm.c
+    ${ZSTD_DIR}/compress/zstd_opt.c
+    ${ZSTD_DIR}/compress/zstd_preSplit.c
+    ${ZSTD_DIR}/compress/zstdmt_compress.c
+    # Decompress
+    ${ZSTD_DIR}/decompress/huf_decompress.c
+    ${ZSTD_DIR}/decompress/zstd_ddict.c
+    ${ZSTD_DIR}/decompress/zstd_decompress.c
+    ${ZSTD_DIR}/decompress/zstd_decompress_block.c
+)
+target_include_directories(zstd PUBLIC ${ZSTD_DIR})
+# ZSTD 无需额外宏定义（头文件已自动处理）
+add_compile_definitions(CRUST_USE_ZSTD)
+message(STATUS "Using ZSTD for high-ratio compression")
+
+# ============================================================================
+# LMDB 数据库库 (V4 格式支持)
+# ============================================================================
+# LMDB 是 C 代码，需要单独编译
+add_library(lmdb STATIC
+    third_party/lmdb/mdb.c
+    third_party/lmdb/midl.c
+)
+target_include_directories(lmdb PUBLIC ${CMAKE_SOURCE_DIR}/third_party/lmdb)
+
+# Windows 需要 ntdll
+if(WIN32)
+    target_link_libraries(lmdb PRIVATE ntdll)
+endif()
+
+message(STATUS "Using LMDB for V4 storage format")
+
+# ============================================================================
 # mimalloc 集成（高性能内存分配器）
 # ============================================================================
 option(USE_MIMALLOC "Use mimalloc for memory allocation" ON)
@@ -130,8 +187,9 @@ set(CRUST_SOURCES
     # src/spatial/SectionIndex.cpp  # 暂时不用,依赖旧 API
     
     # Sync 模块
-    # src/sync/DirtyTracker.cpp  # 已废弃，移至 deprecated/，使用 TypedDirtyTracker
-    src/sync/TypedDirtyTracker.cpp
+    # src/sync/DirtyTracker.cpp  # 已废弃
+    # src/sync/TypedDirtyTracker.cpp  # 已废弃，使用 GlobalDirtyTracker
+    src/sync/GlobalDirtyTracker.cpp
     
     # World 模块
     src/world/World.cpp
@@ -146,6 +204,11 @@ set(CRUST_SOURCES
     # IO 模块
     src/io/CrustRegionMmapIO.cpp
     src/io/CrustRegionCompressedIO.cpp
+    
+    # IO V4 格式 (LMDB backend)
+    src/io/CrustLMDB.cpp
+    src/io/CrustRegionV4.cpp
+    src/io/CrustRegionManagerV4.cpp
     
     # IO 网络编解码模块
     src/io/VarInt.cpp
@@ -170,10 +233,15 @@ set(CRUST_SOURCES
     src/api/api_blockentity.cpp
     src/api/api_lighting.cpp
     src/api/api_region_io.cpp
+    # src/api/api_region_manager.cpp  # 已废弃，使用 V4 版本
+    src/api/api_region_manager_v4.cpp  # V4 版本 (LMDB 后端)
     src/api/api_tick.cpp
     src/api/api_entity.cpp
     src/api/api_structure.cpp
     src/api/api_container.cpp
+    
+    # IO 模块
+    src/io/CrustRegionManager.cpp
 )
 
 # 创建动态库
@@ -182,6 +250,14 @@ add_library(crust_native SHARED ${CRUST_SOURCES})
 # 链接 LZ4
 target_link_libraries(crust_native PRIVATE lz4)
 target_include_directories(crust_native PRIVATE ${CMAKE_SOURCE_DIR}/third_party/lz4)
+
+# 链接 ZSTD
+target_link_libraries(crust_native PRIVATE zstd)
+target_include_directories(crust_native PRIVATE ${ZSTD_DIR})
+
+# 链接 LMDB
+target_link_libraries(crust_native PRIVATE lmdb)
+target_include_directories(crust_native PRIVATE ${CMAKE_SOURCE_DIR}/third_party/lmdb)
 
 # 添加 ankerl::unordered_dense (header-only)
 target_include_directories(crust_native PRIVATE ${CMAKE_SOURCE_DIR}/third_party)

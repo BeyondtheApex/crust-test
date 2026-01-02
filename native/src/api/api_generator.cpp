@@ -5,6 +5,7 @@
 #include "crust_api.h"
 #include "generator/ChunkGenerator.h"
 #include "world/World.h"
+#include "sync/GlobalDirtyTracker.h"
 
 using namespace crust;
 
@@ -48,12 +49,10 @@ int crust_generateSection(int worldId, int chunkX, int chunkZ,
         return -1;
     }
     
-    // 确保 Section 存在
+    // 获取或创建 Section
     int sectionX = chunkX;  // Section 坐标和区块坐标相同
     int sectionZ = chunkZ;
-    world->loadSection(sectionX, sectionY, sectionZ);
-    
-    Section* section = world->getSection(sectionX, sectionY, sectionZ);
+    Section* section = world->getOrCreateSection(sectionX, sectionY, sectionZ);
     if (!section) {
         return -1;
     }
@@ -62,7 +61,11 @@ int crust_generateSection(int worldId, int chunkX, int chunkZ,
     GenerationResult result = generator->generateSection(ctx, section);
     
     if (result.success) {
-        world->markSectionDirty(sectionX, sectionY, sectionZ);
+        // 标记 Chunk 需要保存
+        GlobalDirtyTracker::getInstance().markDirty(
+    DirtyType::UNSAVED, 
+    GlobalDirtyTracker::packSectionPos(sectionX, sectionY, sectionZ)
+);
         return result.blocksGenerated;
     }
     
@@ -87,10 +90,7 @@ int crust_generateChunk(int worldId, int chunkX, int chunkZ,
     GenerationResult result = generator->generateChunk(ctx, minSectionY, maxSectionY);
     
     if (result.success) {
-        // 标记所有生成的 Section 为脏
-        for (int sy = minSectionY; sy <= maxSectionY; ++sy) {
-            world->markSectionDirty(chunkX, sy, chunkZ);
-        }
+        // 注意：每个 Section 的脏标记已在 ChunkGenerator::generateChunk 内部处理
         return result.blocksGenerated;
     }
     

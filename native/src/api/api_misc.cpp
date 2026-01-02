@@ -6,8 +6,11 @@
 #include "world/World.h"
 #include "world/ChunkColumn.h"
 #include "memory/GlobalStats.h"
+#include "memory/SectionPool.h"
+#include "sync/GlobalDirtyTracker.h"
 #include "BlockStateRegistry.h"
 #include "Logger.h"
+#include <vector>
 
 using namespace crust;
 
@@ -78,28 +81,6 @@ CRUST_API int crust_getHeightmapData(int worldId, int chunkX, int chunkZ, int ty
     World* world = WorldManager::getInstance().getWorld(worldId);
     if (!world) return 0;
     return world->getHeightmapData(chunkX, chunkZ, type, outData) ? 1 : 0;
-}
-
-// ============================================================================
-// 同步 (服务端)
-// ============================================================================
-
-CRUST_API int crust_getDirtySections(int worldId, int64_t* outPositions, int maxCount) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return 0;
-    return world->getDirtySections(outPositions, maxCount);
-}
-
-CRUST_API void crust_markSectionClean(int worldId, int sx, int sy, int sz) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return;
-    world->markSectionClean(sx, sy, sz);
-}
-
-CRUST_API void crust_markSectionDirty(int worldId, int sx, int sy, int sz) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return;
-    world->markSectionDirty(sx, sy, sz);
 }
 
 // ============================================================================

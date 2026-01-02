@@ -124,10 +124,19 @@ uint8_t getSkyLight(World* world, int x, int y, int z) {
  * @param maxUpdates 最大更新数量 (0=无限制)
  */
 void setBlockWithLighting(World* world, int x, int y, int z, uint16_t blockId, int maxUpdates = 0) {
+    // 获取旧方块 ID
+    uint16_t oldBlockId = world->getBlock(x, y, z);
+    
+    // 设置方块 (World::setBlock 不再调用光照)
     world->setBlock(x, y, z, blockId);
-    // setBlock() 已经调用 lightEngine_->checkBlock()
-    // 需要手动调用 runLightUpdates() 来执行传播
-    world->getLightEngine()->runLightUpdates(world, maxUpdates);
+    
+    // 手动调用光照引擎 checkBlock
+    LightEngine* lightEngine = world->getLightEngine();
+    if (lightEngine) {
+        lightEngine->checkBlock(world, x, y, z, oldBlockId, blockId);
+        // 执行光照传播
+        lightEngine->runLightUpdates(world, maxUpdates);
+    }
 }
 
 // ============================================================================
