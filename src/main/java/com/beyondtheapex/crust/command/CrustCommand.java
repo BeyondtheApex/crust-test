@@ -80,6 +80,8 @@ public class CrustCommand {
                             .executes(ctx -> dumpRegistry(ctx, StringArgumentType.getString(ctx, "name")))))
                     .then(Commands.literal("clear")
                         .executes(CrustCommand::dumpClear)))
+                .then(Commands.literal("validateir")
+                    .executes(CrustCommand::validateIR))
         );
         
         Crust.LOGGER.info("[Crust] Commands registered");
@@ -623,5 +625,41 @@ public class CrustCommand {
         source.sendSystemMessage(Component.literal(result));
         
         return 1;
+    }
+    
+    /**
+     * /crust validateir - 验证 DensityIR 与原版行为一致性
+     */
+    private static int validateIR(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        
+        source.sendSystemMessage(Component.literal("§e[Crust] 开始验证 DensityIR..."));
+        
+        try {
+            com.beyondtheapex.crust.native_bridge.DensityIRValidator validator = 
+                new com.beyondtheapex.crust.native_bridge.DensityIRValidator();
+            
+            // 运行基础测试 + Spline 测试
+            boolean allPassed = validator.runAllTests();
+            
+            // 如果有服务器实例，运行服务端相关测试
+            if (source.getServer() != null) {
+                source.sendSystemMessage(Component.literal("§e[Crust] 运行服务端相关测试..."));
+                allPassed &= validator.validateNoiseWithServer(source.getServer());
+                allPassed &= validator.validateRealWorldFunctions(source.getServer());
+            }
+            
+            if (allPassed) {
+                source.sendSystemMessage(Component.literal("§a[Crust] 所有 IR 验证测试通过！"));
+            } else {
+                source.sendSystemMessage(Component.literal("§c[Crust] 部分 IR 验证测试失败，请查看日志"));
+            }
+            
+            return allPassed ? 1 : 0;
+        } catch (Exception e) {
+            source.sendSystemMessage(Component.literal("§c[Crust] IR 验证出错: " + e.getMessage()));
+            Crust.LOGGER.error("IR validation error", e);
+            return 0;
+        }
     }
 }

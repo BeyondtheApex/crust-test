@@ -4,6 +4,7 @@
 
 #include "crust_api.h"
 #include "world/World.h"
+#include "world/ChunkColumn.h"
 #include "section/Section.h"
 #include "sync/GlobalDirtyTracker.h"
 #include "memory/GlobalStats.h"
@@ -152,6 +153,40 @@ CRUST_API void* crust_getSectionObject(int worldId, int sx, int sy, int sz) {
     return world->getSection(sx, sy, sz);
 }
 
+// ============================================================================
+// ChunkColumn 直接内存访问 API (FFM 优化)
+// ============================================================================
+
+/**
+ * 获取 ChunkColumn 对象的内存地址
+ * 
+ * Java 调度器可通过 FFM 直接读取 sectionStatus_[256] 缓存数组，
+ * 避免 JNI 调用开销，实现高效的依赖扫描。
+ * 
+ * @param worldId World ID
+ * @param chunkX Chunk X 坐标
+ * @param chunkZ Chunk Z 坐标
+ * @return ChunkColumn* 指针地址，不存在返回 0
+ */
+CRUST_API uint64_t crust_getChunkColumnAddress(int worldId, int chunkX, int chunkZ) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return 0;
+    
+    ChunkColumn* column = world->getColumn(chunkX, chunkZ);
+    return reinterpret_cast<uint64_t>(column);
+}
+
+/**
+ * 获取或创建 ChunkColumn 对象的内存地址
+ */
+CRUST_API uint64_t crust_getOrCreateChunkColumnAddress(int worldId, int chunkX, int chunkZ) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return 0;
+    
+    ChunkColumn* column = world->getOrCreateColumn(chunkX, chunkZ);
+    return reinterpret_cast<uint64_t>(column);
+}
+
 /**
  * 获取非空方块计数（兼容接口）
  */
@@ -216,6 +251,139 @@ CRUST_API void crust_syncNonEmptyMask(int worldId, int sx, int sy, int sz, int i
     
     column->updateNonEmptyStatus(sy, isNonEmpty != 0);
 }
+
+// ============================================================================
+// Phase A 元数据管理
+// ============================================================================
+
+CRUST_API int crust_isPhaseAComputed(int worldId, int cx, int cz) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return 0;
+    
+    ChunkColumn* column = world->getColumn(cx, cz);
+    if (!column) return 0;
+    
+    return column->isPhaseAComputed() ? 1 : 0;
+}
+
+CRUST_API void crust_setSurfaceSectionY(int worldId, int cx, int cz, 
+                                         int localX, int localZ, int8_t sectionY) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return;
+    
+    ChunkColumn* column = world->getColumn(cx, cz);
+    if (!column) return;
+    
+    column->setSurfaceSectionY(localX, localZ, sectionY);
+}
+
+CRUST_API int8_t crust_getSurfaceSectionY(int worldId, int cx, int cz, 
+                                           int localX, int localZ) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return 0;
+    
+    ChunkColumn* column = world->getColumn(cx, cz);
+    if (!column) return 0;
+    
+    return column->getSurfaceSectionY(localX, localZ);
+}
+
+CRUST_API int8_t* crust_getSurfaceSectionYArray(int worldId, int cx, int cz) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return nullptr;
+    
+    ChunkColumn* column = world->getColumn(cx, cz);
+    if (!column) return nullptr;
+    
+    return column->getSurfaceSectionYArray();
+}
+
+CRUST_API void crust_setNeedsGeneration(int worldId, int sx, int sy, int sz, int needsGeneration) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return;
+    
+    int cx = sx;  // Section X == Chunk X
+    int cz = sz;  // Section Z == Chunk Z
+    
+    ChunkColumn* column = world->getColumn(cx, cz);
+    if (!column) return;
+    
+    column->setNeedsGeneration(sy, needsGeneration != 0);
+}
+
+CRUST_API int crust_needsGeneration(int worldId, int sx, int sy, int sz) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return 0;
+    
+    int cx = sx;
+    int cz = sz;
+    
+    ChunkColumn* column = world->getColumn(cx, cz);
+    if (!column) return 0;
+    
+    return column->needsGeneration(sy) ? 1 : 0;
+}
+
+CRUST_API void crust_markSectionCompleted(int worldId, int sx, int sy, int sz) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return;
+    
+    int cx = sx;
+    int cz = sz;
+    
+    ChunkColumn* column = world->getColumn(cx, cz);
+    if (!column) return;
+    
+    column->markSectionCompleted(sy);
+}
+
+CRUST_API int crust_isSectionCompleted(int worldId, int sx, int sy, int sz) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return 0;
+    
+    int cx = sx;
+    int cz = sz;
+    
+    ChunkColumn* column = world->getColumn(cx, cz);
+    if (!column) return 0;
+    
+    return column->isSectionCompleted(sy) ? 1 : 0;
+}
+
+CRUST_API int crust_isColumnFullyGenerated(int worldId, int cx, int cz) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return 0;
+    
+    ChunkColumn* column = world->getColumn(cx, cz);
+    if (!column) return 0;
+    
+    return column->isColumnFullyGenerated() ? 1 : 0;
+}
+
+CRUST_API void crust_setPhaseAComputed(int worldId, int cx, int cz) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return;
+    
+    ChunkColumn* column = world->getColumn(cx, cz);
+    if (!column) return;
+    
+    column->setPhaseAComputed(0, 0);  // minSurfaceY, maxSurfaceY 暂时不使用
+}
+
+CRUST_API void crust_resetGenerationState(int worldId, int cx, int cz) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return;
+    
+    ChunkColumn* column = world->getColumn(cx, cz);
+    if (!column) return;
+    
+    column->resetGenerationState();
+}
+
+// ============================================================================
+// 注意：Section 3D 依赖检查已移至 Java 侧 (SectionGenerationStatus.getDependencies)
+// 因为调度器在 Java，状态数据通过 FFM 直读，无需 C++ API
+// ============================================================================
 
 /**
  * 增量更新计数器并同步 nonEmptyMask

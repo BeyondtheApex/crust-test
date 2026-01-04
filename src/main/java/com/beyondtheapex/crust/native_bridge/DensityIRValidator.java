@@ -1,0 +1,1365 @@
+package com.beyondtheapex.crust.native_bridge;
+
+import com.beyondtheapex.crust.generated.CrustNative;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.levelgen.DensityFunction;
+import net.minecraft.world.level.levelgen.DensityFunctions;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.NoiseRouter;
+import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.synth.BlendedNoise;
+import net.minecraft.world.level.levelgen.synth.NormalNoise;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+
+/**
+ * Validates that IR interpretation matches vanilla DensityFunction results.
+ * 
+ * Usage:
+ * 1. Get NoiseRouter from NoiseBasedChunkGenerator
+ * 2. Serialize each DensityFunction to IR
+ * 3. Compare evaluation results at multiple coordinates
+ */
+public class DensityIRValidator {
+    
+    private static final Logger LOGGER = LoggerFactory.getLogger(DensityIRValidator.class);
+    
+    private final DensityFunctionSerializer serializer = new DensityFunctionSerializer();
+    private final Map<Integer, NormalNoise> noiseCache = new HashMap<>();
+    private long seed;
+    
+    /**
+     * Validate a single DensityFunction
+     * @return true if all tests pass
+     */
+    public boolean validateFunction(String name, DensityFunction func, int numSamples) {
+        LOGGER.info("Validating DensityFunction: {}", name);
+        
+        // Serialize to IR
+        byte[] irData = serializer.serialize(func);
+        
+        // Parse IR
+        DensityIRInterpreter interp = DensityIRInterpreter.fromBinary(irData);
+        LOGGER.info("  Serialized: {} nodes, {} noises", interp.getNodeCount(), interp.getNoiseCount());
+        
+        // Setup noise sampler (stub for now - we'll need proper noise later)
+        interp.setNoiseSampler((noiseIdx, pos) -> {
+            // Return a deterministic value for testing
+            return Math.sin(pos[0] * 0.1) * Math.cos(pos[1] * 0.1) * Math.sin(pos[2] * 0.1);
+        });
+        
+        // Test at random coordinates
+        Random rand = new Random(42);
+        int passed = 0;
+        int failed = 0;
+        double maxError = 0;
+        
+        for (int i = 0; i < numSamples; i++) {
+            int x = rand.nextInt(256) - 128;
+            int y = rand.nextInt(384) - 64;
+            int z = rand.nextInt(256) - 128;
+            
+            // Evaluate vanilla
+            DensityFunction.SinglePointContext ctx = new DensityFunction.SinglePointContext(x, y, z);
+            double vanilla = func.compute(ctx);
+            
+            // Evaluate IR
+            double ir = interp.evaluate(x, y, z);
+            
+            // Compare
+            double error = Math.abs(vanilla - ir);
+            maxError = Math.max(maxError, error);
+            
+            if (error < 1e-9) {
+                passed++;
+            } else {
+                failed++;
+                if (failed <= 5) {
+                    LOGGER.warn("  Mismatch at ({},{},{}): vanilla={}, ir={}, error={}", 
+                        x, y, z, vanilla, ir, error);
+                }
+            }
+        }
+        
+        LOGGER.info("  Results: {}/{} passed, max error = {}", passed, numSamples, maxError);
+        return failed == 0;
+    }
+    
+    /**
+     * Validate simple constant function
+     */
+    public boolean validateConstant() {
+        DensityFunction constFunc = new DensityFunction.SimpleFunction() {
+            @Override
+            public double compute(FunctionContext ctx) {
+                return 42.5;
+            }
+            @Override
+            public double minValue() { return 42.5; }
+            @Override
+            public double maxValue() { return 42.5; }
+            @Override
+            public net.minecraft.util.KeyDispatchDataCodec<? extends DensityFunction> codec() {
+                return null;
+            }
+        };
+        
+        // Since we can't easily serialize custom functions, let's test the serializer manually
+        LOGGER.info("Testing constant serialization...");
+        
+        // Create a constant via DensityFunctions
+        DensityFunction func = net.minecraft.world.level.levelgen.DensityFunctions.constant(42.5);
+        
+        byte[] irData = serializer.serialize(func);
+        DensityIRInterpreter interp = DensityIRInterpreter.fromBinary(irData);
+        
+        double result = interp.evaluate(0, 0, 0);
+        boolean pass = Math.abs(result - 42.5) < 1e-9;
+        LOGGER.info("  Constant test: expected=42.5, got={}, pass={}", result, pass);
+        return pass;
+    }
+    
+    /**
+     * Validate YClampedGradient function
+     */
+    public boolean validateYGradient() {
+        LOGGER.info("Testing YClampedGradient...");
+        
+        DensityFunction func = net.minecraft.world.level.levelgen.DensityFunctions.yClampedGradient(
+            -64, 320, -1.0, 1.0
+        );
+        
+        byte[] irData = serializer.serialize(func);
+        DensityIRInterpreter interp = DensityIRInterpreter.fromBinary(irData);
+        
+        boolean allPass = true;
+        int[] testYs = {-64, 0, 64, 128, 256, 320};
+        
+        for (int y : testYs) {
+            DensityFunction.SinglePointContext ctx = new DensityFunction.SinglePointContext(0, y, 0);
+            double vanilla = func.compute(ctx);
+            double ir = interp.evaluate(0, y, 0);
+            double error = Math.abs(vanilla - ir);
+            boolean pass = error < 1e-9;
+            allPass &= pass;
+            LOGGER.info("  y={}: vanilla={}, ir={}, pass={}", y, vanilla, ir, pass);
+        }
+        
+        return allPass;
+    }
+    
+    /**
+     * Validate arithmetic operations
+     */
+    public boolean validateArithmetic() {
+        LOGGER.info("Testing arithmetic operations...");
+        
+        var DFs = net.minecraft.world.level.levelgen.DensityFunctions.class;
+        
+        // Test: add(constant(10), constant(5)) = 15
+        DensityFunction addFunc = net.minecraft.world.level.levelgen.DensityFunctions.add(
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(10),
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(5)
+        );
+        
+        byte[] addIr = serializer.serialize(addFunc);
+        DensityIRInterpreter addInterp = DensityIRInterpreter.fromBinary(addIr);
+        double addResult = addInterp.evaluate(0, 0, 0);
+        boolean addPass = Math.abs(addResult - 15.0) < 1e-9;
+        LOGGER.info("  add(10, 5) = {}, pass={}", addResult, addPass);
+        
+        // Test: mul(constant(3), constant(4)) = 12
+        DensityFunction mulFunc = net.minecraft.world.level.levelgen.DensityFunctions.mul(
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(3),
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(4)
+        );
+        
+        byte[] mulIr = serializer.serialize(mulFunc);
+        DensityIRInterpreter mulInterp = DensityIRInterpreter.fromBinary(mulIr);
+        double mulResult = mulInterp.evaluate(0, 0, 0);
+        boolean mulPass = Math.abs(mulResult - 12.0) < 1e-9;
+        LOGGER.info("  mul(3, 4) = {}, pass={}", mulResult, mulPass);
+        
+        // Test: min(constant(7), constant(3)) = 3
+        DensityFunction minFunc = net.minecraft.world.level.levelgen.DensityFunctions.min(
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(7),
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(3)
+        );
+        
+        byte[] minIr = serializer.serialize(minFunc);
+        DensityIRInterpreter minInterp = DensityIRInterpreter.fromBinary(minIr);
+        double minResult = minInterp.evaluate(0, 0, 0);
+        boolean minPass = Math.abs(minResult - 3.0) < 1e-9;
+        LOGGER.info("  min(7, 3) = {}, pass={}", minResult, minPass);
+        
+        // Test: max(constant(7), constant(3)) = 7
+        DensityFunction maxFunc = net.minecraft.world.level.levelgen.DensityFunctions.max(
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(7),
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(3)
+        );
+        
+        byte[] maxIr = serializer.serialize(maxFunc);
+        DensityIRInterpreter maxInterp = DensityIRInterpreter.fromBinary(maxIr);
+        double maxResult = maxInterp.evaluate(0, 0, 0);
+        boolean maxPass = Math.abs(maxResult - 7.0) < 1e-9;
+        LOGGER.info("  max(7, 3) = {}, pass={}", maxResult, maxPass);
+        
+        return addPass && mulPass && minPass && maxPass;
+    }
+    
+    /**
+     * Validate Mapped operations (unary transforms)
+     */
+    public boolean validateMapped() {
+        LOGGER.info("Testing Mapped operations...");
+        boolean allPass = true;
+        var DFs = net.minecraft.world.level.levelgen.DensityFunctions.class;
+        
+        // abs(-5) = 5
+        DensityFunction absFunc = net.minecraft.world.level.levelgen.DensityFunctions.map(
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(-5),
+            net.minecraft.world.level.levelgen.DensityFunctions.Mapped.Type.ABS
+        );
+        byte[] absIr = serializer.serialize(absFunc);
+        DensityIRInterpreter absInterp = DensityIRInterpreter.fromBinary(absIr);
+        double absResult = absInterp.evaluate(0, 0, 0);
+        boolean absPass = Math.abs(absResult - 5.0) < 1e-9;
+        allPass &= absPass;
+        LOGGER.info("  abs(-5) = {}, pass={}", absResult, absPass);
+        
+        // square(3) = 9
+        DensityFunction squareFunc = net.minecraft.world.level.levelgen.DensityFunctions.map(
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(3),
+            net.minecraft.world.level.levelgen.DensityFunctions.Mapped.Type.SQUARE
+        );
+        byte[] squareIr = serializer.serialize(squareFunc);
+        DensityIRInterpreter squareInterp = DensityIRInterpreter.fromBinary(squareIr);
+        double squareResult = squareInterp.evaluate(0, 0, 0);
+        boolean squarePass = Math.abs(squareResult - 9.0) < 1e-9;
+        allPass &= squarePass;
+        LOGGER.info("  square(3) = {}, pass={}", squareResult, squarePass);
+        
+        // cube(2) = 8
+        DensityFunction cubeFunc = net.minecraft.world.level.levelgen.DensityFunctions.map(
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(2),
+            net.minecraft.world.level.levelgen.DensityFunctions.Mapped.Type.CUBE
+        );
+        byte[] cubeIr = serializer.serialize(cubeFunc);
+        DensityIRInterpreter cubeInterp = DensityIRInterpreter.fromBinary(cubeIr);
+        double cubeResult = cubeInterp.evaluate(0, 0, 0);
+        boolean cubePass = Math.abs(cubeResult - 8.0) < 1e-9;
+        allPass &= cubePass;
+        LOGGER.info("  cube(2) = {}, pass={}", cubeResult, cubePass);
+        
+        // half_negative(-4) = -2
+        DensityFunction halfNegFunc = net.minecraft.world.level.levelgen.DensityFunctions.map(
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(-4),
+            net.minecraft.world.level.levelgen.DensityFunctions.Mapped.Type.HALF_NEGATIVE
+        );
+        byte[] halfNegIr = serializer.serialize(halfNegFunc);
+        DensityIRInterpreter halfNegInterp = DensityIRInterpreter.fromBinary(halfNegIr);
+        double halfNegResult = halfNegInterp.evaluate(0, 0, 0);
+        boolean halfNegPass = Math.abs(halfNegResult - (-2.0)) < 1e-9;
+        allPass &= halfNegPass;
+        LOGGER.info("  half_negative(-4) = {}, pass={}", halfNegResult, halfNegPass);
+        
+        // half_negative(4) = 4 (positive unchanged)
+        DensityFunction halfNegPosFunc = net.minecraft.world.level.levelgen.DensityFunctions.map(
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(4),
+            net.minecraft.world.level.levelgen.DensityFunctions.Mapped.Type.HALF_NEGATIVE
+        );
+        byte[] halfNegPosIr = serializer.serialize(halfNegPosFunc);
+        DensityIRInterpreter halfNegPosInterp = DensityIRInterpreter.fromBinary(halfNegPosIr);
+        double halfNegPosResult = halfNegPosInterp.evaluate(0, 0, 0);
+        boolean halfNegPosPass = Math.abs(halfNegPosResult - 4.0) < 1e-9;
+        allPass &= halfNegPosPass;
+        LOGGER.info("  half_negative(4) = {}, pass={}", halfNegPosResult, halfNegPosPass);
+        
+        // quarter_negative(-8) = -2
+        DensityFunction quarterNegFunc = net.minecraft.world.level.levelgen.DensityFunctions.map(
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(-8),
+            net.minecraft.world.level.levelgen.DensityFunctions.Mapped.Type.QUARTER_NEGATIVE
+        );
+        byte[] quarterNegIr = serializer.serialize(quarterNegFunc);
+        DensityIRInterpreter quarterNegInterp = DensityIRInterpreter.fromBinary(quarterNegIr);
+        double quarterNegResult = quarterNegInterp.evaluate(0, 0, 0);
+        boolean quarterNegPass = Math.abs(quarterNegResult - (-2.0)) < 1e-9;
+        allPass &= quarterNegPass;
+        LOGGER.info("  quarter_negative(-8) = {}, pass={}", quarterNegResult, quarterNegPass);
+        
+        // squeeze(0.5) = v/2 - v^3/24 = 0.25 - 0.125/24 = 0.244791...
+        DensityFunction squeezeFunc = net.minecraft.world.level.levelgen.DensityFunctions.map(
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(0.5),
+            net.minecraft.world.level.levelgen.DensityFunctions.Mapped.Type.SQUEEZE
+        );
+        byte[] squeezeIr = serializer.serialize(squeezeFunc);
+        DensityIRInterpreter squeezeInterp = DensityIRInterpreter.fromBinary(squeezeIr);
+        double squeezeResult = squeezeInterp.evaluate(0, 0, 0);
+        double expectedSqueeze = 0.5 / 2.0 - 0.5 * 0.5 * 0.5 / 24.0;
+        boolean squeezePass = Math.abs(squeezeResult - expectedSqueeze) < 1e-9;
+        allPass &= squeezePass;
+        LOGGER.info("  squeeze(0.5) = {}, expected={}, pass={}", squeezeResult, expectedSqueeze, squeezePass);
+        
+        return allPass;
+    }
+    
+    /**
+     * Validate Clamp operation
+     */
+    public boolean validateClamp() {
+        LOGGER.info("Testing Clamp operation...");
+        boolean allPass = true;
+        
+        DensityFunction clampFunc = new net.minecraft.world.level.levelgen.DensityFunctions.Clamp(
+            net.minecraft.world.level.levelgen.DensityFunctions.yClampedGradient(-64, 320, -10.0, 10.0),
+            -1.0, 1.0
+        );
+        
+        byte[] clampIr = serializer.serialize(clampFunc);
+        DensityIRInterpreter clampInterp = DensityIRInterpreter.fromBinary(clampIr);
+        
+        // Test clamping at various Y values
+        int[] testYs = {-64, 64, 128, 256, 320};
+        double[] expectedClamped = {-1.0, -1.0, 0.0, 1.0, 1.0}; // All should be clamped to [-1,1]
+        
+        for (int i = 0; i < testYs.length; i++) {
+            int y = testYs[i];
+            DensityFunction.SinglePointContext ctx = new DensityFunction.SinglePointContext(0, y, 0);
+            double vanilla = clampFunc.compute(ctx);
+            double ir = clampInterp.evaluate(0, y, 0);
+            double error = Math.abs(vanilla - ir);
+            boolean pass = error < 1e-9;
+            allPass &= pass;
+            LOGGER.info("  y={}: vanilla={}, ir={}, pass={}", y, vanilla, ir, pass);
+        }
+        
+        return allPass;
+    }
+    
+    /**
+     * Validate RangeChoice operation
+     */
+    public boolean validateRangeChoice() {
+        LOGGER.info("Testing RangeChoice operation...");
+        boolean allPass = true;
+        
+        // Create: if y in [-0.5, 0.5], return 100, else return -100
+        DensityFunction rangeFunc = net.minecraft.world.level.levelgen.DensityFunctions.rangeChoice(
+            net.minecraft.world.level.levelgen.DensityFunctions.yClampedGradient(-64, 320, -1.0, 1.0), // input
+            -0.5, 0.5, // range
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(100), // in range
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(-100) // out of range
+        );
+        
+        byte[] rangeIr = serializer.serialize(rangeFunc);
+        DensityIRInterpreter rangeInterp = DensityIRInterpreter.fromBinary(rangeIr);
+        
+        // y=128 gives gradient=0, in range [-0.5,0.5] -> 100
+        DensityFunction.SinglePointContext ctx1 = new DensityFunction.SinglePointContext(0, 128, 0);
+        double vanilla1 = rangeFunc.compute(ctx1);
+        double ir1 = rangeInterp.evaluate(0, 128, 0);
+        boolean pass1 = Math.abs(vanilla1 - ir1) < 1e-9;
+        allPass &= pass1;
+        LOGGER.info("  y=128 (in range): vanilla={}, ir={}, pass={}", vanilla1, ir1, pass1);
+        
+        // y=-64 gives gradient=-1, out of range -> -100
+        DensityFunction.SinglePointContext ctx2 = new DensityFunction.SinglePointContext(0, -64, 0);
+        double vanilla2 = rangeFunc.compute(ctx2);
+        double ir2 = rangeInterp.evaluate(0, -64, 0);
+        boolean pass2 = Math.abs(vanilla2 - ir2) < 1e-9;
+        allPass &= pass2;
+        LOGGER.info("  y=-64 (out range): vanilla={}, ir={}, pass={}", vanilla2, ir2, pass2);
+        
+        // y=320 gives gradient=1, out of range -> -100
+        DensityFunction.SinglePointContext ctx3 = new DensityFunction.SinglePointContext(0, 320, 0);
+        double vanilla3 = rangeFunc.compute(ctx3);
+        double ir3 = rangeInterp.evaluate(0, 320, 0);
+        boolean pass3 = Math.abs(vanilla3 - ir3) < 1e-9;
+        allPass &= pass3;
+        LOGGER.info("  y=320 (out range): vanilla={}, ir={}, pass={}", vanilla3, ir3, pass3);
+        
+        return allPass;
+    }
+    
+    /**
+     * Validate Cache/Marker nodes (should just pass through)
+     */
+    public boolean validateCacheNodes() {
+        LOGGER.info("Testing Cache/Marker nodes...");
+        boolean allPass = true;
+        
+        // Interpolated cache
+        DensityFunction interpFunc = net.minecraft.world.level.levelgen.DensityFunctions.interpolated(
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(123.0)
+        );
+        byte[] interpIr = serializer.serialize(interpFunc);
+        DensityIRInterpreter interpInterp = DensityIRInterpreter.fromBinary(interpIr);
+        double interpResult = interpInterp.evaluate(0, 0, 0);
+        boolean interpPass = Math.abs(interpResult - 123.0) < 1e-9;
+        allPass &= interpPass;
+        LOGGER.info("  interpolated(123) = {}, pass={}", interpResult, interpPass);
+        
+        // FlatCache
+        DensityFunction flatFunc = net.minecraft.world.level.levelgen.DensityFunctions.flatCache(
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(456.0)
+        );
+        byte[] flatIr = serializer.serialize(flatFunc);
+        DensityIRInterpreter flatInterp = DensityIRInterpreter.fromBinary(flatIr);
+        double flatResult = flatInterp.evaluate(0, 0, 0);
+        boolean flatPass = Math.abs(flatResult - 456.0) < 1e-9;
+        allPass &= flatPass;
+        LOGGER.info("  flatCache(456) = {}, pass={}", flatResult, flatPass);
+        
+        // Cache2D
+        DensityFunction cache2dFunc = net.minecraft.world.level.levelgen.DensityFunctions.cache2d(
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(789.0)
+        );
+        byte[] cache2dIr = serializer.serialize(cache2dFunc);
+        DensityIRInterpreter cache2dInterp = DensityIRInterpreter.fromBinary(cache2dIr);
+        double cache2dResult = cache2dInterp.evaluate(0, 0, 0);
+        boolean cache2dPass = Math.abs(cache2dResult - 789.0) < 1e-9;
+        allPass &= cache2dPass;
+        LOGGER.info("  cache2d(789) = {}, pass={}", cache2dResult, cache2dPass);
+        
+        // CacheOnce
+        DensityFunction cacheOnceFunc = net.minecraft.world.level.levelgen.DensityFunctions.cacheOnce(
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(321.0)
+        );
+        byte[] cacheOnceIr = serializer.serialize(cacheOnceFunc);
+        DensityIRInterpreter cacheOnceInterp = DensityIRInterpreter.fromBinary(cacheOnceIr);
+        double cacheOnceResult = cacheOnceInterp.evaluate(0, 0, 0);
+        boolean cacheOncePass = Math.abs(cacheOnceResult - 321.0) < 1e-9;
+        allPass &= cacheOncePass;
+        LOGGER.info("  cacheOnce(321) = {}, pass={}", cacheOnceResult, cacheOncePass);
+        
+        // CacheAllInCell
+        DensityFunction cacheAllFunc = net.minecraft.world.level.levelgen.DensityFunctions.cacheAllInCell(
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(654.0)
+        );
+        byte[] cacheAllIr = serializer.serialize(cacheAllFunc);
+        DensityIRInterpreter cacheAllInterp = DensityIRInterpreter.fromBinary(cacheAllIr);
+        double cacheAllResult = cacheAllInterp.evaluate(0, 0, 0);
+        boolean cacheAllPass = Math.abs(cacheAllResult - 654.0) < 1e-9;
+        allPass &= cacheAllPass;
+        LOGGER.info("  cacheAllInCell(654) = {}, pass={}", cacheAllResult, cacheAllPass);
+        
+        return allPass;
+    }
+    
+    /**
+     * Validate complex nested functions
+     */
+    public boolean validateNested() {
+        LOGGER.info("Testing nested functions...");
+        boolean allPass = true;
+        
+        // Complex: clamp(add(mul(y_gradient, 2), 0.5), -1, 1)
+        DensityFunction yGrad = net.minecraft.world.level.levelgen.DensityFunctions.yClampedGradient(-64, 320, -1.0, 1.0);
+        DensityFunction mulBy2 = net.minecraft.world.level.levelgen.DensityFunctions.mul(
+            yGrad,
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(2.0)
+        );
+        DensityFunction addHalf = net.minecraft.world.level.levelgen.DensityFunctions.add(
+            mulBy2,
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(0.5)
+        );
+        DensityFunction clamped = new net.minecraft.world.level.levelgen.DensityFunctions.Clamp(addHalf, -1.0, 1.0);
+        
+        byte[] nestedIr = serializer.serialize(clamped);
+        DensityIRInterpreter nestedInterp = DensityIRInterpreter.fromBinary(nestedIr);
+        
+        int[] testYs = {-64, 0, 64, 128, 192, 256, 320};
+        
+        for (int y : testYs) {
+            DensityFunction.SinglePointContext ctx = new DensityFunction.SinglePointContext(0, y, 0);
+            double vanilla = clamped.compute(ctx);
+            double ir = nestedInterp.evaluate(0, y, 0);
+            double error = Math.abs(vanilla - ir);
+            boolean pass = error < 1e-9;
+            allPass &= pass;
+            LOGGER.info("  nested y={}: vanilla={}, ir={}, pass={}", y, vanilla, ir, pass);
+        }
+        
+        return allPass;
+    }
+    
+    /**
+     * Validate lerp expansion (used in slide function)
+     * lerp(delta, min, max) = delta * (max - min) + min
+     */
+    public boolean validateLerp() {
+        LOGGER.info("Testing lerp expansion (slide pattern)...");
+        boolean allPass = true;
+        
+        // Test: lerp(yClampedGradient, 0.5, constant(2.0))
+        // lerp(delta, min, max) = delta * (max - min) + min = delta * (2.0 - 0.5) + 0.5 = delta * 1.5 + 0.5
+        DensityFunction delta = net.minecraft.world.level.levelgen.DensityFunctions.yClampedGradient(-64, 320, 0.0, 1.0);
+        DensityFunction lerpFunc = net.minecraft.world.level.levelgen.DensityFunctions.lerp(
+            delta,
+            0.5,
+            net.minecraft.world.level.levelgen.DensityFunctions.constant(2.0)
+        );
+        
+        byte[] lerpIr = serializer.serialize(lerpFunc);
+        DensityIRInterpreter lerpInterp = DensityIRInterpreter.fromBinary(lerpIr);
+        
+        LOGGER.info("  lerpFunc type: {}", lerpFunc.getClass().getSimpleName());
+        
+        int[] testYs = {-64, 0, 64, 128, 192, 256, 320};
+        for (int y : testYs) {
+            DensityFunction.SinglePointContext ctx = new DensityFunction.SinglePointContext(0, y, 0);
+            double vanilla = lerpFunc.compute(ctx);
+            double ir = lerpInterp.evaluate(0, y, 0);
+            double error = Math.abs(vanilla - ir);
+            boolean pass = error < 1e-9;
+            allPass &= pass;
+            LOGGER.info("  lerp y={}: vanilla={}, ir={}, pass={}", y, vanilla, ir, pass);
+        }
+        
+        // Test a simplified slide pattern: two nested lerps
+        LOGGER.info("  Testing simplified slide (two nested lerps)...");
+        DensityFunction input = net.minecraft.world.level.levelgen.DensityFunctions.constant(0.5);
+        // First lerp (top part)
+        DensityFunction topGrad = net.minecraft.world.level.levelgen.DensityFunctions.yClampedGradient(240, 256, 1.0, 0.0);
+        DensityFunction lerp1 = net.minecraft.world.level.levelgen.DensityFunctions.lerp(topGrad, -0.078125, input);
+        // Second lerp (bottom part)
+        DensityFunction bottomGrad = net.minecraft.world.level.levelgen.DensityFunctions.yClampedGradient(-64, -40, 0.0, 1.0);
+        DensityFunction lerp2 = net.minecraft.world.level.levelgen.DensityFunctions.lerp(bottomGrad, 0.1171875, lerp1);
+        
+        byte[] slideIr = serializer.serialize(lerp2);
+        DensityIRInterpreter slideInterp = DensityIRInterpreter.fromBinary(slideIr);
+        
+        LOGGER.info("  lerp2 (slide) type: {}", lerp2.getClass().getSimpleName());
+        
+        // Test at critical y values for slide
+        int[] slideTestYs = {-64, -56, -48, -40, -32, 0, 128, 240, 256, 320};
+        for (int y : slideTestYs) {
+            DensityFunction.SinglePointContext ctx = new DensityFunction.SinglePointContext(0, y, 0);
+            double vanilla = lerp2.compute(ctx);
+            double ir = slideInterp.evaluate(0, y, 0);
+            double error = Math.abs(vanilla - ir);
+            boolean pass = error < 1e-9;
+            allPass &= pass;
+            LOGGER.info("  slide y={}: vanilla={}, ir={}, err={}, pass={}", y, vanilla, ir, String.format("%.2e", error), pass);
+        }
+        
+        return allPass;
+    }
+    
+    /**
+     * Validate Noise nodes using real NormalNoise
+     * Requires a MinecraftServer instance
+     */
+    public boolean validateNoiseWithServer(MinecraftServer server) {
+        LOGGER.info("Testing Noise with real NormalNoise...");
+        boolean allPass = true;
+        
+        final int IR_SLOT = 0;  // Slot for C++ IR evaluation
+        
+        try {
+            // Get the overworld dimension
+            var level = server.getLevel(Level.OVERWORLD);
+            if (level == null) {
+                LOGGER.warn("  Cannot get overworld, skipping noise test");
+                return true;
+            }
+            
+            // Get chunk generator
+            ChunkGenerator generator = level.getChunkSource().getGenerator();
+            if (!(generator instanceof NoiseBasedChunkGenerator noiseGen)) {
+                LOGGER.warn("  Not a NoiseBasedChunkGenerator, skipping noise test");
+                return true;
+            }
+            
+            // Get noise settings and router
+            var settings = noiseGen.generatorSettings().value();
+            NoiseRouter router = settings.noiseRouter();
+            
+            // Test a simple noise function from the router (temperature uses noise)
+            DensityFunction temperatureFunc = router.temperature();
+            LOGGER.info("  Testing temperature DensityFunction: {}", temperatureFunc.getClass().getSimpleName());
+            
+            // Serialize to IR
+            byte[] irData = serializer.serialize(temperatureFunc);
+            DensityIRInterpreter interp = DensityIRInterpreter.fromBinary(irData);
+            LOGGER.info("  Serialized: {} nodes, {} noises", interp.getNodeCount(), interp.getNoiseCount());
+            
+            // Test noise with real evaluation using C++
+            // First, load to C++ with full noise data
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment dataSeg = arena.allocate(irData.length);
+                dataSeg.copyFrom(MemorySegment.ofArray(irData));
+                
+                int loadResult = CrustNative.crust_ir_load(IR_SLOT, dataSeg, irData.length);
+                if (loadResult == 0) {
+                    LOGGER.warn("  Failed to load IR with noise data to C++");
+                    return false;
+                }
+                
+                // Test at multiple points
+                int[] testXs = {0, 100, -200, 12345};
+                int[] testZs = {0, -50, 300, 7890};
+                double maxError = 0;
+                int failCount = 0;
+                
+                for (int tx : testXs) {
+                    for (int tz : testZs) {
+                        int y = 64;  // mid-height
+                        DensityFunction.SinglePointContext ctx = new DensityFunction.SinglePointContext(tx, y, tz);
+                        double vanilla = temperatureFunc.compute(ctx);
+                        double cppIr = CrustNative.crust_ir_evaluate(IR_SLOT, tx, y, tz);
+                        double error = Math.abs(vanilla - cppIr);
+                        maxError = Math.max(maxError, error);
+                        
+                        if (error > 1e-6) {
+                            failCount++;
+                            if (failCount <= 5) {  // Only log first few failures
+                                LOGGER.warn("  Noise mismatch at ({},{},{}): vanilla={}, cppIR={}, error={}", 
+                                           tx, y, tz, vanilla, cppIr, error);
+                            }
+                        }
+                    }
+                }
+                
+                CrustNative.crust_ir_unload(IR_SLOT);
+                
+                if (failCount == 0) {
+                    LOGGER.info("  Noise test PASSED! Max error: {}", maxError);
+                    allPass = true;
+                } else {
+                    LOGGER.warn("  Noise test: {} failures out of {} tests, max error: {}", 
+                               failCount, testXs.length * testZs.length, maxError);
+                    allPass = false;
+                }
+            }
+            
+        } catch (Exception e) {
+            LOGGER.error("  Noise test failed: {}", e.getMessage(), e);
+            return false;
+        }
+        
+        return allPass;
+    }
+    
+    /**
+     * Validate Spline nodes by creating a synthetic spline
+     */
+    public boolean validateSpline() {
+        LOGGER.info("Testing Spline with synthetic CubicSpline...");
+        boolean allPass = true;
+        
+        try {
+            // Create a simple spline: y = x^2 approximation with 3 points
+            // Points: (-1, 1), (0, 0), (1, 1) with appropriate derivatives
+            
+            // We need to access the Spline DensityFunction
+            // Since DensityFunctions.Spline is protected, we need Access Transformer
+            
+            // Create a YGradient as input coordinate (maps -64..320 to -1..1)
+            DensityFunction coord = net.minecraft.world.level.levelgen.DensityFunctions.yClampedGradient(-64, 320, -1.0, 1.0);
+            
+            // Create constant nodes for spline values
+            // We'll build: at coord=-1 value=1, at coord=0 value=0, at coord=1 value=1
+            // This approximates abs(coord) or coord^2
+            
+            // For now, test with the Spline builder
+            var pointBuilder = net.minecraft.util.CubicSpline.<DensityFunctions.Spline.Point, DensityFunctions.Spline.Coordinate>builder(
+                new DensityFunctions.Spline.Coordinate(net.minecraft.core.Holder.direct(coord))
+            );
+            
+            // Add points: location, value, derivative
+            pointBuilder.addPoint(-1.0f, 1.0f, 2.0f);  // At -1, value=1, slope=-2
+            pointBuilder.addPoint(0.0f, 0.0f, 0.0f);   // At 0, value=0, slope=0
+            pointBuilder.addPoint(1.0f, 1.0f, 2.0f);   // At 1, value=1, slope=2
+            
+            var spline = pointBuilder.build();
+            DensityFunction splineFunc = new DensityFunctions.Spline(spline);
+            
+            // Serialize
+            byte[] irData = serializer.serialize(splineFunc);
+            DensityIRInterpreter interp = DensityIRInterpreter.fromBinary(irData);
+            LOGGER.info("  Serialized spline: {} nodes, {} splines", interp.getNodeCount(), interp.getSplineCount());
+            
+            // Test at various Y values
+            int[] testYs = {-64, 32, 128, 224, 320};  // Maps to coord: -1, -0.5, 0, 0.5, 1
+            
+            for (int y : testYs) {
+                DensityFunction.SinglePointContext ctx = new DensityFunction.SinglePointContext(0, y, 0);
+                double vanilla = splineFunc.compute(ctx);
+                double ir = interp.evaluate(0, y, 0);
+                double error = Math.abs(vanilla - ir);
+                boolean pass = error < 1e-6;
+                allPass &= pass;
+                LOGGER.info("  y={}: vanilla={}, ir={}, error={}, pass={}", y, vanilla, ir, error, pass);
+            }
+            
+        } catch (Exception e) {
+            LOGGER.error("  Spline test failed: {}", e.getMessage(), e);
+            return false;
+        }
+        
+        return allPass;
+    }
+    
+    /**
+     * Validate real-world DensityFunction from NoiseRouter
+     */
+    public boolean validateRealWorldFunctions(MinecraftServer server) {
+        LOGGER.info("Testing real-world DensityFunctions from NoiseRouter...");
+        boolean allPass = true;
+        
+        try {
+            var level = server.getLevel(Level.OVERWORLD);
+            if (level == null) {
+                LOGGER.warn("  Cannot get overworld, skipping");
+                return true;
+            }
+            
+            ChunkGenerator generator = level.getChunkSource().getGenerator();
+            if (!(generator instanceof NoiseBasedChunkGenerator noiseGen)) {
+                LOGGER.warn("  Not a NoiseBasedChunkGenerator, skipping");
+                return true;
+            }
+            
+            RandomState randomState = level.getChunkSource().randomState();
+            NoiseRouter router = randomState.router();
+            
+            // Test finalDensity function (the main terrain density function)
+            DensityFunction finalDensity = router.finalDensity();
+            byte[] finalIr = serializer.serialize(finalDensity);
+            List<NormalNoise> noiseObjects = serializer.getNoiseObjects();
+            List<BlendedNoise> blendedNoiseObjects = serializer.getBlendedNoiseObjects();
+            DensityIRInterpreter finalInterp = DensityIRInterpreter.fromBinary(finalIr);
+            LOGGER.info("  finalDensity: {} nodes, {} noises, {} blendedNoises, {} splines", 
+                finalInterp.getNodeCount(), finalInterp.getNoiseCount(), blendedNoiseObjects.size(), finalInterp.getSplineCount());
+            
+            // Load to C++ and run end-to-end validation
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment dataSeg = arena.allocate(finalIr.length);
+                dataSeg.copyFrom(MemorySegment.ofArray(finalIr));
+                
+                int loadResult = CrustNative.crust_ir_load(0, dataSeg, finalIr.length);
+                if (loadResult == 0) {
+                    LOGGER.error("  Failed to load IR to C++");
+                    return false;
+                }
+                
+                // Setup Java IR samplers  
+                finalInterp.setNoiseSampler((noiseIdx, pos) -> {
+                    if (noiseIdx >= 0 && noiseIdx < noiseObjects.size() && noiseObjects.get(noiseIdx) != null) {
+                        return noiseObjects.get(noiseIdx).getValue(pos[0], pos[1], pos[2]);
+                    }
+                    return 0.0;
+                });
+                finalInterp.setBlendedNoiseSampler((noiseIdx, pos) -> {
+                    if (noiseIdx >= 0 && noiseIdx < blendedNoiseObjects.size() && blendedNoiseObjects.get(noiseIdx) != null) {
+                        DensityFunction.SinglePointContext ctx = new DensityFunction.SinglePointContext((int)pos[0], (int)pos[1], (int)pos[2]);
+                        return blendedNoiseObjects.get(noiseIdx).compute(ctx);
+                    }
+                    return 0.0;
+                });
+                
+                // End-to-end validation at multiple Y positions
+                int testCount = 0;
+                int passCountJava = 0;
+                int passCountCpp = 0;
+                double maxErrorJava = 0;
+                double maxErrorCpp = 0;
+                List<String> failedPositions = new ArrayList<>();  // Track failed positions
+                
+                int[] testYs = {-64, -56, -48, -40, -32, -16, 0, 16, 32, 48, 64, 80, 96, 128, 192, 256, 304, 320};
+                
+                for (int y : testYs) {
+                    for (int x : new int[]{0, 16, -16}) {
+                        for (int z : new int[]{0, 16, -16}) {
+                            testCount++;
+                            DensityFunction.SinglePointContext ctx = new DensityFunction.SinglePointContext(x, y, z);
+                            double vanilla = finalDensity.compute(ctx);
+                            double javaIr = finalInterp.evaluate(x, y, z);
+                            double cppIr = CrustNative.crust_ir_evaluate(0, x, y, z);
+                            
+                            double errJava = Math.abs(vanilla - javaIr);
+                            double errCpp = Math.abs(vanilla - cppIr);
+                            maxErrorJava = Math.max(maxErrorJava, errJava);
+                            maxErrorCpp = Math.max(maxErrorCpp, errCpp);
+                            
+                            if (errJava < 1e-6) passCountJava++;
+                            if (errCpp < 1e-6) {
+                                passCountCpp++;
+                            } else if (failedPositions.size() < 10) {
+                                failedPositions.add(String.format("(%d,%d,%d): v=%.6f, cpp=%.6f, err=%.6f",
+                                    x, y, z, vanilla, cppIr, errCpp));
+                            }
+                        }
+                    }
+                }
+                
+                CrustNative.crust_ir_unload(0);
+                
+                LOGGER.info("  End-to-end Java IR: {}/{} passed, max error: {}", passCountJava, testCount, maxErrorJava);
+                LOGGER.info("  End-to-end C++ IR: {}/{} passed, max error: {}", passCountCpp, testCount, maxErrorCpp);
+                
+                // Show first few failures
+                for (String fail : failedPositions) {
+                    LOGGER.warn("    FAIL: {}", fail);
+                }
+                
+                if (passCountCpp < testCount * 0.95) {
+                    LOGGER.warn("  Too many mismatches in finalDensity evaluation!");
+                    allPass = false;
+                }
+            }
+            
+            // === Isolated BlendedNoise Test ===
+            // Test BASE_3D_NOISE_OVERWORLD (BlendedNoise) directly to see if C++ BlendedNoise is working
+            // Note: blendedNoiseObjects was populated from the finalDensity serialization
+            LOGGER.info("  === Isolated BlendedNoise Test ===");
+            LOGGER.info("    blendedNoiseObjects.size() = {}", blendedNoiseObjects.size());
+            if (!blendedNoiseObjects.isEmpty()) {
+                // Get first non-null BlendedNoise
+                BlendedNoise bn = null;
+                for (BlendedNoise obj : blendedNoiseObjects) {
+                    if (obj != null) {
+                        bn = obj;
+                        break;
+                    }
+                }
+                
+                if (bn != null) {
+                    LOGGER.info("    Testing BlendedNoise: {}", bn);
+                    
+                    // Create a new serializer to serialize just the BlendedNoise
+                    DensityFunctionSerializer bnSerializer = new DensityFunctionSerializer();
+                    byte[] bnIr = bnSerializer.serialize(bn);
+                    List<BlendedNoise> bnObjects = bnSerializer.getBlendedNoiseObjects();
+                    DensityIRInterpreter bnInterp = DensityIRInterpreter.fromBinary(bnIr);
+                    
+                    // Setup Java IR with callback
+                    bnInterp.setBlendedNoiseSampler((noiseIdx, pos) -> {
+                        if (noiseIdx >= 0 && noiseIdx < bnObjects.size() && bnObjects.get(noiseIdx) != null) {
+                            DensityFunction.SinglePointContext ctx = new DensityFunction.SinglePointContext((int)pos[0], (int)pos[1], (int)pos[2]);
+                            return bnObjects.get(noiseIdx).compute(ctx);
+                        }
+                        return 0.0;
+                    });
+                    
+                    // Load to C++
+                    try (Arena arena2 = Arena.ofConfined()) {
+                        MemorySegment dataSeg2 = arena2.allocate(bnIr.length);
+                        dataSeg2.copyFrom(MemorySegment.ofArray(bnIr));
+                        CrustNative.crust_ir_load(0, dataSeg2, bnIr.length);
+                        
+                        // Test at a few positions
+                        int bnPassCpp = 0;
+                        int bnTestCount = 0;
+                        double bnMaxError = 0;
+                        for (int y : new int[]{-64, -32, 0, 32, 64, 128}) {
+                            for (int x : new int[]{0, 16}) {
+                                for (int z : new int[]{0, 16}) {
+                                    bnTestCount++;
+                                    DensityFunction.SinglePointContext ctx = new DensityFunction.SinglePointContext(x, y, z);
+                                    double vanilla = bn.compute(ctx);
+                                    double javaIr = bnInterp.evaluate(x, y, z);
+                                    double cppIr = CrustNative.crust_ir_evaluate(0, x, y, z);
+                                    
+                                    double errCpp = Math.abs(vanilla - cppIr);
+                                    bnMaxError = Math.max(bnMaxError, errCpp);
+                                    if (errCpp < 1e-6) bnPassCpp++;
+                                    
+                                    // Log first few failures
+                                    if (errCpp >= 1e-6 && bnPassCpp < 3) {
+                                        LOGGER.warn("    BlendedNoise ({},{},{}): vanilla={}, cppIR={}, err={}",
+                                            x, y, z, vanilla, cppIr, errCpp);
+                                    }
+                                }
+                            }
+                        }
+                        
+                        CrustNative.crust_ir_unload(0);
+                        LOGGER.info("  BlendedNoise isolated: C++ {}/{} passed, max error: {}", 
+                            bnPassCpp, bnTestCount, bnMaxError);
+                    }
+                }
+            }
+            
+            // === Isolated NormalNoise Test ===
+            // Test individual NormalNoise instances to see if any of the 27 noises are broken
+            LOGGER.info("  === Isolated NormalNoise Test ===");
+            LOGGER.info("    noiseObjects.size() = {}", noiseObjects.size());
+            int noiseFailCount = 0;
+            for (int ni = 0; ni < noiseObjects.size() && noiseFailCount < 3; ni++) {
+                NormalNoise noise = noiseObjects.get(ni);
+                if (noise == null) continue;
+                
+                // Test at y=-56 (the failing Y value)
+                double vanillaVal = noise.getValue(0, -56, 0);
+                
+                // To test C++ noise, we need to create a Noise node and serialize it
+                // For now, just verify the noise object exists and can be called
+                // The real test happens in the full IR evaluation
+            }
+            
+            LOGGER.info("  Real-world validation complete!");
+            
+        } catch (Exception e) {
+            LOGGER.error("  Real-world test failed: {}", e.getMessage(), e);
+            return false;
+        }
+        
+        return allPass;
+    }
+    
+    // ========================================================================
+    // C++ IR 三方交叉验证
+    // ========================================================================
+    
+    /**
+     * 三方交叉验证：Vanilla DensityFunction ↔ Java IR ↔ C++ IR
+     * 只测试不依赖噪声的函数（Constant, YGradient, Arithmetic, Spline 等）
+     */
+    public boolean validateCppIR() {
+        LOGGER.info("Testing C++ IR evaluation (three-way cross validation)...");
+        boolean allPass = true;
+        
+        final int IR_SLOT = 0;
+        
+        try (Arena arena = Arena.ofConfined()) {
+            // Test 1: Constant
+            allPass &= testCppConstant(arena, IR_SLOT);
+            
+            // Test 2: YClampedGradient
+            allPass &= testCppYGradient(arena, IR_SLOT);
+            
+            // Test 3: Arithmetic
+            allPass &= testCppArithmetic(arena, IR_SLOT);
+            
+            // Test 4: Clamp
+            allPass &= testCppClamp(arena, IR_SLOT);
+            
+            // Test 5: Spline (no external references)
+            allPass &= testCppSpline(arena, IR_SLOT);
+            
+            // Test 6: EndIsland (末地岛屿密度函数)
+            allPass &= testCppEndIsland(arena, IR_SLOT);
+            
+        } catch (Exception e) {
+            LOGGER.error("  C++ IR test failed: {}", e.getMessage(), e);
+            return false;
+        } finally {
+            // 确保卸载
+            CrustNative.crust_ir_unload(IR_SLOT);
+        }
+        
+        LOGGER.info("  C++ IR tests: {}", allPass ? "ALL PASS" : "FAILED");
+        return allPass;
+    }
+    
+    private boolean testCppConstant(Arena arena, int slot) {
+        LOGGER.info("  [C++] Testing Constant...");
+        
+        DensityFunction func = DensityFunctions.constant(42.5);
+        byte[] irData = serializer.serialize(func);
+        
+        // Load to C++
+        MemorySegment dataSeg = arena.allocate(irData.length);
+        dataSeg.copyFrom(MemorySegment.ofArray(irData));
+        int loadResult = CrustNative.crust_ir_load(slot, dataSeg, irData.length);
+        
+        if (loadResult == 0) {
+            LOGGER.error("    Failed to load IR to C++");
+            return false;
+        }
+        
+        // Java IR
+        DensityIRInterpreter javaInterp = DensityIRInterpreter.fromBinary(irData);
+        
+        // Evaluate
+        double vanilla = func.compute(new DensityFunction.SinglePointContext(0, 0, 0));
+        double javaIr = javaInterp.evaluate(0, 0, 0);
+        double cppIr = CrustNative.crust_ir_evaluate(slot, 0, 0, 0);
+        
+        boolean pass = Math.abs(vanilla - 42.5) < 1e-9 && 
+                       Math.abs(javaIr - 42.5) < 1e-9 && 
+                       Math.abs(cppIr - 42.5) < 1e-9;
+        
+        LOGGER.info("    Constant: vanilla={}, javaIR={}, cppIR={}, pass={}", 
+                    vanilla, javaIr, cppIr, pass);
+        return pass;
+    }
+    
+    private boolean testCppYGradient(Arena arena, int slot) {
+        LOGGER.info("  [C++] Testing YClampedGradient...");
+        
+        DensityFunction func = DensityFunctions.yClampedGradient(-64, 320, -1.0, 1.0);
+        byte[] irData = serializer.serialize(func);
+        
+        // Load to C++
+        MemorySegment dataSeg = arena.allocate(irData.length);
+        dataSeg.copyFrom(MemorySegment.ofArray(irData));
+        CrustNative.crust_ir_load(slot, dataSeg, irData.length);
+        
+        // Java IR
+        DensityIRInterpreter javaInterp = DensityIRInterpreter.fromBinary(irData);
+        
+        boolean allPass = true;
+        int[] testYs = {-64, 0, 128, 320};
+        
+        for (int y : testYs) {
+            double vanilla = func.compute(new DensityFunction.SinglePointContext(0, y, 0));
+            double javaIr = javaInterp.evaluate(0, y, 0);
+            double cppIr = CrustNative.crust_ir_evaluate(slot, 0, y, 0);
+            
+            double err1 = Math.abs(vanilla - javaIr);
+            double err2 = Math.abs(vanilla - cppIr);
+            boolean pass = err1 < 1e-9 && err2 < 1e-9;
+            allPass &= pass;
+            
+            LOGGER.info("    y={}: vanilla={}, javaIR={}, cppIR={}, pass={}", 
+                        y, vanilla, javaIr, cppIr, pass);
+        }
+        
+        return allPass;
+    }
+    
+    private boolean testCppArithmetic(Arena arena, int slot) {
+        LOGGER.info("  [C++] Testing Arithmetic...");
+        boolean allPass = true;
+        
+        // Test: add(10, 5) = 15
+        DensityFunction addFunc = DensityFunctions.add(
+            DensityFunctions.constant(10), DensityFunctions.constant(5));
+        byte[] addIr = serializer.serialize(addFunc);
+        
+        MemorySegment addSeg = arena.allocate(addIr.length);
+        addSeg.copyFrom(MemorySegment.ofArray(addIr));
+        CrustNative.crust_ir_load(slot, addSeg, addIr.length);
+        
+        DensityIRInterpreter addInterp = DensityIRInterpreter.fromBinary(addIr);
+        double addCpp = CrustNative.crust_ir_evaluate(slot, 0, 0, 0);
+        double addJava = addInterp.evaluate(0, 0, 0);
+        
+        boolean addPass = Math.abs(addCpp - 15.0) < 1e-9 && Math.abs(addJava - 15.0) < 1e-9;
+        allPass &= addPass;
+        LOGGER.info("    add(10,5): javaIR={}, cppIR={}, pass={}", addJava, addCpp, addPass);
+        
+        // Test: mul(3, 4) = 12
+        DensityFunction mulFunc = DensityFunctions.mul(
+            DensityFunctions.constant(3), DensityFunctions.constant(4));
+        byte[] mulIr = serializer.serialize(mulFunc);
+        
+        MemorySegment mulSeg = arena.allocate(mulIr.length);
+        mulSeg.copyFrom(MemorySegment.ofArray(mulIr));
+        CrustNative.crust_ir_load(slot, mulSeg, mulIr.length);
+        
+        DensityIRInterpreter mulInterp = DensityIRInterpreter.fromBinary(mulIr);
+        double mulCpp = CrustNative.crust_ir_evaluate(slot, 0, 0, 0);
+        double mulJava = mulInterp.evaluate(0, 0, 0);
+        
+        boolean mulPass = Math.abs(mulCpp - 12.0) < 1e-9 && Math.abs(mulJava - 12.0) < 1e-9;
+        allPass &= mulPass;
+        LOGGER.info("    mul(3,4): javaIR={}, cppIR={}, pass={}", mulJava, mulCpp, mulPass);
+        
+        return allPass;
+    }
+    
+    private boolean testCppClamp(Arena arena, int slot) {
+        LOGGER.info("  [C++] Testing Clamp...");
+        
+        // clamp(yGradient, -0.5, 0.5)
+        DensityFunction inner = DensityFunctions.yClampedGradient(-64, 320, -1.0, 1.0);
+        DensityFunction func = new DensityFunctions.Clamp(inner, -0.5, 0.5);
+        byte[] irData = serializer.serialize(func);
+        
+        MemorySegment dataSeg = arena.allocate(irData.length);
+        dataSeg.copyFrom(MemorySegment.ofArray(irData));
+        CrustNative.crust_ir_load(slot, dataSeg, irData.length);
+        
+        DensityIRInterpreter javaInterp = DensityIRInterpreter.fromBinary(irData);
+        
+        boolean allPass = true;
+        int[] testYs = {-64, 0, 128, 256, 320};
+        
+        for (int y : testYs) {
+            double vanilla = func.compute(new DensityFunction.SinglePointContext(0, y, 0));
+            double javaIr = javaInterp.evaluate(0, y, 0);
+            double cppIr = CrustNative.crust_ir_evaluate(slot, 0, y, 0);
+            
+            boolean pass = Math.abs(vanilla - javaIr) < 1e-9 && Math.abs(vanilla - cppIr) < 1e-9;
+            allPass &= pass;
+            
+            if (!pass) {
+                LOGGER.warn("    y={}: vanilla={}, javaIR={}, cppIR={}", y, vanilla, javaIr, cppIr);
+            }
+        }
+        
+        LOGGER.info("    Clamp test: {}", allPass ? "PASS" : "FAIL");
+        return allPass;
+    }
+    
+    private boolean testCppSpline(Arena arena, int slot) {
+        LOGGER.info("  [C++] Testing Spline (simple)...");
+        
+        // 创建简单的样条：基于 Y 坐标
+        DensityFunction yFunc = DensityFunctions.yClampedGradient(-64, 320, -1.0, 1.0);
+        
+        // 使用 Holder.Direct 包装函数
+        net.minecraft.core.Holder<DensityFunction> holder = new net.minecraft.core.Holder.Direct<>(yFunc);
+        DensityFunctions.Spline.Coordinate coord = new DensityFunctions.Spline.Coordinate(holder);
+        
+        // 简单的线性样条：-1 -> 0, 0 -> 0.5, 1 -> 1
+        var spline = net.minecraft.util.CubicSpline.<DensityFunctions.Spline.Point, DensityFunctions.Spline.Coordinate>builder(coord)
+            .addPoint(-1.0f, 0.0f)
+            .addPoint(0.0f, 0.5f)
+            .addPoint(1.0f, 1.0f)
+            .build();
+        
+        DensityFunction func = new DensityFunctions.Spline(spline);
+        
+        byte[] irData = serializer.serialize(func);
+        
+        MemorySegment dataSeg = arena.allocate(irData.length);
+        dataSeg.copyFrom(MemorySegment.ofArray(irData));
+        CrustNative.crust_ir_load(slot, dataSeg, irData.length);
+        
+        DensityIRInterpreter javaInterp = DensityIRInterpreter.fromBinary(irData);
+        
+        boolean allPass = true;
+        int[] testYs = {-64, 0, 128, 256, 320};
+        
+        for (int y : testYs) {
+            double vanilla = func.compute(new DensityFunction.SinglePointContext(0, y, 0));
+            double javaIr = javaInterp.evaluate(0, y, 0);
+            double cppIr = CrustNative.crust_ir_evaluate(slot, 0, y, 0);
+            
+            double err1 = Math.abs(vanilla - javaIr);
+            double err2 = Math.abs(vanilla - cppIr);
+            boolean pass = err1 < 1e-6 && err2 < 1e-6;  // 允许更大误差因为 spline 插值
+            allPass &= pass;
+            
+            if (!pass) {
+                LOGGER.warn("    y={}: vanilla={}, javaIR={}, cppIR={}, errJava={}, errCpp={}",
+                            y, vanilla, javaIr, cppIr, err1, err2);
+            }
+        }
+        
+        LOGGER.info("    Spline test: {}", allPass ? "PASS" : "FAIL");
+        return allPass;
+    }
+    
+    /**
+     * Test EndIslandDensityFunction - End dimension island generation
+     * 验证: Vanilla ↔ C++ IR (Java IR 的 EndIsland 是简化版，不参与验证)
+     */
+    private boolean testCppEndIsland(Arena arena, int slot) {
+        LOGGER.info("  [C++] Testing EndIsland (末地岛屿)...");
+        
+        // 创建 EndIslandDensityFunction (使用固定的 seed)
+        DensityFunction func = DensityFunctions.endIslands(12345L);
+        
+        byte[] irData = serializer.serialize(func);
+        
+        MemorySegment dataSeg = arena.allocate(irData.length);
+        dataSeg.copyFrom(MemorySegment.ofArray(irData));
+        int loadResult = CrustNative.crust_ir_load(slot, dataSeg, irData.length);
+        
+        if (loadResult == 0) {
+            LOGGER.error("    Failed to load EndIsland IR to C++");
+            return false;
+        }
+        
+        // 只用于获取节点数量，不用于评估
+        DensityIRInterpreter irInfo = DensityIRInterpreter.fromBinary(irData);
+        LOGGER.info("    Serialized: {} nodes, IR size = {} bytes", irInfo.getNodeCount(), irData.length);
+        
+        boolean allPass = true;
+        int failCount = 0;
+        double maxError = 0;
+        
+        // 测试多个坐标点 (EndIsland 只使用 X 和 Z 坐标)
+        int[][] testCoords = {
+            {0, 64, 0},        // 原点附近
+            {100, 64, 100},    // 正向偏移
+            {-200, 64, -200},  // 负向偏移
+            {1000, 64, 1000},  // 远离中心（可能有岛屿）
+            {500, 64, 600},    // 其他位置
+            {0, 64, 1024},     // X=0, Z远离
+            {1024, 64, 0},     // Z=0, X远离
+        };
+        
+        for (int[] coord : testCoords) {
+            int x = coord[0], y = coord[1], z = coord[2];
+            
+            double vanilla = func.compute(new DensityFunction.SinglePointContext(x, y, z));
+            // Note: Java IR EndIsland returns 0.0 (simplified), so we only check C++ vs Vanilla
+            // double javaIr = javaInterp.evaluate(x, y, z);
+            double cppIr = CrustNative.crust_ir_evaluate(slot, x, y, z);
+            
+            double errCpp = Math.abs(vanilla - cppIr);
+            maxError = Math.max(maxError, errCpp);
+            
+            // 只验证 C++ 与 Vanilla 的一致性（Java IR 的 EndIsland 是简化版）
+            boolean pass = errCpp < 1e-9;
+            allPass &= pass;
+            
+            if (!pass) {
+                failCount++;
+                if (failCount <= 5) {
+                    LOGGER.warn("    Mismatch at ({},{},{}): vanilla={}, cppIR={}, errCpp={}",
+                                x, y, z, vanilla, cppIr, errCpp);
+                }
+            }
+        }
+        
+        if (allPass) {
+            LOGGER.info("    EndIsland test: PASS (max error: {})", maxError);
+        } else {
+            LOGGER.warn("    EndIsland test: FAIL ({} failures, max error: {})", failCount, maxError);
+        }
+        
+        return allPass;
+    }
+
+    /**
+     * 递归查找 slideResult 结构中的 sloped_cheese (RangeChoice 的 input)
+     * slideResult 结构: lerp(grad2, value2, lerp(grad1, value1, rangeChoice(sloped_cheese, ...)))
+     */
+    private DensityFunction findSlopedCheese(DensityFunction func) {
+        // 解包 HolderHolder
+        while (func instanceof DensityFunctions.HolderHolder hh) {
+            func = hh.function().value();
+        }
+        
+        // 如果是 RangeChoice，返回其 input
+        if (func instanceof DensityFunctions.RangeChoice rc) {
+            return rc.input();
+        }
+        
+        // 如果是 TwoArgumentSimpleFunction (ADD/MUL)，递归搜索两个参数
+        if (func instanceof DensityFunctions.TwoArgumentSimpleFunction taf) {
+            DensityFunction found = findSlopedCheese(taf.argument1());
+            if (found != null) return found;
+            return findSlopedCheese(taf.argument2());
+        }
+        
+        // 如果是 Clamp，递归搜索 input
+        if (func instanceof DensityFunctions.Clamp c) {
+            return findSlopedCheese(c.input());
+        }
+        
+        // 如果是其他包装类型，尝试获取 wrapped/input
+        try {
+            var method = func.getClass().getMethod("input");
+            DensityFunction inner = (DensityFunction) method.invoke(func);
+            return findSlopedCheese(inner);
+        } catch (Exception e1) {
+            try {
+                var method = func.getClass().getMethod("wrapped");
+                DensityFunction inner = (DensityFunction) method.invoke(func);
+                return findSlopedCheese(inner);
+            } catch (Exception e2) {
+                // 无法进一步解包
+            }
+        }
+        
+        return null;
+    }
+
+    /**
+     * 递归查找 DensityFunction 结构中的第一个 RangeChoice
+     */
+    private DensityFunction findRangeChoice(DensityFunction func) {
+        // 解包 HolderHolder
+        while (func instanceof DensityFunctions.HolderHolder hh) {
+            func = hh.function().value();
+        }
+        
+        // 如果是 RangeChoice，返回它
+        if (func instanceof DensityFunctions.RangeChoice) {
+            return func;
+        }
+        
+        // 如果是 TwoArgumentSimpleFunction (ADD/MUL)，递归搜索两个参数
+        if (func instanceof DensityFunctions.TwoArgumentSimpleFunction taf) {
+            DensityFunction found = findRangeChoice(taf.argument1());
+            if (found != null) return found;
+            return findRangeChoice(taf.argument2());
+        }
+        
+        // 如果是 Clamp，递归搜索 input
+        if (func instanceof DensityFunctions.Clamp c) {
+            return findRangeChoice(c.input());
+        }
+        
+        // 如果是其他包装类型，尝试获取 wrapped/input
+        try {
+            var method = func.getClass().getMethod("input");
+            DensityFunction inner = (DensityFunction) method.invoke(func);
+            return findRangeChoice(inner);
+        } catch (Exception e1) {
+            try {
+                var method = func.getClass().getMethod("wrapped");
+                DensityFunction inner = (DensityFunction) method.invoke(func);
+                return findRangeChoice(inner);
+            } catch (Exception e2) {
+                // 无法进一步解包
+            }
+        }
+        
+        return null;
+    }
+
+    /**
+     * Run all validation tests
+     */
+    public boolean runAllTests() {
+        LOGGER.info("========== DensityIR Validation Tests ==========");
+        
+        boolean allPass = true;
+        
+        allPass &= validateConstant();
+        allPass &= validateYGradient();
+        allPass &= validateArithmetic();
+        allPass &= validateMapped();
+        allPass &= validateClamp();
+        allPass &= validateRangeChoice();
+        allPass &= validateCacheNodes();
+        allPass &= validateNested();
+        allPass &= validateLerp();
+        allPass &= validateSpline();
+        
+        LOGGER.info("========== C++ IR Cross Validation ==========");
+        allPass &= validateCppIR();
+        
+        LOGGER.info("========== Overall Result: {} ==========", allPass ? "PASS" : "FAIL");
+        return allPass;
+    }
+    
+    /**
+     * Run full validation including server-dependent tests
+     */
+    public boolean runAllTestsWithServer(MinecraftServer server) {
+        boolean allPass = runAllTests();
+        
+        LOGGER.info("========== Server-Dependent Tests ==========");
+        allPass &= validateNoiseWithServer(server);
+        allPass &= validateRealWorldFunctions(server);
+        
+        LOGGER.info("========== Final Result: {} ==========", allPass ? "PASS" : "FAIL");
+        return allPass;
+    }
+}

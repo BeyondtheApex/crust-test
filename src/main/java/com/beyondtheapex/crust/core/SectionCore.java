@@ -98,6 +98,28 @@ public class SectionCore {
         this.sectionZ = 0;
     }
     
+    /**
+     * 获取绑定的 Section 指针 (供调度器任务使用)
+     */
+    public MemorySegment getDirectPointer() {
+        return sectionPtr;
+    }
+    
+    /**
+     * 获取绑定的世界 ID
+     */
+    public int getWorldId() {
+        return worldId;
+    }
+    
+    /**
+     * 获取 Section 坐标
+     */
+    public int[] getCoords() {
+        if (!isBound()) return null;
+        return new int[] { worldId, sectionX, sectionY, sectionZ };
+    }
+    
     public void setBiomeIdMap(IdMap<Holder<Biome>> biomeHolderIdMap) {
         this.biomeIdMap = biomeHolderIdMap;
     }
@@ -308,7 +330,6 @@ public class SectionCore {
     
     public MemorySegment getSectionPtr() { return sectionPtr; }
     public MemorySegment getDataSegment() { return dataSegment; }
-    public int getWorldId() { return worldId; }
     public int getSectionX() { return sectionX; }
     public int getSectionY() { return sectionY; }
     public int getSectionZ() { return sectionZ; }

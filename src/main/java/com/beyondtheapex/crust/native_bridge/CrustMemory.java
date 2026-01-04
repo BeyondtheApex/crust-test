@@ -1,5 +1,7 @@
 package com.beyondtheapex.crust.native_bridge;
 
+import com.beyondtheapex.crust.generated.CrustNative;
+
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
@@ -87,7 +89,8 @@ public class CrustMemory {
     public static final int SECTION_OFFSET_DATA_HANDLE = 0x10;      // data_handle_ (4 字节句柄，非指针!)
     public static final int SECTION_OFFSET_VERSION = 0x14;          // version (4 字节)
     public static final int SECTION_OFFSET_DOMINANT_BIOME = 0x18;   // (2 字节)
-    public static final int SECTION_OFFSET_RESERVED = 0x1A;         // (2 字节)
+    public static final int SECTION_OFFSET_GENERATION_STATUS = 0x1A; // (1 字节) - 生成状态
+    public static final int SECTION_OFFSET_RESERVED = 0x1B;         // (1 字节)
     public static final int SECTION_OFFSET_UNIFIED_COMPLEX_ID = 0x1C; // (4 字节)
     
     /** SectionState 枚举值 */
@@ -158,6 +161,44 @@ public class CrustMemory {
     
     /** 高度图位置数量 (16 × 16) */
     public static final int HEIGHTMAP_POSITIONS = 256;
+    
+    // ========================================================================
+    // ChunkColumn 布局常量 (2560 bytes, 64-byte aligned)
+    // 
+    // 所有偏移量常量由 jextract 从 C++ 头文件生成，使用 CrustNative.CRUST_COLUMN_OFFSET_*
+    // ========================================================================
+    
+    /** ChunkColumn 总大小 (包含 sectionStatus_ 缓存) */
+    public static final int COLUMN_SIZE = 2816;
+    
+    /** ChunkColumn 内偏移量 (备注用，实际读取使用 CrustNative.CRUST_COLUMN_OFFSET_*) */
+    // existsMask_[4]        : 偏移 0,    32 bytes (uint64_t[4])
+    // nonEmptyMask_[4]      : 偏移 32,   32 bytes (uint64_t[4])
+    // pages_[4]             : 偏移 64,   32 bytes (指针数组)
+    // chunkX_, chunkZ_      : 偏移 96,   8 bytes
+    // sectionCount_         : 偏移 104,  2 bytes
+    // heightmapData_        : 偏移 128,  2048 bytes
+    // surfaceSectionY_      : 偏移 2176, 256 bytes
+    // needsGenerationMask_  : 偏移 2432, 32 bytes
+    // completedMask_        : 偏移 2464, 32 bytes
+    // phaseAComputed_       : 偏移 2496, 1 byte
+    
+    // ========================================================================
+    // Section 生成状态常量 (对应 C++ GenerationStatus 枚举)
+    // ========================================================================
+    
+    public static final int GEN_STATUS_EMPTY = 0;
+    public static final int GEN_STATUS_STRUCTURE_STARTS = 1;
+    public static final int GEN_STATUS_STRUCTURE_REFERENCES = 2;
+    public static final int GEN_STATUS_BIOMES = 3;
+    public static final int GEN_STATUS_NOISE = 4;
+    public static final int GEN_STATUS_SURFACE = 5;
+    public static final int GEN_STATUS_CARVERS = 6;
+    public static final int GEN_STATUS_FEATURES = 7;
+    public static final int GEN_STATUS_INITIALIZE_LIGHT = 8;
+    public static final int GEN_STATUS_LIGHT = 9;
+    public static final int GEN_STATUS_SPAWN = 10;
+    public static final int GEN_STATUS_FULL = 11;
 
     /**
      * 计算方块在 Section 内的索引
@@ -739,5 +780,241 @@ public class CrustMemory {
             byteValue = (byte) ((byteValue & 0x0F) | ((value & 0x0F) << 4));
         }
         lightData.set(ValueLayout.JAVA_BYTE, byteIndex, byteValue);
+    }
+    
+    // ========================================================================
+    // ChunkColumn 直接内存访问 (零 JNI 开销)
+    // 使用 jextract 生成的 CrustNative.CRUST_COLUMN_OFFSET_* 常量
+    // ========================================================================
+    
+    /**
+     * 从 ChunkColumn 地址创建 MemorySegment
+     * @param address C++ ChunkColumn* 指针地址
+     * @return 可用于直接读取 ChunkColumn 字段的 MemorySegment
+     */
+    public static MemorySegment fromColumnAddress(long address) {
+        if (address == 0L) {
+            return null;
+        }
+        return MemorySegment.ofAddress(address).reinterpret(COLUMN_SIZE);
+    }
+    
+    /**
+     * 读取 Section 存在性掩码
+     * @param column ChunkColumn MemorySegment
+     * @param maskIndex 掩码索引 [0-3]，每个 64-bit 覆盖 64 个 Section
+     * @return 64位掩码，每 bit 表示一个 Section 是否存在
+     */
+    public static long getColumnExistsMask(MemorySegment column, int maskIndex) {
+        return column.get(ValueLayout.JAVA_LONG, 
+            CrustNative.CRUST_COLUMN_OFFSET_EXISTS_MASK() + maskIndex * 8L);
+    }
+    
+    /**
+     * 读取 Section 非空掩码
+     */
+    public static long getColumnNonEmptyMask(MemorySegment column, int maskIndex) {
+        return column.get(ValueLayout.JAVA_LONG,
+            CrustNative.CRUST_COLUMN_OFFSET_NONEMPTY_MASK() + maskIndex * 8L);
+    }
+    
+    /**
+     * 读取需要生成的 Section 掩码 (Phase A)
+     */
+    public static long getColumnNeedsGenMask(MemorySegment column, int maskIndex) {
+        return column.get(ValueLayout.JAVA_LONG,
+            CrustNative.CRUST_COLUMN_OFFSET_NEEDS_GEN_MASK() + maskIndex * 8L);
+    }
+    
+    /**
+     * 读取已完成 Section 掩码
+     */
+    public static long getColumnCompletedMask(MemorySegment column, int maskIndex) {
+        return column.get(ValueLayout.JAVA_LONG,
+            CrustNative.CRUST_COLUMN_OFFSET_COMPLETED_MASK() + maskIndex * 8L);
+    }
+    
+    /**
+     * 检查 Phase A 是否已计算
+     */
+    public static boolean isColumnPhaseAComputed(MemorySegment column) {
+        return column.get(ValueLayout.JAVA_BYTE,
+            CrustNative.CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED()) != 0;
+    }
+    
+    /**
+     * 读取 Chunk X 坐标
+     */
+    public static int getColumnChunkX(MemorySegment column) {
+        return column.get(ValueLayout.JAVA_INT,
+            CrustNative.CRUST_COLUMN_OFFSET_CHUNK_X());
+    }
+    
+    /**
+     * 读取 Chunk Z 坐标
+     */
+    public static int getColumnChunkZ(MemorySegment column) {
+        return column.get(ValueLayout.JAVA_INT,
+            CrustNative.CRUST_COLUMN_OFFSET_CHUNK_Z());
+    }
+    
+    /**
+     * 读取加载的 Section 数量
+     */
+    public static short getColumnSectionCount(MemorySegment column) {
+        return column.get(ValueLayout.JAVA_SHORT,
+            CrustNative.CRUST_COLUMN_OFFSET_SECTION_COUNT());
+    }
+    
+    /**
+     * 读取表面 Section Y 坐标
+     * @param column ChunkColumn MemorySegment
+     * @param localX 局部 X [0-15]
+     * @param localZ 局部 Z [0-15]
+     * @return 表面 Section 的 Y 坐标 [-128, 127]
+     */
+    public static byte getColumnSurfaceSectionY(MemorySegment column, int localX, int localZ) {
+        return column.get(ValueLayout.JAVA_BYTE,
+            CrustNative.CRUST_COLUMN_OFFSET_SURFACE_SECTION_Y() + localZ * 16 + localX);
+    }
+    
+    /**
+     * 从 ChunkColumn 读取高度图值
+     * @param column ChunkColumn MemorySegment
+     * @param heightmapType 0=WORLD_SURFACE, 1=MOTION_BLOCKING, 2=OCEAN_FLOOR, 3=MOTION_BLOCKING_NO_LEAVES
+     * @param localX 局部 X [0-15]
+     * @param localZ 局部 Z [0-15]
+     */
+    public static short getColumnHeight(MemorySegment column, int heightmapType, int localX, int localZ) {
+        long offset = CrustNative.CRUST_COLUMN_OFFSET_HEIGHTMAP() +
+                      heightmapType * CrustNative.CRUST_COLUMN_HEIGHTMAP_STRIDE() +
+                      (localZ * 16 + localX) * 2L;
+        return column.get(ValueLayout.JAVA_SHORT, offset);
+    }
+    
+    // ========================================================================
+    // ChunkColumn Bitmask 工具方法
+    // ========================================================================
+    
+    /**
+     * 检查指定 Section Y 对应的 bit 是否设置
+     * @param mask 4 个 uint64_t 的掩码数组
+     * @param sectionY Section Y 坐标 [-128, 127]
+     * @return bit 是否设置
+     */
+    public static boolean testColumnBit(long[] mask, int sectionY) {
+        int index = sectionY + 128;  // 转换到 [0, 255]
+        int longIndex = index >> 6;  // / 64
+        int bitIndex = index & 63;   // % 64
+        return (mask[longIndex] & (1L << bitIndex)) != 0;
+    }
+    
+    /**
+     * 从 ChunkColumn 读取 4 个 long 作为掩码数组
+     * @param column ChunkColumn MemorySegment
+     * @param baseOffset 掩码基址偏移量 (使用 CrustNative.CRUST_COLUMN_OFFSET_*)
+     * @param outMask 输出数组 (长度必须为 4)
+     */
+    public static void readColumnMask(MemorySegment column, long baseOffset, long[] outMask) {
+        for (int i = 0; i < 4; i++) {
+            outMask[i] = column.get(ValueLayout.JAVA_LONG, baseOffset + i * 8L);
+        }
+    }
+    
+    // ========================================================================
+    // Section 生成状态访问 (通过 Section* 指针)
+    // ========================================================================
+    
+    /**
+     * 读取 Section 的生成状态
+     * 
+     * 这是 Section 级别地形生成的关键字段，用于检查依赖关系。
+     * 
+     * @param section Section* 指针的 MemorySegment
+     * @return 生成状态索引 [0-11]，对应 GEN_STATUS_* 常量
+     */
+    public static int readGenerationStatus(MemorySegment section) {
+        return section.get(ValueLayout.JAVA_BYTE, SECTION_OFFSET_GENERATION_STATUS) & 0xFF;
+    }
+    
+    /**
+     * 检查 Section 是否达到指定生成状态
+     * @param section Section* 指针的 MemorySegment
+     * @param requiredStatus 要求的最低状态 (GEN_STATUS_* 常量)
+     * @return true 如果当前状态 >= 要求状态
+     */
+    public static boolean hasReachedStatus(MemorySegment section, int requiredStatus) {
+        return readGenerationStatus(section) >= requiredStatus;
+    }
+    
+    /**
+     * 检查 Section 是否已完全生成
+     * @param section Section* 指针的 MemorySegment
+     * @return true 如果已达到 FULL 状态
+     */
+    public static boolean isFullyGenerated(MemorySegment section) {
+        return readGenerationStatus(section) >= GEN_STATUS_FULL;
+    }
+    
+    // ========================================================================
+    // Section 状态缓存访问 (调度器专用，零指针追逐)
+    // ========================================================================
+    //
+    // 这些方法直接读取 ChunkColumn 中的 sectionStatus_[256] 缓存数组
+    // 性能优势：连续内存访问，CPU 预取器友好，避免指针追逐
+    // 
+    // 使用场景：Java 调度器扫描邻居依赖状态时
+    //
+    
+    /**
+     * 从 ChunkColumn 缓存读取 Section 生成状态 (最快路径)
+     * 
+     * 直接读取 sectionStatus_[256] 缓存数组，避免：
+     * 1. 解引用 pages_[] 指针
+     * 2. 解引用 Section* 指针
+     * 
+     * @param column ChunkColumn MemorySegment
+     * @param sectionY Section Y 坐标 [-128, 127]
+     * @return 生成状态索引 [0-11]，对应 GEN_STATUS_* 常量
+     */
+    public static int getCachedSectionStatus(MemorySegment column, int sectionY) {
+        return column.get(ValueLayout.JAVA_BYTE,
+            CrustNative.CRUST_COLUMN_OFFSET_SECTION_STATUS() + sectionY + 128) & 0xFF;
+    }
+    
+    /**
+     * 批量检查 Section 状态是否达到目标 (SIMD 友好)
+     * 
+     * 一次性扫描 [minY, maxY] 范围内的所有 Section 状态
+     * 
+     * @param column ChunkColumn MemorySegment
+     * @param minSectionY 最小 Section Y [-128, 127]
+     * @param maxSectionY 最大 Section Y [-128, 127]
+     * @param requiredStatus 要求的最低状态 (GEN_STATUS_* 常量)
+     * @return true 如果范围内所有 Section 都达到了要求状态
+     */
+    public static boolean haveCachedStatusesReached(MemorySegment column, 
+            int minSectionY, int maxSectionY, int requiredStatus) {
+        long baseOffset = CrustNative.CRUST_COLUMN_OFFSET_SECTION_STATUS();
+        int minIdx = minSectionY + 128;
+        int maxIdx = maxSectionY + 128;
+        
+        for (int idx = minIdx; idx <= maxIdx; idx++) {
+            int status = column.get(ValueLayout.JAVA_BYTE, baseOffset + idx) & 0xFF;
+            if (status < requiredStatus) {
+                return false;
+            }
+        }
+        return true;
+    }
+    
+    /**
+     * 获取缓存状态数组的内存切片 (用于高级批量操作)
+     * 
+     * @param column ChunkColumn MemorySegment
+     * @return 256 字节的 MemorySegment，每字节对应一个 Section 的状态
+     */
+    public static MemorySegment getSectionStatusSlice(MemorySegment column) {
+        return column.asSlice(CrustNative.CRUST_COLUMN_OFFSET_SECTION_STATUS(), 256);
     }
 }

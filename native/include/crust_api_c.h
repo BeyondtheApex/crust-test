@@ -48,7 +48,27 @@
 #define CRUST_SECTION_OFFSET_DATA_HANDLE        0x10
 #define CRUST_SECTION_OFFSET_VERSION            0x14
 #define CRUST_SECTION_OFFSET_DOMINANT_BIOME     0x18
+#define CRUST_SECTION_OFFSET_GENERATION_STATUS  0x1A
 #define CRUST_SECTION_OFFSET_UNIFIED_COMPLEX_ID 0x1C
+
+/* GenerationStatus 枚举 (Section 粒度地形生成状态) */
+#define CRUST_GENERATION_STATUS_EMPTY           0
+#define CRUST_GENERATION_STATUS_STRUCTURE_STARTS 1
+#define CRUST_GENERATION_STATUS_STRUCTURE_REFS  2
+#define CRUST_GENERATION_STATUS_BIOMES          3
+#define CRUST_GENERATION_STATUS_NOISE           4
+#define CRUST_GENERATION_STATUS_SURFACE         5
+#define CRUST_GENERATION_STATUS_CARVERS         6
+#define CRUST_GENERATION_STATUS_FEATURES        7
+#define CRUST_GENERATION_STATUS_INITIALIZE_LIGHT 8
+#define CRUST_GENERATION_STATUS_LIGHT           9
+#define CRUST_GENERATION_STATUS_SPAWN           10
+#define CRUST_GENERATION_STATUS_FULL            11
+
+/* Section 标志位 */
+#define CRUST_SECTION_FLAG_UNSAVED             0x01
+#define CRUST_SECTION_FLAG_NEEDS_LIGHT_UPDATE  0x02
+#define CRUST_SECTION_FLAG_LIGHT_INITIALIZED   0x04
 
 /* SectionData 内偏移量 */
 #define CRUST_SECTIONDATA_OFFSET_STATE          0x00
@@ -66,11 +86,80 @@
 #define CRUST_STATE_LOD_ONLY  2
 #define CRUST_STATE_INFLATED  3
 
+/* ============================================================================ */
+/* ChunkColumn 内存布局常量 (用于 FFM 直接内存访问)                             */
+/* ============================================================================ */
+
+/* Bitmask 区域 (每个 Section 1 bit, 256 bits = 4 x uint64_t) */
+#define CRUST_COLUMN_OFFSET_EXISTS_MASK           0   /* uint64_t[4], 32 bytes */
+#define CRUST_COLUMN_OFFSET_NONEMPTY_MASK        32   /* uint64_t[4], 32 bytes */
+#define CRUST_COLUMN_SIZE_BITMASK                32
+
+/* 分页指针区域 (用于查找 Section 句柄) */
+#define CRUST_COLUMN_OFFSET_PAGES                64   /* uint32_t*[4], 32 bytes (64位指针) */
+#define CRUST_COLUMN_PAGES_COUNT                  4
+
+/* 坐标区域 */
+#define CRUST_COLUMN_OFFSET_CHUNK_X              96   /* int32_t */
+#define CRUST_COLUMN_OFFSET_CHUNK_Z             100   /* int32_t */
+
+/* 统计缓存区域 */
+#define CRUST_COLUMN_OFFSET_SECTION_COUNT       104   /* int16_t */
+#define CRUST_COLUMN_OFFSET_CACHED_TOP_Y        106   /* int16_t */
+#define CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y     108   /* int16_t */
+#define CRUST_COLUMN_OFFSET_FLAGS_COL           110   /* uint16_t */
+
+/* 高度图区域 (4种类型，每种 256 x int16_t = 512 bytes) */
+#define CRUST_COLUMN_OFFSET_HEIGHTMAP           128   /* alignas(64), 2048 bytes total */
+#define CRUST_COLUMN_HEIGHTMAP_STRIDE           512
+#define CRUST_COLUMN_HEIGHTMAP_WORLD_SURFACE    128   /* offset for WORLD_SURFACE */
+#define CRUST_COLUMN_HEIGHTMAP_MOTION_BLOCKING  640   /* offset for MOTION_BLOCKING */
+#define CRUST_COLUMN_HEIGHTMAP_OCEAN_FLOOR     1152   /* offset for OCEAN_FLOOR */
+#define CRUST_COLUMN_HEIGHTMAP_MOTION_NO_LEAF  1664   /* offset for MOTION_BLOCKING_NO_LEAVES */
+
+/* Phase A 生成元数据区域 */
+#define CRUST_COLUMN_OFFSET_SURFACE_SECTION_Y  2176   /* int8_t[16][16], 256 bytes */
+#define CRUST_COLUMN_OFFSET_NEEDS_GEN_MASK     2432   /* uint64_t[4], 32 bytes */
+#define CRUST_COLUMN_OFFSET_COMPLETED_MASK     2464   /* uint64_t[4], 32 bytes */
+#define CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED   2496   /* bool (1 byte) */
+
+/* Section 状态缓存区域 (调度器专用) */
+/* Java 调度器可通过 FFM 直接读取此连续数组，避免指针追逐 */
+#define CRUST_COLUMN_OFFSET_SECTION_STATUS     2560   /* uint8_t[256], 256 bytes */
+#define CRUST_COLUMN_SECTION_STATUS_COUNT       256   /* 每个 Section 一个字节 */
+
+/* ChunkColumn 总大小 (64字节对齐) */
+#define CRUST_COLUMN_SIZE                      2816   /* 包含 sectionStatus_ 缓存 */
+
+/* Bitmask 操作辅助常量 */
+#define CRUST_BITMASK_LONGS                       4
+#define CRUST_BITMASK_BITS_PER_LONG              64
+
+/* Section Y 范围与转换 */
+#define CRUST_SECTION_Y_OFFSET                  128
+#define CRUST_SECTION_Y_MIN                    -128
+#define CRUST_SECTION_Y_MAX                     127
+#define CRUST_SECTION_COUNT                     256
+
+/* 句柄常量 */
+#define CRUST_INVALID_SECTION_HANDLE       0xFFFFFFFF
+#define CRUST_INVALID_COLUMN_HANDLE        0xFFFFFFFF
+
+/* 分页常量 (用于 Section 句柄查找) */
+/* pages_[pageIndex][slotIndex] = Section 句柄 */
+/* pageIndex = (sectionY + 128) >> 6, slotIndex = (sectionY + 128) & 63 */
+#define CRUST_PAGE_SHIFT                          6
+#define CRUST_PAGE_SIZE                          64
+#define CRUST_PAGE_MASK                          63
+
 /**
  * Crust API - FFM 导出接口声明
  * 
  * 这些是给 Java 通过 FFM 调用的 C 接口
  */
+
+// 注意: crust_memory_layout.h 的常量已在 generate_c_header.py 的 CORE_CONSTANTS 中定义
+// 因此不在此处 include，避免 jextract 重复定义问题
 
 // ============================================================================
 // 日志系统
@@ -213,6 +302,15 @@ CRUST_API void* crust_getSectionObject(int worldId, int sx, int sy, int sz);
 CRUST_API uint16_t crust_getSectionNonEmptyCount(int worldId, int sx, int sy, int sz);
 CRUST_API uint16_t crust_getSectionTickingCount(int worldId, int sx, int sy, int sz);
 CRUST_API uint16_t crust_getSectionFluidCount(int worldId, int sx, int sy, int sz);
+
+// ChunkColumn 直接内存访问 API (FFM 优化，用于 Java 调度器)
+/** 
+ * 获取 ChunkColumn 对象的内存地址
+ * Java 调度器可通过 FFM 直接读取 sectionStatus_[256] 缓存数组
+ */
+CRUST_API uint64_t crust_getChunkColumnAddress(int worldId, int chunkX, int chunkZ);
+/** 获取或创建 ChunkColumn 对象的内存地址 */
+CRUST_API uint64_t crust_getOrCreateChunkColumnAddress(int worldId, int chunkX, int chunkZ);
 
 // ============================================================================
 // Chunk 批量操作 API (用于 Java LevelChunk 生命周期绑定)
@@ -1026,6 +1124,152 @@ CRUST_API void crust_updateCountersIncremental(int handle, uint16_t oldId, uint1
  * @param isNonEmpty 是否包含非空气方块 (0=空, 非0=非空)
  */
 CRUST_API void crust_syncNonEmptyMask(int worldId, int sx, int sy, int sz, int isNonEmpty);
+
+// ============================================================================
+// Section 生成状态管理 (已移至 Java 侧)
+// ============================================================================
+// 
+// 以下 API 已废弃，调度器完全在 Java 侧实现：
+// - Java 通过 FFM 直读 ChunkColumn.sectionStatus_[256] 缓存
+// - 依赖检查在 Java 的 SectionGenerationStatus.getDependencies() 中实现
+// - 状态更新通过 FFM 直写
+//
+// 废弃的 API (保留声明但不导出实现):
+// - crust_getSectionGenerationStatus
+// - crust_setSectionGenerationStatus
+// - crust_hasSectionReachedStatus
+// - crust_haveAllSectionsReachedStatus
+// - crust_getColumnMinGenerationStatus
+// - crust_canAdvanceToStatus
+// - crust_getDependencyRule
+// - crust_getAdvanceableSections
+// ============================================================================
+
+// ============================================================================
+// Phase A 元数据管理 (Section 粒度地形生成系统)
+// ============================================================================
+
+/**
+ * 检查 ChunkColumn 是否已完成 Phase A 预计算
+ * 
+ * @param worldId 世界 ID
+ * @param cx Chunk X 坐标
+ * @param cz Chunk Z 坐标
+ * @return 1 = 已计算，0 = 未计算
+ */
+CRUST_API int crust_isPhaseAComputed(int worldId, int cx, int cz);
+
+/**
+ * 设置指定列的表面 Section Y
+ * 
+ * @param worldId 世界 ID
+ * @param cx Chunk X 坐标
+ * @param cz Chunk Z 坐标
+ * @param localX 局部 X [0-15]
+ * @param localZ 局部 Z [0-15]
+ * @param sectionY 表面所在的 Section Y [-128, 127]
+ */
+CRUST_API void crust_setSurfaceSectionY(int worldId, int cx, int cz, 
+                                         int localX, int localZ, int8_t sectionY);
+
+/**
+ * 获取指定列的表面 Section Y
+ * 
+ * @param worldId 世界 ID
+ * @param cx Chunk X 坐标
+ * @param cz Chunk Z 坐标
+ * @param localX 局部 X [0-15]
+ * @param localZ 局部 Z [0-15]
+ * @return 表面所在的 Section Y，ChunkColumn 不存在返回 0
+ */
+CRUST_API int8_t crust_getSurfaceSectionY(int worldId, int cx, int cz, 
+                                           int localX, int localZ);
+
+/**
+ * 获取表面 Section Y 数组指针 (用于批量读写)
+ * 
+ * @param worldId 世界 ID
+ * @param cx Chunk X 坐标
+ * @param cz Chunk Z 坐标
+ * @return 指向 int8_t[256] 数组的指针，ChunkColumn 不存在返回 nullptr
+ */
+CRUST_API int8_t* crust_getSurfaceSectionYArray(int worldId, int cx, int cz);
+
+/**
+ * 设置 Section 是否需要生成
+ * 
+ * @param worldId 世界 ID
+ * @param sx Section X 坐标
+ * @param sy Section Y 坐标
+ * @param sz Section Z 坐标
+ * @param needsGeneration 是否需要生成 (0 = 不需要, 非0 = 需要)
+ */
+CRUST_API void crust_setNeedsGeneration(int worldId, int sx, int sy, int sz, int needsGeneration);
+
+/**
+ * 检查 Section 是否需要生成
+ * 
+ * @param worldId 世界 ID
+ * @param sx Section X 坐标
+ * @param sy Section Y 坐标
+ * @param sz Section Z 坐标
+ * @return 1 = 需要生成，0 = 不需要
+ */
+CRUST_API int crust_needsGeneration(int worldId, int sx, int sy, int sz);
+
+/**
+ * 标记 Section 生成完成 (达到 FULL 状态)
+ * 
+ * @param worldId 世界 ID
+ * @param sx Section X 坐标
+ * @param sy Section Y 坐标
+ * @param sz Section Z 坐标
+ */
+CRUST_API void crust_markSectionCompleted(int worldId, int sx, int sy, int sz);
+
+/**
+ * 检查 Section 是否已完成生成
+ * 
+ * @param worldId 世界 ID
+ * @param sx Section X 坐标
+ * @param sy Section Y 坐标
+ * @param sz Section Z 坐标
+ * @return 1 = 已完成，0 = 未完成
+ */
+CRUST_API int crust_isSectionCompleted(int worldId, int sx, int sy, int sz);
+
+/**
+ * 检查整列是否所有需要生成的 Section 都已完成
+ * 
+ * @param worldId 世界 ID
+ * @param cx Chunk X 坐标
+ * @param cz Chunk Z 坐标
+ * @return 1 = 全部完成，0 = 有未完成的
+ */
+CRUST_API int crust_isColumnFullyGenerated(int worldId, int cx, int cz);
+
+/**
+ * 标记 Phase A 元数据计算完成
+ * 
+ * @param worldId 世界 ID
+ * @param cx Chunk X 坐标
+ * @param cz Chunk Z 坐标
+ */
+CRUST_API void crust_setPhaseAComputed(int worldId, int cx, int cz);
+
+/**
+ * 重置 ChunkColumn 的所有生成状态
+ * 
+ * @param worldId 世界 ID
+ * @param cx Chunk X 坐标
+ * @param cz Chunk Z 坐标
+ */
+CRUST_API void crust_resetGenerationState(int worldId, int cx, int cz);
+
+// ============================================================================
+// Section 3D 依赖检查 (已移至 Java 侧 - SectionGenerationStatus.getDependencies)
+// ============================================================================
+// 以下 API 已废弃：crust_canAdvanceToStatus, crust_getDependencyRule, crust_getAdvanceableSections
 
 /**
  * 增量更新计数器并同步 nonEmptyMask
@@ -2484,5 +2728,77 @@ CRUST_API uint32_t crust_getBlockEntityContainerByHandle(uint32_t handle);
  * 通过 handle 获取方块实体完整信息 (O(1))
  */
 CRUST_API int crust_getBlockEntityInfoByHandle(uint32_t handle, CrustBlockEntityInfo* outInfo);
+
+// ============================================================================
+// DensityIR API - 密度函数 IR 评估
+// ============================================================================
+
+/**
+ * 加载 IR 二进制数据到指定槽位
+ * @param slot 槽位索引 (0-15)
+ * @param data IR 二进制数据
+ * @param size 数据大小
+ * @return 1 成功, 0 失败
+ */
+CRUST_API int crust_ir_load(int slot, const uint8_t* data, uint32_t size);
+
+/**
+ * 卸载指定槽位的 IR
+ * @param slot 槽位索引
+ */
+CRUST_API void crust_ir_unload(int slot);
+
+/**
+ * 设置噪声置换表
+ * @param noiseIndex 噪声索引
+ * @param permutation 256 字节置换表
+ * @return 1 成功, 0 失败
+ */
+CRUST_API int crust_ir_set_noise_permutation(int noiseIndex, const uint8_t* permutation);
+
+/**
+ * 设置噪声参数
+ * @param noiseIndex 噪声索引
+ * @param seedLo 种子低 64 位
+ * @param seedHi 种子高 64 位
+ * @param firstOctave 起始八度
+ * @param octaveCount 八度数量
+ * @param amplitudes 振幅数组
+ * @return 1 成功, 0 失败
+ */
+CRUST_API int crust_ir_set_noise_params(int noiseIndex, int64_t seedLo, int64_t seedHi,
+                                        int firstOctave, int octaveCount, const double* amplitudes);
+
+/**
+ * 单点评估
+ * @param slot 槽位索引
+ * @param x, y, z 坐标
+ * @return 密度值
+ */
+CRUST_API double crust_ir_evaluate(int slot, int x, int y, int z);
+
+/**
+ * 整个 Section 评估 (16x16x16 = 4096 个点)
+ * @param slot 槽位索引
+ * @param sectionX, sectionY, sectionZ Section 坐标
+ * @param output 输出数组 (至少 4096 个 double)
+ */
+CRUST_API void crust_ir_evaluate_section(int slot, int sectionX, int sectionY, int sectionZ,
+                                          double* output);
+
+/**
+ * 获取 IR 节点数量
+ */
+CRUST_API int crust_ir_get_node_count(int slot);
+
+/**
+ * 获取 IR 噪声数量
+ */
+CRUST_API int crust_ir_get_noise_count(int slot);
+
+/**
+ * 获取 IR 样条数量
+ */
+CRUST_API int crust_ir_get_spline_count(int slot);
 
 #endif /* CRUST_API_C_H */

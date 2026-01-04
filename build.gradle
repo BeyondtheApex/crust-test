@@ -29,6 +29,7 @@ group = mod_group_id
 
 repositories {
     // Add here additional repositories if required by some of the dependencies below.
+    maven { url "https://jitpack.io" }
 }
 
 base {
@@ -121,8 +122,8 @@ neoForge {
         minecraftVersion = project.parchment_minecraft_version
     }
 
-    // This line is optional. Access Transformers are automatically detected
-    // accessTransformers = project.files('src/main/resources/META-INF/accesstransformer.cfg')
+    // Access Transformers for DensityFunctions inner classes
+    accessTransformers = project.files('src/main/resources/META-INF/accesstransformer.cfg')
 
     // Default run configurations.
     // These can be tweaked, removed, or duplicated as needed.
@@ -202,6 +203,12 @@ configurations {
 }
 
 dependencies {
+    // FlowSched - 调度框架 (来自 C2ME)
+    implementation "com.github.RelativityMC:FlowSched:master-SNAPSHOT"
+    
+    // RxJava - FlowSched 的依赖
+    implementation "io.reactivex.rxjava3:rxjava:3.1.12"
+    
     // Example optional mod dependency with JEI
     // The JEI API is declared for compile time use, while the full JEI artifact is used at runtime
     // compileOnly "mezz.jei:jei-${mc_version}-common-api:${jei_version}"

@@ -87,9 +87,9 @@ public abstract class ChunkMapMixin {
         // 2. 这里只需要禁用原版保存
         // 3. 清除 unsaved 标志
         
-        if (Crust.DEBUG) {
-            Crust.LOGGER.debug("[Crust] ChunkMap.save(): Crust chunk {}, skipping vanilla save", chunk.getPos());
-        }
+        // if (Crust.DEBUG) {
+        //     Crust.LOGGER.debug("[Crust] ChunkMap.save(): Crust chunk {}, skipping vanilla save", chunk.getPos());
+        // }
         
         // 清除 unsaved 标志（原版会做这个）
         chunk.setUnsaved(false);

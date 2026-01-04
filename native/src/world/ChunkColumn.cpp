@@ -57,7 +57,7 @@ void ChunkColumn_operator_delete_old(void* ptr) {
     // ============================================================================
 
     ChunkColumn::ChunkColumn(int chunkX, int chunkZ)
-        : chunkX_(chunkX), chunkZ_(chunkZ), sectionCount_(0), cachedTopY_(MIN_SECTION_Y - 1), cachedBottomY_(MAX_SECTION_Y + 1), flags_(FLAG_TOP_DIRTY | FLAG_BOTTOM_DIRTY)
+        : chunkX_(chunkX), chunkZ_(chunkZ), sectionCount_(0), cachedTopY_(MIN_SECTION_Y - 1), cachedBottomY_(MAX_SECTION_Y + 1), flags_(FLAG_TOP_DIRTY | FLAG_BOTTOM_DIRTY), phaseAComputed_(false)
     {
         // 初始化 Bitmask 为全 0 (必须清零，用于 hasSection/isSectionNonEmpty 判断)
         std::memset(existsMask_, 0, sizeof(existsMask_));
@@ -65,6 +65,14 @@ void ChunkColumn_operator_delete_old(void* ptr) {
 
         // 初始化分页数组为全 nullptr (必须清零，用于 getSection 判断)
         std::memset(pages_, 0, sizeof(pages_));
+        
+        // 初始化 Phase A 生成元数据
+        std::memset(surfaceSectionY_, 0, sizeof(surfaceSectionY_));
+        std::memset(needsGenerationMask_, 0, sizeof(needsGenerationMask_));
+        std::memset(completedMask_, 0, sizeof(completedMask_));
+        
+        // 初始化 Section 状态缓存数组 (全部为 EMPTY = 0)
+        std::memset(sectionStatus_, 0, sizeof(sectionStatus_));
 
         // 高度图不需要初始化 - 无论是生成世界还是从存档加载，都会完全覆盖
         // heightmapData_ 保持未初始化状态
@@ -188,6 +196,9 @@ void ChunkColumn_operator_delete_old(void* ptr) {
             {
                 setBit(nonEmptyMask_, idx);
             }
+            
+            // 同步 sectionStatus_ 缓存
+            sectionStatus_[idx] = static_cast<uint8_t>(section->getGenerationStatus());
         }
         else if (oldSection != nullptr && section == nullptr)
         {
@@ -198,6 +209,9 @@ void ChunkColumn_operator_delete_old(void* ptr) {
 
             // 标记缓存为脏
             flags_ |= (FLAG_TOP_DIRTY | FLAG_BOTTOM_DIRTY);
+            
+            // 清空 sectionStatus_ 缓存
+            sectionStatus_[idx] = static_cast<uint8_t>(GenerationStatus::EMPTY);
         }
         else if (oldSection != nullptr && section != nullptr)
         {
@@ -210,6 +224,9 @@ void ChunkColumn_operator_delete_old(void* ptr) {
             {
                 clearBit(nonEmptyMask_, idx);
             }
+            
+            // 同步 sectionStatus_ 缓存
+            sectionStatus_[idx] = static_cast<uint8_t>(section->getGenerationStatus());
         }
     }
 
@@ -258,6 +275,8 @@ void ChunkColumn_operator_delete_old(void* ptr) {
             {
                 setBit(nonEmptyMask_, idx);
             }
+            // 同步 sectionStatus_ 缓存
+            sectionStatus_[idx] = static_cast<uint8_t>(section->getGenerationStatus());
         }
         else if (oldSection != nullptr && section == nullptr)
         {
@@ -265,6 +284,8 @@ void ChunkColumn_operator_delete_old(void* ptr) {
             clearBit(existsMask_, idx);
             clearBit(nonEmptyMask_, idx);
             flags_ |= (FLAG_TOP_DIRTY | FLAG_BOTTOM_DIRTY);
+            // 清空 sectionStatus_ 缓存
+            sectionStatus_[idx] = static_cast<uint8_t>(GenerationStatus::EMPTY);
         }
         else if (oldSection != nullptr && section != nullptr)
         {
@@ -276,6 +297,8 @@ void ChunkColumn_operator_delete_old(void* ptr) {
             {
                 clearBit(nonEmptyMask_, idx);
             }
+            // 同步 sectionStatus_ 缓存
+            sectionStatus_[idx] = static_cast<uint8_t>(section->getGenerationStatus());
         }
     }
 
@@ -356,6 +379,91 @@ void ChunkColumn_operator_delete_old(void* ptr) {
             return false;
         }
         return testBit(nonEmptyMask_, idx);
+    }
+
+    // ============================================================================
+    // Section 生成状态管理
+    // ============================================================================
+
+    GenerationStatus ChunkColumn::getSectionGenerationStatus(int sectionY) const
+    {
+        // 使用缓存数组，避免指针追逐
+        uint32_t idx = toIndex(sectionY);
+        if (!isValidIndex(idx)) {
+            return GenerationStatus::EMPTY;
+        }
+        return static_cast<GenerationStatus>(sectionStatus_[idx]);
+    }
+
+    bool ChunkColumn::setSectionGenerationStatus(int sectionY, GenerationStatus status)
+    {
+        uint32_t idx = toIndex(sectionY);
+        if (!isValidIndex(idx)) {
+            return false;
+        }
+        
+        // 始终更新缓存数组（权威数据源）
+        sectionStatus_[idx] = static_cast<uint8_t>(status);
+        
+        // 如果 Section 存在，同步更新其内部状态（用于持久化）
+        Section* section = getSection(sectionY);
+        if (section) {
+            section->setGenerationStatus(status);
+        }
+        
+        return true;
+    }
+
+    bool ChunkColumn::hasSectionReachedStatus(int sectionY, GenerationStatus status) const
+    {
+        // 使用缓存数组，避免指针追逐
+        // 即使 Section 不存在，缓存也是有效的（初始化为 EMPTY = 0）
+        uint32_t idx = toIndex(sectionY);
+        if (!isValidIndex(idx)) {
+            return false;
+        }
+        
+        uint8_t cachedStatus = sectionStatus_[idx];
+        return cachedStatus >= static_cast<uint8_t>(status);
+    }
+
+    bool ChunkColumn::haveAllSectionsReachedStatus(int minSectionY, int maxSectionY, GenerationStatus status) const
+    {
+        for (int sy = minSectionY; sy <= maxSectionY; ++sy) {
+            if (hasSection(sy)) {
+                if (!hasSectionReachedStatus(sy, status)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    GenerationStatus ChunkColumn::getMinGenerationStatus() const
+    {
+        // 使用缓存数组，避免指针追逐
+        GenerationStatus minStatus = GenerationStatus::FULL;
+        for (int i = 0; i < SECTION_COUNT; ++i) {
+            // 只检查存在的 Section
+            if (testBit(existsMask_, i)) {
+                GenerationStatus sectionStatus = static_cast<GenerationStatus>(sectionStatus_[i]);
+                if (static_cast<uint8_t>(sectionStatus) < static_cast<uint8_t>(minStatus)) {
+                    minStatus = sectionStatus;
+                }
+            }
+        }
+        return minStatus;
+    }
+
+    int ChunkColumn::countSectionsReachedStatus(GenerationStatus status) const
+    {
+        int count = 0;
+        for (int sy = MIN_SECTION_Y; sy <= MAX_SECTION_Y; ++sy) {
+            if (hasSectionReachedStatus(sy, status)) {
+                ++count;
+            }
+        }
+        return count;
     }
 
     // ============================================================================
@@ -651,6 +759,92 @@ void ChunkColumn_operator_delete_old(void* ptr) {
             return false;
         }
     }
+
+// ============================================================================
+// Phase A 元数据管理
+// ============================================================================
+
+void ChunkColumn::setSurfaceSectionY(int localX, int localZ, int8_t sectionY) {
+    if (localX >= 0 && localX < 16 && localZ >= 0 && localZ < 16) {
+        surfaceSectionY_[localZ][localX] = sectionY;
+    }
+}
+
+int8_t ChunkColumn::getSurfaceSectionY(int localX, int localZ) const {
+    if (localX >= 0 && localX < 16 && localZ >= 0 && localZ < 16) {
+        return surfaceSectionY_[localZ][localX];
+    }
+    return 0;
+}
+
+void ChunkColumn::setNeedsGeneration(int sectionY, bool needsGeneration) {
+    uint32_t idx = toIndex(sectionY);
+    if (!isValidIndex(idx)) return;
+    
+    if (needsGeneration) {
+        setBit(needsGenerationMask_, idx);
+    } else {
+        clearBit(needsGenerationMask_, idx);
+    }
+}
+
+bool ChunkColumn::needsGeneration(int sectionY) const {
+    uint32_t idx = toIndex(sectionY);
+    if (!isValidIndex(idx)) return false;
+    return testBit(needsGenerationMask_, idx);
+}
+
+void ChunkColumn::markSectionCompleted(int sectionY) {
+    uint32_t idx = toIndex(sectionY);
+    if (!isValidIndex(idx)) return;
+    setBit(completedMask_, idx);
+}
+
+bool ChunkColumn::isSectionCompleted(int sectionY) const {
+    uint32_t idx = toIndex(sectionY);
+    if (!isValidIndex(idx)) return false;
+    return testBit(completedMask_, idx);
+}
+
+bool ChunkColumn::isColumnFullyGenerated() const {
+    // 检查所有需要生成的 Section 是否都已完成
+    // 即: (needsGenerationMask_ & ~completedMask_) == 0
+    for (int i = 0; i < BITMASK_LONGS; ++i) {
+        if ((needsGenerationMask_[i] & ~completedMask_[i]) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void ChunkColumn::setPhaseAComputed(int8_t minSurfaceY, int8_t maxSurfaceY) {
+    phaseAComputed_ = true;
+    // minSurfaceY 和 maxSurfaceY 可以用于优化，暂时不存储
+    // 如需要可以添加成员变量
+}
+
+void ChunkColumn::resetGenerationState() {
+    phaseAComputed_ = false;
+    std::memset(surfaceSectionY_, 0, sizeof(surfaceSectionY_));
+    std::memset(needsGenerationMask_, 0, sizeof(needsGenerationMask_));
+    std::memset(completedMask_, 0, sizeof(completedMask_));
+    
+    // 重置所有 Section 的生成状态
+    auto& pool = SectionPool::getInstance();
+    for (int i = 0; i < DIRECTORY_SIZE; ++i) {
+        if (pages_[i]) {
+            for (int j = 0; j < PAGE_SIZE; ++j) {
+                uint32_t handle = pages_[i][j];
+                if (handle != SectionPool::INVALID_HANDLE) {
+                    Section* section = pool.handleToSection(handle);
+                    if (section) {
+                        section->setGenerationStatus(GenerationStatus::EMPTY);
+                    }
+                }
+            }
+        }
+    }
+}
 
 // ============================================================================
 // 编译时大小验证

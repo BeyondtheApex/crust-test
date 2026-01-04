@@ -195,11 +195,16 @@ set(CRUST_SOURCES
     src/world/World.cpp
     src/world/ChunkColumn.cpp
     
+    # Generation 模块 (Section 粒度地形生成)
+    # 注意：SectionDependency 已移至 Java 侧实现，C++ 端不再需要
+    # 调度器和依赖检查完全在 Java，通过 FFM 直读 sectionStatus_[256] 缓存
+    
     # Lighting 模块
     src/lighting/LightEngine.cpp
     
     # Generator 模块
     src/generator/ChunkGenerator.cpp
+    src/generator/density_ir.cpp
     
     # IO 模块
     src/io/CrustRegionMmapIO.cpp
@@ -239,6 +244,7 @@ set(CRUST_SOURCES
     src/api/api_entity.cpp
     src/api/api_structure.cpp
     src/api/api_container.cpp
+    src/api/api_density_ir.cpp
     
     # IO 模块
     src/io/CrustRegionManager.cpp

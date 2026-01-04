@@ -63,6 +63,7 @@ Section::Section()
     , data_handle_(SectionDataPool::INVALID_HANDLE)
     , version_(0)
     , dominant_biome_id_(0)
+    , generation_status_(GenerationStatus::EMPTY)
     , reserved_(0)
     , unified_complex_id_(INVALID_COMPLEX_ID)
 {
@@ -76,6 +77,7 @@ Section::Section(uint16_t uniformBlockId)
     , data_handle_(SectionDataPool::INVALID_HANDLE)
     , version_(0)
     , dominant_biome_id_(0)
+    , generation_status_(GenerationStatus::EMPTY)
     , reserved_(0)
     , unified_complex_id_(INVALID_COMPLEX_ID)
     // , reserved2_{} // 暂时不用
@@ -100,6 +102,7 @@ Section::Section(const LODHeader& lod)
     , data_handle_(SectionDataPool::INVALID_HANDLE)
     , version_(0)
     , dominant_biome_id_(0)
+    , generation_status_(GenerationStatus::EMPTY)
     , reserved_(0)
     , unified_complex_id_(INVALID_COMPLEX_ID)
     // , reserved2_{} // 暂时不用
@@ -127,6 +130,7 @@ Section::Section(Section&& other) noexcept
     , biome_palette_size_(other.biome_palette_size_)
     , data_handle_(other.data_handle_)
     , dominant_biome_id_(other.dominant_biome_id_)
+    , generation_status_(other.generation_status_)
     , unified_complex_id_(other.unified_complex_id_)
     , reserved2_{}
 {
@@ -159,6 +163,7 @@ Section& Section::operator=(Section&& other) noexcept {
         biome_palette_size_ = other.biome_palette_size_;
         data_handle_ = other.data_handle_;
         dominant_biome_id_ = other.dominant_biome_id_;
+        generation_status_ = other.generation_status_;
         unified_complex_id_ = other.unified_complex_id_;
         
         // 版本号重置 (视为新对象)

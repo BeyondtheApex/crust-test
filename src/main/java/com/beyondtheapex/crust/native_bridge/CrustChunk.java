@@ -22,9 +22,119 @@ public class CrustChunk {
     /** SectionData 大小 (12416 字节) */
     public static final int SECTION_DATA_SIZE = CrustMemory.SECTION_TOTAL_SIZE;
     
+    /** ChunkColumn 大小 (2816 字节) */
+    public static final int COLUMN_SIZE = CrustMemory.COLUMN_SIZE;
+    
+    // ========================================================================
+    // Chunk 绑定结果 (包含 Column 指针和 Section 指针数组)
+    // ========================================================================
+    
+    /**
+     * Chunk 绑定结果
+     * 
+     * 包含 ChunkColumn 的 MemorySegment 和所有 Section 的 MemorySegment 数组。
+     * Java 调度器可直接读取 column 的 sectionStatus_[256] 缓存数组。
+     */
+    public record ChunkBindingResult(
+        /** ChunkColumn 的 MemorySegment (2816 bytes)，用于 FFM 直接读取 sectionStatus_ */
+        MemorySegment column,
+        /** Section 指针数组 (64 bytes each) */
+        MemorySegment[] sections,
+        /** 是否从存档加载 (true) 或新创建 (false) */
+        boolean loadedFromStorage
+    ) {
+        /** 获取 ChunkColumn 地址 */
+        public long columnAddress() {
+            return column != null ? column.address() : 0L;
+        }
+        
+        /** 读取指定 Section 的缓存生成状态 (调度器用) */
+        public int getCachedSectionStatus(int sectionY) {
+            if (column == null) return 0;
+            return CrustMemory.getCachedSectionStatus(column, sectionY);
+        }
+        
+        /** 批量检查 Section 状态是否达到目标 */
+        public boolean haveCachedStatusesReached(int minY, int maxY, int requiredStatus) {
+            if (column == null) return false;
+            return CrustMemory.haveCachedStatusesReached(column, minY, maxY, requiredStatus);
+        }
+    }
+    
     // ========================================================================
     // Chunk 生命周期 API
     // ========================================================================
+    
+    /**
+     * 确保 Column 存在，并返回 ChunkColumn 和所有 Section 指针
+     * 
+     * 推荐的绑定方式，返回完整的 ChunkBindingResult：
+     * 1. 如果 Column 不存在，创建新的 Column
+     * 2. 为每个 sectionY 创建 Section（如果不存在）
+     * 3. 返回 ChunkColumn 指针 + 所有 Section 指针
+     * 
+     * Java 调度器可直接读取 column 的 sectionStatus_[256] 缓存数组。
+     * 
+     * @param worldId 世界 ID
+     * @param chunkX Chunk X 坐标
+     * @param chunkZ Chunk Z 坐标
+     * @param minSectionY 最小 Section Y（包含）
+     * @param sectionCount Section 数量
+     * @return ChunkBindingResult 包含 Column 和 Sections，失败返回 null
+     */
+    public static ChunkBindingResult bindChunk(
+            int worldId, int chunkX, int chunkZ,
+            int minSectionY, int sectionCount) {
+        
+        if (NativeLoader.isNotInitialized()) return null;
+        if (sectionCount <= 0) return null;
+        
+        try (Arena arena = Arena.ofConfined()) {
+            // 分配输出数组 (void* 指针数组)
+            long ptrSize = ValueLayout.ADDRESS.byteSize();
+            MemorySegment outPtrs = arena.allocate(ptrSize * sectionCount);
+            
+            int result = CrustNative.crust_ensureColumnAndGetSections(
+                worldId, chunkX, chunkZ, minSectionY, sectionCount, outPtrs);
+            
+            if (result < 0) {
+                Crust.LOGGER.error("[Crust] bindChunk failed for chunk [{},{}]", 
+                    chunkX, chunkZ);
+                return null;
+            }
+            
+            // 获取 ChunkColumn 地址
+            long columnAddr = CrustNative.crust_getChunkColumnAddress(worldId, chunkX, chunkZ);
+            MemorySegment column = null;
+            if (columnAddr != 0L) {
+                column = MemorySegment.ofAddress(columnAddr).reinterpret(COLUMN_SIZE);
+            }
+            
+            // 将 C 指针数组转换为 Java MemorySegment 数组
+            MemorySegment[] sections = new MemorySegment[sectionCount];
+            for (int i = 0; i < sectionCount; i++) {
+                long addr = outPtrs.getAtIndex(ValueLayout.ADDRESS, i).address();
+                if (addr != 0L) {
+                    sections[i] = MemorySegment.ofAddress(addr)
+                        .reinterpret(SECTION_OBJECT_SIZE);
+                } else {
+                    sections[i] = null;
+                }
+            }
+            
+            if (Crust.DEBUG) {
+                Crust.LOGGER.debug("[Crust] bindChunk: chunk [{},{}] {} sections, column={}, result={}",
+                    chunkX, chunkZ, sectionCount, 
+                    columnAddr != 0L ? String.format("0x%X", columnAddr) : "null",
+                    result == 1 ? "from LMDB" : "new");
+            }
+            
+            return new ChunkBindingResult(column, sections, result == 1);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] bindChunk failed: {}", e.getMessage());
+            return null;
+        }
+    }
     
     /**
      * 确保 Column 存在，并返回所有 Section 指针
@@ -41,49 +151,52 @@ public class CrustChunk {
      * @param sectionCount Section 数量
      * @return Section 指针数组 (MemorySegment[sectionCount])，失败返回 null
      *         返回的 MemorySegment 可直接传递给 Direct API
+     * 
+     * @deprecated 使用 {@link #bindChunk} 替代，可同时获取 ChunkColumn 指针
      */
+    @Deprecated
     public static MemorySegment[] ensureColumnAndGetSections(
             int worldId, int chunkX, int chunkZ, 
             int minSectionY, int sectionCount) {
         
+        ChunkBindingResult result = bindChunk(worldId, chunkX, chunkZ, minSectionY, sectionCount);
+        return result != null ? result.sections() : null;
+    }
+    
+    /**
+     * 获取 ChunkColumn 的 MemorySegment (用于直接内存访问)
+     * 
+     * @param worldId 世界 ID
+     * @param chunkX Chunk X 坐标
+     * @param chunkZ Chunk Z 坐标
+     * @return ChunkColumn 的 MemorySegment，不存在返回 null
+     */
+    public static MemorySegment getColumnSegment(int worldId, int chunkX, int chunkZ) {
         if (NativeLoader.isNotInitialized()) return null;
-        if (sectionCount <= 0) return null;
-        
-        try (Arena arena = Arena.ofConfined()) {
-            // 分配输出数组 (void* 指针数组)
-            // 每个指针占 8 字节 (64位)
-            long ptrSize = ValueLayout.ADDRESS.byteSize();
-            MemorySegment outPtrs = arena.allocate(ptrSize * sectionCount);
-            
-            int result = CrustNative.crust_ensureColumnAndGetSections(
-                worldId, chunkX, chunkZ, minSectionY, sectionCount, outPtrs);
-            
-            if (result < 0) {
-                Crust.LOGGER.error("[Crust] ensureColumnAndGetSections failed for chunk [{},{}]", 
-                    chunkX, chunkZ);
-                return null;
-            }
-            
-            // 将 C 指针数组转换为 Java MemorySegment 数组
-            MemorySegment[] sections = new MemorySegment[sectionCount];
-            for (int i = 0; i < sectionCount; i++) {
-                long addr = outPtrs.getAtIndex(ValueLayout.ADDRESS, i).address();
-                if (addr != 0L) {
-                    sections[i] = MemorySegment.ofAddress(addr)
-                        .reinterpret(SECTION_OBJECT_SIZE);
-                } else {
-                    sections[i] = null;
-                }
-            }
-            
-            if (Crust.DEBUG) {
-                Crust.LOGGER.debug("[Crust] ensureColumnAndGetSections: chunk [{},{}] {} sections, result={}",
-                    chunkX, chunkZ, sectionCount, result == 1 ? "from LMDB" : "new");
-            }
-            
-            return sections;
+        try {
+            long addr = CrustNative.crust_getChunkColumnAddress(worldId, chunkX, chunkZ);
+            if (addr == 0L) return null;
+            return MemorySegment.ofAddress(addr).reinterpret(COLUMN_SIZE);
         } catch (Throwable e) {
-            Crust.LOGGER.error("[Crust] ensureColumnAndGetSections failed: {}", e.getMessage());
+            return null;
+        }
+    }
+    
+    /**
+     * 获取或创建 ChunkColumn 的 MemorySegment
+     * 
+     * @param worldId 世界 ID
+     * @param chunkX Chunk X 坐标
+     * @param chunkZ Chunk Z 坐标
+     * @return ChunkColumn 的 MemorySegment
+     */
+    public static MemorySegment getOrCreateColumnSegment(int worldId, int chunkX, int chunkZ) {
+        if (NativeLoader.isNotInitialized()) return null;
+        try {
+            long addr = CrustNative.crust_getOrCreateChunkColumnAddress(worldId, chunkX, chunkZ);
+            if (addr == 0L) return null;
+            return MemorySegment.ofAddress(addr).reinterpret(COLUMN_SIZE);
+        } catch (Throwable e) {
             return null;
         }
     }

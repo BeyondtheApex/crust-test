@@ -41,7 +41,27 @@ CORE_CONSTANTS = """
 #define CRUST_SECTION_OFFSET_DATA_HANDLE        0x10
 #define CRUST_SECTION_OFFSET_VERSION            0x14
 #define CRUST_SECTION_OFFSET_DOMINANT_BIOME     0x18
+#define CRUST_SECTION_OFFSET_GENERATION_STATUS  0x1A
 #define CRUST_SECTION_OFFSET_UNIFIED_COMPLEX_ID 0x1C
+
+/* GenerationStatus 枚举 (Section 粒度地形生成状态) */
+#define CRUST_GENERATION_STATUS_EMPTY           0
+#define CRUST_GENERATION_STATUS_STRUCTURE_STARTS 1
+#define CRUST_GENERATION_STATUS_STRUCTURE_REFS  2
+#define CRUST_GENERATION_STATUS_BIOMES          3
+#define CRUST_GENERATION_STATUS_NOISE           4
+#define CRUST_GENERATION_STATUS_SURFACE         5
+#define CRUST_GENERATION_STATUS_CARVERS         6
+#define CRUST_GENERATION_STATUS_FEATURES        7
+#define CRUST_GENERATION_STATUS_INITIALIZE_LIGHT 8
+#define CRUST_GENERATION_STATUS_LIGHT           9
+#define CRUST_GENERATION_STATUS_SPAWN           10
+#define CRUST_GENERATION_STATUS_FULL            11
+
+/* Section 标志位 */
+#define CRUST_SECTION_FLAG_UNSAVED             0x01
+#define CRUST_SECTION_FLAG_NEEDS_LIGHT_UPDATE  0x02
+#define CRUST_SECTION_FLAG_LIGHT_INITIALIZED   0x04
 
 /* SectionData 内偏移量 */
 #define CRUST_SECTIONDATA_OFFSET_STATE          0x00
@@ -58,6 +78,72 @@ CORE_CONSTANTS = """
 #define CRUST_STATE_UNIFORM   1
 #define CRUST_STATE_LOD_ONLY  2
 #define CRUST_STATE_INFLATED  3
+
+/* ============================================================================ */
+/* ChunkColumn 内存布局常量 (用于 FFM 直接内存访问)                             */
+/* ============================================================================ */
+
+/* Bitmask 区域 (每个 Section 1 bit, 256 bits = 4 x uint64_t) */
+#define CRUST_COLUMN_OFFSET_EXISTS_MASK           0   /* uint64_t[4], 32 bytes */
+#define CRUST_COLUMN_OFFSET_NONEMPTY_MASK        32   /* uint64_t[4], 32 bytes */
+#define CRUST_COLUMN_SIZE_BITMASK                32
+
+/* 分页指针区域 (用于查找 Section 句柄) */
+#define CRUST_COLUMN_OFFSET_PAGES                64   /* uint32_t*[4], 32 bytes (64位指针) */
+#define CRUST_COLUMN_PAGES_COUNT                  4
+
+/* 坐标区域 */
+#define CRUST_COLUMN_OFFSET_CHUNK_X              96   /* int32_t */
+#define CRUST_COLUMN_OFFSET_CHUNK_Z             100   /* int32_t */
+
+/* 统计缓存区域 */
+#define CRUST_COLUMN_OFFSET_SECTION_COUNT       104   /* int16_t */
+#define CRUST_COLUMN_OFFSET_CACHED_TOP_Y        106   /* int16_t */
+#define CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y     108   /* int16_t */
+#define CRUST_COLUMN_OFFSET_FLAGS_COL           110   /* uint16_t */
+
+/* 高度图区域 (4种类型，每种 256 x int16_t = 512 bytes) */
+#define CRUST_COLUMN_OFFSET_HEIGHTMAP           128   /* alignas(64), 2048 bytes total */
+#define CRUST_COLUMN_HEIGHTMAP_STRIDE           512
+#define CRUST_COLUMN_HEIGHTMAP_WORLD_SURFACE    128   /* offset for WORLD_SURFACE */
+#define CRUST_COLUMN_HEIGHTMAP_MOTION_BLOCKING  640   /* offset for MOTION_BLOCKING */
+#define CRUST_COLUMN_HEIGHTMAP_OCEAN_FLOOR     1152   /* offset for OCEAN_FLOOR */
+#define CRUST_COLUMN_HEIGHTMAP_MOTION_NO_LEAF  1664   /* offset for MOTION_BLOCKING_NO_LEAVES */
+
+/* Phase A 生成元数据区域 */
+#define CRUST_COLUMN_OFFSET_SURFACE_SECTION_Y  2176   /* int8_t[16][16], 256 bytes */
+#define CRUST_COLUMN_OFFSET_NEEDS_GEN_MASK     2432   /* uint64_t[4], 32 bytes */
+#define CRUST_COLUMN_OFFSET_COMPLETED_MASK     2464   /* uint64_t[4], 32 bytes */
+#define CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED   2496   /* bool (1 byte) */
+
+/* Section 状态缓存区域 (调度器专用) */
+/* Java 调度器可通过 FFM 直接读取此连续数组，避免指针追逐 */
+#define CRUST_COLUMN_OFFSET_SECTION_STATUS     2560   /* uint8_t[256], 256 bytes */
+#define CRUST_COLUMN_SECTION_STATUS_COUNT       256   /* 每个 Section 一个字节 */
+
+/* ChunkColumn 总大小 (64字节对齐) */
+#define CRUST_COLUMN_SIZE                      2816   /* 包含 sectionStatus_ 缓存 */
+
+/* Bitmask 操作辅助常量 */
+#define CRUST_BITMASK_LONGS                       4
+#define CRUST_BITMASK_BITS_PER_LONG              64
+
+/* Section Y 范围与转换 */
+#define CRUST_SECTION_Y_OFFSET                  128
+#define CRUST_SECTION_Y_MIN                    -128
+#define CRUST_SECTION_Y_MAX                     127
+#define CRUST_SECTION_COUNT                     256
+
+/* 句柄常量 */
+#define CRUST_INVALID_SECTION_HANDLE       0xFFFFFFFF
+#define CRUST_INVALID_COLUMN_HANDLE        0xFFFFFFFF
+
+/* 分页常量 (用于 Section 句柄查找) */
+/* pages_[pageIndex][slotIndex] = Section 句柄 */
+/* pageIndex = (sectionY + 128) >> 6, slotIndex = (sectionY + 128) & 63 */
+#define CRUST_PAGE_SHIFT                          6
+#define CRUST_PAGE_SIZE                          64
+#define CRUST_PAGE_MASK                          63
 """
 
 # 头文件模板

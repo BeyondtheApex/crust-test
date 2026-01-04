@@ -29,6 +29,7 @@
 
 #include "crust_core.h"
 #include "memory/SectionPool.h"
+#include "section/Section.h"  // For GenerationStatus
 #include <cstdint>
 #include <cstring>
 #include <array>
@@ -199,6 +200,164 @@ public:
     bool isSectionNonEmpty(int sectionY) const;
     
     // ========================================================================
+    // Section 生成状态管理 (Section 粒度地形生成系统)
+    // ========================================================================
+    
+    /**
+     * 获取指定 Section 的生成状态
+     * @param sectionY Section Y 坐标 [-128, 127]
+     * @return 生成状态，Section 不存在返回 EMPTY
+     */
+    GenerationStatus getSectionGenerationStatus(int sectionY) const;
+    
+    /**
+     * 设置指定 Section 的生成状态
+     * @param sectionY Section Y 坐标
+     * @param status 新的生成状态
+     * @return true = 成功，false = Section 不存在
+     */
+    bool setSectionGenerationStatus(int sectionY, GenerationStatus status);
+    
+    /**
+     * 检查 Section 是否已达到指定状态
+     * @param sectionY Section Y 坐标
+     * @param status 目标状态
+     * @return true = 已达到或超过，false = 未达到或 Section 不存在
+     */
+    bool hasSectionReachedStatus(int sectionY, GenerationStatus status) const;
+    
+    /**
+     * 检查 Y 范围内所有 Section 是否已达到指定状态
+     * @param minSectionY 最小 Section Y (包含)
+     * @param maxSectionY 最大 Section Y (包含)
+     * @param status 目标状态
+     * @return true = 范围内所有存在的 Section 都达到了该状态
+     */
+    bool haveAllSectionsReachedStatus(int minSectionY, int maxSectionY, GenerationStatus status) const;
+    
+    /**
+     * 获取此 ChunkColumn 的最低生成状态
+     * @return 所有存在 Section 中的最低状态，无 Section 返回 FULL
+     */
+    GenerationStatus getMinGenerationStatus() const;
+    
+    /**
+     * 计算达到指定状态的 Section 数量
+     * @param status 目标状态
+     * @return 达到或超过该状态的 Section 数量
+     */
+    int countSectionsReachedStatus(GenerationStatus status) const;
+    
+    /**
+     * 获取 Section 状态缓存数组指针 (调度器专用，零 JNI 开销)
+     * 
+     * Java 调度器可通过 FFM 直接读取此连续数组，避免指针追逐。
+     * 每个字节对应一个 Section 的 GenerationStatus (索引 = sectionY + 128)
+     * 
+     * @return 指向 sectionStatus_[256] 的指针
+     */
+    const uint8_t* getSectionStatusArray() const { return sectionStatus_; }
+    uint8_t* getSectionStatusArray() { return sectionStatus_; }
+    
+    /**
+     * 直接读取缓存的 Section 状态 (快速路径)
+     * @param sectionY Section Y 坐标 [-128, 127]
+     * @return 生成状态值
+     */
+    GenerationStatus getCachedSectionStatus(int sectionY) const {
+        return static_cast<GenerationStatus>(sectionStatus_[toIndex(sectionY)]);
+    }
+    
+    /**
+     * 更新缓存的 Section 状态
+     * 当 Section 的 generation_status 改变时调用此方法同步缓存
+     * @param sectionY Section Y 坐标
+     * @param status 新状态
+     */
+    void updateCachedSectionStatus(int sectionY, GenerationStatus status) {
+        sectionStatus_[toIndex(sectionY)] = static_cast<uint8_t>(status);
+    }
+    
+    // ========================================================================
+    // Phase A 元数据管理 (Section 粒度地形生成系统)
+    // ========================================================================
+    
+    /**
+     * 检查 Phase A 元数据是否已计算
+     */
+    bool isPhaseAComputed() const { return phaseAComputed_; }
+    
+    /**
+     * 设置表面 Section Y (Phase A 预计算)
+     * @param localX 局部 X [0-15]
+     * @param localZ 局部 Z [0-15]
+     * @param sectionY 表面所在的 Section Y [-128, 127]
+     */
+    void setSurfaceSectionY(int localX, int localZ, int8_t sectionY);
+    
+    /**
+     * 获取表面 Section Y
+     * @param localX 局部 X [0-15]
+     * @param localZ 局部 Z [0-15]
+     * @return 表面所在的 Section Y
+     */
+    int8_t getSurfaceSectionY(int localX, int localZ) const;
+    
+    /**
+     * 获取表面 Section Y 数组指针 (用于批量操作)
+     */
+    const int8_t* getSurfaceSectionYArray() const { return &surfaceSectionY_[0][0]; }
+    int8_t* getSurfaceSectionYArray() { return &surfaceSectionY_[0][0]; }
+    
+    /**
+     * 设置 Section 是否需要生成
+     * @param sectionY Section Y 坐标
+     * @param needsGeneration 是否需要生成
+     */
+    void setNeedsGeneration(int sectionY, bool needsGeneration);
+    
+    /**
+     * 检查 Section 是否需要生成
+     * @param sectionY Section Y 坐标
+     * @return true = 需要生成（在表面附近）
+     */
+    bool needsGeneration(int sectionY) const;
+    
+    /**
+     * 获取 needsGenerationMask 数组指针 (用于 SIMD 操作)
+     */
+    const uint64_t* getNeedsGenerationMask() const { return needsGenerationMask_; }
+    
+    /**
+     * 标记 Section 生成完成 (达到 FULL 状态)
+     * @param sectionY Section Y 坐标
+     */
+    void markSectionCompleted(int sectionY);
+    
+    /**
+     * 检查 Section 是否已完成生成
+     * @param sectionY Section Y 坐标
+     */
+    bool isSectionCompleted(int sectionY) const;
+    
+    /**
+     * 检查整列是否所有需要生成的 Section 都已完成
+     */
+    bool isColumnFullyGenerated() const;
+    
+    /**
+     * 标记 Phase A 元数据计算完成
+     * @param minSurfaceY 最低表面 Section Y (用于快速访问)
+     * @param maxSurfaceY 最高表面 Section Y
+     */
+    void setPhaseAComputed(int8_t minSurfaceY, int8_t maxSurfaceY);
+    
+    /**
+     * 重置所有生成状态 (用于重新生成)
+     */
+    void resetGenerationState();
+    
+    // ========================================================================
     // 高度图系统 (Heightmap System) - 完全重写版
     // ========================================================================
     
@@ -338,6 +497,42 @@ private:
     //    - type 2: OCEAN_FLOOR     (仅实心方块)
     //    - type 3: MOTION_BLOCKING_NO_LEAVES (阻挡移动且非树叶)
     alignas(64) int16_t heightmapData_[static_cast<int>(HeightmapType::COUNT) * 256];  // 2048 bytes, 固定布局
+    
+    // ========================================================================
+    // 7. Section 粒度地形生成元数据 (Phase A)
+    // ========================================================================
+    
+    // 7.1 表面 Section Y 坐标 (预计算，用于 SURFACE 阶段跳过优化)
+    //     surfaceSectionY_[localZ][localX] = 该列表面所在的 Section Y
+    //     使用 int8_t 足够 (-128 ~ +127 Section Y)
+    alignas(16) int8_t surfaceSectionY_[16][16];  // 256 bytes
+    
+    // 7.2 需要生成的 Section Bitmask
+    //     每 bit = 1 表示该 Section 需要生成（位于表面附近）
+    //     用于快速跳过高空/深层 Section
+    uint64_t needsGenerationMask_[BITMASK_LONGS];  // 32 bytes
+    
+    // 7.3 已完成 FULL 状态的 Section Bitmask  
+    //     用于快速检查整列是否生成完毕
+    uint64_t completedMask_[BITMASK_LONGS];  // 32 bytes
+    
+    // 7.4 Phase A 元数据是否已计算
+    bool phaseAComputed_;  // 1 byte (padding will make it larger)
+    
+    // ========================================================================
+    // 8. Section 生成状态缓存 (调度器专用)
+    // ========================================================================
+    // 
+    // 这是每个 Section 的 GenerationStatus 的"投影"，存储在 ChunkColumn 中
+    // 用于 Java 调度器高效扫描：连续内存访问 vs 指针追逐
+    //
+    // 写入时机：C++ 生成器完成一个阶段时同步更新
+    // 读取方：Java 调度器通过 FFM 直接读取
+    //
+    // 性能对比：
+    // - 连续数组: L1 cache hit, CPU prefetcher 友好
+    // - 指针追逐: 随机内存访问, cache miss 高
+    alignas(64) uint8_t sectionStatus_[SECTION_COUNT];  // 256 bytes
     
     // 标志位定义
     static constexpr uint16_t FLAG_TOP_DIRTY = 0x01;     // 顶部缓存脏

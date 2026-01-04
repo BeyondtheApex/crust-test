@@ -66,4 +66,26 @@ public interface ICrustSection {
      * 将原版 PalettedContainer biome 数据同步到 C++
      */
     void ba_crust$syncBiomesToCpp();
+    
+    /**
+     * 获取绑定的 C++ Section 指针
+     * 
+     * 用于调度器任务执行时获取指针。调度器不应存储此指针，
+     * 而是每次执行时从 Mixin 获取，以保证生命周期正确。
+     * 
+     * @return Section 指针（MemorySegment），未绑定返回 null
+     */
+    MemorySegment ba_crust$getDirectPointer();
+    
+    /**
+     * 获取绑定的世界 ID
+     * @return 世界 ID，未绑定返回 -1
+     */
+    int ba_crust$getWorldId();
+    
+    /**
+     * 获取 Section 坐标
+     * @return [worldId, sx, sy, sz]，未绑定返回 null
+     */
+    int[] ba_crust$getCoords();
 }

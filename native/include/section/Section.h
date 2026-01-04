@@ -32,6 +32,47 @@ namespace crust {
 // class Palette;  // 已废弃，移至 deprecated/
 
 /**
+ * Section 生成状态 (与 Java ChunkStatus.index 对应)
+ * 用于 Section 粒度地形生成系统
+ */
+enum class GenerationStatus : uint8_t {
+    EMPTY = 0,                    // 空区块
+    STRUCTURE_STARTS = 1,         // 结构起点
+    STRUCTURE_REFERENCES = 2,     // 结构引用
+    BIOMES = 3,                   // 群系生成
+    NOISE = 4,                    // 噪声填充
+    SURFACE = 5,                  // 表面装饰
+    CARVERS = 6,                  // 洞穴雕刻
+    FEATURES = 7,                 // 地物生成
+    INITIALIZE_LIGHT = 8,         // 初始化光照
+    LIGHT = 9,                    // 光照传播
+    SPAWN = 10,                   // 生物生成
+    FULL = 11,                    // 完成
+    COUNT = 12                    // 状态总数
+};
+
+/**
+ * 获取生成状态名称 (用于调试)
+ */
+inline const char* getGenerationStatusName(GenerationStatus status) {
+    switch (status) {
+        case GenerationStatus::EMPTY: return "EMPTY";
+        case GenerationStatus::STRUCTURE_STARTS: return "STRUCTURE_STARTS";
+        case GenerationStatus::STRUCTURE_REFERENCES: return "STRUCTURE_REFERENCES";
+        case GenerationStatus::BIOMES: return "BIOMES";
+        case GenerationStatus::NOISE: return "NOISE";
+        case GenerationStatus::SURFACE: return "SURFACE";
+        case GenerationStatus::CARVERS: return "CARVERS";
+        case GenerationStatus::FEATURES: return "FEATURES";
+        case GenerationStatus::INITIALIZE_LIGHT: return "INITIALIZE_LIGHT";
+        case GenerationStatus::LIGHT: return "LIGHT";
+        case GenerationStatus::SPAWN: return "SPAWN";
+        case GenerationStatus::FULL: return "FULL";
+        default: return "UNKNOWN";
+    }
+}
+
+/**
  * Section 存储单元
  * 
  * 内存布局 (64 字节头部):
@@ -42,9 +83,10 @@ namespace crust {
  * [0x10] data_handle_    (4 字节) - SectionData 句柄 (仅 INFLATED 状态有效)
  * [0x14] version         (4 字节) - 乐观并发版本号
  * [0x18] dominant_biome  (2 字节)
- * [0x1A] reserved        (2 字节)
+ * [0x1A] generationStatus (1 字节) - Section 生成状态 (ChunkStatus.index)
+ * [0x1B] reserved        (1 字节)
  * [0x1C] unified_complex_id (4 字节) - 统一复杂数据索引
- * [0x20] reserved2       (32 字节) - 预留给未来扩展
+ * [0x20] reserved2       (32 字节) - 预留给 LOD 扩展
  * 
  * 当 INFLATED 时，data_handle_ 通过 SectionDataPool 转换为指针访问
  */
@@ -330,6 +372,42 @@ public:
     void setBiomePaletteSize(uint16_t size) { biome_palette_size_ = size; }
     
     // ========================================================================
+    // 生成状态访问 (Section 粒度地形生成系统)
+    // ========================================================================
+    
+    /** 获取生成状态 */
+    GenerationStatus getGenerationStatus() const { return generation_status_; }
+    
+    /** 设置生成状态 */
+    void setGenerationStatus(GenerationStatus status) { generation_status_ = status; }
+    
+    /** 检查是否已达到指定状态 */
+    bool hasReachedStatus(GenerationStatus status) const { 
+        return static_cast<uint8_t>(generation_status_) >= static_cast<uint8_t>(status); 
+    }
+    
+    /** 检查是否可以推进到指定状态 (不检查依赖，仅检查当前状态) */
+    bool canAdvanceTo(GenerationStatus targetStatus) const {
+        // 只能向前推进，不能回退
+        return static_cast<uint8_t>(generation_status_) < static_cast<uint8_t>(targetStatus);
+    }
+    
+    /** 尝试推进到下一状态 */
+    bool advanceStatus() {
+        if (generation_status_ < GenerationStatus::FULL) {
+            generation_status_ = static_cast<GenerationStatus>(
+                static_cast<uint8_t>(generation_status_) + 1);
+            return true;
+        }
+        return false;
+    }
+    
+    /** 检查是否完全生成 */
+    bool isFullyGenerated() const { 
+        return generation_status_ == GenerationStatus::FULL; 
+    }
+    
+    // ========================================================================
     // 统一复杂数据访问 (BlockEntity, Structure, Entity, Tick)
     // ========================================================================
     
@@ -379,9 +457,10 @@ private:
     // 偏移 0x10: data_handle_ (4 字节) - SectionData 句柄
     // 偏移 0x14: version (4 字节)
     // 偏移 0x18: dominant_biome_id (2 字节)
-    // 偏移 0x1A: reserved (2 字节)
+    // 偏移 0x1A: generation_status_ (1 字节) - Section 生成状态
+    // 偏移 0x1B: reserved_ (1 字节)
     // 偏移 0x1C: unified_complex_id_ (4 字节) - 统一复杂数据索引
-    // 偏移 0x20: reserved2_ (32 字节) - 预留给未来扩展
+    // 偏移 0x20: reserved2_ (32 字节) - 预留给 LOD 扩展
     // 总计: 64 字节
     
     /** LOD 摘要 - 始终有效 */
@@ -409,8 +488,11 @@ private:
     /** 主导生物群系 ID */
     uint16_t dominant_biome_id_;
     
-    /** 保留 */
-    uint16_t reserved_;
+    /** Section 生成状态 (与 Java ChunkStatus.index 对应) */
+    GenerationStatus generation_status_;
+    
+    /** 保留 (1 字节) */
+    uint8_t reserved_;
     
     /** 统一复杂数据 ID (指向 UnifiedComplexDataStore) */
     uint32_t unified_complex_id_;
@@ -479,8 +561,10 @@ public:
             "version_ must be at offset 0x14 (20 bytes)");
         static_assert(offsetof(Section, dominant_biome_id_) == 0x18, 
             "dominant_biome_id_ must be at offset 0x18 (24 bytes)");
-        static_assert(offsetof(Section, reserved_) == 0x1A, 
-            "reserved_ must be at offset 0x1A (26 bytes)");
+        static_assert(offsetof(Section, generation_status_) == 0x1A, 
+            "generation_status_ must be at offset 0x1A (26 bytes)");
+        static_assert(offsetof(Section, reserved_) == 0x1B, 
+            "reserved_ must be at offset 0x1B (27 bytes)");
         static_assert(offsetof(Section, unified_complex_id_) == 0x1C,
             "unified_complex_id_ must be at offset 0x1C (28 bytes)");
         static_assert(offsetof(Section, reserved2_) == 0x20,

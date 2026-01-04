@@ -71,6 +71,17 @@ namespace ChunkColumnLayout {
     constexpr size_t STATS_SIZE = 3 * sizeof(int16_t) + sizeof(uint16_t);     // 8
     constexpr size_t HEIGHTMAP_SIZE = HEIGHTMAP_TYPE_COUNT * 256 * sizeof(int16_t);  // 2048
     
+    // Phase A 生成元数据 (Section 粒度地形生成系统)
+    constexpr size_t SURFACE_SECTION_Y_SIZE = 16 * 16 * sizeof(int8_t);       // 256
+    constexpr size_t NEEDS_GENERATION_MASK_SIZE = BITMASK_LONGS * sizeof(uint64_t);  // 32
+    constexpr size_t COMPLETED_MASK_SIZE = BITMASK_LONGS * sizeof(uint64_t);  // 32
+    constexpr size_t PHASE_A_FLAG_SIZE = sizeof(bool);                         // 1 (+ padding)
+    constexpr size_t PHASE_A_TOTAL_SIZE = SURFACE_SECTION_Y_SIZE + NEEDS_GENERATION_MASK_SIZE +
+                                          COMPLETED_MASK_SIZE + 8;  // 256 + 32 + 32 + 8(padding) = 328
+    
+    // Section 状态缓存 (调度器专用)
+    constexpr size_t SECTION_STATUS_SIZE = 256 * sizeof(uint8_t);             // 256
+    
     // 对齐边界
     constexpr size_t ALIGNMENT = 64;
     
@@ -81,11 +92,11 @@ namespace ChunkColumnLayout {
     // 头部对齐到 64B (heightmapData_ 需要 alignas(64))
     constexpr size_t HEADER_SIZE_ALIGNED = ((HEADER_SIZE_RAW + ALIGNMENT - 1) / ALIGNMENT) * ALIGNMENT;  // 128
     
-    // 总大小
-    constexpr size_t TOTAL_SIZE = HEADER_SIZE_ALIGNED + HEIGHTMAP_SIZE;  // 128 + 2048 = 2176
+    // 总大小 (包含 Phase A 元数据 + Section 状态缓存)
+    constexpr size_t TOTAL_SIZE = HEADER_SIZE_ALIGNED + HEIGHTMAP_SIZE + PHASE_A_TOTAL_SIZE + SECTION_STATUS_SIZE;  // 128 + 2048 + 328 + 256 = 2760
     
     // 最终槽大小 (64B 对齐)
-    constexpr size_t SLOT_SIZE = ((TOTAL_SIZE + ALIGNMENT - 1) / ALIGNMENT) * ALIGNMENT;  // 2176
+    constexpr size_t SLOT_SIZE = ((TOTAL_SIZE + ALIGNMENT - 1) / ALIGNMENT) * ALIGNMENT;  // 2816
 }
 
 // ============================================================================

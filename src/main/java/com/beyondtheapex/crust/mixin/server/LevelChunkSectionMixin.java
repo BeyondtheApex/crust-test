@@ -83,6 +83,21 @@ public abstract class LevelChunkSectionMixin implements ICrustSection {
         }
     }
     
+    @Override
+    public MemorySegment ba_crust$getDirectPointer() {
+        return ba_crust$core.getDirectPointer();
+    }
+    
+    @Override
+    public int ba_crust$getWorldId() {
+        return ba_crust$core.getWorldId();
+    }
+    
+    @Override
+    public int[] ba_crust$getCoords() {
+        return ba_crust$core.getCoords();
+    }
+    
     // ========================================================================
     // 方块读取拦截
     // ========================================================================
