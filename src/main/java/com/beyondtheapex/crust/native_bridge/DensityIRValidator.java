@@ -16,6 +16,7 @@ import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.synth.BlendedNoise;
 import net.minecraft.world.level.levelgen.synth.NormalNoise;
+import net.minecraft.world.level.levelgen.synth.PerlinSimplexNoise;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -42,6 +43,45 @@ public class DensityIRValidator {
     private final DensityFunctionSerializer serializer = new DensityFunctionSerializer();
     private final Map<Integer, NormalNoise> noiseCache = new HashMap<>();
     private long seed;
+    
+    // Test configuration (from CppIRValidator)
+    private static final int SAMPLES_PER_FUNCTION = 1000;
+    private static final double ERROR_THRESHOLD = 1e-10;  // Allow tiny floating point differences
+    private static final int COMPREHENSIVE_TEST_SLOT = 15;  // Dedicated slot for comprehensive testing
+    
+    /**
+     * Single test result for comprehensive validation
+     */
+    public static class TestResult {
+        public final String name;
+        public final int totalSamples;
+        public final int passedSamples;
+        public final double maxError;
+        public final double avgError;
+        public final boolean passed;
+        
+        public TestResult(String name, int total, int passed, double maxErr, double avgErr) {
+            this.name = name;
+            this.totalSamples = total;
+            this.passedSamples = passed;
+            this.maxError = maxErr;
+            this.avgError = avgErr;
+            this.passed = (maxErr <= ERROR_THRESHOLD);
+        }
+    }
+    
+    /**
+     * Test statistics helper for comprehensive validation
+     */
+    private static class TestStats {
+        int total = 0;
+        int passed = 0;
+        double maxError = 0.0;
+        double sumError = 0.0;
+        double avgError = 0.0;
+    }
+    
+    private final List<TestResult> comprehensiveResults = new ArrayList<>();
     
     /**
      * Validate a single DensityFunction
@@ -1323,6 +1363,234 @@ public class DensityIRValidator {
         return null;
     }
 
+    // ========== Comprehensive NoiseRouter Validation (from CppIRValidator) ==========
+    
+    /**
+     * Validate all NoiseRouter density functions with comprehensive coordinate sampling.
+     * This is a more thorough test than validateRealWorldFunctions().
+     */
+    public List<TestResult> validateNoiseRouterComprehensive(MinecraftServer server) {
+        comprehensiveResults.clear();
+        
+        // Get NoiseRouter from overworld
+        var level = server.getLevel(Level.OVERWORLD);
+        if (level == null) {
+            LOGGER.error("Cannot get overworld level");
+            return comprehensiveResults;
+        }
+        
+        ChunkGenerator generator = level.getChunkSource().getGenerator();
+        if (!(generator instanceof NoiseBasedChunkGenerator noiseGen)) {
+            LOGGER.error("Not a NoiseBasedChunkGenerator");
+            return comprehensiveResults;
+        }
+        
+        // Get RandomState for noise resolution
+        long seed = level.getSeed();
+        RandomState randomState = level.getChunkSource().randomState();
+        NoiseRouter router = randomState.router();
+        
+        LOGGER.info("========== Comprehensive NoiseRouter Validation ==========");
+        LOGGER.info("Seed: {}, Samples per function: {}", seed, SAMPLES_PER_FUNCTION);
+        
+        // Test each NoiseRouter field
+        validateFunctionComprehensive("barrierNoise", router.barrierNoise());
+        validateFunctionComprehensive("fluidLevelFloodednessNoise", router.fluidLevelFloodednessNoise());
+        validateFunctionComprehensive("fluidLevelSpreadNoise", router.fluidLevelSpreadNoise());
+        validateFunctionComprehensive("lavaNoise", router.lavaNoise());
+        validateFunctionComprehensive("temperature", router.temperature());
+        validateFunctionComprehensive("vegetation", router.vegetation());
+        validateFunctionComprehensive("continents", router.continents());
+        validateFunctionComprehensive("erosion", router.erosion());
+        validateFunctionComprehensive("depth", router.depth());
+        validateFunctionComprehensive("ridges", router.ridges());
+        validateFunctionComprehensive("initialDensityWithoutJaggedness", router.initialDensityWithoutJaggedness());
+        validateFunctionComprehensive("finalDensity", router.finalDensity());
+        validateFunctionComprehensive("veinToggle", router.veinToggle());
+        validateFunctionComprehensive("veinRidged", router.veinRidged());
+        validateFunctionComprehensive("veinGap", router.veinGap());
+        
+        // Print summary
+        printComprehensiveSummary();
+        
+        return comprehensiveResults;
+    }
+    
+    /**
+     * Validate a single density function with comprehensive coordinate coverage
+     */
+    private void validateFunctionComprehensive(String name, DensityFunction func) {
+        LOGGER.info("Testing: {}", name);
+        
+        try {
+            // Serialize to IR binary
+            byte[] irData = serializer.serialize(func);
+            LOGGER.info("  Serialized: {} bytes", irData.length);
+            
+            // Test at various coordinates
+            TestStats stats = testWithComprehensiveCoordinates(name, func, irData);
+            
+            TestResult result = new TestResult(name, stats.total, stats.passed, 
+                                               stats.maxError, stats.avgError);
+            comprehensiveResults.add(result);
+            
+            if (result.passed) {
+                LOGGER.info("  ✓ PASSED: {} samples, maxErr={}", stats.total, stats.maxError);
+            } else {
+                LOGGER.warn("  ✗ FAILED: {}/{} passed, maxErr={}, avgErr={}", 
+                           stats.passed, stats.total, stats.maxError, stats.avgError);
+            }
+        } catch (Exception e) {
+            LOGGER.error("  ✗ ERROR: {}", e.getMessage());
+            comprehensiveResults.add(new TestResult(name, 0, 0, Double.MAX_VALUE, Double.MAX_VALUE));
+        }
+    }
+    
+    /**
+     * Test function with comprehensive coordinate patterns (5 patterns)
+     */
+    private TestStats testWithComprehensiveCoordinates(String name, DensityFunction func, byte[] irData) {
+        TestStats stats = new TestStats();
+        
+        try (Arena arena = Arena.ofConfined()) {
+            // Copy IR data to native memory
+            MemorySegment irSegment = arena.allocate(irData.length);
+            irSegment.copyFrom(MemorySegment.ofArray(irData));
+            
+            // Load IR into test slot
+            int loadResult = CrustNative.crust_ir_load(COMPREHENSIVE_TEST_SLOT, irSegment, irData.length);
+            if (loadResult != 1) {
+                LOGGER.error("  Failed to load IR into slot {}", COMPREHENSIVE_TEST_SLOT);
+                return stats;
+            }
+            
+            Random rand = new Random(42);  // Deterministic seed for reproducibility
+            
+            // Pattern 1: Random samples across full range (40% of total samples)
+            for (int i = 0; i < SAMPLES_PER_FUNCTION * 0.4; i++) {
+                int x = rand.nextInt(16384) - 8192;  // -8192 to 8191
+                int y = rand.nextInt(384) - 64;       // -64 to 319
+                int z = rand.nextInt(16384) - 8192;
+                testSinglePointComprehensive(func, COMPREHENSIVE_TEST_SLOT, x, y, z, stats);
+            }
+            
+            // Pattern 2: Y-axis sweep at various XZ (important for terrain)
+            int[][] xzPositions = {{0, 0}, {100, 100}, {-100, -100}, {1000, 1000}, {-5000, 3000}};
+            for (int[] xz : xzPositions) {
+                for (int y = -64; y <= 320; y += 4) {
+                    testSinglePointComprehensive(func, COMPREHENSIVE_TEST_SLOT, xz[0], y, xz[1], stats);
+                }
+            }
+            
+            // Pattern 3: Chunk boundaries (every 16 blocks)
+            for (int cx = -10; cx <= 10; cx++) {
+                for (int cz = -10; cz <= 10; cz++) {
+                    int x = cx * 16;
+                    int z = cz * 16;
+                    testSinglePointComprehensive(func, COMPREHENSIVE_TEST_SLOT, x, 64, z, stats);
+                    testSinglePointComprehensive(func, COMPREHENSIVE_TEST_SLOT, x, 0, z, stats);
+                }
+            }
+            
+            // Pattern 4: Origin area dense sampling
+            for (int x = -32; x <= 32; x += 2) {
+                for (int z = -32; z <= 32; z += 2) {
+                    testSinglePointComprehensive(func, COMPREHENSIVE_TEST_SLOT, x, 64, z, stats);
+                }
+            }
+            
+            // Pattern 5: Extreme coordinates
+            int[] extremes = {-30000000, -1000000, -10000, 10000, 1000000, 30000000};
+            for (int ext : extremes) {
+                testSinglePointComprehensive(func, COMPREHENSIVE_TEST_SLOT, ext, 64, 0, stats);
+                testSinglePointComprehensive(func, COMPREHENSIVE_TEST_SLOT, 0, 64, ext, stats);
+            }
+            
+            // Unload from slot
+            CrustNative.crust_ir_unload(COMPREHENSIVE_TEST_SLOT);
+        }
+        
+        if (stats.total > 0) {
+            stats.avgError = stats.sumError / stats.total;
+        }
+        
+        return stats;
+    }
+    
+    /**
+     * Test a single coordinate point (comprehensive version)
+     */
+    private void testSinglePointComprehensive(DensityFunction func, int slot, 
+                                               int x, int y, int z, TestStats stats) {
+        try {
+            // Evaluate with vanilla Java
+            DensityFunction.SinglePointContext ctx = new DensityFunction.SinglePointContext(x, y, z);
+            double javaResult = func.compute(ctx);
+            
+            // Evaluate with C++ IR using slot
+            double cppResult = CrustNative.crust_ir_evaluate(slot, x, y, z);
+            
+            // Compare
+            double error = Math.abs(javaResult - cppResult);
+            stats.total++;
+            stats.sumError += error;
+            stats.maxError = Math.max(stats.maxError, error);
+            
+            if (error <= ERROR_THRESHOLD) {
+                stats.passed++;
+            } else if (stats.total - stats.passed <= 10 || error > 1.0) {
+                // Log first few failures or large errors
+                LOGGER.debug("  Mismatch at ({},{},{}): java={}, cpp={}, err={}", 
+                            x, y, z, javaResult, cppResult, error);
+            }
+        } catch (Exception e) {
+            LOGGER.debug("  Error at ({},{},{}): {}", x, y, z, e.getMessage());
+        }
+    }
+    
+    /**
+     * Print comprehensive test summary
+     */
+    private void printComprehensiveSummary() {
+        LOGGER.info("========== Comprehensive Test Summary ==========");
+        
+        int totalFunctions = comprehensiveResults.size();
+        int passedFunctions = 0;
+        int totalSamples = 0;
+        int passedSamples = 0;
+        
+        for (TestResult r : comprehensiveResults) {
+            if (r.passed) passedFunctions++;
+            totalSamples += r.totalSamples;
+            passedSamples += r.passedSamples;
+        }
+        
+        LOGGER.info("Functions: {}/{} passed", passedFunctions, totalFunctions);
+        LOGGER.info("Samples: {}/{} passed ({:.2f}%)", passedSamples, totalSamples, 
+                   100.0 * passedSamples / Math.max(1, totalSamples));
+        
+        // List failed functions
+        for (TestResult r : comprehensiveResults) {
+            if (!r.passed) {
+                LOGGER.warn("  FAILED: {} (maxErr={})", r.name, r.maxError);
+            }
+        }
+    }
+    
+    /**
+     * Get comprehensive test results
+     */
+    public List<TestResult> getComprehensiveResults() {
+        return comprehensiveResults;
+    }
+    
+    /**
+     * Check if all comprehensive tests passed
+     */
+    public boolean allComprehensivePassed() {
+        return comprehensiveResults.stream().allMatch(r -> r.passed);
+    }
+
     /**
      * Run all validation tests
      */
@@ -1359,7 +1627,171 @@ public class DensityIRValidator {
         allPass &= validateNoiseWithServer(server);
         allPass &= validateRealWorldFunctions(server);
         
+        LOGGER.info("========== PerlinSimplexNoise Validation ==========");
+        allPass &= validatePerlinSimplexNoise(server);
+        
+        LOGGER.info("========== Comprehensive NoiseRouter Tests ==========");
+        validateNoiseRouterComprehensive(server);
+        allPass &= allComprehensivePassed();
+        
         LOGGER.info("========== Final Result: {} ==========", allPass ? "PASS" : "FAIL");
         return allPass;
+    }
+    
+    // ========================================================================
+    // PerlinSimplexNoise 验证 (装饰阶段噪声)
+    // ========================================================================
+    
+    /**
+     * 验证 PerlinSimplexNoise 的 C++ 实现与 Java 原版一致
+     * 用于植被/温度等装饰阶段噪声
+     */
+    public boolean validatePerlinSimplexNoise(MinecraftServer server) {
+        LOGGER.info("Testing PerlinSimplexNoise (decoration phase noise)...");
+        
+        try {
+            // 获取 RandomState 以创建 PerlinSimplexNoise
+            var overworldKey = ResourceKey.create(Registries.DIMENSION, ResourceLocation.withDefaultNamespace("overworld"));
+            var level = server.getLevel(overworldKey);
+            if (level == null) {
+                LOGGER.warn("  Overworld not found, skipping PerlinSimplexNoise test");
+                return true;
+            }
+            
+            // 使用固定种子创建测试用的 PerlinSimplexNoise
+            net.minecraft.util.RandomSource rng = 
+                new net.minecraft.world.level.levelgen.XoroshiroRandomSource(12345L);
+            
+            // 测试不同八度配置的 PerlinSimplexNoise
+            int[][] octaveConfigs = {
+                {0},           // 单八度
+                {0, 1},        // 两个连续八度
+                {-2, -1, 0},   // 三个负八度
+                {-4, -3, -2, -1, 0, 1}  // 六个八度 (典型的植被噪声)
+            };
+            
+            boolean allPass = true;
+            
+            for (int[] octaves : octaveConfigs) {
+                allPass &= testPerlinSimplexNoiseConfig(rng.fork(), octaves);
+            }
+            
+            return allPass;
+            
+        } catch (Exception e) {
+            LOGGER.error("  PerlinSimplexNoise test failed: {}", e.getMessage(), e);
+            return false;
+        }
+    }
+    
+    /**
+     * 测试特定八度配置的 PerlinSimplexNoise
+     */
+    private boolean testPerlinSimplexNoiseConfig(net.minecraft.util.RandomSource rng, int[] octaves) {
+        String configName = "octaves=" + java.util.Arrays.toString(octaves);
+        LOGGER.info("  Testing PerlinSimplexNoise with {}", configName);
+        
+        try {
+            // 创建 Java 原版 PerlinSimplexNoise
+            it.unimi.dsi.fastutil.doubles.DoubleList amplitudes = 
+                it.unimi.dsi.fastutil.doubles.DoubleArrayList.wrap(new double[octaves.length]);
+            for (int i = 0; i < octaves.length; i++) {
+                amplitudes.set(i, 1.0);  // 所有振幅设为 1.0
+            }
+            
+            PerlinSimplexNoise vanillaNoise = new PerlinSimplexNoise(rng, 
+                it.unimi.dsi.fastutil.ints.IntArrayList.wrap(octaves));
+            
+            // 使用序列化器序列化到 IR
+            DensityFunctionSerializer testSerializer = new DensityFunctionSerializer();
+            int noiseIdx = testSerializer.addPerlinSimplexNoise(vanillaNoise);
+            
+            // 构建包含此噪声的 IR (使用 Constant 作为占位根节点)
+            byte[] irData = testSerializer.serialize(DensityFunctions.constant(0.0));
+            
+            // 加载到 C++ 槽位
+            final int SLOT = 14;  // 使用专用槽位
+            
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment dataSeg = arena.allocate(irData.length);
+                dataSeg.copyFrom(MemorySegment.ofArray(irData));
+                
+                int loadResult = CrustNative.crust_ir_load(SLOT, dataSeg, irData.length);
+                if (loadResult == 0) {
+                    LOGGER.error("    Failed to load IR");
+                    return false;
+                }
+                
+                // 验证 C++ 端正确加载了 PerlinSimplexNoise
+                int cppNoiseCount = CrustNative.crust_ir_get_perlin_simplex_count(SLOT);
+                if (cppNoiseCount != 1) {
+                    LOGGER.error("    C++ perlinSimplexCount mismatch: expected 1, got {}", cppNoiseCount);
+                    CrustNative.crust_ir_unload(SLOT);
+                    return false;
+                }
+                
+                // 测试多个坐标点
+                int testCount = 0;
+                int passCount = 0;
+                double maxError = 0.0;
+                double sumError = 0.0;
+                
+                // 测试范围：-1000 到 1000，覆盖各种位置
+                double[] testCoords = {
+                    0, 0,
+                    1, 1,
+                    -1, -1,
+                    100, 100,
+                    -100, 200,
+                    0.5, 0.5,
+                    -0.5, 0.25,
+                    1000, -1000,
+                    0.001, 0.001,
+                    123.456, 789.012
+                };
+                
+                for (int i = 0; i < testCoords.length; i += 2) {
+                    double x = testCoords[i];
+                    double y = testCoords[i + 1];
+                    
+                    // 测试两种模式: useNoiseOffsets = true/false
+                    for (int useOffsets = 0; useOffsets <= 1; useOffsets++) {
+                        testCount++;
+                        
+                        double vanillaValue = vanillaNoise.getValue(x, y, useOffsets == 1);
+                        double cppValue = CrustNative.crust_ir_evaluate_perlin_simplex(
+                            SLOT, noiseIdx, x, y, useOffsets);
+                        
+                        double error = Math.abs(vanillaValue - cppValue);
+                        maxError = Math.max(maxError, error);
+                        sumError += error;
+                        
+                        if (error < 1e-10) {
+                            passCount++;
+                        } else {
+                            // 记录第一个失败
+                            if (passCount == testCount - 1) {
+                                LOGGER.warn("    First mismatch at ({}, {}) offsets={}: vanilla={}, cpp={}, err={}",
+                                    x, y, useOffsets == 1, vanillaValue, cppValue, error);
+                            }
+                        }
+                    }
+                }
+                
+                CrustNative.crust_ir_unload(SLOT);
+                
+                double avgError = sumError / testCount;
+                boolean passed = passCount == testCount;
+                
+                LOGGER.info("    {}: {}/{} passed, maxError={}, avgError={}",
+                    configName, passCount, testCount, maxError, avgError);
+                
+                return passed;
+            }
+            
+        } catch (Exception e) {
+            LOGGER.error("    Test failed: {}", e.getMessage(), e);
+            return false;
+        }
     }
 }

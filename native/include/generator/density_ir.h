@@ -4,11 +4,14 @@
  * 
  * This IR mirrors Minecraft's DensityFunction types and enables:
  * 1. Serialization from Java to native code
- * 2. Compilation to GPU shaders (GLSL/HLSL)
- * 3. CPU fallback execution
+ * 2. CPU evaluation for validation and fallback
+ * 3. Data source for GPU shader compilation (see gpu/ module)
  * 
  * The IR uses a flat array representation with indices for efficient
  * serialization and GPU-friendly memory layout.
+ * 
+ * GPU shader compilation has been moved to the gpu/ module:
+ * - See native/src/gpu/ir_compiler.h for GLSL/SPIR-V generation
  */
 
 #pragma once
@@ -174,8 +177,11 @@ struct SimplexNoiseData {
     int32_t permutation[512];   // Permutation table (only first 256 values used)
     double xo, yo, zo;          // Origin offset
     
-    // 2D simplex noise - used for End island generation
+    // 2D simplex noise - used for End island generation and PerlinSimplexNoise
     double getValue(double x, double y) const;
+    
+    // 3D simplex noise - used for some decoration features
+    double getValue(double x, double y, double z) const;
     
     // Helper for gradient contribution
     double getCornerNoise3D(int gradientIndex, double x, double y, double z, double offset) const;
@@ -199,6 +205,34 @@ struct EndIslandData {
     
     // Full evaluation matching DensityFunction compute()
     double compute(int blockX, int blockZ) const;
+};
+
+/**
+ * @brief Complete PerlinSimplexNoise data for multi-octave simplex noise
+ * 
+ * Used for vegetation placement (BIOME_INFO_NOISE) and temperature (FROZEN_TEMPERATURE_NOISE)
+ * during the decoration phase. Contains multiple SimplexNoise octaves.
+ * 
+ * This matches Minecraft's PerlinSimplexNoise class which generates multiple octaves
+ * of simplex noise (fractal Brownian motion).
+ */
+struct PerlinSimplexNoiseData {
+    static constexpr int MAX_OCTAVES = 16;
+    
+    double highestFreqInputFactor;   // pow(2, lastOctave) - frequency scaling
+    double highestFreqValueFactor;   // 1 / (pow(2, octaveCount) - 1) - value normalization
+    int32_t octaveCount;             // Number of octaves
+    bool octaveValid[MAX_OCTAVES];   // Which octaves have valid noise data
+    SimplexNoiseData octaves[MAX_OCTAVES];  // Octave noise data
+    
+    /**
+     * @brief Evaluate the multi-octave simplex noise at (x, y)
+     * @param x X coordinate
+     * @param y Y coordinate (treated as Z in 2D sense for surface features)
+     * @param useNoiseOffsets If true, use xo/yo offsets from each octave
+     * @return Noise value (typically in range [-1, 1])
+     */
+    double getValue(double x, double y, bool useNoiseOffsets = true) const;
 };
 
 /**
@@ -337,6 +371,9 @@ public:
     // === End Island Data (for End dimension island generation) ===
     std::vector<EndIslandData> endIslandData; // End island noise instances
     
+    // === PerlinSimplexNoise Data (for vegetation/temperature during decoration) ===
+    std::vector<PerlinSimplexNoiseData> perlinSimplexData; // Multi-octave simplex noise
+    
     // Root node index (usually 0)
     uint32_t rootIndex = 0;
     
@@ -376,17 +413,9 @@ public:
      */
     double evaluate(int x, int y, int z) const;
     
-    /**
-     * @brief Compile to GLSL compute shader
-     * @return GLSL shader source code
-     */
-    std::string compileToGLSL() const;
-    
-    /**
-     * @brief Compile to HLSL compute shader
-     * @return HLSL shader source code
-     */
-    std::string compileToHLSL() const;
+    // NOTE: GPU shader compilation has been moved to the gpu/ module.
+    // See: native/src/gpu/ir_compiler.h for the new implementation.
+    // The old compileToGLSL() and compileToHLSL() methods have been removed.
     
 private:
     double evaluateNode(uint32_t nodeIdx, int x, int y, int z,
@@ -414,24 +443,28 @@ private:
     void parseEndIslandData(const uint8_t* data, size_t size, uint32_t offset, uint32_t count);
     
     /**
+     * @brief Parse PerlinSimplexNoise data from binary (v5)
+     */
+    void parsePerlinSimplexData(const uint8_t* data, size_t size, uint32_t offset, uint32_t count);
+    
+    /**
      * @brief Sample noise using internal noise data
      */
     double sampleNoise(uint32_t noiseIdx, double x, double y, double z) const;
-    
-    std::string generateNodeCode(uint32_t nodeIdx, const std::string& indent) const;
 };
 
 /**
- * @brief Binary format header for serialization (80 bytes)
+ * @brief Binary format header for serialization (96 bytes for v5+)
  * 
- * Version 1: Basic IR without full noise data
- * Version 2: Includes complete noise data for accurate evaluation
- * Version 3: Includes BlendedNoise data for 3D terrain noise
- * Version 4: Includes EndIsland data for End dimension
+ * Version 1: Basic IR without full noise data (48 bytes header)
+ * Version 2: Includes complete noise data for accurate evaluation (64 bytes)
+ * Version 3: Includes BlendedNoise data for 3D terrain noise (80 bytes)
+ * Version 4: Includes EndIsland data for End dimension (80 bytes)
+ * Version 5: Includes PerlinSimplexNoise for decoration (96 bytes)
  */
 struct DensityIRHeader {
     uint32_t magic;             // 'CDIR' = 0x52494443
-    uint32_t version;           // Format version (1, 2, 3, or 4)
+    uint32_t version;           // Format version (1, 2, 3, 4, or 5)
     uint32_t nodeCount;         // Number of IR nodes
     uint32_t noiseCount;        // Number of noise params
     uint32_t splineCount;       // Number of spline entries
@@ -449,10 +482,15 @@ struct DensityIRHeader {
     uint32_t endIslandCount;    // v4: Number of EndIsland entries
     uint32_t endIslandOffset;   // v4: Offset to EndIsland data
     uint32_t endIslandSize;     // v4: Size of EndIsland data section
-    uint32_t _reserved;         // Padding for 8-byte alignment
+    // v5 extensions (for PerlinSimplexNoise):
+    uint32_t perlinSimplexCount;  // v5: Number of PerlinSimplexNoise entries
+    uint32_t perlinSimplexOffset; // v5: Offset to PerlinSimplexNoise data
+    uint32_t perlinSimplexSize;   // v5: Size of PerlinSimplexNoise data section
+    uint32_t _reserved1;          // Padding 1 for 8-byte alignment
+    uint32_t _reserved2;          // Padding 2 for 8-byte struct alignment (total 96 bytes)
 };
 
-static_assert(sizeof(DensityIRHeader) == 80, "Header should be 80 bytes");
+static_assert(sizeof(DensityIRHeader) == 96, "Header should be 96 bytes for v5");
 
 /**
  * @brief Named function registry for reference resolution

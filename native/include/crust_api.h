@@ -2656,6 +2656,22 @@ CRUST_API int crust_ir_get_noise_count(int slot);
  */
 CRUST_API int crust_ir_get_spline_count(int slot);
 
+/**
+ * 获取 IR 中 PerlinSimplexNoise 数量
+ */
+CRUST_API int crust_ir_get_perlin_simplex_count(int slot);
+
+/**
+ * 评估指定 PerlinSimplexNoise
+ * @param slot 槽位索引
+ * @param noiseIndex PerlinSimplexNoise 索引
+ * @param x X 坐标
+ * @param y Y 坐标 (2D simplex 中实际是第二个坐标)
+ * @param useNoiseOffsets 是否使用噪声偏移
+ * @return 噪声值
+ */
+CRUST_API double crust_ir_evaluate_perlin_simplex(int slot, int noiseIndex, double x, double y, int useNoiseOffsets);
+
 
 #ifdef __cplusplus
 }

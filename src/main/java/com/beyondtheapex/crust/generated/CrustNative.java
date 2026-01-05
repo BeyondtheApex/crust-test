@@ -19170,6 +19170,130 @@ public class CrustNative {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+
+    private static class crust_ir_get_perlin_simplex_count {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_INT,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_ir_get_perlin_simplex_count");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int crust_ir_get_perlin_simplex_count(int slot)
+     * }
+     */
+    public static FunctionDescriptor crust_ir_get_perlin_simplex_count$descriptor() {
+        return crust_ir_get_perlin_simplex_count.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int crust_ir_get_perlin_simplex_count(int slot)
+     * }
+     */
+    public static MethodHandle crust_ir_get_perlin_simplex_count$handle() {
+        return crust_ir_get_perlin_simplex_count.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int crust_ir_get_perlin_simplex_count(int slot)
+     * }
+     */
+    public static MemorySegment crust_ir_get_perlin_simplex_count$address() {
+        return crust_ir_get_perlin_simplex_count.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int crust_ir_get_perlin_simplex_count(int slot)
+     * }
+     */
+    public static int crust_ir_get_perlin_simplex_count(int slot) {
+        var mh$ = crust_ir_get_perlin_simplex_count.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_ir_get_perlin_simplex_count", slot);
+            }
+            return (int)mh$.invokeExact(slot);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_ir_evaluate_perlin_simplex {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_DOUBLE,
+            CrustNative.C_INT,
+            CrustNative.C_INT,
+            CrustNative.C_DOUBLE,
+            CrustNative.C_DOUBLE,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_ir_evaluate_perlin_simplex");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * double crust_ir_evaluate_perlin_simplex(int slot, int noiseIndex, double x, double y, int useNoiseOffsets)
+     * }
+     */
+    public static FunctionDescriptor crust_ir_evaluate_perlin_simplex$descriptor() {
+        return crust_ir_evaluate_perlin_simplex.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * double crust_ir_evaluate_perlin_simplex(int slot, int noiseIndex, double x, double y, int useNoiseOffsets)
+     * }
+     */
+    public static MethodHandle crust_ir_evaluate_perlin_simplex$handle() {
+        return crust_ir_evaluate_perlin_simplex.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * double crust_ir_evaluate_perlin_simplex(int slot, int noiseIndex, double x, double y, int useNoiseOffsets)
+     * }
+     */
+    public static MemorySegment crust_ir_evaluate_perlin_simplex$address() {
+        return crust_ir_evaluate_perlin_simplex.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * double crust_ir_evaluate_perlin_simplex(int slot, int noiseIndex, double x, double y, int useNoiseOffsets)
+     * }
+     */
+    public static double crust_ir_evaluate_perlin_simplex(int slot, int noiseIndex, double x, double y, int useNoiseOffsets) {
+        var mh$ = crust_ir_evaluate_perlin_simplex.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_ir_evaluate_perlin_simplex", slot, noiseIndex, x, y, useNoiseOffsets);
+            }
+            return (double)mh$.invokeExact(slot, noiseIndex, x, y, useNoiseOffsets);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
     private static final int _VCRUNTIME_DISABLED_WARNINGS = (int)4514L;
     /**
      * {@snippet lang=c :

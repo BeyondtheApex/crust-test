@@ -270,3 +270,21 @@ CRUST_API int crust_ir_get_spline_count(int slot) {
     }
     return static_cast<int>(irSlots[slot]->splines.size());
 }
+
+CRUST_API int crust_ir_get_perlin_simplex_count(int slot) {
+    if (slot < 0 || slot >= MAX_IR_SLOTS || !irSlots[slot]) {
+        return 0;
+    }
+    return static_cast<int>(irSlots[slot]->perlinSimplexData.size());
+}
+
+CRUST_API double crust_ir_evaluate_perlin_simplex(int slot, int noiseIndex, double x, double y, int useNoiseOffsets) {
+    if (slot < 0 || slot >= MAX_IR_SLOTS || !irSlots[slot]) {
+        return 0.0;
+    }
+    const auto& ir = *irSlots[slot];
+    if (noiseIndex < 0 || noiseIndex >= static_cast<int>(ir.perlinSimplexData.size())) {
+        return 0.0;
+    }
+    return ir.perlinSimplexData[noiseIndex].getValue(x, y, useNoiseOffsets != 0);
+}

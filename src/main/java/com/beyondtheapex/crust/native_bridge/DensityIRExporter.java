@@ -1,0 +1,338 @@
+package com.beyondtheapex.crust.native_bridge;
+
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.levelgen.DensityFunction;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.NoiseRouter;
+import net.minecraft.world.level.levelgen.RandomState;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+import java.util.function.BiConsumer;
+
+/**
+ * 导出 DensityIR 二进制文件和 CSV 测试用例
+ * 
+ * 用于脱离游戏环境的独立 C++ 测试
+ * 
+ * 导出目录结构:
+ *   run/crust_dumps/ir_export/
+ *     ├── barrierNoise.bin          // IR 二进制
+ *     ├── barrierNoise.csv          // 测试用例: x,y,z,expected
+ *     ├── temperature.bin
+ *     ├── temperature.csv
+ *     ├── ...
+ *     └── metadata.json             // 种子、版本等信息
+ */
+public class DensityIRExporter {
+    
+    private static final Logger LOGGER = LoggerFactory.getLogger(DensityIRExporter.class);
+    
+    // 每个函数的测试点数量
+    private static final int SAMPLES_PER_FUNCTION = 1000;
+    
+    // 导出目录
+    private static final String EXPORT_DIR = "crust_dumps/ir_export";
+    
+    private final DensityFunctionSerializer serializer = new DensityFunctionSerializer();
+    private final List<ExportResult> results = new ArrayList<>();
+    
+    /**
+     * 单个函数的导出结果
+     */
+    public static class ExportResult {
+        public final String name;
+        public final int irBytes;
+        public final int testCases;
+        public final boolean success;
+        public final String error;
+        
+        public ExportResult(String name, int irBytes, int testCases, boolean success, String error) {
+            this.name = name;
+            this.irBytes = irBytes;
+            this.testCases = testCases;
+            this.success = success;
+            this.error = error;
+        }
+    }
+    
+    /**
+     * 获取导出结果列表
+     */
+    public List<ExportResult> getResults() {
+        return results;
+    }
+    
+    /**
+     * 导出服务器实例的所有 NoiseRouter 函数
+     * 
+     * @param server MinecraftServer 实例
+     * @param progressCallback 进度回调 (name, message)
+     * @return 成功导出的函数数量
+     */
+    public int exportAll(MinecraftServer server, BiConsumer<String, String> progressCallback) {
+        results.clear();
+        
+        // 获取 Overworld
+        var level = server.getLevel(Level.OVERWORLD);
+        if (level == null) {
+            LOGGER.error("Cannot get overworld level");
+            return 0;
+        }
+        
+        ChunkGenerator generator = level.getChunkSource().getGenerator();
+        if (!(generator instanceof NoiseBasedChunkGenerator noiseGen)) {
+            LOGGER.error("Not a NoiseBasedChunkGenerator");
+            return 0;
+        }
+        
+        // 获取 RandomState 和 NoiseRouter
+        long seed = level.getSeed();
+        RandomState randomState = level.getChunkSource().randomState();
+        NoiseRouter router = randomState.router();
+        
+        // 创建导出目录
+        Path exportDir = Path.of(EXPORT_DIR);
+        try {
+            Files.createDirectories(exportDir);
+        } catch (IOException e) {
+            LOGGER.error("Failed to create export directory: {}", e.getMessage());
+            return 0;
+        }
+        
+        LOGGER.info("========== Exporting NoiseRouter IR ==========");
+        LOGGER.info("Seed: {}", seed);
+        LOGGER.info("Export directory: {}", exportDir.toAbsolutePath());
+        
+        if (progressCallback != null) {
+            progressCallback.accept("init", "开始导出 NoiseRouter...");
+        }
+        
+        // 导出所有 NoiseRouter 函数
+        int successCount = 0;
+        
+        successCount += exportFunction("barrierNoise", router.barrierNoise(), exportDir, progressCallback) ? 1 : 0;
+        successCount += exportFunction("fluidLevelFloodednessNoise", router.fluidLevelFloodednessNoise(), exportDir, progressCallback) ? 1 : 0;
+        successCount += exportFunction("fluidLevelSpreadNoise", router.fluidLevelSpreadNoise(), exportDir, progressCallback) ? 1 : 0;
+        successCount += exportFunction("lavaNoise", router.lavaNoise(), exportDir, progressCallback) ? 1 : 0;
+        successCount += exportFunction("temperature", router.temperature(), exportDir, progressCallback) ? 1 : 0;
+        successCount += exportFunction("vegetation", router.vegetation(), exportDir, progressCallback) ? 1 : 0;
+        successCount += exportFunction("continents", router.continents(), exportDir, progressCallback) ? 1 : 0;
+        successCount += exportFunction("erosion", router.erosion(), exportDir, progressCallback) ? 1 : 0;
+        successCount += exportFunction("depth", router.depth(), exportDir, progressCallback) ? 1 : 0;
+        successCount += exportFunction("ridges", router.ridges(), exportDir, progressCallback) ? 1 : 0;
+        successCount += exportFunction("initialDensityWithoutJaggedness", router.initialDensityWithoutJaggedness(), exportDir, progressCallback) ? 1 : 0;
+        successCount += exportFunction("finalDensity", router.finalDensity(), exportDir, progressCallback) ? 1 : 0;
+        successCount += exportFunction("veinToggle", router.veinToggle(), exportDir, progressCallback) ? 1 : 0;
+        successCount += exportFunction("veinRidged", router.veinRidged(), exportDir, progressCallback) ? 1 : 0;
+        successCount += exportFunction("veinGap", router.veinGap(), exportDir, progressCallback) ? 1 : 0;
+        
+        // 导出 metadata.json
+        exportMetadata(exportDir, seed, successCount);
+        
+        LOGGER.info("========== Export Complete: {}/15 functions ==========", successCount);
+        
+        if (progressCallback != null) {
+            progressCallback.accept("done", String.format("导出完成: %d/15 个函数", successCount));
+        }
+        
+        return successCount;
+    }
+    
+    /**
+     * 导出单个 DensityFunction
+     * 
+     * @param name 函数名称
+     * @param func DensityFunction 实例
+     * @param exportDir 导出目录
+     * @param progressCallback 进度回调
+     * @return 是否成功
+     */
+    private boolean exportFunction(String name, DensityFunction func, Path exportDir, 
+                                   BiConsumer<String, String> progressCallback) {
+        LOGGER.info("Exporting: {}", name);
+        
+        if (progressCallback != null) {
+            progressCallback.accept(name, "正在导出 " + name + "...");
+        }
+        
+        try {
+            // 1. 序列化为 IR 二进制
+            byte[] irData = serializer.serialize(func);
+            Path irPath = exportDir.resolve(name + ".bin");
+            Files.write(irPath, irData, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+            LOGGER.info("  IR binary: {} bytes -> {}", irData.length, irPath.getFileName());
+            
+            // 2. 生成测试用例 CSV
+            List<TestCase> testCases = generateTestCases(func);
+            Path csvPath = exportDir.resolve(name + ".csv");
+            writeTestCasesCSV(csvPath, testCases);
+            LOGGER.info("  Test cases: {} points -> {}", testCases.size(), csvPath.getFileName());
+            
+            results.add(new ExportResult(name, irData.length, testCases.size(), true, null));
+            return true;
+            
+        } catch (Exception e) {
+            LOGGER.error("  Failed to export {}: {}", name, e.getMessage());
+            results.add(new ExportResult(name, 0, 0, false, e.getMessage()));
+            return false;
+        }
+    }
+    
+    /**
+     * 单个测试用例
+     */
+    private static class TestCase {
+        int x, y, z;
+        double expected;
+        
+        TestCase(int x, int y, int z, double expected) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.expected = expected;
+        }
+    }
+    
+    /**
+     * 生成测试用例
+     * 使用与 DensityIRValidator 相同的坐标模式
+     */
+    private List<TestCase> generateTestCases(DensityFunction func) {
+        List<TestCase> cases = new ArrayList<>();
+        Random rand = new Random(42);  // 确定性种子，保证可重复
+        
+        // Pattern 1: 随机采样 (40%)
+        for (int i = 0; i < SAMPLES_PER_FUNCTION * 0.4; i++) {
+            int x = rand.nextInt(16384) - 8192;
+            int y = rand.nextInt(384) - 64;
+            int z = rand.nextInt(16384) - 8192;
+            double value = evaluateVanilla(func, x, y, z);
+            cases.add(new TestCase(x, y, z, value));
+        }
+        
+        // Pattern 2: Y轴扫描 (重要的地形生成)
+        int[][] xzPositions = {{0, 0}, {100, 100}, {-100, -100}, {1000, 1000}, {-5000, 3000}};
+        for (int[] xz : xzPositions) {
+            for (int y = -64; y <= 320; y += 4) {
+                double value = evaluateVanilla(func, xz[0], y, xz[1]);
+                cases.add(new TestCase(xz[0], y, xz[1], value));
+            }
+        }
+        
+        // Pattern 3: 区块边界 (每16格)
+        for (int cx = -10; cx <= 10; cx++) {
+            for (int cz = -10; cz <= 10; cz++) {
+                int x = cx * 16;
+                int z = cz * 16;
+                cases.add(new TestCase(x, 64, z, evaluateVanilla(func, x, 64, z)));
+                cases.add(new TestCase(x, 0, z, evaluateVanilla(func, x, 0, z)));
+            }
+        }
+        
+        // Pattern 4: 原点附近密集采样
+        for (int x = -32; x <= 32; x += 2) {
+            for (int z = -32; z <= 32; z += 2) {
+                double value = evaluateVanilla(func, x, 64, z);
+                cases.add(new TestCase(x, 64, z, value));
+            }
+        }
+        
+        // Pattern 5: 极端坐标 (与 DensityIRValidator 一致)
+        int[] extremeCoords = {0, 1, -1, 16, -16, 100, -100, 1000, -1000, 10000, -10000};
+        for (int x : extremeCoords) {
+            for (int z : extremeCoords) {
+                for (int y : new int[]{-64, 0, 64, 128, 256, 320}) {
+                    cases.add(new TestCase(x, y, z, evaluateVanilla(func, x, y, z)));
+                }
+            }
+        }
+        
+        // Pattern 6: 超极端坐标 (世界边界附近)
+        int[] superExtremes = {-30000000, -1000000, -10000, 10000, 1000000, 30000000};
+        for (int ext : superExtremes) {
+            cases.add(new TestCase(ext, 64, 0, evaluateVanilla(func, ext, 64, 0)));
+            cases.add(new TestCase(0, 64, ext, evaluateVanilla(func, 0, 64, ext)));
+        }
+        
+        return cases;
+    }
+    /**
+     * ???? DensityFunction
+     */
+    private double evaluateVanilla(DensityFunction func, int x, int y, int z) {
+        DensityFunction.SinglePointContext ctx = new DensityFunction.SinglePointContext(x, y, z);
+        return func.compute(ctx);
+    }
+
+    /**
+     * ??????? CSV ??
+     */
+    private void writeTestCasesCSV(Path path, List<TestCase> cases) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        sb.append("x,y,z,expected\n");
+        for (TestCase tc : cases) {
+            // ????????????
+            sb.append(tc.x).append(",")
+              .append(tc.y).append(",")
+              .append(tc.z).append(",")
+              .append(String.format("%.17g", tc.expected))
+              .append("\n");
+        }
+        Files.writeString(path, sb.toString(), StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+    }
+
+    /**
+     * ????? JSON
+     */
+    private void exportMetadata(Path exportDir, long seed, int successCount) {
+        try {
+            StringBuilder json = new StringBuilder();
+            json.append("{\n");
+            json.append("  \"seed\": ").append(seed).append(",\n");
+            json.append("  \"version\": 5,\n");
+            json.append("  \"exportTime\": \"").append(java.time.Instant.now()).append("\",\n");
+            json.append("  \"samplesPerFunction\": ").append(SAMPLES_PER_FUNCTION).append(",\n");
+            json.append("  \"successCount\": ").append(successCount).append(",\n");
+            json.append("  \"totalFunctions\": 15,\n");
+            json.append("  \"functions\": [\n");
+
+            for (int i = 0; i < results.size(); i++) {
+                ExportResult r = results.get(i);
+                json.append("    {\n");
+                json.append("      \"name\": \"").append(r.name).append("\",\n");
+                json.append("      \"irBytes\": ").append(r.irBytes).append(",\n");
+                json.append("      \"testCases\": ").append(r.testCases).append(",\n");
+                json.append("      \"success\": ").append(r.success);
+                if (r.error != null) {
+                    json.append(",\n      \"error\": \"").append(r.error.replace("\"", "\\\"")).append("\"");
+                }
+                json.append("\n    }");
+                if (i < results.size() - 1) json.append(",");
+                json.append("\n");
+            }
+
+            json.append("  ]\n");
+            json.append("}\n");
+
+            Path metaPath = exportDir.resolve("metadata.json");
+            Files.writeString(metaPath, json.toString(), StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+            LOGGER.info("Metadata written to: {}", metaPath);
+
+        } catch (IOException e) {
+            LOGGER.error("Failed to write metadata: {}", e.getMessage());
+        }
+    }
+}

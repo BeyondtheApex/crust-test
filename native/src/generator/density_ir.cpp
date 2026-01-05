@@ -32,14 +32,15 @@ std::unique_ptr<DensityIR> DensityIR::fromBinary(const uint8_t* data, size_t siz
     if (header->magic != MAGIC) {
         throw std::runtime_error("DensityIR: Invalid magic number");
     }
-    if (header->version != 1 && header->version != 2 && header->version != 3 && header->version != 4) {
+    if (header->version < 1 || header->version > 5) {
         throw std::runtime_error("DensityIR: Unsupported version");
     }
     
     bool isV2Plus = (header->version >= 2);
     bool isV3 = (header->version >= 3);
     bool isV4 = (header->version >= 4);
-    size_t headerSize = isV4 ? 80 : (isV2Plus ? 64 : 48);
+    bool isV5 = (header->version >= 5);
+    size_t headerSize = isV5 ? 96 : (isV4 ? 80 : (isV2Plus ? 64 : 48));
     
     if (size < headerSize) {
         throw std::runtime_error("DensityIR: Buffer too small for header");
@@ -103,6 +104,11 @@ std::unique_ptr<DensityIR> DensityIR::fromBinary(const uint8_t* data, size_t siz
         ir->parseEndIslandData(data, size, header->endIslandOffset, header->endIslandCount);
     }
     
+    // Read PerlinSimplexNoise data (v5)
+    if (isV5 && header->perlinSimplexCount > 0 && header->perlinSimplexOffset > 0) {
+        ir->parsePerlinSimplexData(data, size, header->perlinSimplexOffset, header->perlinSimplexCount);
+    }
+    
     return ir;
 }
 
@@ -148,8 +154,13 @@ std::vector<uint8_t> DensityIR::toBinary() const {
 // =============================================================================
 
 namespace {
-    // Linear interpolation helper
+    // Linear interpolation helper (double version)
     inline double lerp(double t, double a, double b) {
+        return a + t * (b - a);
+    }
+    
+    // Linear interpolation helper (float version - matches Java Mth.lerp for float)
+    inline float lerpf(float t, float a, float b) {
         return a + t * (b - a);
     }
     
@@ -424,17 +435,27 @@ double DensityIR::evaluateSpline(const IRNode& node, int x, int y, int z,
     }
     
     // Linear extrapolation for out-of-range values
+    // Match Java precision: linearExtend uses float arithmetic
     if (interval < 0) {
         if (coord < splinePoints[baseOffset].location) {
             // Left extrapolation
             const SplinePoint& p0 = splinePoints[baseOffset];
-            double v0 = evaluateNode(p0.valueIndex, x, y, z, noiseSampler);
-            return v0 + p0.derivative * (coord - p0.location);
+            float v0 = static_cast<float>(evaluateNode(p0.valueIndex, x, y, z, noiseSampler));
+            float d = p0.derivative;
+            // Java: return f == 0.0F ? value : value + f * (coordinate - locations[index]);
+            if (d == 0.0f) {
+                return static_cast<double>(v0);
+            }
+            return static_cast<double>(v0 + d * (static_cast<float>(coord) - p0.location));
         } else {
             // Right extrapolation
             const SplinePoint& pLast = splinePoints[baseOffset + pointCount - 1];
-            double vLast = evaluateNode(pLast.valueIndex, x, y, z, noiseSampler);
-            return vLast + pLast.derivative * (coord - pLast.location);
+            float vLast = static_cast<float>(evaluateNode(pLast.valueIndex, x, y, z, noiseSampler));
+            float d = pLast.derivative;
+            if (d == 0.0f) {
+                return static_cast<double>(vLast);
+            }
+            return static_cast<double>(vLast + d * (static_cast<float>(coord) - pLast.location));
         }
     }
     
@@ -450,22 +471,26 @@ double DensityIR::evaluateSpline(const IRNode& node, int x, int y, int z,
         return evaluateNode(p0.valueIndex, x, y, z, noiseSampler);
     }
     
-    double v0 = evaluateNode(p0.valueIndex, x, y, z, noiseSampler);
-    double v1 = evaluateNode(p1.valueIndex, x, y, z, noiseSampler);
+    // IMPORTANT: Match Java CubicSpline precision
+    // Java CubicSpline.Multipoint.apply() uses float for all intermediate calculations
+    // then casts to double at the end in DensityFunctions.Spline.compute()
+    float v0 = static_cast<float>(evaluateNode(p0.valueIndex, x, y, z, noiseSampler));
+    float v1 = static_cast<float>(evaluateNode(p1.valueIndex, x, y, z, noiseSampler));
     
     float d0 = p0.derivative;
     float d1 = p1.derivative;
     
-    double t = (coord - loc0) / intervalSize;
+    float t = (static_cast<float>(coord) - loc0) / intervalSize;
     
-    // Hermite basis functions
-    // h8 = d0 * h - (v1 - v0)  where h = intervalSize
-    // h9 = -d1 * h + (v1 - v0)
-    double h8 = d0 * intervalSize - (v1 - v0);
-    double h9 = -d1 * intervalSize + (v1 - v0);
+    // Hermite basis functions (all float to match Java)
+    // Java: float f8 = f4 * (f2 - f1) - (f7 - f6);
+    // Java: float f9 = -f5 * (f2 - f1) + (f7 - f6);
+    float h8 = d0 * intervalSize - (v1 - v0);
+    float h9 = -d1 * intervalSize + (v1 - v0);
     
-    // Cubic Hermite: lerp(t, v0, v1) + t * (1-t) * lerp(t, h8, h9)
-    return lerp(t, v0, v1) + t * (1.0 - t) * lerp(t, h8, h9);
+    // Java: Mth.lerp(f3, f6, f7) + f3 * (1.0F - f3) * Mth.lerp(f3, f8, f9)
+    // Return as double (matching DensityFunctions.Spline.compute() cast)
+    return static_cast<double>(lerpf(t, v0, v1) + t * (1.0f - t) * lerpf(t, h8, h9));
 }
 
 double DensityIR::evaluateWeirdScaled(const IRNode& node, int x, int y, int z,
@@ -493,129 +518,12 @@ double DensityIR::evaluateWeirdScaled(const IRNode& node, int x, int y, int z,
 // =============================================================================
 // GLSL Shader Compilation
 // =============================================================================
+// GPU Shader Compilation (Moved to gpu/ module)
+// =============================================================================
 
-std::string DensityIR::compileToGLSL() const {
-    std::ostringstream ss;
-    
-    // Shader header
-    ss << R"(#version 450
-#extension GL_ARB_gpu_shader_fp64 : enable
-
-// Input: block coordinates
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
-
-// Origin offset for double-precision
-layout(std140, binding = 0) uniform Uniforms {
-    dvec3 chunkOrigin;    // Chunk origin in world coords (double)
-    ivec3 sectionOffset;  // Section offset within chunk
-    uint seed;            // World seed
-};
-
-// Output buffer
-layout(std430, binding = 1) buffer OutputBuffer {
-    float densityValues[];
-};
-
-// Noise sampling function (placeholder - implement perlin/simplex)
-double sampleNoise(uint noiseIdx, dvec3 pos) {
-    // TODO: Implement proper noise
-    return fract(sin(dot(vec3(pos), vec3(12.9898, 78.233, 45.164))) * 43758.5453);
-}
-
-// Main density evaluation function
-double evaluateDensity(dvec3 worldPos) {
-)";
-    
-    // Generate node evaluation code
-    ss << generateNodeCode(rootIndex, "    ");
-    
-    ss << R"(}
-
-void main() {
-    ivec3 localPos = ivec3(gl_LocalInvocationID);
-    ivec3 blockPos = sectionOffset * 16 + localPos;
-    
-    // Compute double-precision world position
-    dvec3 worldPos = chunkOrigin + dvec3(blockPos);
-    
-    // Evaluate density
-    double density = evaluateDensity(worldPos);
-    
-    // Store result
-    uint index = localPos.x + localPos.y * 16 + localPos.z * 256;
-    densityValues[index] = float(density);
-}
-)";
-    
-    return ss.str();
-}
-
-std::string DensityIR::generateNodeCode(uint32_t nodeIdx, const std::string& indent) const {
-    if (nodeIdx >= nodes.size()) {
-        return indent + "return 0.0;\n";
-    }
-    
-    const auto& node = nodes[nodeIdx];
-    std::ostringstream ss;
-    
-    switch (node.type) {
-        case IRNodeType::Constant:
-            ss << indent << "return " << node.data.constant.value << "LF;\n";
-            break;
-            
-        case IRNodeType::YClampedGradient:
-            ss << indent << "{\n";
-            ss << indent << "    double y = worldPos.y;\n";
-            ss << indent << "    double t = clamp(y, " 
-               << node.data.yGradient.fromY << ".0LF, " 
-               << node.data.yGradient.toY << ".0LF);\n";
-            ss << indent << "    double range = " 
-               << (node.data.yGradient.toY - node.data.yGradient.fromY) << ".0LF;\n";
-            ss << indent << "    double ratio = (t - " << node.data.yGradient.fromY << ".0LF) / range;\n";
-            ss << indent << "    return " << node.data.yGradient.fromValue << "LF + ratio * "
-               << (node.data.yGradient.toValue - node.data.yGradient.fromValue) << "LF;\n";
-            ss << indent << "}\n";
-            break;
-            
-        case IRNodeType::Noise:
-            ss << indent << "return sampleNoise(" << node.data.noise.noiseIndex << "u, worldPos * dvec3("
-               << node.data.noise.xzScale << "LF, "
-               << node.data.noise.yScale << "LF, "
-               << node.data.noise.xzScale << "LF));\n";
-            break;
-            
-        case IRNodeType::BlendAlpha:
-            ss << indent << "return 1.0LF;\n";
-            break;
-            
-        case IRNodeType::BlendOffset:
-            ss << indent << "return 0.0LF;\n";
-            break;
-            
-        // Unary operators will use inline functions
-        case IRNodeType::Abs:
-        case IRNodeType::Square:
-        case IRNodeType::Cube:
-        case IRNodeType::HalfNegative:
-        case IRNodeType::QuarterNegative:
-        case IRNodeType::Squeeze:
-        case IRNodeType::Clamp:
-            ss << indent << "// Unary op node " << static_cast<int>(node.type) << "\n";
-            ss << indent << "return evaluateNode" << nodeIdx << "(worldPos);\n";
-            break;
-            
-        default:
-            ss << indent << "return 0.0LF; // TODO: node type " << static_cast<int>(node.type) << "\n";
-            break;
-    }
-    
-    return ss.str();
-}
-
-std::string DensityIR::compileToHLSL() const {
-    // TODO: Implement HLSL compilation
-    return "// HLSL not yet implemented\n";
-}
+// NOTE: compileToGLSL() and compileToHLSL() have been removed.
+// GPU shader compilation is now handled by the gpu/ module.
+// See: native/src/gpu/ir_compiler.h
 
 // =============================================================================
 // Function Registry
@@ -1159,6 +1067,115 @@ double SimplexNoiseData::getValue(double x, double y) const {
     return 70.0 * (n0 + n1 + n2);
 }
 
+double SimplexNoiseData::getValue(double x, double y, double z) const {
+    // 3D Simplex noise following Minecraft's SimplexNoise.getValue(double, double, double)
+    constexpr double F3 = 1.0 / 3.0;  // Skewing factor for 3D
+    constexpr double G3 = 1.0 / 6.0;  // Unskewing factor for 3D
+    
+    // Skew the input space to determine which simplex cell we're in
+    double s = (x + y + z) * F3;
+    int i = static_cast<int>(std::floor(x + s));
+    int j = static_cast<int>(std::floor(y + s));
+    int k = static_cast<int>(std::floor(z + s));
+    
+    // Unskew the cell origin back to (x, y, z) space
+    double t = static_cast<double>(i + j + k) * G3;
+    double X0 = static_cast<double>(i) - t;
+    double Y0 = static_cast<double>(j) - t;
+    double Z0 = static_cast<double>(k) - t;
+    
+    // The x,y,z distances from the cell origin
+    double x0 = x - X0;
+    double y0 = y - Y0;
+    double z0 = z - Z0;
+    
+    // Determine which simplex we are in (6 possible tetrahedra)
+    int i1, j1, k1;  // Offsets for second corner
+    int i2, j2, k2;  // Offsets for third corner
+    
+    if (x0 >= y0) {
+        if (y0 >= z0) {
+            // X Y Z order
+            i1 = 1; j1 = 0; k1 = 0;
+            i2 = 1; j2 = 1; k2 = 0;
+        } else if (x0 >= z0) {
+            // X Z Y order
+            i1 = 1; j1 = 0; k1 = 0;
+            i2 = 1; j2 = 0; k2 = 1;
+        } else {
+            // Z X Y order
+            i1 = 0; j1 = 0; k1 = 1;
+            i2 = 1; j2 = 0; k2 = 1;
+        }
+    } else {
+        if (y0 < z0) {
+            // Z Y X order
+            i1 = 0; j1 = 0; k1 = 1;
+            i2 = 0; j2 = 1; k2 = 1;
+        } else if (x0 < z0) {
+            // Y Z X order
+            i1 = 0; j1 = 1; k1 = 0;
+            i2 = 0; j2 = 1; k2 = 1;
+        } else {
+            // Y X Z order
+            i1 = 0; j1 = 1; k1 = 0;
+            i2 = 1; j2 = 1; k2 = 0;
+        }
+    }
+    
+    // Offsets for corners in (x,y,z) coords
+    double x1 = x0 - static_cast<double>(i1) + G3;
+    double y1 = y0 - static_cast<double>(j1) + G3;
+    double z1 = z0 - static_cast<double>(k1) + G3;
+    double x2 = x0 - static_cast<double>(i2) + 2.0 * G3;
+    double y2 = y0 - static_cast<double>(j2) + 2.0 * G3;
+    double z2 = z0 - static_cast<double>(k2) + 2.0 * G3;
+    double x3 = x0 - 1.0 + 3.0 * G3;
+    double y3 = y0 - 1.0 + 3.0 * G3;
+    double z3 = z0 - 1.0 + 3.0 * G3;
+    
+    // Hash coordinates to gradient indices
+    int ii = i & 0xFF;
+    int jj = j & 0xFF;
+    int kk = k & 0xFF;
+    int gi0 = p(ii + p(jj + p(kk))) % 12;
+    int gi1 = p(ii + i1 + p(jj + j1 + p(kk + k1))) % 12;
+    int gi2 = p(ii + i2 + p(jj + j2 + p(kk + k2))) % 12;
+    int gi3 = p(ii + 1 + p(jj + 1 + p(kk + 1))) % 12;
+    
+    // Calculate noise contributions from the four corners
+    double n0 = getCornerNoise3D(gi0, x0, y0, z0, 0.6);
+    double n1 = getCornerNoise3D(gi1, x1, y1, z1, 0.6);
+    double n2 = getCornerNoise3D(gi2, x2, y2, z2, 0.6);
+    double n3 = getCornerNoise3D(gi3, x3, y3, z3, 0.6);
+    
+    // Sum up and scale the result to cover [-1, 1]
+    return 32.0 * (n0 + n1 + n2 + n3);
+}
+
+// =============================================================================
+// PerlinSimplexNoise Implementation
+// =============================================================================
+
+double PerlinSimplexNoiseData::getValue(double x, double y, bool useNoiseOffsets) const {
+    double result = 0.0;
+    double freqFactor = highestFreqInputFactor;
+    double valueFactor = highestFreqValueFactor;
+    
+    for (int32_t i = 0; i < octaveCount && i < MAX_OCTAVES; i++) {
+        if (octaveValid[i]) {
+            const auto& octave = octaves[i];
+            double ox = useNoiseOffsets ? octave.xo : 0.0;
+            double oy = useNoiseOffsets ? octave.yo : 0.0;
+            result += octave.getValue(x * freqFactor + ox, y * freqFactor + oy) * valueFactor;
+        }
+        freqFactor /= 2.0;
+        valueFactor *= 2.0;
+    }
+    
+    return result;
+}
+
 // =============================================================================
 // EndIsland Implementation
 // =============================================================================
@@ -1240,6 +1257,75 @@ void DensityIR::parseEndIslandData(const uint8_t* data, size_t size, uint32_t of
         ptr += sizeof(double);
         std::memcpy(&entry.islandNoise.zo, ptr, sizeof(double));
         ptr += sizeof(double);
+    }
+}
+
+// =============================================================================
+// PerlinSimplexNoise Data Parsing
+// =============================================================================
+
+void DensityIR::parsePerlinSimplexData(const uint8_t* data, size_t size, uint32_t offset, uint32_t count) {
+    // PerlinSimplexNoiseData format (v5):
+    // Header: 24 bytes
+    //   - highestFreqInputFactor: double (8 bytes)
+    //   - highestFreqValueFactor: double (8 bytes)
+    //   - octaveCount: int32_t (4 bytes)
+    //   - padding: 4 bytes
+    // octaveValid flags: 16 bytes (one uint8_t per octave, MAX_OCTAVES=16)
+    // Per valid octave: 2072 bytes each
+    //   - permutation: 512 int32_t (2048 bytes)
+    //   - xo, yo, zo: 3 doubles (24 bytes)
+    
+    perlinSimplexData.resize(count);
+    const uint8_t* ptr = data + offset;
+    
+    for (uint32_t i = 0; i < count; i++) {
+        auto& entry = perlinSimplexData[i];
+        
+        // Read frequency factors
+        std::memcpy(&entry.highestFreqInputFactor, ptr, sizeof(double));
+        ptr += sizeof(double);
+        std::memcpy(&entry.highestFreqValueFactor, ptr, sizeof(double));
+        ptr += sizeof(double);
+        
+        // Read octave count
+        std::memcpy(&entry.octaveCount, ptr, sizeof(int32_t));
+        ptr += sizeof(int32_t);
+        
+        // Skip padding
+        ptr += 4;
+        
+        // Clamp octave count to max
+        int32_t octavesToRead = std::min(entry.octaveCount, 
+                                          static_cast<int32_t>(PerlinSimplexNoiseData::MAX_OCTAVES));
+        
+        // Read all octaveValid flags (16 bytes)
+        for (int j = 0; j < PerlinSimplexNoiseData::MAX_OCTAVES; j++) {
+            entry.octaveValid[j] = (ptr[j] != 0);
+        }
+        ptr += PerlinSimplexNoiseData::MAX_OCTAVES;  // 16 bytes
+        
+        // Read data for each valid octave
+        for (int32_t j = 0; j < octavesToRead; j++) {
+            if (entry.octaveValid[j]) {
+                auto& octave = entry.octaves[j];
+                
+                // Read permutation table (512 int32_t values)
+                const int32_t* permPtr = reinterpret_cast<const int32_t*>(ptr);
+                for (int k = 0; k < 512; k++) {
+                    octave.permutation[k] = permPtr[k];
+                }
+                ptr += 512 * sizeof(int32_t);
+                
+                // Read xo, yo, zo
+                std::memcpy(&octave.xo, ptr, sizeof(double));
+                ptr += sizeof(double);
+                std::memcpy(&octave.yo, ptr, sizeof(double));
+                ptr += sizeof(double);
+                std::memcpy(&octave.zo, ptr, sizeof(double));
+                ptr += sizeof(double);
+            }
+        }
     }
 }
 

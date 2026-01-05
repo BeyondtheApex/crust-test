@@ -82,6 +82,8 @@ public class CrustCommand {
                         .executes(CrustCommand::dumpClear)))
                 .then(Commands.literal("validateir")
                     .executes(CrustCommand::validateIR))
+                .then(Commands.literal("exportir")
+                    .executes(CrustCommand::exportIR))
         );
         
         Crust.LOGGER.info("[Crust] Commands registered");
@@ -639,26 +641,104 @@ public class CrustCommand {
             com.beyondtheapex.crust.native_bridge.DensityIRValidator validator = 
                 new com.beyondtheapex.crust.native_bridge.DensityIRValidator();
             
-            // 运行基础测试 + Spline 测试
-            boolean allPassed = validator.runAllTests();
-            
-            // 如果有服务器实例，运行服务端相关测试
+            // 如果有服务器实例，运行完整测试（包括全面的 NoiseRouter 测试）
             if (source.getServer() != null) {
-                source.sendSystemMessage(Component.literal("§e[Crust] 运行服务端相关测试..."));
-                allPassed &= validator.validateNoiseWithServer(source.getServer());
-                allPassed &= validator.validateRealWorldFunctions(source.getServer());
-            }
-            
-            if (allPassed) {
-                source.sendSystemMessage(Component.literal("§a[Crust] 所有 IR 验证测试通过！"));
+                source.sendSystemMessage(Component.literal("§e[Crust] 运行完整测试（包括全面 NoiseRouter 验证）..."));
+                boolean allPassed = validator.runAllTestsWithServer(source.getServer());
+                
+                // 显示全面测试结果
+                var results = validator.getComprehensiveResults();
+                if (!results.isEmpty()) {
+                    int passedFuncs = (int) results.stream().filter(r -> r.passed).count();
+                    source.sendSystemMessage(Component.literal(
+                        String.format("§7[Crust] 全面测试: %d/%d 函数通过", passedFuncs, results.size())));
+                }
+                
+                if (allPassed) {
+                    source.sendSystemMessage(Component.literal("§a[Crust] 所有 IR 验证测试通过！"));
+                } else {
+                    source.sendSystemMessage(Component.literal("§c[Crust] 部分 IR 验证测试失败，请查看日志"));
+                }
+                
+                return allPassed ? 1 : 0;
             } else {
-                source.sendSystemMessage(Component.literal("§c[Crust] 部分 IR 验证测试失败，请查看日志"));
+                // 仅运行基础测试
+                boolean allPassed = validator.runAllTests();
+                
+                if (allPassed) {
+                    source.sendSystemMessage(Component.literal("§a[Crust] 基础 IR 验证测试通过！"));
+                } else {
+                    source.sendSystemMessage(Component.literal("§c[Crust] 部分 IR 验证测试失败，请查看日志"));
+                }
+                
+                return allPassed ? 1 : 0;
             }
-            
-            return allPassed ? 1 : 0;
         } catch (Exception e) {
             source.sendSystemMessage(Component.literal("§c[Crust] IR 验证出错: " + e.getMessage()));
             Crust.LOGGER.error("IR validation error", e);
+            return 0;
+        }
+    }
+    
+    /**
+     * /crust exportir - 导出 NoiseRouter IR 和测试用例到磁盘
+     * 
+     * 导出目录: run/crust_dumps/ir_export/
+     *   - {function_name}.bin  : IR 二进制文件
+     *   - {function_name}.csv  : 测试用例 (x,y,z,expected)
+     *   - metadata.json        : 元数据
+     */
+    private static int exportIR(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        
+        if (source.getServer() == null) {
+            source.sendSystemMessage(Component.literal("§c[Crust] 需要服务器实例才能导出 IR"));
+            return 0;
+        }
+        
+        source.sendSystemMessage(Component.literal("§e[Crust] 开始导出 NoiseRouter IR..."));
+        source.sendSystemMessage(Component.literal("§7[Crust] 这可能需要一些时间，请稍候..."));
+        
+        try {
+            com.beyondtheapex.crust.native_bridge.DensityIRExporter exporter = 
+                new com.beyondtheapex.crust.native_bridge.DensityIRExporter();
+            
+            // 导出所有 NoiseRouter 函数
+            int successCount = exporter.exportAll(source.getServer(), (name, message) -> {
+                // 进度回调 - 可以发送消息给玩家
+                source.sendSystemMessage(Component.literal("§7[Crust] " + message));
+            });
+            
+            // 显示结果摘要
+            var results = exporter.getResults();
+            int totalIrBytes = results.stream().filter(r -> r.success).mapToInt(r -> r.irBytes).sum();
+            int totalTestCases = results.stream().filter(r -> r.success).mapToInt(r -> r.testCases).sum();
+            
+            source.sendSystemMessage(Component.literal(""));
+            source.sendSystemMessage(Component.literal("§6===== 导出完成 ====="));
+            source.sendSystemMessage(Component.literal(
+                String.format("§a成功: %d/15 个函数", successCount)));
+            source.sendSystemMessage(Component.literal(
+                String.format("§7IR 总大小: %.2f KB", totalIrBytes / 1024.0)));
+            source.sendSystemMessage(Component.literal(
+                String.format("§7测试用例总数: %d", totalTestCases)));
+            source.sendSystemMessage(Component.literal(
+                "§7导出目录: §fcrust_dumps/ir_export/"));
+            
+            // 列出失败的函数
+            var failed = results.stream().filter(r -> !r.success).toList();
+            if (!failed.isEmpty()) {
+                source.sendSystemMessage(Component.literal("§c失败的函数:"));
+                for (var r : failed) {
+                    source.sendSystemMessage(Component.literal("§c  - " + r.name + ": " + r.error));
+                }
+            }
+            
+            return successCount > 0 ? 1 : 0;
+            
+        } catch (Exception e) {
+            source.sendSystemMessage(Component.literal("§c[Crust] 导出 IR 出错: " + e.getMessage()));
+            Crust.LOGGER.error("IR export error", e);
             return 0;
         }
     }

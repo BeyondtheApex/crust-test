@@ -114,7 +114,7 @@ public class DensityIRInterpreter {
             throw new IllegalArgumentException("Invalid IR magic: " + Integer.toHexString(magic));
         }
         int version = buf.getInt();
-        if (version < 1 || version > 4) {
+        if (version < 1 || version > 5) {
             throw new IllegalArgumentException("Unsupported IR version: " + version);
         }
         
@@ -145,6 +145,14 @@ public class DensityIRInterpreter {
                 int endIslandOffset = buf.getInt();
                 int endIslandSize = buf.getInt();
                 int reserved = buf.getInt();
+            }
+            
+            // v5+ PerlinSimplexNoise data
+            if (version >= 5) {
+                int perlinSimplexCount = buf.getInt();
+                int perlinSimplexOffset = buf.getInt();
+                int perlinSimplexSize = buf.getInt();
+                int reserved5 = buf.getInt();
             }
         }
         

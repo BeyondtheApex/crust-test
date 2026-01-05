@@ -7,6 +7,7 @@ import net.minecraft.world.level.levelgen.synth.BlendedNoise;
 import net.minecraft.world.level.levelgen.synth.ImprovedNoise;
 import net.minecraft.world.level.levelgen.synth.NormalNoise;
 import net.minecraft.world.level.levelgen.synth.PerlinNoise;
+import net.minecraft.world.level.levelgen.synth.PerlinSimplexNoise;
 import net.minecraft.world.level.levelgen.synth.SimplexNoise;
 import net.minecraft.world.level.biome.Climate;
 import org.slf4j.Logger;
@@ -76,7 +77,7 @@ public class DensityFunctionSerializer {
     private static final byte NODE_REFERENCE = 51;
     
     private static final int MAGIC = 0x52494443; // 'CDIR'
-    private static final int VERSION = 1;
+    private static final int VERSION = 5;  // v5: includes PerlinSimplexNoise support
     private static final int NO_CHILD = 0xFFFFFFFF;
     
     // Serialization state
@@ -94,6 +95,9 @@ public class DensityFunctionSerializer {
     
     // Full EndIsland data for End dimension island generation
     private final List<EndIslandFullData> endIslandFullData = new ArrayList<>();
+    
+    // Full PerlinSimplexNoise data for decoration (vegetation/temperature)
+    private final List<PerlinSimplexNoiseFullData> perlinSimplexFullData = new ArrayList<>();
     
     // Keep references to actual NormalNoise objects for Java IR evaluation
     private final List<NormalNoise> noiseObjects = new ArrayList<>();
@@ -124,13 +128,17 @@ public class DensityFunctionSerializer {
     private static Field blendedNoiseXzMultiplierField;
     private static Field blendedNoiseYMultiplierField;
     private static Field blendedNoiseMaxValueField;
-    // SimplexNoise fields (for EndIslandDensityFunction)
+    // SimplexNoise fields (for EndIslandDensityFunction and PerlinSimplexNoise)
     private static Field simplexNoisePField;
     private static Field simplexNoiseXoField;
     private static Field simplexNoiseYoField;
     private static Field simplexNoiseZoField;
     // EndIslandDensityFunction fields
     private static Field endIslandNoiseField;
+    // PerlinSimplexNoise fields (for vegetation/temperature noise)
+    private static Field perlinSimplexNoiseLevelsField;
+    private static Field perlinSimplexHighestFreqInputFactorField;
+    private static Field perlinSimplexHighestFreqValueFactorField;
     
     static {
         try {
@@ -203,6 +211,14 @@ public class DensityFunctionSerializer {
             // EndIslandDensityFunction fields
             endIslandNoiseField = DensityFunctions.EndIslandDensityFunction.class.getDeclaredField("islandNoise");
             endIslandNoiseField.setAccessible(true);
+            
+            // PerlinSimplexNoise fields
+            perlinSimplexNoiseLevelsField = PerlinSimplexNoise.class.getDeclaredField("noiseLevels");
+            perlinSimplexNoiseLevelsField.setAccessible(true);
+            perlinSimplexHighestFreqInputFactorField = PerlinSimplexNoise.class.getDeclaredField("highestFreqInputFactor");
+            perlinSimplexHighestFreqInputFactorField.setAccessible(true);
+            perlinSimplexHighestFreqValueFactorField = PerlinSimplexNoise.class.getDeclaredField("highestFreqValueFactor");
+            perlinSimplexHighestFreqValueFactorField.setAccessible(true);
         } catch (Exception e) {
             throw new RuntimeException("Failed to initialize reflection fields", e);
         }
@@ -548,6 +564,50 @@ public class DensityFunctionSerializer {
         return idx;
     }
     
+    /**
+     * Add PerlinSimplexNoise data and return its index
+     * Used for decoration phase noise (vegetation, temperature)
+     */
+    public int addPerlinSimplexNoise(PerlinSimplexNoise noise) {
+        int idx = perlinSimplexFullData.size();
+        
+        PerlinSimplexNoiseFullData fullData = new PerlinSimplexNoiseFullData();
+        
+        try {
+            // Extract frequency factors
+            fullData.highestFreqInputFactor = perlinSimplexHighestFreqInputFactorField.getDouble(noise);
+            fullData.highestFreqValueFactor = perlinSimplexHighestFreqValueFactorField.getDouble(noise);
+            
+            // Extract noise levels (array of SimplexNoise, may contain nulls)
+            SimplexNoise[] noiseLevels = (SimplexNoise[]) perlinSimplexNoiseLevelsField.get(noise);
+            fullData.octaveCount = noiseLevels.length;
+            
+            for (int i = 0; i < noiseLevels.length && i < PerlinSimplexNoiseFullData.MAX_OCTAVES; i++) {
+                SimplexNoise level = noiseLevels[i];
+                if (level != null) {
+                    fullData.octaveValid[i] = true;
+                    
+                    // Extract permutation table
+                    int[] p = (int[]) simplexNoisePField.get(level);
+                    System.arraycopy(p, 0, fullData.permutations[i], 0, Math.min(p.length, 512));
+                    
+                    // Extract origin offsets
+                    fullData.xo[i] = simplexNoiseXoField.getDouble(level);
+                    fullData.yo[i] = simplexNoiseYoField.getDouble(level);
+                    fullData.zo[i] = simplexNoiseZoField.getDouble(level);
+                } else {
+                    fullData.octaveValid[i] = false;
+                }
+            }
+            
+        } catch (Exception e) {
+            LOGGER.error("Failed to extract PerlinSimplexNoise data: {}", e.getMessage());
+        }
+        
+        perlinSimplexFullData.add(fullData);
+        return idx;
+    }
+
     private int addNoise(DensityFunction.NoiseHolder noise, double xzScale, double yScale) {
         NoiseParams params = new NoiseParams();
         params.xzScale = xzScale;
@@ -709,7 +769,7 @@ public class DensityFunctionSerializer {
     
     private byte[] buildBinary(int rootIndex, double minValue, double maxValue) {
         // Calculate sizes (must match C++ struct sizes)
-        int headerSize = 80;  // Extended header v4: includes EndIsland support
+        int headerSize = 96;  // Extended header v5: includes PerlinSimplexNoise support (96 bytes with padding)
         int nodeSize = 48;    // Padded to 48 bytes for alignment
         int noiseParamSize = 48; // seedOffset(8) + xzScale(8) + yScale(8) + octaves+pad(4) + pad(4) + ampLow(8) + ampHigh(8)
         int splineEntrySize = 8; // 4 bytes pointCount + 4 bytes pointOffset
@@ -745,6 +805,13 @@ public class DensityFunctionSerializer {
             endIslandDataSize += ei.getSerializedSize();  // 2072 bytes per entry
         }
         
+        // Calculate PerlinSimplexNoise data size (v5)
+        int perlinSimplexDataSize = 0;
+        int perlinSimplexCount = perlinSimplexFullData.size();
+        for (PerlinSimplexNoiseFullData ps : perlinSimplexFullData) {
+            perlinSimplexDataSize += ps.getSerializedSize();
+        }
+        
         int noiseDataOffset = headerSize 
             + nodes.size() * nodeSize
             + noises.size() * noiseParamSize
@@ -753,15 +820,16 @@ public class DensityFunctionSerializer {
         
         int blendedNoiseDataOffset = noiseDataOffset + noiseDataSize;
         int endIslandDataOffset = blendedNoiseDataOffset + blendedNoiseDataSize;
+        int perlinSimplexDataOffset = endIslandDataOffset + endIslandDataSize;
         
-        int totalSize = endIslandDataOffset + endIslandDataSize;
+        int totalSize = perlinSimplexDataOffset + perlinSimplexDataSize;
         
         ByteBuffer buffer = ByteBuffer.allocate(totalSize);
         buffer.order(ByteOrder.LITTLE_ENDIAN);
         
-        // Write extended header (80 bytes) - Version 4 includes EndIsland data
+        // Write extended header (96 bytes) - Version 5 includes PerlinSimplexNoise data
         buffer.putInt(MAGIC);
-        buffer.putInt(4);  // Version 4: includes full noise data + BlendedNoise + EndIsland
+        buffer.putInt(VERSION);  // Version 5: includes PerlinSimplexNoise
         buffer.putInt(nodes.size());
         buffer.putInt(noises.size());
         buffer.putInt(splines.size());
@@ -777,7 +845,11 @@ public class DensityFunctionSerializer {
         buffer.putInt(endIslandCount);         // v4: Number of EndIsland entries
         buffer.putInt(endIslandDataOffset);    // v4: Offset to EndIsland data
         buffer.putInt(endIslandDataSize);      // v4: Size of EndIsland data section
-        buffer.putInt(0);                      // v4: Reserved padding
+        buffer.putInt(perlinSimplexCount);     // v5: Number of PerlinSimplexNoise entries
+        buffer.putInt(perlinSimplexDataOffset); // v5: Offset to PerlinSimplexNoise data
+        buffer.putInt(perlinSimplexDataSize);   // v5: Size of PerlinSimplexNoise data section
+        buffer.putInt(0);                       // v5: Reserved padding 1
+        buffer.putInt(0);                       // v5: Reserved padding 2 (for 8-byte struct alignment, total 96 bytes)
         
         // Write nodes
         for (IRNode node : nodes) {
@@ -825,6 +897,11 @@ public class DensityFunctionSerializer {
         // Write EndIsland data
         for (EndIslandFullData ei : endIslandFullData) {
             ei.writeTo(buffer);
+        }
+        
+        // Write PerlinSimplexNoise data (v5)
+        for (PerlinSimplexNoiseFullData ps : perlinSimplexFullData) {
+            ps.writeTo(buffer);
         }
         
         return buffer.array();
@@ -1194,6 +1271,63 @@ public class DensityFunctionSerializer {
         int getSerializedSize() {
             // 512 int32 + 3 double = 2048 + 24 = 2072 bytes
             return 512 * 4 + 3 * 8;
+        }
+    }
+    
+    /**
+     * Full data for PerlinSimplexNoise (multi-octave simplex noise)
+     * Used in decoration phase for vegetation/temperature noise
+     * Binary format matches C++ PerlinSimplexNoiseData struct
+     */
+    private static class PerlinSimplexNoiseFullData {
+        static final int MAX_OCTAVES = 16;
+        double highestFreqInputFactor;
+        double highestFreqValueFactor;
+        int octaveCount;
+        boolean[] octaveValid = new boolean[MAX_OCTAVES];
+        // Each octave: permutation[512], xo, yo, zo
+        int[][] permutations = new int[MAX_OCTAVES][512];
+        double[] xo = new double[MAX_OCTAVES];
+        double[] yo = new double[MAX_OCTAVES];
+        double[] zo = new double[MAX_OCTAVES];
+        
+        void writeTo(ByteBuffer buf) {
+            // Header: 2 doubles + 1 int + padding = 24 bytes
+            buf.putDouble(highestFreqInputFactor);
+            buf.putDouble(highestFreqValueFactor);
+            buf.putInt(octaveCount);
+            buf.putInt(0); // padding for alignment
+            
+            // octaveValid flags (16 bytes as uint8)
+            for (int i = 0; i < MAX_OCTAVES; i++) {
+                buf.put((byte)(octaveValid[i] ? 1 : 0));
+            }
+            
+            // Per-octave data (only for valid octaves)
+            for (int i = 0; i < octaveCount; i++) {
+                if (octaveValid[i]) {
+                    // Permutation table (512 * 4 = 2048 bytes)
+                    for (int j = 0; j < 512; j++) {
+                        buf.putInt(permutations[i][j]);
+                    }
+                    // Origin offsets (3 * 8 = 24 bytes)
+                    buf.putDouble(xo[i]);
+                    buf.putDouble(yo[i]);
+                    buf.putDouble(zo[i]);
+                }
+            }
+        }
+        
+        int getSerializedSize() {
+            // Header: 24 bytes + octaveValid: 16 bytes = 40 bytes
+            int size = 24 + MAX_OCTAVES;
+            // Per-octave data: 2072 bytes each
+            for (int i = 0; i < octaveCount; i++) {
+                if (octaveValid[i]) {
+                    size += 512 * 4 + 3 * 8; // 2072 bytes
+                }
+            }
+            return size;
         }
     }
 }
