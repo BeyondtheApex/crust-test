@@ -49,6 +49,109 @@ if(ENABLE_ASAN)
 endif()
 
 # ============================================================================
+# Vulkan GPU 计算支持
+# ============================================================================
+option(USE_VULKAN "Enable Vulkan GPU compute support" ON)
+
+# 允许手动指定 Vulkan SDK 路径
+set(VULKAN_SDK_PATH "" CACHE PATH "Path to Vulkan SDK (e.g., D:/VulkanSDK/1.3.xxx)")
+
+if(USE_VULKAN)
+    # 如果手动指定了路径，设置环境变量
+    if(VULKAN_SDK_PATH AND EXISTS "${VULKAN_SDK_PATH}")
+        set(ENV{VULKAN_SDK} "${VULKAN_SDK_PATH}")
+        set(Vulkan_INCLUDE_DIR "${VULKAN_SDK_PATH}/Include")
+        set(Vulkan_LIBRARY "${VULKAN_SDK_PATH}/Lib/vulkan-1.lib")
+        message(STATUS "Using manual Vulkan SDK path: ${VULKAN_SDK_PATH}")
+    elseif(DEFINED ENV{VULKAN_SDK})
+        # 使用环境变量
+        set(VULKAN_SDK_PATH "$ENV{VULKAN_SDK}")
+        message(STATUS "Using VULKAN_SDK environment variable: ${VULKAN_SDK_PATH}")
+    else()
+        # 尝试常见安装位置
+        set(VULKAN_SEARCH_PATHS
+            "D:/VulkanSDK"
+            "C:/VulkanSDK"
+            "$ENV{USERPROFILE}/VulkanSDK"
+        )
+        foreach(SEARCH_PATH ${VULKAN_SEARCH_PATHS})
+            if(EXISTS "${SEARCH_PATH}")
+                # 查找最新版本目录
+                file(GLOB VULKAN_VERSIONS "${SEARCH_PATH}/1.*")
+                if(VULKAN_VERSIONS)
+                    list(SORT VULKAN_VERSIONS ORDER DESCENDING)
+                    list(GET VULKAN_VERSIONS 0 LATEST_VERSION)
+                    set(VULKAN_SDK_PATH "${LATEST_VERSION}")
+                    set(ENV{VULKAN_SDK} "${VULKAN_SDK_PATH}")
+                    set(Vulkan_INCLUDE_DIR "${VULKAN_SDK_PATH}/Include")
+                    set(Vulkan_LIBRARY "${VULKAN_SDK_PATH}/Lib/vulkan-1.lib")
+                    message(STATUS "Found Vulkan SDK at: ${VULKAN_SDK_PATH}")
+                    break()
+                endif()
+            endif()
+        endforeach()
+    endif()
+    
+    # 查找 Vulkan SDK
+    find_package(Vulkan QUIET)
+    
+    if(Vulkan_FOUND)
+        message(STATUS "Vulkan SDK found: ${Vulkan_INCLUDE_DIRS}")
+        message(STATUS "Vulkan library: ${Vulkan_LIBRARIES}")
+        
+        # VOLK - Vulkan 函数加载器 (Meta-loader)
+        # 使用 VOLK 可以避免手动加载 Vulkan 函数指针
+        set(VOLK_STATIC_DEFINES ON CACHE BOOL "Define VOLK_STATIC_DEFINES for static linking")
+        set(VOLK_PULL_IN_VULKAN OFF CACHE BOOL "Don't pull in Vulkan headers, we use our own")
+        set(VOLK_INSTALL OFF CACHE BOOL "Don't install VOLK")
+        add_subdirectory(third_party/volk)
+        # VOLK 需要 Vulkan SDK 的头文件路径
+        target_include_directories(volk PUBLIC ${Vulkan_INCLUDE_DIRS})
+        message(STATUS "Using VOLK for Vulkan function loading")
+        
+        # VMA - Vulkan Memory Allocator (AMD)
+        # 强烈推荐：处理显存分配、对齐、块分配等复杂逻辑
+        set(VMA_STATIC_VULKAN_FUNCTIONS OFF CACHE BOOL "Use VOLK for function loading")
+        set(VMA_DYNAMIC_VULKAN_FUNCTIONS ON CACHE BOOL "Use dynamic Vulkan functions via VOLK")
+        add_subdirectory(third_party/vma)
+        # VMA 是 INTERFACE 库，需要用 INTERFACE 而不是 PUBLIC
+        target_include_directories(VulkanMemoryAllocator INTERFACE ${Vulkan_INCLUDE_DIRS})
+        message(STATUS "Using VMA (Vulkan Memory Allocator) for GPU memory management")
+        
+        # GLM - OpenGL Mathematics
+        # 与 GLSL 类型内存布局完全兼容
+        set(GLM_ENABLE_CXX_20 ON CACHE BOOL "Enable C++20 features in GLM")
+        set(GLM_BUILD_TESTS OFF CACHE BOOL "Don't build GLM tests")
+        add_subdirectory(third_party/glm)
+        message(STATUS "Using GLM for mathematics")
+        
+        # Shaderc - 运行时 GLSL 到 SPIR-V 编译
+        # 通常包含在 Vulkan SDK 中
+        find_library(SHADERC_LIB shaderc_combined 
+            PATHS "$ENV{VULKAN_SDK}/Lib"
+            DOC "Shaderc combined library for runtime GLSL compilation"
+        )
+        if(SHADERC_LIB)
+            message(STATUS "Shaderc found: ${SHADERC_LIB}")
+        else()
+            message(WARNING "Shaderc not found. Runtime GLSL compilation will not be available.")
+        endif()
+        
+        # Vulkan-Hpp - 官方 C++ RAII 包装器 (header-only)
+        # 提供更现代的 C++ 风格 API，避免繁琐的 C 结构体初始化
+        # 使用方式: #include <vulkan/vulkan.hpp> 或 <vulkan/vulkan_raii.hpp>
+        message(STATUS "Using Vulkan-Hpp for modern C++ Vulkan bindings")
+        add_compile_definitions(CRUST_HAS_VULKAN_HPP)
+        
+        add_compile_definitions(CRUST_USE_VULKAN)
+    else()
+        message(WARNING "Vulkan SDK not found. GPU compute support will be disabled.")
+        message(WARNING "Install Vulkan SDK from https://vulkan.lunarg.com/sdk/home")
+        set(USE_VULKAN OFF)
+    endif()
+endif()
+
+# ============================================================================
 # LZ4 压缩库
 # ============================================================================
 add_subdirectory(third_party/lz4)
@@ -250,6 +353,22 @@ set(CRUST_SOURCES
     src/io/CrustRegionManager.cpp
 )
 
+# ============================================================================
+# GPU 计算模块 (条件编译)
+# ============================================================================
+if(USE_VULKAN AND Vulkan_FOUND)
+    set(GPU_SOURCES
+        src/gpu/VmaImpl.cpp
+        src/gpu/VulkanCore.cpp
+        src/gpu/ResourceSystem.cpp
+        src/gpu/PipelineSystem.cpp
+        src/gpu/ComputeEngine.cpp
+        src/gpu/SyncBridge.cpp
+    )
+    list(APPEND CRUST_SOURCES ${GPU_SOURCES})
+    message(STATUS "GPU compute sources added to build")
+endif()
+
 # 创建动态库
 add_library(crust_native SHARED ${CRUST_SOURCES})
 
@@ -272,6 +391,32 @@ target_include_directories(crust_native PRIVATE ${CMAKE_SOURCE_DIR}/third_party)
 if(USE_MIMALLOC)
     target_link_libraries(crust_native PRIVATE mimalloc-static)
     target_include_directories(crust_native PRIVATE ${CMAKE_SOURCE_DIR}/third_party/mimalloc/include)
+endif()
+
+# 链接 Vulkan 相关库
+if(USE_VULKAN AND Vulkan_FOUND)
+    # VOLK (Vulkan 函数加载器)
+    target_link_libraries(crust_native PRIVATE volk)
+    target_include_directories(crust_native PRIVATE ${CMAKE_SOURCE_DIR}/third_party/volk)
+    
+    # VMA (Vulkan Memory Allocator) - header-only
+    target_link_libraries(crust_native PRIVATE VulkanMemoryAllocator)
+    target_include_directories(crust_native PRIVATE ${CMAKE_SOURCE_DIR}/third_party/vma/include)
+    
+    # GLM (Mathematics)
+    target_link_libraries(crust_native PRIVATE glm)
+    target_include_directories(crust_native PRIVATE ${CMAKE_SOURCE_DIR}/third_party/glm)
+    
+    # Vulkan SDK headers (包含 vulkan.hpp, vulkan_raii.hpp 等现代 C++ 绑定)
+    # 不使用 third_party/vulkan-hpp，直接使用 SDK 自带的版本以确保兼容性
+    target_include_directories(crust_native PRIVATE ${Vulkan_INCLUDE_DIRS})
+    
+    # Shaderc (如果找到)
+    if(SHADERC_LIB)
+        target_link_libraries(crust_native PRIVATE ${SHADERC_LIB})
+        target_include_directories(crust_native PRIVATE "$ENV{VULKAN_SDK}/Include")
+        add_compile_definitions(CRUST_HAS_SHADERC)
+    endif()
 endif()
 
 # 设置输出目录（适用于所有配置，包括 MSVC 的 Debug/Release）

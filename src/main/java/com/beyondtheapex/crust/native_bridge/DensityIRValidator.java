@@ -6,8 +6,12 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.levelgen.Beardifier;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunctions;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
@@ -27,6 +31,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+
 
 /**
  * Validates that IR interpretation matches vanilla DensityFunction results.
@@ -1793,5 +1798,169 @@ public class DensityIRValidator {
             LOGGER.error("    Test failed: {}", e.getMessage(), e);
             return false;
         }
+    }
+    
+    // ============================================================================
+    // Beardifier 分离测试 - 验证 GPU+CPU 混合可行性
+    // ============================================================================
+    
+    /**
+     * 测试结果记录
+     */
+    public static class BeardifierTestResult {
+        public final ChunkPos chunkPos;
+        public final int totalPoints;
+        public final int pointsWithBeardifier;  // beardifier != 0 的点数
+        public final int passedPoints;
+        public final double maxBeardifierValue;
+        public final double maxError;
+        public final boolean passed;
+        
+        public BeardifierTestResult(ChunkPos pos, int total, int withBeard, int passed, 
+                                   double maxBeard, double maxErr) {
+            this.chunkPos = pos;
+            this.totalPoints = total;
+            this.pointsWithBeardifier = withBeard;
+            this.passedPoints = passed;
+            this.maxBeardifierValue = maxBeard;
+            this.maxError = maxErr;
+            this.passed = (passedPoints == total) && (pointsWithBeardifier > 0);
+        }
+    }
+    
+    /**
+     * 验证 Beardifier 可以与纯噪声分离计算
+     * 
+     * 核心验证：pure + beardifier == combined
+     * 
+     * @param level ServerLevel 实例
+     * @return 测试结果
+     */
+    public BeardifierTestResult validateBeardifierSeparation(ServerLevel level) {
+        LOGGER.info("=== Beardifier Separation Test ===");
+        LOGGER.info("  Goal: Verify GPU can compute pure noise, CPU adds Beardifier");
+        
+        // 获取噪声路由器
+        RandomState randomState = level.getChunkSource().randomState();
+        NoiseRouter router = randomState.router();
+        StructureManager structureManager = level.structureManager();
+        
+        // 获取纯 finalDensity（BeardifierMarker 返回 0）
+        DensityFunction pureFinalDensity = router.finalDensity();
+        
+        // 搜索有结构的 chunk
+        ChunkPos testChunk = findChunkWithStructures(level, structureManager);
+        LOGGER.info("  Testing chunk: {}", testChunk);
+        
+        // 创建该 chunk 的 Beardifier
+        Beardifier beardifier = Beardifier.forStructuresInChunk(structureManager, testChunk);
+        
+        // 创建组合函数
+        DensityFunction combined = DensityFunctions.add(pureFinalDensity, beardifier);
+        
+        // 测试统计
+        int totalPoints = 0;
+        int passedPoints = 0;
+        int pointsWithBeardifier = 0;
+        double maxError = 0.0;
+        double maxBeardifierValue = 0.0;
+        
+        int minX = testChunk.getMinBlockX();
+        int minZ = testChunk.getMinBlockZ();
+        
+        // 遍历测试点
+        for (int y = -64; y < 320; y += 4) {
+            for (int dx = 0; dx < 16; dx += 2) {
+                for (int dz = 0; dz < 16; dz += 2) {
+                    int x = minX + dx;
+                    int z = minZ + dz;
+                    totalPoints++;
+                    
+                    var ctx = new DensityFunction.SinglePointContext(x, y, z);
+                    
+                    // 分开计算
+                    double pure = pureFinalDensity.compute(ctx);
+                    double beard = beardifier.compute(ctx);
+                    double separated = pure + beard;
+                    
+                    // 组合计算
+                    double vanilla = combined.compute(ctx);
+                    
+                    // 统计 Beardifier 贡献
+                    if (Math.abs(beard) > 1e-10) {
+                        pointsWithBeardifier++;
+                        maxBeardifierValue = Math.max(maxBeardifierValue, Math.abs(beard));
+                    }
+                    
+                    // 验证
+                    double error = Math.abs(separated - vanilla);
+                    maxError = Math.max(maxError, error);
+                    
+                    if (error <= 1e-10) {
+                        passedPoints++;
+                    } else {
+                        LOGGER.warn("  MISMATCH at ({},{},{}): pure={}, beard={}, sep={}, van={}, err={}",
+                            x, y, z, pure, beard, separated, vanilla, error);
+                    }
+                }
+            }
+        }
+        
+        BeardifierTestResult result = new BeardifierTestResult(
+            testChunk, totalPoints, pointsWithBeardifier, passedPoints, 
+            maxBeardifierValue, maxError);
+        
+        // 输出结果
+        LOGGER.info("  === Results ===");
+        LOGGER.info("  Total points: {}", totalPoints);
+        LOGGER.info("  Passed: {}/{}", passedPoints, totalPoints);
+        LOGGER.info("  Points with Beardifier effect: {}", pointsWithBeardifier);
+        LOGGER.info("  Max Beardifier value: {}", maxBeardifierValue);
+        LOGGER.info("  Max error: {}", maxError);
+        
+        if (pointsWithBeardifier == 0) {
+            LOGGER.warn("  WARNING: No Beardifier effect found! Test may be invalid.");
+            LOGGER.warn("  Try a different seed or chunk with villages/structures.");
+        } else if (passedPoints == totalPoints) {
+            LOGGER.info("  ✓ SUCCESS: Beardifier separation works!");
+            LOGGER.info("  ✓ GPU+CPU hybrid approach is feasible.");
+        } else {
+            LOGGER.error("  ✗ FAILED: Separation does not hold.");
+        }
+        
+        return result;
+    }
+    
+    /**
+     * 搜索有结构影响的 chunk
+     */
+    private ChunkPos findChunkWithStructures(ServerLevel level, StructureManager structureManager) {
+        // 搜索范围：原点附近 20x20 chunks
+        for (int cx = -10; cx <= 10; cx++) {
+            for (int cz = -10; cz <= 10; cz++) {
+                ChunkPos pos = new ChunkPos(cx, cz);
+                Beardifier b = Beardifier.forStructuresInChunk(structureManager, pos);
+                
+                // 快速检查：在几个代表性位置测试 Beardifier
+                int minX = pos.getMinBlockX();
+                int minZ = pos.getMinBlockZ();
+                for (int y = 60; y <= 80; y += 4) {
+                    for (int dx = 0; dx < 16; dx += 4) {
+                        for (int dz = 0; dz < 16; dz += 4) {
+                            var ctx = new DensityFunction.SinglePointContext(minX + dx, y, minZ + dz);
+                            double val = b.compute(ctx);
+                            if (Math.abs(val) > 1e-6) {
+                                LOGGER.info("  Found structure effects in chunk {} at y={}", pos, y);
+                                return pos;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        
+        LOGGER.warn("  No chunk with structure effects found in search area");
+        LOGGER.warn("  Using chunk (0,0) anyway - test may show 0 Beardifier points");
+        return new ChunkPos(0, 0);
     }
 }

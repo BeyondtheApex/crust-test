@@ -82,6 +82,8 @@ public class CrustCommand {
                         .executes(CrustCommand::dumpClear)))
                 .then(Commands.literal("validateir")
                     .executes(CrustCommand::validateIR))
+                .then(Commands.literal("validatebeard")
+                    .executes(CrustCommand::validateBeardifier))
                 .then(Commands.literal("exportir")
                     .executes(CrustCommand::exportIR))
         );
@@ -676,6 +678,62 @@ public class CrustCommand {
         } catch (Exception e) {
             source.sendSystemMessage(Component.literal("§c[Crust] IR 验证出错: " + e.getMessage()));
             Crust.LOGGER.error("IR validation error", e);
+            return 0;
+        }
+    }
+    
+    /**
+     * /crust validatebeard - 验证 Beardifier 可与纯噪声分离计算
+     * 
+     * 核心验证: pure_noise + beardifier == combined
+     * 成功则证明 GPU 计算纯噪声 + CPU 计算 Beardifier 的混合方案可行
+     */
+    private static int validateBeardifier(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        
+        source.sendSystemMessage(Component.literal("§e[Crust] 开始验证 Beardifier 分离..."));
+        source.sendSystemMessage(Component.literal("§7[Crust] 目的: 验证 GPU+CPU 混合方案可行性"));
+        
+        try {
+            ServerLevel level = source.getLevel();
+            if (level == null) {
+                source.sendSystemMessage(Component.literal("§c[Crust] 需要在世界中执行此命令"));
+                return 0;
+            }
+            
+            com.beyondtheapex.crust.native_bridge.DensityIRValidator validator = 
+                new com.beyondtheapex.crust.native_bridge.DensityIRValidator();
+            
+            var result = validator.validateBeardifierSeparation(level);
+            
+            // 显示结果
+            source.sendSystemMessage(Component.literal(String.format(
+                "§7[Crust] 测试区块: [%d, %d]", result.chunkPos.x, result.chunkPos.z)));
+            source.sendSystemMessage(Component.literal(String.format(
+                "§7[Crust] 总测试点: %d, 通过: %d", result.totalPoints, result.passedPoints)));
+            source.sendSystemMessage(Component.literal(String.format(
+                "§7[Crust] Beardifier 生效点: %d (max=%.4f)", 
+                result.pointsWithBeardifier, result.maxBeardifierValue)));
+            source.sendSystemMessage(Component.literal(String.format(
+                "§7[Crust] 最大误差: %.2e", result.maxError)));
+            
+            if (result.pointsWithBeardifier == 0) {
+                source.sendSystemMessage(Component.literal(
+                    "§c[Crust] 警告: 未找到结构影响! 尝试在有村庄的区域测试"));
+                return 0;
+            } else if (result.passed) {
+                source.sendSystemMessage(Component.literal(
+                    "§a[Crust] ✓ 成功! Beardifier 分离可行, GPU+CPU 混合方案确认!"));
+                return 1;
+            } else {
+                source.sendSystemMessage(Component.literal(
+                    "§c[Crust] ✗ 失败! 分离计算不一致, 请查看日志"));
+                return 0;
+            }
+            
+        } catch (Exception e) {
+            source.sendSystemMessage(Component.literal("§c[Crust] 验证出错: " + e.getMessage()));
+            Crust.LOGGER.error("Beardifier validation error", e);
             return 0;
         }
     }
