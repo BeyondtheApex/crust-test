@@ -8,36 +8,6 @@
   },
   "tasks": [
     {
-      "label": "Configure CMake",
-      "type": "shell",
-      "command": "cmake -S . -B build -G \"Visual Studio 17 2022\" -A x64 -DENABLE_ASAN=OFF -DUSE_MIMALLOC=ON -DBUILD_TESTS=ON",
-      "options": {
-        "cwd": "${workspaceFolder}/native"
-      },
-      "group": "build",
-      "problemMatcher": [],
-      "detail": "Configure CMake with Release settings (mimalloc enabled)",
-      "presentation": {
-        "reveal": "always",
-        "panel": "shared"
-      }
-    },
-    {
-      "label": "Configure CMake (ASan Tests)",
-      "type": "shell",
-      "command": "cmake -S . -B build-asan -G \"Visual Studio 17 2022\" -A x64 -DENABLE_ASAN=ON -DUSE_MIMALLOC=OFF -DBUILD_TESTS=ON",
-      "options": {
-        "cwd": "${workspaceFolder}/native"
-      },
-      "group": "build",
-      "problemMatcher": [],
-      "detail": "Configure CMake with ASan for memory debugging (separate build dir)",
-      "presentation": {
-        "reveal": "always",
-        "panel": "shared"
-      }
-    },
-    {
       "label": "Build Native",
       "type": "shell",
       "command": "cmake --build build --config Release --target crust_native",
@@ -48,86 +18,6 @@
       "problemMatcher": ["$msCompile"],
       "detail": "Build crust_native.dll (Release)",
       "dependsOn": ["Configure CMake"],
-      "presentation": {
-        "reveal": "always",
-        "panel": "shared"
-      }
-    },
-    {
-      "label": "Build Native Tests",
-      "type": "shell",
-      "command": "cmake --build build --config Release --target crust_tests",
-      "options": {
-        "cwd": "${workspaceFolder}/native"
-      },
-      "group": "build",
-      "problemMatcher": ["$msCompile"],
-      "detail": "Build crust_tests.exe (Release)",
-      "dependsOn": ["Configure CMake"],
-      "presentation": {
-        "reveal": "always",
-        "panel": "shared"
-      }
-    },
-    {
-      "label": "Build Native Tests (ASan)",
-      "type": "shell",
-      "command": "cmake --build build-asan --config Release --target crust_tests",
-      "options": {
-        "cwd": "${workspaceFolder}/native"
-      },
-      "group": "build",
-      "problemMatcher": ["$msCompile"],
-      "detail": "Build crust_tests.exe with AddressSanitizer",
-      "dependsOn": ["Configure CMake (ASan Tests)"],
-      "presentation": {
-        "reveal": "always",
-        "panel": "shared"
-      }
-    },
-    {
-      "label": "Full Build",
-      "type": "shell",
-      "command": "echo Build complete!",
-      "group": {
-        "kind": "build",
-        "isDefault": true
-      },
-      "problemMatcher": [],
-      "detail": "Configure and build native library",
-      "dependsOn": ["Build Native"],
-      "presentation": {
-        "reveal": "always",
-        "panel": "shared"
-      }
-    },
-    {
-      "label": "Run Tests",
-      "type": "shell",
-      "command": "tests\\Release\\crust_tests.exe",
-      "options": {
-        "cwd": "${workspaceFolder}/native/build"
-      },
-      "group": "test",
-      "problemMatcher": [],
-      "detail": "Run C++ unit tests",
-      "dependsOn": ["Build Native Tests"],
-      "presentation": {
-        "reveal": "always",
-        "panel": "shared"
-      }
-    },
-    {
-      "label": "Run Tests (ASan)",
-      "type": "shell",
-      "command": "set \"ASAN_OPTIONS=print_stats=1:atexit=1:detect_leaks=0\" && set \"PATH=%PATH%;D:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\" && tests\\Release\\crust_tests.exe",
-      "options": {
-        "cwd": "${workspaceFolder}/native/build-asan"
-      },
-      "group": "test",
-      "problemMatcher": [],
-      "detail": "Run C++ unit tests with AddressSanitizer",
-      "dependsOn": ["Build Native Tests (ASan)"],
       "presentation": {
         "reveal": "always",
         "panel": "shared"

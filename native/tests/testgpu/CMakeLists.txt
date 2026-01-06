@@ -5,34 +5,36 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # ============================================================================
-# Vulkan SDK 检测
+# Vulkan SDK 检测 (仅当作为独立项目构建时)
 # ============================================================================
-if(NOT DEFINED ENV{VULKAN_SDK})
-    # 尝试常见位置
-    set(VULKAN_SEARCH_PATHS
-        "D:/VulkanSDK"
-        "C:/VulkanSDK"
-        "$ENV{USERPROFILE}/VulkanSDK"
-    )
-    foreach(SEARCH_PATH ${VULKAN_SEARCH_PATHS})
-        if(EXISTS "${SEARCH_PATH}")
-            file(GLOB VULKAN_VERSIONS "${SEARCH_PATH}/1.*")
-            if(VULKAN_VERSIONS)
-                list(SORT VULKAN_VERSIONS ORDER DESCENDING)
-                list(GET VULKAN_VERSIONS 0 LATEST_VERSION)
-                set(ENV{VULKAN_SDK} "${LATEST_VERSION}")
-                set(Vulkan_INCLUDE_DIR "${LATEST_VERSION}/Include")
-                set(Vulkan_LIBRARY "${LATEST_VERSION}/Lib/vulkan-1.lib")
-                message(STATUS "Found Vulkan SDK at: ${LATEST_VERSION}")
-                break()
-            endif()
-        endif()
-    endforeach()
-endif()
-
-find_package(Vulkan REQUIRED)
 if(NOT Vulkan_FOUND)
-    message(FATAL_ERROR "Vulkan SDK not found. GPU tests require Vulkan SDK.")
+    if(NOT DEFINED ENV{VULKAN_SDK})
+        # 尝试常见位置
+        set(VULKAN_SEARCH_PATHS
+            "D:/VulkanSDK"
+            "C:/VulkanSDK"
+            "$ENV{USERPROFILE}/VulkanSDK"
+        )
+        foreach(SEARCH_PATH ${VULKAN_SEARCH_PATHS})
+            if(EXISTS "${SEARCH_PATH}")
+                file(GLOB VULKAN_VERSIONS "${SEARCH_PATH}/1.*")
+                if(VULKAN_VERSIONS)
+                    list(SORT VULKAN_VERSIONS ORDER DESCENDING)
+                    list(GET VULKAN_VERSIONS 0 LATEST_VERSION)
+                    set(ENV{VULKAN_SDK} "${LATEST_VERSION}")
+                    set(Vulkan_INCLUDE_DIR "${LATEST_VERSION}/Include")
+                    set(Vulkan_LIBRARY "${LATEST_VERSION}/Lib/vulkan-1.lib")
+                    message(STATUS "Found Vulkan SDK at: ${LATEST_VERSION}")
+                    break()
+                endif()
+            endif()
+        endforeach()
+    endif()
+
+    find_package(Vulkan REQUIRED)
+    if(NOT Vulkan_FOUND)
+        message(FATAL_ERROR "Vulkan SDK not found. GPU tests require Vulkan SDK.")
+    endif()
 endif()
 
 # ============================================================================
@@ -50,30 +52,37 @@ FetchContent_MakeAvailable(googletest)
 # ============================================================================
 # 头文件目录
 # ============================================================================
-set(NATIVE_ROOT ${CMAKE_SOURCE_DIR}/../..)
+# 使用 CMAKE_CURRENT_SOURCE_DIR 以支持作为子目录构建
+set(NATIVE_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 include_directories(${NATIVE_ROOT}/include)
 include_directories(${Vulkan_INCLUDE_DIRS})
 
 # ============================================================================
-# 第三方库
+# 第三方库 (仅当作为独立项目构建时添加)
 # ============================================================================
-# VOLK
-set(VOLK_STATIC_DEFINES ON CACHE BOOL "")
-set(VOLK_PULL_IN_VULKAN OFF CACHE BOOL "")
-set(VOLK_INSTALL OFF CACHE BOOL "")
-add_subdirectory(${NATIVE_ROOT}/third_party/volk ${CMAKE_BINARY_DIR}/volk)
-target_include_directories(volk PUBLIC ${Vulkan_INCLUDE_DIRS})
+if(NOT TARGET volk)
+    # VOLK
+    set(VOLK_STATIC_DEFINES ON CACHE BOOL "")
+    set(VOLK_PULL_IN_VULKAN OFF CACHE BOOL "")
+    set(VOLK_INSTALL OFF CACHE BOOL "")
+    add_subdirectory(${NATIVE_ROOT}/third_party/volk ${CMAKE_BINARY_DIR}/volk)
+    target_include_directories(volk PUBLIC ${Vulkan_INCLUDE_DIRS})
+endif()
 
-# VMA
-set(VMA_STATIC_VULKAN_FUNCTIONS OFF CACHE BOOL "")
-set(VMA_DYNAMIC_VULKAN_FUNCTIONS ON CACHE BOOL "")
-add_subdirectory(${NATIVE_ROOT}/third_party/vma ${CMAKE_BINARY_DIR}/vma)
-target_include_directories(VulkanMemoryAllocator INTERFACE ${Vulkan_INCLUDE_DIRS})
+if(NOT TARGET VulkanMemoryAllocator)
+    # VMA
+    set(VMA_STATIC_VULKAN_FUNCTIONS OFF CACHE BOOL "")
+    set(VMA_DYNAMIC_VULKAN_FUNCTIONS ON CACHE BOOL "")
+    add_subdirectory(${NATIVE_ROOT}/third_party/vma ${CMAKE_BINARY_DIR}/vma)
+    target_include_directories(VulkanMemoryAllocator INTERFACE ${Vulkan_INCLUDE_DIRS})
+endif()
 
-# GLM
-set(GLM_ENABLE_CXX_20 ON CACHE BOOL "")
-set(GLM_BUILD_TESTS OFF CACHE BOOL "")
-add_subdirectory(${NATIVE_ROOT}/third_party/glm ${CMAKE_BINARY_DIR}/glm)
+if(NOT TARGET glm)
+    # GLM
+    set(GLM_ENABLE_CXX_20 ON CACHE BOOL "")
+    set(GLM_BUILD_TESTS OFF CACHE BOOL "")
+    add_subdirectory(${NATIVE_ROOT}/third_party/glm ${CMAKE_BINARY_DIR}/glm)
+endif()
 
 # ============================================================================
 # GPU 模块源文件
@@ -85,7 +94,12 @@ set(GPU_SOURCES
     ${NATIVE_ROOT}/src/gpu/PipelineSystem.cpp
     ${NATIVE_ROOT}/src/gpu/ComputeEngine.cpp
     ${NATIVE_ROOT}/src/gpu/SyncBridge.cpp
+    ${NATIVE_ROOT}/src/gpu/ir_compiler.cpp
+    ${NATIVE_ROOT}/src/gpu/ir_compiler_visitors.cpp
+    ${NATIVE_ROOT}/src/gpu/gpu_data_packer.cpp
+    ${NATIVE_ROOT}/src/gpu/IRGpuExecutor.cpp
     ${NATIVE_ROOT}/src/Logger.cpp
+    ${NATIVE_ROOT}/src/generator/density_ir.cpp
 )
 
 # ============================================================================
@@ -93,6 +107,9 @@ set(GPU_SOURCES
 # ============================================================================
 set(TEST_SOURCES
     test_gpu_init.cpp
+    test_ir_compiler.cpp
+    test_ir_gpu_executor.cpp
+    test_gpu_ir_export.cpp
 )
 
 # ============================================================================

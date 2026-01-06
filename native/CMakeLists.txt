@@ -364,6 +364,10 @@ if(USE_VULKAN AND Vulkan_FOUND)
         src/gpu/PipelineSystem.cpp
         src/gpu/ComputeEngine.cpp
         src/gpu/SyncBridge.cpp
+        src/gpu/ir_compiler.cpp
+        src/gpu/ir_compiler_visitors.cpp
+        src/gpu/gpu_data_packer.cpp
+        src/gpu/IRGpuExecutor.cpp
     )
     list(APPEND CRUST_SOURCES ${GPU_SOURCES})
     message(STATUS "GPU compute sources added to build")

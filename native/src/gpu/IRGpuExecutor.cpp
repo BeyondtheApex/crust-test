@@ -1,0 +1,774 @@
+/**
+ * @file IRGpuExecutor.cpp
+ * @brief GPU 端 DensityIR 执行器实现
+ */
+
+#include "gpu/IRGpuExecutor.h"
+
+#ifdef CRUST_USE_VULKAN
+
+#include "generator/density_ir.h"
+#include <cstring>
+
+namespace crust {
+namespace gpu {
+
+using namespace generator;
+
+// ============================================================================
+// 构造/析构
+// ============================================================================
+
+IRGpuExecutor::~IRGpuExecutor() {
+    if (m_initialized) {
+        shutdown();
+    }
+}
+
+// ============================================================================
+// 初始化
+// ============================================================================
+
+GpuResult IRGpuExecutor::initialize(const DensityIR& ir, const IRGpuExecutorConfig& config) {
+    if (m_initialized) {
+        GPU_LOG_WARN("[IRGpuExecutor] 已初始化，请先调用 shutdown()");
+        return GpuResult::Success;
+    }
+    
+    m_config = config;
+    
+    GPU_LOG_INFO("[IRGpuExecutor] 开始初始化...");
+    
+    GpuResult result;
+    
+    // 1. 创建 DescriptorSetLayout
+    result = createDescriptorSetLayouts();
+    if (result != GpuResult::Success) {
+        GPU_LOG_ERROR("[IRGpuExecutor] 创建 DescriptorSetLayout 失败");
+        shutdown();
+        return result;
+    }
+    
+    // 2. 创建 PipelineLayout
+    result = createPipelineLayout();
+    if (result != GpuResult::Success) {
+        GPU_LOG_ERROR("[IRGpuExecutor] 创建 PipelineLayout 失败");
+        shutdown();
+        return result;
+    }
+    
+    // 3. 编译 IR 并创建 Pipeline
+    result = compileAndCreatePipeline(ir);
+    if (result != GpuResult::Success) {
+        GPU_LOG_ERROR("[IRGpuExecutor] 编译 Pipeline 失败");
+        shutdown();
+        return result;
+    }
+    
+    // 4. 创建 Buffers
+    result = createBuffers(ir);
+    if (result != GpuResult::Success) {
+        GPU_LOG_ERROR("[IRGpuExecutor] 创建 Buffers 失败");
+        shutdown();
+        return result;
+    }
+    
+    // 5. 上传静态数据 (噪声、样条)
+    result = uploadStaticData(ir);
+    if (result != GpuResult::Success) {
+        GPU_LOG_ERROR("[IRGpuExecutor] 上传静态数据失败");
+        shutdown();
+        return result;
+    }
+    
+    // 6. 分配描述符集
+    result = allocateDescriptorSets();
+    if (result != GpuResult::Success) {
+        GPU_LOG_ERROR("[IRGpuExecutor] 分配描述符集失败");
+        shutdown();
+        return result;
+    }
+    
+    // 7. 更新描述符集 (绑定 buffers)
+    result = updateDescriptorSets();
+    if (result != GpuResult::Success) {
+        GPU_LOG_ERROR("[IRGpuExecutor] 更新描述符集失败");
+        shutdown();
+        return result;
+    }
+    
+    // 8. 创建命令缓冲区和同步原语
+    auto& core = VulkanCore::instance();
+    
+    result = core.createComputeCommandPool(
+        VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+        &m_commandPool);
+    if (result != GpuResult::Success) {
+        GPU_LOG_ERROR("[IRGpuExecutor] 创建命令池失败");
+        shutdown();
+        return result;
+    }
+    
+    VkCommandBufferAllocateInfo allocInfo{};
+    allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocInfo.commandPool = m_commandPool;
+    allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocInfo.commandBufferCount = 1;
+    
+    if (vkAllocateCommandBuffers(core.getDevice(), &allocInfo, &m_commandBuffer) != VK_SUCCESS) {
+        GPU_LOG_ERROR("[IRGpuExecutor] 分配命令缓冲区失败");
+        shutdown();
+        return GpuResult::ErrorCommandBufferFailed;
+    }
+    
+    VkFenceCreateInfo fenceInfo{};
+    fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;  // 初始已触发
+    
+    if (vkCreateFence(core.getDevice(), &fenceInfo, nullptr, &m_fence) != VK_SUCCESS) {
+        GPU_LOG_ERROR("[IRGpuExecutor] 创建 Fence 失败");
+        shutdown();
+        return GpuResult::ErrorFenceSignalFailed;
+    }
+    
+    m_initialized = true;
+    GPU_LOG_INFO("[IRGpuExecutor] 初始化完成");
+    return GpuResult::Success;
+}
+
+// ============================================================================
+// 创建 DescriptorSetLayouts
+// ============================================================================
+
+GpuResult IRGpuExecutor::createDescriptorSetLayouts() {
+    auto& core = VulkanCore::instance();
+    VkDevice device = core.getDevice();
+    
+    // --- Set 0: 每帧变化的数据 ---
+    // Binding 0: CoordParams (UBO)
+    // Binding 1: OutputBuffer (SSBO)
+    VkDescriptorSetLayoutBinding set0Bindings[2] = {};
+    
+    set0Bindings[0].binding = 0;
+    set0Bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    set0Bindings[0].descriptorCount = 1;
+    set0Bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    
+    set0Bindings[1].binding = 1;
+    set0Bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    set0Bindings[1].descriptorCount = 1;
+    set0Bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    
+    VkDescriptorSetLayoutCreateInfo set0Info{};
+    set0Info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    set0Info.bindingCount = 2;
+    set0Info.pBindings = set0Bindings;
+    
+    if (vkCreateDescriptorSetLayout(device, &set0Info, nullptr, &m_set0Layout) != VK_SUCCESS) {
+        return GpuResult::ErrorUnknown;
+    }
+    
+    // --- Set 1: 静态数据 ---
+    // Binding 0: NoiseData (SSBO)
+    // Binding 1: SplineData (SSBO)
+    // Binding 2: BlendedNoiseData (SSBO)
+    VkDescriptorSetLayoutBinding set1Bindings[3] = {};
+    
+    set1Bindings[0].binding = 0;
+    set1Bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    set1Bindings[0].descriptorCount = 1;
+    set1Bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    
+    set1Bindings[1].binding = 1;
+    set1Bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    set1Bindings[1].descriptorCount = 1;
+    set1Bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    
+    set1Bindings[2].binding = 2;
+    set1Bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    set1Bindings[2].descriptorCount = 1;
+    set1Bindings[2].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    
+    VkDescriptorSetLayoutCreateInfo set1Info{};
+    set1Info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    set1Info.bindingCount = 3;
+    set1Info.pBindings = set1Bindings;
+    
+    if (vkCreateDescriptorSetLayout(device, &set1Info, nullptr, &m_set1Layout) != VK_SUCCESS) {
+        return GpuResult::ErrorUnknown;
+    }
+    
+    GPU_LOG_DEBUG("[IRGpuExecutor] DescriptorSetLayouts 创建成功");
+    return GpuResult::Success;
+}
+
+// ============================================================================
+// 创建 PipelineLayout
+// ============================================================================
+
+GpuResult IRGpuExecutor::createPipelineLayout() {
+    auto& core = VulkanCore::instance();
+    
+    VkDescriptorSetLayout layouts[] = { m_set0Layout, m_set1Layout };
+    
+    VkPipelineLayoutCreateInfo layoutInfo{};
+    layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layoutInfo.setLayoutCount = 2;
+    layoutInfo.pSetLayouts = layouts;
+    layoutInfo.pushConstantRangeCount = 0;
+    layoutInfo.pPushConstantRanges = nullptr;
+    
+    if (vkCreatePipelineLayout(core.getDevice(), &layoutInfo, nullptr, &m_pipelineLayout) != VK_SUCCESS) {
+        return GpuResult::ErrorPipelineCreateFailed;
+    }
+    
+    GPU_LOG_DEBUG("[IRGpuExecutor] PipelineLayout 创建成功");
+    return GpuResult::Success;
+}
+
+// ============================================================================
+// 编译 IR 并创建 Pipeline
+// ============================================================================
+
+GpuResult IRGpuExecutor::compileAndCreatePipeline(const DensityIR& ir) {
+    // 1. 编译 IR → GLSL
+    DensityIRCompiler compiler;
+    m_compileResult = compiler.compile(ir);
+    
+    if (!m_compileResult.success) {
+        GPU_LOG_ERROR("[IRGpuExecutor] IR 编译失败: %s", m_compileResult.errorMessage.c_str());
+        return GpuResult::ErrorShaderCompileFailed;
+    }
+    
+    m_generatedGLSL = m_compileResult.glslCode;
+    GPU_LOG_INFO("[IRGpuExecutor] IR 编译成功: %u 节点, %u 临时变量",
+                 m_compileResult.nodeCount, m_compileResult.tempVarCount);
+    
+    // 2. 编译 GLSL → SPIR-V
+    auto& pipelineSystem = PipelineSystem::instance();
+    ShaderCompiler& shaderCompiler = pipelineSystem.getShaderCompiler();
+    
+    ShaderCompileResult shaderResult = shaderCompiler.compile(
+        m_generatedGLSL, ShaderType::Compute, "main");
+    
+    if (!shaderResult.success) {
+        GPU_LOG_ERROR("[IRGpuExecutor] GLSL 编译失败: %s", shaderResult.errorMessage.c_str());
+        return GpuResult::ErrorShaderCompileFailed;
+    }
+    
+    GPU_LOG_DEBUG("[IRGpuExecutor] SPIR-V 生成成功: %zu 字节",
+                  shaderResult.spirvCode.size() * sizeof(uint32_t));
+    
+    // 3. 创建 ShaderModule
+    GpuResult result = shaderCompiler.createShaderModule(shaderResult.spirvCode, &m_shaderModule);
+    if (result != GpuResult::Success) {
+        return result;
+    }
+    
+    // 4. 创建 ComputePipeline
+    ComputePipelineConfig pipelineConfig;
+    pipelineConfig.shaderModule = m_shaderModule;
+    pipelineConfig.layout = m_pipelineLayout;
+    pipelineConfig.entryPoint = "main";
+    
+    result = pipelineSystem.createComputePipeline(pipelineConfig, &m_pipeline);
+    if (result != GpuResult::Success) {
+        GPU_LOG_ERROR("[IRGpuExecutor] Pipeline 创建失败");
+        return result;
+    }
+    
+    GPU_LOG_DEBUG("[IRGpuExecutor] ComputePipeline 创建成功");
+    return GpuResult::Success;
+}
+
+// ============================================================================
+// 创建 Buffers
+// ============================================================================
+
+GpuResult IRGpuExecutor::createBuffers(const DensityIR& ir) {
+    auto& resourceSystem = ResourceSystem::instance();
+    GpuResult result;
+    
+    // CoordParams UBO (48 bytes, 需要 Host Visible)
+    result = resourceSystem.createBuffer(
+        sizeof(GpuCoordParams),
+        BufferUsage::UniformBuffer | BufferUsage::HostVisible,
+        &m_coordParamsUBO);
+    if (result != GpuResult::Success) return result;
+    
+    // Output SSBO (64 floats = 256 bytes)
+    constexpr size_t outputSize = 64 * sizeof(float);
+    result = resourceSystem.createBuffer(
+        outputSize,
+        BufferUsage::StorageBuffer | BufferUsage::TransferSrc,
+        &m_outputSSBO);
+    if (result != GpuResult::Success) return result;
+    
+    // Staging Buffer (用于结果回读)
+    result = resourceSystem.createBuffer(
+        outputSize,
+        BufferUsage::TransferDst | BufferUsage::HostVisible | BufferUsage::HostCached,
+        &m_stagingBuffer);
+    if (result != GpuResult::Success) return result;
+    
+    // NoiseData SSBO
+    auto noiseData = GpuDataPacker::packNoiseData(ir);
+    size_t noiseSize = noiseData.empty() ? 16 : noiseData.size();  // 至少 16 bytes
+    result = resourceSystem.createBuffer(
+        noiseSize,
+        BufferUsage::StorageBuffer | BufferUsage::TransferDst,
+        &m_noiseDataSSBO);
+    if (result != GpuResult::Success) return result;
+    
+    // SplineData SSBO
+    auto splineData = GpuDataPacker::packSplineData(ir);
+    size_t splineSize = splineData.empty() ? 16 : splineData.size();
+    result = resourceSystem.createBuffer(
+        splineSize,
+        BufferUsage::StorageBuffer | BufferUsage::TransferDst,
+        &m_splineDataSSBO);
+    if (result != GpuResult::Success) return result;
+    
+    // BlendedNoise SSBO
+    auto blendedData = GpuDataPacker::packBlendedNoiseData(ir);
+    size_t blendedSize = blendedData.empty() ? 16 : blendedData.size();
+    result = resourceSystem.createBuffer(
+        blendedSize,
+        BufferUsage::StorageBuffer | BufferUsage::TransferDst,
+        &m_blendedNoiseSSBO);
+    if (result != GpuResult::Success) return result;
+    
+    GPU_LOG_DEBUG("[IRGpuExecutor] Buffers 创建成功");
+    return GpuResult::Success;
+}
+
+// ============================================================================
+// 上传静态数据
+// ============================================================================
+
+GpuResult IRGpuExecutor::uploadStaticData(const DensityIR& ir) {
+    auto& core = VulkanCore::instance();
+    auto& resourceSystem = ResourceSystem::instance();
+    
+    // 打包数据
+    auto noiseData = GpuDataPacker::packNoiseData(ir);
+    auto splineData = GpuDataPacker::packSplineData(ir);
+    auto blendedData = GpuDataPacker::packBlendedNoiseData(ir);
+    
+    // 如果没有数据，填充空头部
+    if (noiseData.empty()) {
+        noiseData.resize(16, 0);  // 空头部
+    }
+    if (splineData.empty()) {
+        splineData.resize(16, 0);
+    }
+    if (blendedData.empty()) {
+        blendedData.resize(16, 0);
+    }
+    
+    // 使用 staging 上传
+    // 简化实现：直接 map buffer 写入 (对于 Host Visible buffer)
+    // 或使用 staging buffer + transfer command
+    
+    // 创建临时命令缓冲区用于上传
+    VkCommandPool tempPool = VK_NULL_HANDLE;
+    GpuResult result = core.createComputeCommandPool(
+        VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, &tempPool);
+    if (result != GpuResult::Success) return result;
+    
+    VkCommandBuffer cmdBuffer;
+    VkCommandBufferAllocateInfo allocInfo{};
+    allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocInfo.commandPool = tempPool;
+    allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocInfo.commandBufferCount = 1;
+    
+    vkAllocateCommandBuffers(core.getDevice(), &allocInfo, &cmdBuffer);
+    
+    VkCommandBufferBeginInfo beginInfo{};
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cmdBuffer, &beginInfo);
+    
+    // 上传噪声数据
+    result = resourceSystem.uploadToBuffer(cmdBuffer, noiseData.data(), noiseData.size(),
+                                           m_noiseDataSSBO.buffer, 0);
+    if (result != GpuResult::Success) {
+        vkDestroyCommandPool(core.getDevice(), tempPool, nullptr);
+        return result;
+    }
+    
+    // 上传样条数据
+    result = resourceSystem.uploadToBuffer(cmdBuffer, splineData.data(), splineData.size(),
+                                           m_splineDataSSBO.buffer, 0);
+    if (result != GpuResult::Success) {
+        vkDestroyCommandPool(core.getDevice(), tempPool, nullptr);
+        return result;
+    }
+    
+    // 上传 BlendedNoise 数据
+    result = resourceSystem.uploadToBuffer(cmdBuffer, blendedData.data(), blendedData.size(),
+                                           m_blendedNoiseSSBO.buffer, 0);
+    if (result != GpuResult::Success) {
+        vkDestroyCommandPool(core.getDevice(), tempPool, nullptr);
+        return result;
+    }
+    
+    vkEndCommandBuffer(cmdBuffer);
+    
+    // 提交并等待
+    VkSubmitInfo submitInfo{};
+    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submitInfo.commandBufferCount = 1;
+    submitInfo.pCommandBuffers = &cmdBuffer;
+    
+    vkQueueSubmit(core.getComputeQueue(), 1, &submitInfo, VK_NULL_HANDLE);
+    vkQueueWaitIdle(core.getComputeQueue());
+    
+    vkDestroyCommandPool(core.getDevice(), tempPool, nullptr);
+    
+    GPU_LOG_DEBUG("[IRGpuExecutor] 静态数据上传成功 (noise=%zu, spline=%zu, blended=%zu bytes)",
+                  noiseData.size(), splineData.size(), blendedData.size());
+    return GpuResult::Success;
+}
+
+// ============================================================================
+// 分配描述符集
+// ============================================================================
+
+GpuResult IRGpuExecutor::allocateDescriptorSets() {
+    auto& resourceSystem = ResourceSystem::instance();
+    auto& descriptorAllocator = resourceSystem.getDescriptorAllocator();
+    
+    GpuResult result = descriptorAllocator.allocate(m_set0Layout, &m_set0);
+    if (result != GpuResult::Success) return result;
+    
+    result = descriptorAllocator.allocate(m_set1Layout, &m_set1);
+    if (result != GpuResult::Success) return result;
+    
+    GPU_LOG_DEBUG("[IRGpuExecutor] 描述符集分配成功");
+    return GpuResult::Success;
+}
+
+// ============================================================================
+// 更新描述符集
+// ============================================================================
+
+GpuResult IRGpuExecutor::updateDescriptorSets() {
+    VkDescriptorBufferInfo bufferInfos[5] = {};
+    VkWriteDescriptorSet writes[5] = {};
+    
+    // Set 0, Binding 0: CoordParams UBO
+    bufferInfos[0].buffer = m_coordParamsUBO.buffer;
+    bufferInfos[0].offset = 0;
+    bufferInfos[0].range = VK_WHOLE_SIZE;
+    
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].dstSet = m_set0;
+    writes[0].dstBinding = 0;
+    writes[0].dstArrayElement = 0;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    writes[0].pBufferInfo = &bufferInfos[0];
+    
+    // Set 0, Binding 1: Output SSBO
+    bufferInfos[1].buffer = m_outputSSBO.buffer;
+    bufferInfos[1].offset = 0;
+    bufferInfos[1].range = VK_WHOLE_SIZE;
+    
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstSet = m_set0;
+    writes[1].dstBinding = 1;
+    writes[1].dstArrayElement = 0;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[1].pBufferInfo = &bufferInfos[1];
+    
+    // Set 1, Binding 0: NoiseData SSBO
+    bufferInfos[2].buffer = m_noiseDataSSBO.buffer;
+    bufferInfos[2].offset = 0;
+    bufferInfos[2].range = VK_WHOLE_SIZE;
+    
+    writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[2].dstSet = m_set1;
+    writes[2].dstBinding = 0;
+    writes[2].dstArrayElement = 0;
+    writes[2].descriptorCount = 1;
+    writes[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[2].pBufferInfo = &bufferInfos[2];
+    
+    // Set 1, Binding 1: SplineData SSBO
+    bufferInfos[3].buffer = m_splineDataSSBO.buffer;
+    bufferInfos[3].offset = 0;
+    bufferInfos[3].range = VK_WHOLE_SIZE;
+    
+    writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[3].dstSet = m_set1;
+    writes[3].dstBinding = 1;
+    writes[3].dstArrayElement = 0;
+    writes[3].descriptorCount = 1;
+    writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[3].pBufferInfo = &bufferInfos[3];
+    
+    // Set 1, Binding 2: BlendedNoise SSBO
+    bufferInfos[4].buffer = m_blendedNoiseSSBO.buffer;
+    bufferInfos[4].offset = 0;
+    bufferInfos[4].range = VK_WHOLE_SIZE;
+    
+    writes[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[4].dstSet = m_set1;
+    writes[4].dstBinding = 2;
+    writes[4].dstArrayElement = 0;
+    writes[4].descriptorCount = 1;
+    writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[4].pBufferInfo = &bufferInfos[4];
+    
+    auto& resourceSystem = ResourceSystem::instance();
+    resourceSystem.updateDescriptorSets(writes, 5);
+    
+    GPU_LOG_DEBUG("[IRGpuExecutor] 描述符集更新成功");
+    return GpuResult::Success;
+}
+
+// ============================================================================
+// 执行
+// ============================================================================
+
+GpuResult IRGpuExecutor::execute(int x, int y, int z, float* outResult) {
+    if (!m_initialized) {
+        return GpuResult::ErrorNotInitialized;
+    }
+    
+    // 1. 更新坐标参数
+    GpuResult result = updateCoordParams(x, y, z);
+    if (result != GpuResult::Success) return result;
+    
+    // 2. 执行 dispatch
+    result = dispatchAndWait();
+    if (result != GpuResult::Success) return result;
+    
+    // 3. 回读结果
+    result = readbackResults(outResult, 64);
+    return result;
+}
+
+GpuResult IRGpuExecutor::executePoint(int x, int y, int z, float* outDensity) {
+    float results[64];
+    GpuResult result = execute(x, y, z, results);
+    if (result == GpuResult::Success) {
+        *outDensity = results[0];  // 返回第一个密度值
+    }
+    return result;
+}
+
+GpuResult IRGpuExecutor::executeBatch(const int* coords, size_t count, float* outResults) {
+    if (!m_initialized) {
+        return GpuResult::ErrorNotInitialized;
+    }
+    
+    for (size_t i = 0; i < count; i++) {
+        int x = coords[i * 3 + 0];
+        int y = coords[i * 3 + 1];
+        int z = coords[i * 3 + 2];
+        
+        GpuResult result = executePoint(x, y, z, &outResults[i]);
+        if (result != GpuResult::Success) {
+            return result;
+        }
+    }
+    
+    return GpuResult::Success;
+}
+
+// ============================================================================
+// 更新坐标参数
+// ============================================================================
+
+GpuResult IRGpuExecutor::updateCoordParams(int x, int y, int z) {
+    auto& resourceSystem = ResourceSystem::instance();
+    
+    // Map buffer
+    void* mapped = resourceSystem.mapBuffer(m_coordParamsUBO);
+    if (!mapped) {
+        return GpuResult::ErrorBufferAllocationFailed;
+    }
+    
+    GpuCoordParams params = GpuDataPacker::packCoordParams(x, y, z);
+    memcpy(mapped, &params, sizeof(params));
+    
+    resourceSystem.unmapBuffer(m_coordParamsUBO);
+    return GpuResult::Success;
+}
+
+// ============================================================================
+// Dispatch 和等待
+// ============================================================================
+
+GpuResult IRGpuExecutor::dispatchAndWait() {
+    auto& core = VulkanCore::instance();
+    VkDevice device = core.getDevice();
+    
+    // 等待上一次执行完成
+    vkWaitForFences(device, 1, &m_fence, VK_TRUE, UINT64_MAX);
+    vkResetFences(device, 1, &m_fence);
+    
+    // 重置命令缓冲区
+    vkResetCommandBuffer(m_commandBuffer, 0);
+    
+    // 开始录制
+    VkCommandBufferBeginInfo beginInfo{};
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(m_commandBuffer, &beginInfo);
+    
+    // 绑定 Pipeline
+    vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline);
+    
+    // 绑定描述符集
+    VkDescriptorSet sets[] = { m_set0, m_set1 };
+    vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
+                            m_pipelineLayout, 0, 2, sets, 0, nullptr);
+    
+    // Dispatch 4x4x4 = 64 threads (1 workgroup)
+    // 注意：shader 中 local_size = (4, 4, 4)
+    vkCmdDispatch(m_commandBuffer, 1, 1, 1);
+    
+    // 内存屏障 (计算 → 传输)
+    VkMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(m_commandBuffer,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         0, 1, &barrier, 0, nullptr, 0, nullptr);
+    
+    // 拷贝结果到 staging buffer
+    VkBufferCopy copyRegion{};
+    copyRegion.srcOffset = 0;
+    copyRegion.dstOffset = 0;
+    copyRegion.size = 64 * sizeof(float);
+    vkCmdCopyBuffer(m_commandBuffer, m_outputSSBO.buffer, m_stagingBuffer.buffer, 1, &copyRegion);
+    
+    // 结束录制
+    vkEndCommandBuffer(m_commandBuffer);
+    
+    // 提交
+    VkSubmitInfo submitInfo{};
+    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submitInfo.commandBufferCount = 1;
+    submitInfo.pCommandBuffers = &m_commandBuffer;
+    
+    VkResult vkResult = vkQueueSubmit(core.getComputeQueue(), 1, &submitInfo, m_fence);
+    if (vkResult != VK_SUCCESS) {
+        return GpuResult::ErrorCommandBufferFailed;
+    }
+    
+    // 等待完成
+    vkWaitForFences(device, 1, &m_fence, VK_TRUE, UINT64_MAX);
+    
+    return GpuResult::Success;
+}
+
+// ============================================================================
+// 结果回读
+// ============================================================================
+
+GpuResult IRGpuExecutor::readbackResults(float* outResult, size_t count) {
+    auto& resourceSystem = ResourceSystem::instance();
+    
+    void* mapped = resourceSystem.mapBuffer(m_stagingBuffer);
+    if (!mapped) {
+        return GpuResult::ErrorBufferAllocationFailed;
+    }
+    
+    memcpy(outResult, mapped, count * sizeof(float));
+    
+    resourceSystem.unmapBuffer(m_stagingBuffer);
+    return GpuResult::Success;
+}
+
+// ============================================================================
+// 关闭
+// ============================================================================
+
+void IRGpuExecutor::shutdown() {
+    if (!m_initialized && 
+        m_set0Layout == VK_NULL_HANDLE && 
+        m_pipeline == VK_NULL_HANDLE) {
+        return;
+    }
+    
+    auto& core = VulkanCore::instance();
+    VkDevice device = core.getDevice();
+    
+    if (device == VK_NULL_HANDLE) {
+        m_initialized = false;
+        return;
+    }
+    
+    // 等待 GPU 空闲
+    vkDeviceWaitIdle(device);
+    
+    // 销毁 Fence
+    if (m_fence != VK_NULL_HANDLE) {
+        vkDestroyFence(device, m_fence, nullptr);
+        m_fence = VK_NULL_HANDLE;
+    }
+    
+    // 销毁命令池 (会自动释放命令缓冲区)
+    if (m_commandPool != VK_NULL_HANDLE) {
+        vkDestroyCommandPool(device, m_commandPool, nullptr);
+        m_commandPool = VK_NULL_HANDLE;
+        m_commandBuffer = VK_NULL_HANDLE;
+    }
+    
+    // 销毁 Buffers
+    auto& resourceSystem = ResourceSystem::instance();
+    resourceSystem.destroyBuffer(m_coordParamsUBO);
+    resourceSystem.destroyBuffer(m_outputSSBO);
+    resourceSystem.destroyBuffer(m_stagingBuffer);
+    resourceSystem.destroyBuffer(m_noiseDataSSBO);
+    resourceSystem.destroyBuffer(m_splineDataSSBO);
+    resourceSystem.destroyBuffer(m_blendedNoiseSSBO);
+    
+    // 销毁 Pipeline
+    if (m_pipeline != VK_NULL_HANDLE) {
+        vkDestroyPipeline(device, m_pipeline, nullptr);
+        m_pipeline = VK_NULL_HANDLE;
+    }
+    
+    // 销毁 ShaderModule
+    if (m_shaderModule != VK_NULL_HANDLE) {
+        vkDestroyShaderModule(device, m_shaderModule, nullptr);
+        m_shaderModule = VK_NULL_HANDLE;
+    }
+    
+    // 销毁 PipelineLayout
+    if (m_pipelineLayout != VK_NULL_HANDLE) {
+        vkDestroyPipelineLayout(device, m_pipelineLayout, nullptr);
+        m_pipelineLayout = VK_NULL_HANDLE;
+    }
+    
+    // 销毁 DescriptorSetLayouts
+    if (m_set0Layout != VK_NULL_HANDLE) {
+        vkDestroyDescriptorSetLayout(device, m_set0Layout, nullptr);
+        m_set0Layout = VK_NULL_HANDLE;
+    }
+    if (m_set1Layout != VK_NULL_HANDLE) {
+        vkDestroyDescriptorSetLayout(device, m_set1Layout, nullptr);
+        m_set1Layout = VK_NULL_HANDLE;
+    }
+    
+    // 描述符集由 DescriptorAllocator 管理，不需要手动释放
+    m_set0 = VK_NULL_HANDLE;
+    m_set1 = VK_NULL_HANDLE;
+    
+    m_initialized = false;
+    GPU_LOG_INFO("[IRGpuExecutor] 已关闭");
+}
+
+} // namespace gpu
+} // namespace crust
+
+#endif // CRUST_USE_VULKAN
