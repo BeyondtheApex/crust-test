@@ -63,8 +63,9 @@ void ChunkColumn_operator_delete_old(void* ptr) {
         std::memset(existsMask_, 0, sizeof(existsMask_));
         std::memset(nonEmptyMask_, 0, sizeof(nonEmptyMask_));
 
-        // 初始化分页数组为全 nullptr (必须清零，用于 getSection 判断)
-        std::memset(pages_, 0, sizeof(pages_));
+        // 初始化 Section 句柄数组为全 INVALID_HANDLE
+        // 使用 0xFFFFFFFF 填充所有 256 个句柄
+        std::memset(sectionHandles_, 0xFF, sizeof(sectionHandles_));
         
         // 初始化 Phase A 生成元数据
         std::memset(surfaceSectionY_, 0, sizeof(surfaceSectionY_));
@@ -84,35 +85,28 @@ void ChunkColumn_operator_delete_old(void* ptr) {
         auto& stats = GlobalStats::getInstance();
         auto& pool = SectionPool::getInstance();
         
-        for (int i = 0; i < DIRECTORY_SIZE; ++i)
+        // 直接遍历内联句柄数组
+        for (int i = 0; i < SECTION_COUNT; ++i)
         {
-            if (pages_[i])
+            uint32_t handle = sectionHandles_[i];
+            if (handle != SectionPool::INVALID_HANDLE)
             {
-                // 遍历页内所有 Section 句柄并删除
-                for (int j = 0; j < PAGE_SIZE; ++j)
+                Section* section = pool.handleToSection(handle);
+                if (section)
                 {
-                    uint32_t handle = pages_[i][j];
-                    if (handle != SectionPool::INVALID_HANDLE)
-                    {
-                        Section* section = pool.handleToSection(handle);
-                        if (section)
-                        {
-                            // 记录统计信息
-                            SectionState state = section->getState();
-                            stats.onSectionDestroyed(state);
-                            stats.onSectionReleased();
-                            
-                            delete section;  // 调用析构函数并归还到池
-                        }
-                        pages_[i][j] = SectionPool::INVALID_HANDLE;
-                    }
+                    // 记录统计信息
+                    SectionState state = section->getState();
+                    stats.onSectionDestroyed(state);
+                    stats.onSectionReleased();
+                    
+                    delete section;  // 调用析构函数并归还到池
                 }
-                memory::deallocate(pages_[i]);
-                pages_[i] = nullptr;
+                sectionHandles_[i] = SectionPool::INVALID_HANDLE;
             }
         }
 
         // 高度图使用固定内存布局，无需手动释放
+        // sectionHandles_ 是内联数组，无需手动释放
     }
 
     // ============================================================================
@@ -127,19 +121,8 @@ void ChunkColumn_operator_delete_old(void* ptr) {
             return nullptr;
         }
 
-        // 计算页索引和页内偏移
-        uint32_t pageIdx = idx >> PAGE_SHIFT;
-        uint32_t offset = idx & PAGE_MASK;
-
-        // 检查页是否存在
-        uint32_t* page = pages_[pageIdx];
-        if (!page)
-        {
-            return nullptr;
-        }
-
-        // 获取句柄并转换为指针
-        uint32_t handle = page[offset];
+        // 直接从内联数组获取句柄
+        uint32_t handle = sectionHandles_[idx];
         if (handle == SectionPool::INVALID_HANDLE)
         {
             return nullptr;
@@ -156,22 +139,8 @@ void ChunkColumn_operator_delete_old(void* ptr) {
             return;
         }
 
-        uint32_t pageIdx = idx >> PAGE_SHIFT;
-        uint32_t offset = idx & PAGE_MASK;
-
-        // 如果页不存在，按需分配
-        if (!pages_[pageIdx])
-        {
-            pages_[pageIdx] = static_cast<uint32_t*>(memory::allocate(PAGE_SIZE * sizeof(uint32_t)));
-            // 初始化为无效句柄
-            for (int i = 0; i < PAGE_SIZE; ++i)
-            {
-                pages_[pageIdx][i] = SectionPool::INVALID_HANDLE;
-            }
-        }
-
         // 获取旧的句柄
-        uint32_t oldHandle = pages_[pageIdx][offset];
+        uint32_t oldHandle = sectionHandles_[idx];
         Section* oldSection = (oldHandle != SectionPool::INVALID_HANDLE) 
             ? SectionPool::getInstance().handleToSection(oldHandle) 
             : nullptr;
@@ -182,7 +151,7 @@ void ChunkColumn_operator_delete_old(void* ptr) {
             : SectionPool::INVALID_HANDLE;
         
         // 设置新的句柄
-        pages_[pageIdx][offset] = newHandle;
+        sectionHandles_[idx] = newHandle;
 
         // 更新统计
         if (oldSection == nullptr && section != nullptr)
@@ -238,33 +207,16 @@ void ChunkColumn_operator_delete_old(void* ptr) {
             return;
         }
 
-        const int idx = sectionY + Y_OFFSET;
-        const int pageIdx = idx >> PAGE_SHIFT;
-        const int offset = idx & PAGE_MASK;
-
-        // 分配页面（如需要）
-        if (!pages_[pageIdx])
-        {
-            if (section == nullptr && handle == SectionPool::INVALID_HANDLE)
-            {
-                return; // 无需操作
-            }
-            // 使用项目的内存分配器保持一致性
-            pages_[pageIdx] = static_cast<uint32_t*>(memory::allocate(PAGE_SIZE * sizeof(uint32_t)));
-            for (int i = 0; i < PAGE_SIZE; ++i)
-            {
-                pages_[pageIdx][i] = SectionPool::INVALID_HANDLE;
-            }
-        }
+        const uint32_t idx = static_cast<uint32_t>(sectionY + Y_OFFSET);
 
         // 获取旧的句柄
-        uint32_t oldHandle = pages_[pageIdx][offset];
+        uint32_t oldHandle = sectionHandles_[idx];
         Section* oldSection = (oldHandle != SectionPool::INVALID_HANDLE) 
             ? SectionPool::getInstance().handleToSection(oldHandle) 
             : nullptr;
 
         // 直接设置新的句柄（避免 ptrToHandle 转换！）
-        pages_[pageIdx][offset] = handle;
+        sectionHandles_[idx] = handle;
 
         // 更新统计
         if (oldSection == nullptr && section != nullptr)
@@ -831,16 +783,12 @@ void ChunkColumn::resetGenerationState() {
     
     // 重置所有 Section 的生成状态
     auto& pool = SectionPool::getInstance();
-    for (int i = 0; i < DIRECTORY_SIZE; ++i) {
-        if (pages_[i]) {
-            for (int j = 0; j < PAGE_SIZE; ++j) {
-                uint32_t handle = pages_[i][j];
-                if (handle != SectionPool::INVALID_HANDLE) {
-                    Section* section = pool.handleToSection(handle);
-                    if (section) {
-                        section->setGenerationStatus(GenerationStatus::EMPTY);
-                    }
-                }
+    for (int i = 0; i < SECTION_COUNT; ++i) {
+        uint32_t handle = sectionHandles_[i];
+        if (handle != SectionPool::INVALID_HANDLE) {
+            Section* section = pool.handleToSection(handle);
+            if (section) {
+                section->setGenerationStatus(GenerationStatus::EMPTY);
             }
         }
     }

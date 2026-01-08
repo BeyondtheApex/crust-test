@@ -4,16 +4,22 @@
 
 #include "world/World.h"
 #include "world/ChunkColumn.h"
+#include "world/SharedRegionTable.h"
 #include "io/CrustRegionManagerV4.h"
 #include "memory/ChunkColumnPool.h"
 #include "memory/SectionPool.h"
+#include "memory/SharedMemoryArena.h"
 #include "sync/GlobalDirtyTracker.h"
 #include "lighting/LightEngine.h"
 #include "memory/Allocator.h"
 #include "memory/GlobalStats.h"
+#include "ipc/SharedRegistry.h"
 #include "Logger.h"
 
 static const char* const LOG_CAT = "World";
+
+// 全局 RegionTable 实例 (游戏端)
+static crust::world::SharedRegionTable g_regionTable;
 
 namespace crust {
 
@@ -106,6 +112,11 @@ void World::unloadChunk(int cx, int cz) {
     }
     
     if (handle != INVALID_COLUMN_HANDLE) {
+        // 从共享 RegionTable 注销
+        if (g_regionTable.unregisterChunk(worldId_, cx, cz)) {
+            // Region 变空，可在后续 prune 中回收
+        }
+        
         auto& pool = ChunkColumnPool::getInstance();
         ChunkColumn* column = pool.handleToTyped(handle);
         if (column) {
@@ -359,6 +370,9 @@ ChunkColumn* World::getOrCreateColumn(int cx, int cz) {
     
     shards_[shardIdx].columns[key] = handle;
     
+    // 注册到共享 RegionTable (供 GUI 直接查询)
+    g_regionTable.registerChunk(worldId_, cx, cz, handle);
+    
     return column;
 }
 
@@ -419,6 +433,14 @@ World* WorldManager::createWorld(int worldId, bool isClient) {
     LOG_INFO("WorldManager", "createWorld - created worldId=%d, isClient=%d, total worlds: %zu", 
              worldId, (int)isClient, worlds_.size());
     
+    // 注册到 SharedRegistry 供外部工具发现
+    // 注意：当前使用固定的共享内存名 "Local\\crust_world_memory"
+    // 所有世界共享同一个内存区域
+    static constexpr const char* SHARED_MEMORY_NAME = "Local\\crust_world_memory";
+    if (ipc::SharedRegistryManager::getInstance().registerWorld(worldId, SHARED_MEMORY_NAME, isClient)) {
+        LOG_INFO("WorldManager", "Registered world %d to SharedRegistry", worldId);
+    }
+    
     return ptr;
 }
 
@@ -438,6 +460,12 @@ void WorldManager::destroyWorld(int worldId) {
     auto it = worlds_.find(worldId);
     if (it != worlds_.end()) {
         LOG_INFO("WorldManager", "destroyWorld - destroying worldId=%d", worldId);
+        
+        // 从 SharedRegistry 取消注册
+        if (ipc::SharedRegistryManager::getInstance().unregisterWorld(worldId)) {
+            LOG_INFO("WorldManager", "Unregistered world %d from SharedRegistry", worldId);
+        }
+        
         // 释放该世界关联的所有 Java 句柄
         SectionPool::getInstance().releaseJavaHandlesForWorld(worldId);
         worlds_.erase(it);
@@ -464,6 +492,35 @@ void WorldManager::destroyAll() {
 size_t WorldManager::getWorldCount() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return worlds_.size();
+}
+
+// ============================================================================
+// 全局 RegionTable 初始化/关闭
+// ============================================================================
+
+void initializeGlobalRegionTable() {
+    auto& arena = memory::SharedMemoryArena::getInstance();
+    if (!arena.isInitialized()) {
+        LOG_ERROR("RegionTable", "Cannot initialize RegionTable: SharedMemoryArena not initialized");
+        return;
+    }
+    
+    void* addr = arena.getRegionTableAddress();
+    if (!addr) {
+        LOG_ERROR("RegionTable", "RegionTable address not found in shared memory");
+        return;
+    }
+    
+    if (g_regionTable.attach(addr, false)) {
+        LOG_INFO("RegionTable", "Global RegionTable attached to shared memory");
+    } else {
+        LOG_ERROR("RegionTable", "Failed to attach to RegionTable");
+    }
+}
+
+void shutdownGlobalRegionTable() {
+    g_regionTable.detach();
+    LOG_INFO("RegionTable", "Global RegionTable detached");
 }
 
 } // namespace crust

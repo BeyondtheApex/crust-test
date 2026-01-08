@@ -6,6 +6,7 @@
 #ifdef CRUST_USE_VULKAN
 
 #include "gpu/ir_compiler.h"
+#include "gpu/ir_plugin.h"
 #include "gpu/GpuCommon.h"
 #include <iomanip>
 #include <algorithm>
@@ -76,10 +77,9 @@ void DensityIRCompiler::emitHeader() {
     emitComment("===========================================");
     emit("");
     
-    // 工作组大小
-    emit("layout(local_size_x = " + std::to_string(m_config.workGroupSizeX) +
-         ", local_size_y = " + std::to_string(m_config.workGroupSizeY) +
-         ", local_size_z = " + std::to_string(m_config.workGroupSizeZ) + ") in;");
+    // 使用 1D 线性工作组
+    emit("layout(local_size_x = " + std::to_string(m_config.sampling.workGroupSize) +
+         ", local_size_y = 1, local_size_z = 1) in;");
     emit("");
 }
 
@@ -104,6 +104,36 @@ void DensityIRCompiler::emitBindings() {
     emit("layout(set = 0, binding = 1) buffer OutputBuffer {");
     emit("    float density[];");
     emit("} uOutput;");
+    emit("");
+    
+    // =========================================================================
+    // 动态采样配置
+    // =========================================================================
+    emitComment("--- Set 0, Binding 2: 密度采样配置 (UBO) ---");
+    emit("layout(set = 0, binding = 2) uniform DensityConfig {");
+    emit("    uint cellWidth;       // 单元格 X/Z 宽度 (2的幂)");
+    emit("    uint cellHeight;      // 单元格 Y 高度 (2的幂)");
+    emit("    uint pointsX;         // X 方向采样点数");
+    emit("    uint pointsY;         // Y 方向采样点数");
+    emit("    uint pointsZ;         // Z 方向采样点数");
+    emit("    uint strideY;         // Y 方向步长 (pointsX)");
+    emit("    uint strideZ;         // Z 方向步长 (pointsX * pointsY)");
+    emit("    uint totalPoints;     // 总采样点数");
+    emit("    uint sectionsPerBatch;// 每个 WorkGroup 处理的 Section 数");
+    emit("    uint workGroupSize;   // WorkGroup 大小");
+    emit("    uint _pad[2];");
+    emit("} uDensityConfig;");
+    emit("");
+    
+    // 坐标查找表 - 预计算所有采样点的 (x,y,z) 坐标
+    // 最大支持 17×17×17 = 4913 个点 (极端情况: cellWidth=1, cellHeight=1)
+    // 实际最常用的是 5×3×5=75 点，所以这个 LUT 很小
+    emitComment("--- 坐标查找表 (避免除法) ---");
+    emitComment("u_coordLUT[i] = (localX, localY, localZ, 0)");
+    emitComment("i = 0..totalPoints-1 的预计算坐标");
+    emit("layout(set = 0, binding = 3) buffer CoordLUT {");
+    emit("    uvec4 coords[];  // (lx, ly, lz, 0)");
+    emit("} uCoordLUT;");
     emit("");
     
     // =========================================================================
@@ -291,6 +321,20 @@ void DensityIRCompiler::emitNoiseLibrary() {
         emit(getEndIslandLibraryGLSL());
         emit("");
     }
+    
+    // === 插件扩展点：注入自定义 GLSL 库 ===
+    std::string customLibs = GLSLLibraryExtension::instance().getAllCustomLibraries();
+    if (!customLibs.empty()) {
+        emitComment("--- 自定义 GLSL 库 (插件注入) ---");
+        emit(customLibs);
+    }
+    
+    // 从注册表收集生成器需要的 GLSL 库
+    auto generatorLibs = NodeGeneratorRegistry::instance().getCustomGLSLLibraries();
+    for (const auto& lib : generatorLibs) {
+        emit(lib);
+        emit("");
+    }
 }
 
 void DensityIRCompiler::emitFooter() {
@@ -303,19 +347,32 @@ void DensityIRCompiler::emitFooter() {
 
 void DensityIRCompiler::emitMainFunction() {
     emit("void main() {");
-    emit("    // 计算本地坐标 (0-3 for each axis in a 4x4x4 section)");
-    emit("    uvec3 localPos = gl_GlobalInvocationID;");
+    emit("    uint localID = gl_LocalInvocationID.x;");
+    emit("    ");
+    
+    emitComment("=== 批处理逻辑 ===");
+    emit("    // 确定当前线程属于 Batch 中的第几个 Section");
+    emit("    uint batchSubIndex = localID / uDensityConfig.totalPoints;");
+    emit("    ");
+    emit("    // 线程溢出保护");
+    emit("    if (batchSubIndex >= uDensityConfig.sectionsPerBatch) return;");
+    emit("    ");
+    emit("    // 确定该 Section 内部的 Point Index");
+    emit("    uint pointIndex = localID - batchSubIndex * uDensityConfig.totalPoints;");
     emit("    ");
     emit("    // 边界检查");
-    emit("    if (localPos.x >= 4u || localPos.y >= 4u || localPos.z >= 4u) {");
-    emit("        return;");
-    emit("    }");
+    emit("    if (pointIndex >= uDensityConfig.totalPoints) return;");
     emit("    ");
+    
+    emitComment("=== 从 LUT 查表获取坐标 (避免除法) ===");
+    emit("    uvec4 coordData = uCoordLUT.coords[pointIndex];");
+    emit("    uvec3 localPos = coordData.xyz;");
+    emit("    ");
+    
     emitComment("=== 基础坐标 ===");
-    emitComment("用于 YClampedGradient、Clamp 等非噪声运算");
-    emit("    float x = float(uCoord.sectionWorldPos.x + int(localPos.x));");
-    emit("    float y = float(uCoord.sectionWorldPos.y + int(localPos.y));");
-    emit("    float z = float(uCoord.sectionWorldPos.z + int(localPos.z));");
+    emit("    float x = float(uCoord.sectionWorldPos.x) + float(localPos.x * uDensityConfig.cellWidth);");
+    emit("    float y = float(uCoord.sectionWorldPos.y) + float(localPos.y * uDensityConfig.cellHeight);");
+    emit("    float z = float(uCoord.sectionWorldPos.z) + float(localPos.z * uDensityConfig.cellWidth);");
     emit("    ");
     
     emitComment("=== 噪声坐标计算说明 ===");
@@ -335,8 +392,10 @@ void DensityIRCompiler::emitMainFunction() {
     std::string resultVar = visitNode(rootIdx);
     
     emit("    ");
-    emit("    // 计算输出索引: x + y * 4 + z * 16");
-    emit("    uint outIdx = localPos.x + localPos.y * 4u + localPos.z * 16u;");
+    emitComment("=== 计算输出索引 (批处理模式) ===");
+    emit("    // globalSectionIndex = workGroupID * sectionsPerBatch + batchSubIndex");
+    emit("    uint globalSectionIndex = gl_WorkGroupID.x * uDensityConfig.sectionsPerBatch + batchSubIndex;");
+    emit("    uint outIdx = globalSectionIndex * uDensityConfig.totalPoints + pointIndex;");
     emit("    uOutput.density[outIdx] = " + resultVar + ";");
     emit("}");
 }
@@ -357,6 +416,20 @@ std::string DensityIRCompiler::visitNode(uint32_t nodeIdx) {
     
     std::string resultVar;
     
+    // === 优先检查插件注册表 ===
+    // 这允许开发者覆盖内置节点或添加自定义节点类型
+    auto& registry = NodeGeneratorRegistry::instance();
+    if (registry.hasGenerator(static_cast<uint8_t>(node.type))) {
+        auto generator = registry.getGenerator(static_cast<uint8_t>(node.type));
+        if (generator) {
+            CodeGenContext ctx(this);
+            resultVar = generator->generate(node, ctx);
+            m_nodeVarMap[nodeIdx] = resultVar;
+            return resultVar;
+        }
+    }
+    
+    // === 内置节点处理 ===
     switch (node.type) {
         // === 常量和基础 ===
         case IRNodeType::Constant:

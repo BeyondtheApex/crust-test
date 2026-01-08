@@ -58,8 +58,9 @@ public:
     static constexpr uint32_t INVALID_HANDLE = 0xFFFFFFFF;
     
     // 内部池类型定义
-    // AutoConstruct 参数使用默认值（由 CRUST_ENABLE_AUTO_CONSTRUCT 宏控制）
-    using InternalPool = FixedObjectPool<Section, SLOT_SIZE, ARENA_SIZE, 64>;
+    // AutoConstruct = true（自动构造）
+    // EnableGeneration = false（不启用 generation 验证，信任链由 ChunkColumn 验证）
+    using InternalPool = FixedObjectPool<Section, SLOT_SIZE, ARENA_SIZE, 64, true>;
 
     
     // ========================================================================
@@ -112,6 +113,13 @@ public:
     // ========================================================================
     // 池管理
     // ========================================================================
+    
+    /**
+     * 设置是否使用共享内存 (必须在 initialize 之前调用)
+     */
+    void setSharedMemoryMode(bool useShared) {
+        pool_.setSharedMemoryMode(useShared, memory::SharedPoolId::SECTION_POOL);
+    }
     
     /**
      * 初始化对象池

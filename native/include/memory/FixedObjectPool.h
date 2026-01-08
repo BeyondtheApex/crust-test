@@ -6,6 +6,7 @@
  * - 分片锁设计：16 个分片减少锁竞争
  * - 线程局部缓存：95%+ 操作无锁
  * - 32位句柄节省内存
+ * - 可选共享内存支持：用于跨进程数据访问
  * 
  * 分片锁设计:
  * - 16 个分片，每个分片有独立的 mutex 和空闲链表
@@ -15,6 +16,11 @@
  * 句柄设计:
  * - 32位句柄: [shard:4 | arenaIndex:12 | slotIndex:16]
  * - 最多支持 16 分片，4096 个 Arena，每个 Arena 65536 个 slot
+ * 
+ * 共享内存模式:
+ * - 通过 setSharedMemoryMode() 启用
+ * - Arena 从 SharedMemoryArena 分配，跨进程可访问
+ * - STL 容器 (如内部的 vector) 仍使用 mimalloc
  */
 
 #ifndef CRUST_FIXED_OBJECT_POOL_H
@@ -30,6 +36,7 @@
 #include <atomic>
 #include <thread>
 #include "Allocator.h"
+#include "SharedMemoryArena.h"
 
 namespace crust {
 
@@ -45,8 +52,9 @@ constexpr size_t POOL_SHARD_MASK = POOL_SHARD_COUNT - 1;
 // ThreadLocalCache - 线程局部缓存（带析构回调）
 // ============================================================================
 
-// 前向声明
-template <typename T, size_t SlotSize, size_t ArenaSize, size_t TLSCacheSize, bool AutoConstruct>
+// 前向声明（包含默认参数）
+template <typename T, size_t SlotSize, size_t ArenaSize, size_t TLSCacheSize, 
+          bool AutoConstruct, bool EnableGeneration = false>
 class FixedObjectPool;
 
 template <size_t CacheSize = 64>
@@ -113,23 +121,61 @@ template <typename T,
           size_t SlotSize = sizeof(T), 
           size_t ArenaSize = 256 * 1024,
           size_t TLSCacheSize = 64,
-          bool AutoConstruct = CRUST_DEFAULT_AUTO_CONSTRUCT>  // 是否自动构造/析构对象
+          bool AutoConstruct = CRUST_DEFAULT_AUTO_CONSTRUCT,
+          bool EnableGeneration>  // 是否启用 Generation 验证（跨进程安全），默认值在前向声明
 class FixedObjectPool {
 public:
+    // ========================================================================
+    // Generation 验证相关类型（仅当 EnableGeneration=true 时使用）
+    // ========================================================================
+    
+    /**
+     * Slot 元数据（4 字节）
+     * 存储在 Arena 开头，用于验证句柄是否过期
+     */
+    struct SlotMetadata {
+        uint8_t generation;    // 分配版本号（1-255，0 保留）
+        uint8_t flags;         // 状态标志
+        uint16_t reserved;     // 保留
+        
+        static constexpr uint8_t FLAG_FREE = 0;
+        static constexpr uint8_t FLAG_ALLOCATED = 1;
+    };
+    
     // 编译时计算
     static constexpr size_t SLOT_SIZE = SlotSize < sizeof(void*) ? sizeof(void*) : SlotSize;
-    static constexpr size_t SLOTS_PER_ARENA = ArenaSize / SLOT_SIZE;
-    static constexpr size_t ACTUAL_ARENA_SIZE = SLOTS_PER_ARENA * SLOT_SIZE;
+    static constexpr size_t SLOTS_PER_ARENA_RAW = ArenaSize / SLOT_SIZE;
+    
+    // Generation 元数据表大小（仅当启用时）
+    static constexpr size_t METADATA_TABLE_SIZE = EnableGeneration 
+        ? (SLOTS_PER_ARENA_RAW * sizeof(SlotMetadata))
+        : 0;
+    // 对齐到 64 字节
+    static constexpr size_t METADATA_TABLE_ALIGNED = (METADATA_TABLE_SIZE + 63) & ~63;
+    // 实际 slot 数量（考虑 metadata 占用的空间）
+    static constexpr size_t SLOTS_PER_ARENA = EnableGeneration
+        ? (ArenaSize - METADATA_TABLE_ALIGNED) / SLOT_SIZE
+        : SLOTS_PER_ARENA_RAW;
+    static constexpr size_t ACTUAL_ARENA_SIZE = EnableGeneration
+        ? METADATA_TABLE_ALIGNED + SLOTS_PER_ARENA * SLOT_SIZE
+        : SLOTS_PER_ARENA * SLOT_SIZE;
+    static constexpr size_t DATA_OFFSET = EnableGeneration ? METADATA_TABLE_ALIGNED : 0;
+    
     static constexpr uint32_t INVALID_HANDLE = 0xFFFFFFFF;
     
-    // 句柄编码常量
+    // 句柄编码常量（根据是否启用 Generation 调整）
+    // 启用 Generation: [gen:8 | shard:4 | arena:4 | slot:16]
+    // 不启用:          [shard:4 | arena:12 | slot:16]
     static constexpr uint32_t SLOT_BITS = 16;
-    static constexpr uint32_t ARENA_BITS = 12;
+    static constexpr uint32_t GEN_BITS = EnableGeneration ? 8 : 0;
+    static constexpr uint32_t ARENA_BITS = EnableGeneration ? 4 : 12;
     static constexpr uint32_t SLOT_MASK = (1u << SLOT_BITS) - 1;
     static constexpr uint32_t ARENA_MASK = (1u << ARENA_BITS) - 1;
+    static constexpr uint32_t GEN_MASK = EnableGeneration ? 0xFF : 0;
     
     static_assert(SLOT_SIZE >= sizeof(void*), "SlotSize must be >= sizeof(void*)");
     static_assert(SLOTS_PER_ARENA <= 65536, "Too many slots per arena");
+    static_assert(!EnableGeneration || SLOTS_PER_ARENA <= 65536, "Too many slots for generation mode");
     
     using ThreadCache = PoolThreadLocalCache<TLSCacheSize>;
 
@@ -140,7 +186,9 @@ public:
     FixedObjectPool() 
         : allocatedCount_(0)
         , generation_(1)
-        , initialized_(false) {
+        , initialized_(false)
+        , useSharedMemory_(false)
+        , sharedPoolId_(memory::SharedPoolId::SECTION_POOL) {
         for (auto& shard : shards_) {
             shard.freeListHead = nullptr;
             shard.freeCount = 0;
@@ -153,6 +201,25 @@ public:
     
     FixedObjectPool(const FixedObjectPool&) = delete;
     FixedObjectPool& operator=(const FixedObjectPool&) = delete;
+    
+    // ========================================================================
+    // 共享内存配置
+    // ========================================================================
+    
+    /**
+     * 设置是否使用共享内存
+     * 必须在 initialize() 之前调用
+     * 
+     * @param useShared 是否使用共享内存
+     * @param poolId 池标识符 (用于调试和区分不同池的数据)
+     */
+    void setSharedMemoryMode(bool useShared, memory::SharedPoolId poolId = memory::SharedPoolId::SECTION_POOL) {
+        if (initialized_) return;  // 已初始化，不能更改
+        useSharedMemory_ = useShared;
+        sharedPoolId_ = poolId;
+    }
+    
+    bool isUsingSharedMemory() const { return useSharedMemory_; }
     
     // ========================================================================
     // 初始化与清理
@@ -325,37 +392,107 @@ public:
     // ========================================================================
     
     /**
-     * 句柄编码: [shard:4 | arenaIndex:12 | slotIndex:16]
+     * 句柄编码:
+     * - EnableGeneration=true:  [gen:8 | shard:4 | arenaIndex:4 | slotIndex:16]
+     * - EnableGeneration=false: [shard:4 | arenaIndex:12 | slotIndex:16]
      */
-    static uint32_t makeHandle(uint32_t shard, uint32_t arenaIdx, uint32_t slotIdx) {
-        return (shard << 28) | ((arenaIdx & ARENA_MASK) << SLOT_BITS) | (slotIdx & SLOT_MASK);
+    static uint32_t makeHandle(uint32_t shard, uint32_t arenaIdx, uint32_t slotIdx, uint8_t gen = 0) {
+        if constexpr (EnableGeneration) {
+            return (static_cast<uint32_t>(gen) << 24) | 
+                   ((shard & 0xF) << 20) | 
+                   ((arenaIdx & 0xF) << 16) | 
+                   (slotIdx & SLOT_MASK);
+        } else {
+            (void)gen;  // 未使用
+            return (shard << 28) | ((arenaIdx & ARENA_MASK) << SLOT_BITS) | (slotIdx & SLOT_MASK);
+        }
     }
     
+    static void decodeHandle(uint32_t handle, uint32_t& shard, uint32_t& arenaIdx, 
+                             uint32_t& slotIdx, uint8_t& gen) {
+        if constexpr (EnableGeneration) {
+            gen = static_cast<uint8_t>((handle >> 24) & 0xFF);
+            shard = (handle >> 20) & 0xF;
+            arenaIdx = (handle >> 16) & 0xF;
+            slotIdx = handle & SLOT_MASK;
+        } else {
+            gen = 0;
+            shard = (handle >> 28) & POOL_SHARD_MASK;
+            arenaIdx = (handle >> SLOT_BITS) & ARENA_MASK;
+            slotIdx = handle & SLOT_MASK;
+        }
+    }
+    
+    // 兼容旧接口（不带 gen 参数）
     static void decodeHandle(uint32_t handle, uint32_t& shard, uint32_t& arenaIdx, uint32_t& slotIdx) {
-        shard = (handle >> 28) & POOL_SHARD_MASK;
-        arenaIdx = (handle >> SLOT_BITS) & ARENA_MASK;
-        slotIdx = handle & SLOT_MASK;
+        uint8_t gen;
+        decodeHandle(handle, shard, arenaIdx, slotIdx, gen);
+    }
+    
+    /**
+     * 获取 Slot 的 metadata（仅当 EnableGeneration=true）
+     */
+    SlotMetadata* getSlotMetadata(uint32_t shard, uint32_t arenaIdx, uint32_t slotIdx) const {
+        if constexpr (EnableGeneration) {
+            if (shard >= POOL_SHARD_COUNT) return nullptr;
+            if (arenaIdx >= shards_[shard].arenas.size()) return nullptr;
+            char* base = static_cast<char*>(shards_[shard].arenas[arenaIdx].basePtr);
+            // Metadata 表在 Arena 开头
+            return reinterpret_cast<SlotMetadata*>(base) + slotIdx;
+        } else {
+            (void)shard; (void)arenaIdx; (void)slotIdx;
+            return nullptr;
+        }
     }
     
     /**
      * 句柄 → 指针 (O(1)，无锁)
+     * 当 EnableGeneration=true 时，会验证 generation 是否匹配
      */
     void* handleToPtr(uint32_t handle) const {
         if (handle == INVALID_HANDLE) return nullptr;
         
         uint32_t shard, arenaIdx, slotIdx;
-        decodeHandle(handle, shard, arenaIdx, slotIdx);
+        uint8_t gen;
+        decodeHandle(handle, shard, arenaIdx, slotIdx, gen);
         
         if (shard >= POOL_SHARD_COUNT) return nullptr;
         if (arenaIdx >= shards_[shard].arenas.size()) return nullptr;
         if (slotIdx >= SLOTS_PER_ARENA) return nullptr;
         
+        // Generation 验证（仅当启用时）
+        if constexpr (EnableGeneration) {
+            SlotMetadata* meta = getSlotMetadata(shard, arenaIdx, slotIdx);
+            if (!meta) return nullptr;
+            if (meta->generation != gen || meta->flags != SlotMetadata::FLAG_ALLOCATED) {
+                return nullptr;  // 句柄过期
+            }
+        }
+        
         char* base = static_cast<char*>(shards_[shard].arenas[arenaIdx].basePtr);
-        return base + (static_cast<size_t>(slotIdx) * SLOT_SIZE);
+        return base + DATA_OFFSET + (static_cast<size_t>(slotIdx) * SLOT_SIZE);
+    }
+    
+    /**
+     * 检查句柄是否有效（仅当 EnableGeneration=true 时有意义）
+     */
+    bool isHandleValid(uint32_t handle) const {
+        if constexpr (EnableGeneration) {
+            return handleToPtr(handle) != nullptr;
+        } else {
+            // 无 generation 时只做基本边界检查
+            if (handle == INVALID_HANDLE) return false;
+            uint32_t shard, arenaIdx, slotIdx;
+            decodeHandle(handle, shard, arenaIdx, slotIdx);
+            return shard < POOL_SHARD_COUNT && 
+                   arenaIdx < shards_[shard].arenas.size() &&
+                   slotIdx < SLOTS_PER_ARENA;
+        }
     }
     
     /**
      * 指针 → 句柄 (O(N) 搜索，无锁)
+     * 注意：返回的句柄包含当前的 generation（如果启用）
      */
     uint32_t ptrToHandle(void* ptr) const {
         if (!ptr) return INVALID_HANDLE;
@@ -364,15 +501,23 @@ public:
             const auto& arenas = shards_[shard].arenas;
             for (size_t arenaIdx = 0; arenaIdx < arenas.size(); ++arenaIdx) {
                 char* base = static_cast<char*>(arenas[arenaIdx].basePtr);
-                char* end = base + ACTUAL_ARENA_SIZE;
+                char* dataStart = base + DATA_OFFSET;
+                char* dataEnd = dataStart + SLOTS_PER_ARENA * SLOT_SIZE;
                 char* p = static_cast<char*>(ptr);
                 
-                if (p >= base && p < end) {
-                    size_t offset = static_cast<size_t>(p - base);
+                if (p >= dataStart && p < dataEnd) {
+                    size_t offset = static_cast<size_t>(p - dataStart);
                     if (offset % SLOT_SIZE != 0) return INVALID_HANDLE;
                     uint32_t slotIdx = static_cast<uint32_t>(offset / SLOT_SIZE);
+                    
+                    uint8_t gen = 0;
+                    if constexpr (EnableGeneration) {
+                        SlotMetadata* meta = reinterpret_cast<SlotMetadata*>(base) + slotIdx;
+                        gen = meta->generation;
+                    }
+                    
                     return makeHandle(static_cast<uint32_t>(shard), 
-                                      static_cast<uint32_t>(arenaIdx), slotIdx);
+                                      static_cast<uint32_t>(arenaIdx), slotIdx, gen);
                 }
             }
         }
@@ -572,6 +717,29 @@ public:
 
 private:
     // ========================================================================
+    // 内部函数
+    // ========================================================================
+    
+    /**
+     * 句柄 → 指针（内部版本，不验证 generation）
+     * 仅用于空闲链表管理等内部操作
+     */
+    void* handleToPtrInternal(uint32_t handle) const {
+        if (handle == INVALID_HANDLE) return nullptr;
+        
+        uint32_t shard, arenaIdx, slotIdx;
+        uint8_t gen;
+        decodeHandle(handle, shard, arenaIdx, slotIdx, gen);
+        
+        if (shard >= POOL_SHARD_COUNT) return nullptr;
+        if (arenaIdx >= shards_[shard].arenas.size()) return nullptr;
+        if (slotIdx >= SLOTS_PER_ARENA) return nullptr;
+        
+        char* base = static_cast<char*>(shards_[shard].arenas[arenaIdx].basePtr);
+        return base + DATA_OFFSET + (static_cast<size_t>(slotIdx) * SLOT_SIZE);
+    }
+    
+    // ========================================================================
     // 分片结构
     // ========================================================================
     
@@ -593,8 +761,9 @@ private:
         std::vector<Arena> arenas;
         FreeNode* freeListHead;
         size_t freeCount;
+        bool useSharedMemory;  // 标记此 arena 是否使用共享内存
         
-        Shard() : freeListHead(nullptr), freeCount(0) {}
+        Shard() : freeListHead(nullptr), freeCount(0), useSharedMemory(false) {}
     };
     
     // ========================================================================
@@ -602,19 +771,61 @@ private:
     // ========================================================================
     
     bool allocateArenaForShard(size_t shardIdx) {
-        void* ptr = memory::allocate_aligned(ACTUAL_ARENA_SIZE, 64);
+        void* ptr = nullptr;
+        bool isShared = false;
+        
+        if (useSharedMemory_) {
+            // 从共享内存分配 (自动扩容)
+            memory::SharedMemoryArena& sharedArena = memory::getSharedArena();
+            if (sharedArena.isInitialized() && !sharedArena.isReadOnly()) {
+                ptr = sharedArena.allocateArena(
+                    ACTUAL_ARENA_SIZE, 
+                    64, 
+                    sharedPoolId_, 
+                    static_cast<uint32_t>(SLOT_SIZE)
+                );
+                if (ptr) {
+                    isShared = true;
+                } else {
+                    // 共享内存分配失败 (可能达到最大段数)
+                    // 不再回退到 mimalloc，因为那会导致 GUI 无法访问数据
+                    return false;
+                }
+            } else {
+                // 共享内存未初始化或只读模式
+                return false;
+            }
+        } else {
+            // 非共享内存模式 (仅用于测试或特殊情况)
+            ptr = memory::allocate_aligned(ACTUAL_ARENA_SIZE, 64);
+            isShared = false;
+        }
+        
         if (!ptr) return false;
         
         Shard& shard = shards_[shardIdx];
+        shard.useSharedMemory = isShared;
         uint32_t arenaIdx = static_cast<uint32_t>(shard.arenas.size());
         shard.arenas.emplace_back(ptr, SLOTS_PER_ARENA);
         
-        // 将所有 slot 加入空闲链表
         char* base = static_cast<char*>(ptr);
+        
+        // 初始化 metadata 表（如果启用 generation）
+        if constexpr (EnableGeneration) {
+            SlotMetadata* metaTable = reinterpret_cast<SlotMetadata*>(base);
+            for (size_t i = 0; i < SLOTS_PER_ARENA; ++i) {
+                metaTable[i].generation = 0;
+                metaTable[i].flags = SlotMetadata::FLAG_FREE;
+                metaTable[i].reserved = 0;
+            }
+        }
+        
+        // 将所有 slot 加入空闲链表
+        char* dataStart = base + DATA_OFFSET;
         for (size_t i = 0; i < SLOTS_PER_ARENA; ++i) {
             uint32_t handle = makeHandle(static_cast<uint32_t>(shardIdx), arenaIdx, 
                                           static_cast<uint32_t>(i));
-            FreeNode* node = reinterpret_cast<FreeNode*>(base + i * SLOT_SIZE);
+            FreeNode* node = reinterpret_cast<FreeNode*>(dataStart + i * SLOT_SIZE);
             node->nextHandle = shard.freeListHead ? 
                 ptrToHandleInShard(shardIdx, shard.freeListHead) : INVALID_HANDLE;
             shard.freeListHead = node;
@@ -626,8 +837,12 @@ private:
     
     void freeArenasForShard(size_t shardIdx) {
         Shard& shard = shards_[shardIdx];
-        for (auto& arena : shard.arenas) {
-            memory::deallocate_aligned(arena.basePtr);
+        // 只释放非共享内存的 arena
+        // 共享内存的 arena 由 SharedMemoryArena 统一管理，不单独释放
+        if (!shard.useSharedMemory) {
+            for (auto& arena : shard.arenas) {
+                memory::deallocate_aligned(arena.basePtr);
+            }
         }
         shard.arenas.clear();
     }
@@ -637,10 +852,11 @@ private:
         const auto& arenas = shards_[shardIdx].arenas;
         for (size_t arenaIdx = 0; arenaIdx < arenas.size(); ++arenaIdx) {
             char* base = static_cast<char*>(arenas[arenaIdx].basePtr);
-            char* end = base + ACTUAL_ARENA_SIZE;
+            char* dataStart = base + DATA_OFFSET;
+            char* dataEnd = dataStart + SLOTS_PER_ARENA * SLOT_SIZE;
             char* p = static_cast<char*>(ptr);
-            if (p >= base && p < end) {
-                size_t offset = static_cast<size_t>(p - base);
+            if (p >= dataStart && p < dataEnd) {
+                size_t offset = static_cast<size_t>(p - dataStart);
                 uint32_t slotIdx = static_cast<uint32_t>(offset / SLOT_SIZE);
                 return makeHandle(static_cast<uint32_t>(shardIdx), 
                                   static_cast<uint32_t>(arenaIdx), slotIdx);
@@ -654,7 +870,7 @@ private:
     // ========================================================================
     
     void pushFreeHandle(size_t shardIdx, uint32_t handle) {
-        void* ptr = handleToPtr(handle);
+        void* ptr = handleToPtrInternal(handle);
         if (!ptr) return;
         
         Shard& shard = shards_[shardIdx];
@@ -663,6 +879,17 @@ private:
             ptrToHandleInShard(shardIdx, shard.freeListHead) : INVALID_HANDLE;
         shard.freeListHead = node;
         shard.freeCount++;
+        
+        // 更新 metadata（释放时标记为 FREE，但不改变 generation）
+        if constexpr (EnableGeneration) {
+            uint32_t shardId, arenaIdx, slotIdx;
+            uint8_t gen;
+            decodeHandle(handle, shardId, arenaIdx, slotIdx, gen);
+            SlotMetadata* meta = getSlotMetadata(shardId, arenaIdx, slotIdx);
+            if (meta) {
+                meta->flags = SlotMetadata::FLAG_FREE;
+            }
+        }
     }
     
     uint32_t popFreeHandle(size_t shardIdx) {
@@ -673,11 +900,27 @@ private:
         uint32_t handle = ptrToHandleInShard(shardIdx, node);
         
         if (node->nextHandle != INVALID_HANDLE) {
-            shard.freeListHead = reinterpret_cast<FreeNode*>(handleToPtr(node->nextHandle));
+            shard.freeListHead = reinterpret_cast<FreeNode*>(handleToPtrInternal(node->nextHandle));
         } else {
             shard.freeListHead = nullptr;
         }
         shard.freeCount--;
+        
+        // 更新 metadata（分配时递增 generation 并标记为 ALLOCATED）
+        if constexpr (EnableGeneration) {
+            uint32_t s, arenaIdx, slotIdx;
+            uint8_t gen;
+            decodeHandle(handle, s, arenaIdx, slotIdx, gen);
+            SlotMetadata* meta = getSlotMetadata(static_cast<uint32_t>(shardIdx), arenaIdx, slotIdx);
+            if (meta) {
+                // 递增 generation（0 保留，所以跳过）
+                meta->generation = (meta->generation == 255) ? 1 : (meta->generation + 1);
+                meta->flags = SlotMetadata::FLAG_ALLOCATED;
+                // 重新生成句柄，包含新的 generation
+                handle = makeHandle(static_cast<uint32_t>(shardIdx), arenaIdx, slotIdx, meta->generation);
+            }
+        }
+        
         return handle;
     }
     
@@ -827,7 +1070,10 @@ private:
     std::atomic<size_t> allocatedCount_;
     size_t generation_;
     bool initialized_;
-    // allocCounter_ 已移除 - 使用分片粘性设计
+    
+    // 共享内存配置
+    bool useSharedMemory_;
+    memory::SharedPoolId sharedPoolId_;
     
     // Java 安全句柄相关
     mutable std::mutex javaMutex_;

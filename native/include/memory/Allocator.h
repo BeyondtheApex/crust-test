@@ -10,12 +10,20 @@
 #ifndef CRUST_MEMORY_ALLOCATOR_H
 #define CRUST_MEMORY_ALLOCATOR_H
 
+// 防止 Windows.h 的 min/max 宏干扰 STL
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#endif
+
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>  // for std::memcpy
 #include <new>      // for std::bad_alloc
 #include <atomic>   // for std::atomic_flag (SpinLock)
 #include <thread>   // for std::this_thread::yield
+#include <limits>   // for std::numeric_limits
 
 #ifdef _MSC_VER
 #include <intrin.h>  // for _mm_pause
@@ -168,6 +176,115 @@ inline void deallocate_object(void* ptr) noexcept {
     std::free(ptr);
 #endif
 }
+
+// ============================================================================
+// STL 兼容分配器 - 用于 std::vector 等容器
+// ============================================================================
+
+/**
+ * STL 兼容的内存分配器
+ * 
+ * 使用方式：
+ *   std::vector<int, crust::memory::Allocator<int>> vec;
+ *   crust::memory::Vector<int> vec;  // 使用别名更简洁
+ * 
+ * 优点：
+ * - 所有 STL 容器分配都通过此包装
+ * - 未来可轻松替换底层分配器
+ * - 统一代码风格
+ */
+template <typename T>
+class Allocator {
+public:
+    using value_type = T;
+    using size_type = std::size_t;
+    using difference_type = std::ptrdiff_t;
+    using propagate_on_container_move_assignment = std::true_type;
+    using is_always_equal = std::true_type;
+
+    constexpr Allocator() noexcept = default;
+    constexpr Allocator(const Allocator&) noexcept = default;
+    
+    template <typename U>
+    constexpr Allocator(const Allocator<U>&) noexcept {}
+
+    [[nodiscard]] T* allocate(size_type n) {
+        if (n > (std::numeric_limits<size_type>::max)() / sizeof(T)) {
+            throw std::bad_alloc();
+        }
+        void* ptr = memory::allocate(n * sizeof(T));
+        if (!ptr) {
+            throw std::bad_alloc();
+        }
+        return static_cast<T*>(ptr);
+    }
+
+    void deallocate(T* ptr, [[maybe_unused]] size_type n) noexcept {
+        memory::deallocate(ptr);
+    }
+
+    template <typename U>
+    bool operator==(const Allocator<U>&) const noexcept { return true; }
+    
+    template <typename U>
+    bool operator!=(const Allocator<U>&) const noexcept { return false; }
+};
+
+} // namespace memory
+
+// ============================================================================
+// STL 容器类型别名 - 便捷使用
+// ============================================================================
+
+// 前置声明避免包含头文件
+} // namespace crust
+
+#include <vector>
+#include <string>
+#include <deque>
+#include <list>
+#include <map>
+#include <set>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace crust {
+namespace memory {
+
+/// std::vector 使用 crust 分配器
+template <typename T>
+using Vector = std::vector<T, Allocator<T>>;
+
+/// std::basic_string 使用 crust 分配器
+template <typename CharT, typename Traits = std::char_traits<CharT>>
+using BasicString = std::basic_string<CharT, Traits, Allocator<CharT>>;
+
+using String = BasicString<char>;
+using WString = BasicString<wchar_t>;
+
+/// std::deque 使用 crust 分配器
+template <typename T>
+using Deque = std::deque<T, Allocator<T>>;
+
+/// std::list 使用 crust 分配器
+template <typename T>
+using List = std::list<T, Allocator<T>>;
+
+/// std::set 使用 crust 分配器
+template <typename Key, typename Compare = std::less<Key>>
+using Set = std::set<Key, Compare, Allocator<Key>>;
+
+/// std::map 使用 crust 分配器
+template <typename Key, typename Value, typename Compare = std::less<Key>>
+using Map = std::map<Key, Value, Compare, Allocator<std::pair<const Key, Value>>>;
+
+/// std::unordered_set 使用 crust 分配器
+template <typename Key, typename Hash = std::hash<Key>, typename Equal = std::equal_to<Key>>
+using UnorderedSet = std::unordered_set<Key, Hash, Equal, Allocator<Key>>;
+
+/// std::unordered_map 使用 crust 分配器
+template <typename Key, typename Value, typename Hash = std::hash<Key>, typename Equal = std::equal_to<Key>>
+using UnorderedMap = std::unordered_map<Key, Value, Hash, Equal, Allocator<std::pair<const Key, Value>>>;
 
 } // namespace memory
 

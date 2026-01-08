@@ -181,4 +181,47 @@ public class CrustBlockRegistry {
             Crust.LOGGER.error("[Crust] syncNonEmptyMask failed: {}", e.getMessage());
         }
     }
+
+    /**
+     * 设置单个方块状态的地图颜色 ID
+     * 用于 2D 地图渲染（如 JourneyMap 风格）
+     * 
+     * @param stateId 方块状态 ID
+     * @param colorId 地图颜色 ID (0-63, 对应 Minecraft MapColor.id)
+     */
+    public static void setBlockMapColor(short stateId, byte colorId) {
+        if (NativeLoader.isNotInitialized()) return;
+        try {
+            CrustNative.crust_setBlockMapColor(stateId, colorId);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setBlockMapColor failed: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * 批量设置方块状态的地图颜色 ID
+     * 
+     * @param stateIds 方块状态 ID 数组
+     * @param colorIds 对应的地图颜色 ID 数组
+     */
+    public static void setBlockMapColorBulk(short[] stateIds, byte[] colorIds) {
+        if (NativeLoader.isNotInitialized()) return;
+        if (stateIds.length != colorIds.length) {
+            Crust.LOGGER.error("[Crust] setBlockMapColorBulk: array length mismatch");
+            return;
+        }
+        try (Arena tempArena = Arena.ofConfined()) {
+            MemorySegment idsSegment = tempArena.allocateArray(ValueLayout.JAVA_SHORT, stateIds.length);
+            MemorySegment colorsSegment = tempArena.allocateArray(ValueLayout.JAVA_BYTE, colorIds.length);
+            
+            for (int i = 0; i < stateIds.length; i++) {
+                idsSegment.setAtIndex(ValueLayout.JAVA_SHORT, i, stateIds[i]);
+                colorsSegment.setAtIndex(ValueLayout.JAVA_BYTE, i, colorIds[i]);
+            }
+            
+            CrustNative.crust_setBlockMapColorBulk(idsSegment, colorsSegment, stateIds.length);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setBlockMapColorBulk failed: {}", e.getMessage());
+        }
+    }
 }

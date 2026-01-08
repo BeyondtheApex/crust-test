@@ -298,6 +298,21 @@ private:
     mutable std::mutex mutex_;
 };
 
+// ============================================================================
+// 全局 RegionTable 访问
+// ============================================================================
+
+/**
+ * 初始化全局 SharedRegionTable
+ * 在 SharedMemoryArena 初始化后调用
+ */
+void initializeGlobalRegionTable();
+
+/**
+ * 关闭全局 SharedRegionTable
+ */
+void shutdownGlobalRegionTable();
+
 } // namespace crust
 
 #endif // CRUST_WORLD_H

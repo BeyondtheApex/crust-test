@@ -30,12 +30,68 @@ namespace gpu {
 // ============================================================================
 
 /**
+ * @brief 密度采样网格配置
+ * 
+ * 用于参数化采样点的 3D 网格布局，支持数据包动态配置。
+ * 默认配置对应 Minecraft 原版的 4x8x4 单元格 (5×3×5 采样点)。
+ */
+struct DensitySamplingConfig {
+    // === 基础配置 (来自 Data Pack) ===
+    uint32_t cellWidth = 4;     // 单元格 X/Z 宽度 (必须是 2 的幂: 1,2,4,8,16)
+    uint32_t cellHeight = 8;    // 单元格 Y 高度 (必须是 2 的幂: 1,2,4,8,16)
+    
+    // === 派生数据 (自动计算) ===
+    uint32_t pointsX = 5;       // X 方向采样点数 (16/cellWidth + 1)
+    uint32_t pointsY = 3;       // Y 方向采样点数 (16/cellHeight + 1)
+    uint32_t pointsZ = 5;       // Z 方向采样点数 (16/cellWidth + 1)
+    uint32_t strideY = 5;       // Y 方向步长 (pointsX)
+    uint32_t strideZ = 15;      // Z 方向步长 (pointsX * pointsY)
+    uint32_t totalPoints = 75;  // 总采样点数 (pointsX * pointsY * pointsZ)
+    
+    // === 批处理配置 ===
+    uint32_t sectionsPerBatch = 1;  // 每个 WorkGroup 处理的 Section 数量
+    uint32_t workGroupSize = 128;   // WorkGroup 大小 (1D 线性)
+    
+    /**
+     * @brief 从 cellWidth/cellHeight 重新计算所有派生数据
+     */
+    void recalculate() {
+        // 验证 2 的幂约束
+        // 假设 cellWidth/Height 已经是 2 的幂 (1,2,4,8,16)
+        pointsX = (16 / cellWidth) + 1;
+        pointsY = (16 / cellHeight) + 1;
+        pointsZ = (16 / cellWidth) + 1;  // 假设 X/Z 对称
+        
+        strideY = pointsX;
+        strideZ = pointsX * pointsY;
+        totalPoints = strideZ * pointsZ;
+        
+        // 计算批处理大小
+        sectionsPerBatch = workGroupSize / totalPoints;
+        if (sectionsPerBatch < 1) sectionsPerBatch = 1;
+    }
+    
+    /**
+     * @brief 检查配置是否有效
+     */
+    bool isValid() const {
+        // 检查 2 的幂
+        auto isPowerOf2 = [](uint32_t n) { return n > 0 && (n & (n - 1)) == 0; };
+        if (!isPowerOf2(cellWidth) || !isPowerOf2(cellHeight)) return false;
+        if (cellWidth > 16 || cellHeight > 16) return false;
+        if (cellWidth < 1 || cellHeight < 1) return false;
+        return true;
+    }
+};
+
+/**
  * @brief IR 编译配置
  */
 struct IRCompilerConfig {
-    uint32_t workGroupSizeX = 8;    // 工作组 X 大小
-    uint32_t workGroupSizeY = 8;    // 工作组 Y 大小
-    uint32_t workGroupSizeZ = 8;    // 工作组 Z 大小
+    // === 采样配置 ===
+    DensitySamplingConfig sampling;  // 动态采样网格配置
+    
+    // === 编译选项 ===
     bool emitDebugComments = true;  // 生成调试注释
     bool optimizeConstants = true;  // 常量折叠优化
     bool inlineNoise = false;       // 内联噪声函数（目前暂不支持）
@@ -74,6 +130,10 @@ struct IRCompileResult {
  * 1. 创建编译器实例
  * 2. 调用 compile() 传入 DensityIR
  * 3. 获取生成的 GLSL 代码
+ * 
+ * 扩展方法：
+ * 使用 NodeGeneratorRegistry 注册自定义节点生成器
+ * 使用 GLSLLibraryExtension 注入自定义 GLSL 库
  */
 class DensityIRCompiler {
 public:
@@ -107,6 +167,9 @@ public:
         return m_currentIR->nodes[idx]; 
     }
     
+    // 友元声明：允许 CodeGenContext 访问私有成员
+    friend class CodeGenContext;
+
 private:
     IRCompilerConfig m_config;
     

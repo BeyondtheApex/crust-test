@@ -88,7 +88,7 @@ CRUST_API int crust_loadRegion(int worldId,
  * ┌─────────────────────────────────────────┐
  * │ Header (32 bytes)                       │
  * │  [0x00] magic = "CRUSTREG" (8 bytes)    │
- * │  [0x08] version = 1 (4 bytes)           │
+ * │  [0x08] version = 2 (4 bytes)           │ ← 版本升级为 2
  * │  [0x0C] maxStateId (4 bytes)            │
  * │  [0x10] reserved (16 bytes)             │
  * ├─────────────────────────────────────────┤
@@ -98,6 +98,10 @@ CRUST_API int crust_loadRegion(int worldId,
  * ├─────────────────────────────────────────┤
  * │ opacity[65536] (1 byte each)            │
  * ├─────────────────────────────────────────┤
+ * │ faceOcclusion[65536] (1 byte each)      │
+ * ├─────────────────────────────────────────┤
+ * │ mapColorId[65536] (1 byte each)         │ ← 新增: 地图颜色 ID
+ * └─────────────────────────────────────────┘
  * │ faceOcclusion[65536] (1 byte each)      │
  * └─────────────────────────────────────────┘
  */
@@ -120,8 +124,8 @@ CRUST_API int crust_dumpBlockRegistry(const char* path)
     
     std::memset(&header, 0, sizeof(header));
     std::memcpy(header.magic, "CRUSTREG", 8);
-    header.version = 1;
-    header.maxStateId = 65535;  // 固定 65536 个状态
+    header.version = 2;           // 版本 2: 添加 mapColorId
+    header.maxStateId = 65535;    // 固定 65536 个状态
     
     if (fwrite(&header, sizeof(header), 1, file) != 1) {
         fclose(file);
@@ -160,6 +164,15 @@ CRUST_API int crust_dumpBlockRegistry(const char* path)
     for (uint32_t i = 0; i < 65536; i++) {
         uint8_t occlusion = registry.getFaceOcclusion(static_cast<uint16_t>(i));
         if (fwrite(&occlusion, 1, 1, file) != 1) {
+            fclose(file);
+            return -2;
+        }
+    }
+    
+    // 写入 mapColorId (版本 2 新增)
+    for (uint32_t i = 0; i < 65536; i++) {
+        uint8_t colorId = registry.getMapColorId(static_cast<uint16_t>(i));
+        if (fwrite(&colorId, 1, 1, file) != 1) {
             fclose(file);
             return -2;
         }

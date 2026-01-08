@@ -1,5 +1,6 @@
 package com.beyondtheapex.crust;
 
+import com.beyondtheapex.crust.generated.CrustNative;
 import com.beyondtheapex.crust.native_bridge.CrustGenerator;
 import com.beyondtheapex.crust.native_bridge.NativeLoader;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -24,6 +25,9 @@ public class CrustWorldEvents {
     
     private static final Logger LOGGER = LoggerFactory.getLogger(CrustWorldEvents.class);
     
+    /** 跟踪是否已启动 IPC 服务 */
+    private static volatile boolean ipcServiceStarted = false;
+    
     @SubscribeEvent
     public static void onWorldLoad(LevelEvent.Load event) {
         if (!NativeLoader.isInitialized()) {
@@ -44,6 +48,14 @@ public class CrustWorldEvents {
             if (worldId >= 0) {
                 LOGGER.info("[Crust] World {} registered as worldId={}",
                     level.dimension().location(), worldId);
+                
+                // 首次世界加载时启动 IPC 服务线程
+                if (!ipcServiceStarted) {
+                    startIpcServiceThread(worldId);
+                } else {
+                    // 更新 IPC 服务的活动世界
+                    updateIpcActiveWorld(worldId);
+                }
             }
         }
     }
@@ -61,6 +73,52 @@ public class CrustWorldEvents {
             CrustWorldManager.unregisterWorld(level);
             LOGGER.info("[Crust] World {} unregistered (was worldId={})",
                 level.dimension().location(), worldId);
+        }
+    }
+    
+    /**
+     * 启动 IPC 服务后台线程
+     * IPC 服务运行在独立线程，不阻塞游戏 tick
+     */
+    private static void startIpcServiceThread(int worldId) {
+        try {
+            int result = CrustNative.crust_startIpcService(worldId);
+            if (result != 0) {
+                ipcServiceStarted = true;
+                LOGGER.info("[Crust] IPC service thread started for worldId={}", worldId);
+            } else {
+                LOGGER.warn("[Crust] Failed to start IPC service thread");
+            }
+        } catch (Throwable e) {
+            LOGGER.warn("[Crust] IPC service not available: {}", e.getMessage());
+        }
+    }
+    
+    /**
+     * 更新 IPC 服务的活动世界
+     */
+    private static void updateIpcActiveWorld(int worldId) {
+        try {
+            CrustNative.crust_setIpcActiveWorld(worldId);
+            LOGGER.debug("[Crust] IPC active world updated to {}", worldId);
+        } catch (Throwable e) {
+            // 忽略
+        }
+    }
+    
+    /**
+     * 停止 IPC 服务（在 mod 卸载时调用）
+     */
+    public static void stopIpcService() {
+        if (ipcServiceStarted) {
+            try {
+                // crust_stopIpcService 是无参函数，jextract 生成为 variadic invoker
+                CrustNative.crust_stopIpcService.makeInvoker().apply();
+                ipcServiceStarted = false;
+                LOGGER.info("[Crust] IPC service thread stopped");
+            } catch (Throwable e) {
+                LOGGER.warn("[Crust] Failed to stop IPC service: {}", e.getMessage());
+            }
         }
     }
 }

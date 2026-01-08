@@ -15,6 +15,8 @@
                 "${workspaceFolder}/native/third_party/vma/include",
                 "${workspaceFolder}/native/third_party/glm",
                 "${workspaceFolder}/native/third_party/vulkan-hpp",
+                "${workspaceFolder}/gui/include",
+                "${workspaceFolder}/gui/vcpkg_installed/x64-windows/include",
                 "D:\\VulkanSDK\\1.4.335.0\\Include"
             ],
             "defines": [

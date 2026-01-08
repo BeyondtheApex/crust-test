@@ -96,6 +96,8 @@ set(GPU_SOURCES
     ${NATIVE_ROOT}/src/gpu/SyncBridge.cpp
     ${NATIVE_ROOT}/src/gpu/ir_compiler.cpp
     ${NATIVE_ROOT}/src/gpu/ir_compiler_visitors.cpp
+    ${NATIVE_ROOT}/src/gpu/ir_plugin.cpp
+    ${NATIVE_ROOT}/src/gpu/sampling_config.cpp
     ${NATIVE_ROOT}/src/gpu/gpu_data_packer.cpp
     ${NATIVE_ROOT}/src/gpu/IRGpuExecutor.cpp
     ${NATIVE_ROOT}/src/Logger.cpp

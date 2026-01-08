@@ -268,6 +268,7 @@ set(CRUST_SOURCES
     # src/memory/MemoryPool.cpp  # 暂时不用,依赖旧 API
     src/memory/GlobalPools.cpp
     src/memory/GlobalStats.cpp
+    src/memory/SharedMemoryArena.cpp
     # src/memory/GlobalComplexDataStore.cpp  # 已废弃，移至 deprecated/
     # src/memory/SectionAllocator.cpp  # 已删除，直接使用 SectionDataPool
     src/memory/SectionComplexData.cpp
@@ -283,6 +284,12 @@ set(CRUST_SOURCES
     src/memory/UnifiedComplexDataStore.cpp
     src/memory/ContainerStorage.cpp
     
+    # IPC 模块
+    src/ipc/SharedRegistry.cpp
+    src/ipc/IpcRingBuffer.cpp
+    src/ipc/IpcService.cpp
+    src/ipc/IpcWatchdog.cpp
+    
     # Scheduler 模块
     src/scheduler/TickScheduler.cpp
     
@@ -293,10 +300,12 @@ set(CRUST_SOURCES
     # src/sync/DirtyTracker.cpp  # 已废弃
     # src/sync/TypedDirtyTracker.cpp  # 已废弃，使用 GlobalDirtyTracker
     src/sync/GlobalDirtyTracker.cpp
+    src/sync/SharedDirtyTracker.cpp
     
     # World 模块
     src/world/World.cpp
     src/world/ChunkColumn.cpp
+    src/world/SharedRegionTable.cpp
     
     # Generation 模块 (Section 粒度地形生成)
     # 注意：SectionDependency 已移至 Java 侧实现，C++ 端不再需要
@@ -366,6 +375,9 @@ if(USE_VULKAN AND Vulkan_FOUND)
         src/gpu/SyncBridge.cpp
         src/gpu/ir_compiler.cpp
         src/gpu/ir_compiler_visitors.cpp
+        src/gpu/ir_plugin.cpp
+        src/gpu/sampling_config.cpp
+        src/gpu/block_generator.cpp
         src/gpu/gpu_data_packer.cpp
         src/gpu/IRGpuExecutor.cpp
     )

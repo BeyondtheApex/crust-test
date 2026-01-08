@@ -6,6 +6,9 @@
 #include "memory/Allocator.h"
 #include "memory/SectionDataPool.h"
 #include "memory/ChunkColumnPool.h"
+#include "memory/SectionPool.h"
+#include "memory/SharedMemoryArena.h"
+#include "world/World.h"
 #include <cstring>
 #include <new>
 
@@ -18,10 +21,36 @@ void GlobalPools::initialize() {
         return; // 已初始化
     }
     
-    // 初始化 SectionDataPool
-    SectionDataPool::getInstance().initialize();
+    // ========================================================================
+    // 创建共享内存 Arena (512MB)
+    // ========================================================================
+    auto& sharedArena = memory::SharedMemoryArena::getInstance();
+    if (!sharedArena.isInitialized()) {
+        // 创建 512MB 共享内存用于所有池
+        if (!sharedArena.create("Local\\crust_world_memory", 512 * 1024 * 1024)) {
+            // 如果创建失败，回退到进程内存
+            // 日志输出（可选）
+        }
+    }
     
-    // 初始化 ChunkColumnPool
+    // ========================================================================
+    // 启用所有池的共享内存模式
+    // ========================================================================
+    if (sharedArena.isInitialized()) {
+        SectionPool::getInstance().setSharedMemoryMode(true);
+        SectionDataPool::getInstance().setSharedMemoryMode(true);
+        ChunkColumnPool::getInstance().setSharedMemoryMode(
+            true, memory::SharedPoolId::CHUNK_COLUMN_POOL);
+        
+        // 初始化全局 RegionTable (共享内存中的 chunk 页表)
+        initializeGlobalRegionTable();
+    }
+    
+    // ========================================================================
+    // 初始化对象池
+    // ========================================================================
+    SectionPool::getInstance().initialize();
+    SectionDataPool::getInstance().initialize();
     ChunkColumnPool::getInstance().initialize();
     
     // 分配空气 Section (8KB, 全 0)
@@ -30,6 +59,13 @@ void GlobalPools::initialize() {
         throw std::bad_alloc();
     }
     std::memset(empty_air_, 0, SECTION_VOLUME * sizeof(uint16_t));
+    
+    // ========================================================================
+    // 初始化 IPC 服务（但不启动线程，等待世界加载后启动）
+    // ========================================================================
+    if (!ipcService_.isInitialized()) {
+        ipcService_.initialize("Local\\crust_ipc");
+    }
     
     initialized_ = true;
 }
@@ -40,6 +76,12 @@ void GlobalPools::cleanup() {
     if (!initialized_) {
         return;
     }
+    
+    // 关闭 IPC 服务
+    ipcService_.shutdown();
+    
+    // 关闭全局 RegionTable
+    shutdownGlobalRegionTable();
     
     // 释放固定池
     if (empty_air_) {
@@ -53,11 +95,13 @@ void GlobalPools::cleanup() {
     }
     uniform_cache_.clear();
     
-    // 清理 SectionDataPool
+    // 清理对象池
+    SectionPool::getInstance().cleanup();
     SectionDataPool::getInstance().cleanup();
-    
-    // 清理 ChunkColumnPool
     ChunkColumnPool::getInstance().cleanup();
+    
+    // 关闭共享内存
+    memory::SharedMemoryArena::getInstance().close();
     
     initialized_ = false;
 }
@@ -99,6 +143,25 @@ uint16_t* GlobalPools::allocateUniform(uint16_t blockId) {
 void GlobalPools::pruneUnusedCache() {
     // TODO: 实现引用计数,清理未使用的缓存
     // 目前简化版本不实现自动清理
+}
+
+// ============================================================================
+// IPC 服务控制
+// ============================================================================
+
+bool GlobalPools::startIpcService() {
+    if (!initialized_ || !ipcService_.isInitialized()) {
+        return false;
+    }
+    return ipcService_.startService();
+}
+
+void GlobalPools::stopIpcService() {
+    ipcService_.stopService();
+}
+
+void GlobalPools::setIpcActiveWorld(World* world) {
+    ipcService_.setActiveWorld(world);
 }
 
 } // namespace crust

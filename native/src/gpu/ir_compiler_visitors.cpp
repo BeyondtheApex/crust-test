@@ -431,7 +431,12 @@ std::string DensityIRCompiler::visitNoise(const IRNode& node) {
 }
 
 // ============================================================================
-// 样条节点 (完整实现)
+// 样条节点 - 向量化 Branchless 实现 (GPU 友好)
+// ============================================================================
+// 优化策略:
+// 1. 用 vec4 + step() 一次性比较多个 location，避免 if-else 链
+// 2. 用 branchless mix() 处理边界外推
+// 3. 预计算所有常量数组 (locations, dx, m0, m1)
 // ============================================================================
 
 std::string DensityIRCompiler::visitSpline(const IRNode& node) {
@@ -468,12 +473,12 @@ std::string DensityIRCompiler::visitSpline(const IRNode& node) {
         return var;
     }
     
-    emitComment("Spline with " + std::to_string(pointCount) + " points");
+    emitComment("Spline[" + std::to_string(pointCount) + "pts] branchless");
     
     std::ostringstream oss;
     oss << std::fixed << std::setprecision(8);
     
-    // 获取第一个和最后一个点的位置用于边界检查
+    // 获取边界点
     const SplinePoint& pFirst = ir.splinePoints[baseOffset];
     const SplinePoint& pLast = ir.splinePoints[baseOffset + pointCount - 1];
     
@@ -485,95 +490,156 @@ std::string DensityIRCompiler::visitSpline(const IRNode& node) {
         pointVars.push_back(ptVar);
     }
     
-    // 生成查找和插值代码
-    emit("    float splineCoord_" + var + " = " + inputVar + ";");
-    
-    // 初始化结果变量
-    emit("    float " + var + ";");
-    
-    // 左边界外推
-    oss << "    if (splineCoord_" << var << " < " << pFirst.location << ") {";
-    emit(oss.str());
-    oss.str("");
-    
-    if (pFirst.derivative == 0.0f) {
-        emit("        " + var + " = " + pointVars[0] + ";");
-    } else {
-        oss << "        " << var << " = " << pointVars[0] << " + " << pFirst.derivative 
-            << " * (splineCoord_" << var << " - " << pFirst.location << ");";
-        emit(oss.str());
-        oss.str("");
-    }
-    
-    // 右边界外推
-    oss << "    } else if (splineCoord_" << var << " >= " << pLast.location << ") {";
-    emit(oss.str());
-    oss.str("");
-    
-    if (pLast.derivative == 0.0f) {
-        emit("        " + var + " = " + pointVars[pointCount-1] + ";");
-    } else {
-        oss << "        " << var << " = " << pointVars[pointCount-1] << " + " << pLast.derivative 
-            << " * (splineCoord_" << var << " - " << pLast.location << ");";
-        emit(oss.str());
-        oss.str("");
-    }
-    
-    // 内部区间 - 使用 Java 风格的 Hermite 插值
-    // Java: lerp(t, v0, v1) + t * (1 - t) * lerp(t, h8, h9)
-    // 其中 h8 = d0 * dx - (v1 - v0), h9 = -d1 * dx + (v1 - v0)
-    for (uint32_t i = 0; i < pointCount - 1; i++) {
+    // 预计算区间数据: 每区间需要 (loc0, dx, m0, m1)
+    uint32_t segCount = pointCount - 1;
+    std::vector<float> locs, dxs, m0s, m1s;
+    for (uint32_t i = 0; i < segCount; i++) {
         const SplinePoint& p0 = ir.splinePoints[baseOffset + i];
         const SplinePoint& p1 = ir.splinePoints[baseOffset + i + 1];
-        
-        // 最后一个区间使用 else，其他区间使用 else if
-        // 注意：当 pointCount == 2 时，i == 0 也是最后一个区间
-        if (i == pointCount - 2) {
-            // 最后一个区间（包括只有2个点的情况）
-            emit("    } else {");
-        } else {
-            // 非最后区间
-            oss << "    } else if (splineCoord_" << var << " < " << p1.location << ") {";
-            emit(oss.str());
-            oss.str("");
-        }
-        
-        // 预计算常量 (在 C++ 端完成，减少 GPU 负担)
         float dx = p1.location - p0.location;
-        float m0 = p0.derivative * dx;  // Java: f4 * (f2 - f1)
-        float m1 = p1.derivative * dx;  // Java: f5 * (f2 - f1)
-        
-        std::string iStr = std::to_string(i);
-        std::string tVar = "t_" + iStr;
-        
-        // 计算归一化坐标 t
-        oss << "        float " << tVar << " = (splineCoord_" << var << " - " << p0.location 
-            << ") / " << dx << ";";
-        emit(oss.str());
-        oss.str("");
-        
-        // 计算 dv = v1 - v0 (需要在 GPU 端计算，因为值是动态的)
-        std::string dvVar = "dv_" + iStr;
-        emit("        float " + dvVar + " = " + pointVars[i+1] + " - " + pointVars[i] + ";");
-        
-        // 计算 h8 = m0 - dv, h9 = -m1 + dv (使用预计算的 m0, m1 常量)
-        std::string h8Var = "h8_" + iStr;
-        std::string h9Var = "h9_" + iStr;
-        oss << "        float " << h8Var << " = " << m0 << " - " << dvVar << ";";
-        emit(oss.str());
-        oss.str("");
-        
-        oss << "        float " << h9Var << " = " << -m1 << " + " << dvVar << ";";
-        emit(oss.str());
-        oss.str("");
-        
-        // Java 风格的最终计算: lerp(t, v0, v1) + t * (1 - t) * lerp(t, h8, h9)
-        // GLSL mix(a, b, t) = a * (1-t) + b * t = lerp(t, a, b)
-        emit("        " + var + " = mix(" + pointVars[i] + ", " + pointVars[i+1] + ", " + tVar + ") + " 
-             + tVar + " * (1.0 - " + tVar + ") * mix(" + h8Var + ", " + h9Var + ", " + tVar + ");");
+        locs.push_back(p0.location);
+        dxs.push_back(dx);
+        m0s.push_back(p0.derivative * dx);
+        m1s.push_back(p1.derivative * dx);
     }
     
-    emit("    }");
+    emit("    float sp_x_" + var + " = " + inputVar + ";");
+    
+    // ========== 步骤1: 向量化索引查找 ==========
+    // segIdx = 落在第几个区间 (0 到 segCount-1)
+    // 计算方法: 累加 step(loc[i+1], x)，得到 x 超过了多少个分界点
+    emit("    // Vectorized segment index lookup");
+    
+    // 生成 vec4 批量比较
+    uint32_t numVec4 = (segCount + 3) / 4;
+    std::string idxExpr = "";
+    
+    for (uint32_t v = 0; v < numVec4; v++) {
+        oss.str("");
+        oss << "vec4(";
+        for (uint32_t j = 0; j < 4; j++) {
+            uint32_t idx = v * 4 + j;
+            if (idx < segCount) {
+                // 比较 x >= loc[idx+1]，即下一个点的位置
+                const SplinePoint& pNext = ir.splinePoints[baseOffset + idx + 1];
+                oss << pNext.location;
+            } else {
+                oss << "1e30";  // 填充大数，永远不会触发
+            }
+            if (j < 3) oss << ", ";
+        }
+        oss << ")";
+        
+        std::string vecName = "sp_locs" + std::to_string(v) + "_" + var;
+        emit("    vec4 " + vecName + " = " + oss.str() + ";");
+        
+        if (v == 0) {
+            idxExpr = "dot(step(" + vecName + ", vec4(sp_x_" + var + ")), vec4(1.0))";
+        } else {
+            idxExpr += " + dot(step(" + vecName + ", vec4(sp_x_" + var + ")), vec4(1.0))";
+        }
+    }
+    
+    emit("    int sp_seg_" + var + " = int(" + idxExpr + ");");
+    emit("    sp_seg_" + var + " = clamp(sp_seg_" + var + ", 0, " + std::to_string(segCount - 1) + ");");
+    
+    // ========== 步骤2: 生成常量数组 ==========
+    // 区间起始位置数组
+    oss.str("");
+    oss << "float[" << segCount << "](";
+    for (uint32_t i = 0; i < segCount; i++) {
+        oss << locs[i];
+        if (i < segCount - 1) oss << ", ";
+    }
+    oss << ")";
+    emit("    float sp_loc0_" + var + " = " + oss.str() + "[sp_seg_" + var + "];");
+    
+    // dx 数组
+    oss.str("");
+    oss << "float[" << segCount << "](";
+    for (uint32_t i = 0; i < segCount; i++) {
+        oss << dxs[i];
+        if (i < segCount - 1) oss << ", ";
+    }
+    oss << ")";
+    emit("    float sp_dx_" + var + " = " + oss.str() + "[sp_seg_" + var + "];");
+    
+    // m0 数组
+    oss.str("");
+    oss << "float[" << segCount << "](";
+    for (uint32_t i = 0; i < segCount; i++) {
+        oss << m0s[i];
+        if (i < segCount - 1) oss << ", ";
+    }
+    oss << ")";
+    emit("    float sp_m0_" + var + " = " + oss.str() + "[sp_seg_" + var + "];");
+    
+    // m1 数组
+    oss.str("");
+    oss << "float[" << segCount << "](";
+    for (uint32_t i = 0; i < segCount; i++) {
+        oss << m1s[i];
+        if (i < segCount - 1) oss << ", ";
+    }
+    oss << ")";
+    emit("    float sp_m1_" + var + " = " + oss.str() + "[sp_seg_" + var + "];");
+    
+    // ========== 步骤3: 生成值数组并索引 ==========
+    oss.str("");
+    oss << "float[" << pointCount << "](";
+    for (uint32_t i = 0; i < pointCount; i++) {
+        oss << pointVars[i];
+        if (i < pointCount - 1) oss << ", ";
+    }
+    oss << ")";
+    std::string valArrayStr = oss.str();
+    
+    emit("    float sp_v0_" + var + " = " + valArrayStr + "[sp_seg_" + var + "];");
+    emit("    float sp_v1_" + var + " = " + valArrayStr + "[sp_seg_" + var + " + 1];");
+    
+    // ========== 步骤4: Hermite 插值计算 ==========
+    emit("    // Hermite interpolation");
+    emit("    float sp_t_" + var + " = (sp_x_" + var + " - sp_loc0_" + var + ") / sp_dx_" + var + ";");
+    emit("    sp_t_" + var + " = clamp(sp_t_" + var + ", 0.0, 1.0);");
+    emit("    float sp_dv_" + var + " = sp_v1_" + var + " - sp_v0_" + var + ";");
+    emit("    float sp_h8_" + var + " = sp_m0_" + var + " - sp_dv_" + var + ";");
+    emit("    float sp_h9_" + var + " = -sp_m1_" + var + " + sp_dv_" + var + ";");
+    emit("    float sp_inner_" + var + " = mix(sp_v0_" + var + ", sp_v1_" + var + ", sp_t_" + var + ") + "
+         "sp_t_" + var + " * (1.0 - sp_t_" + var + ") * mix(sp_h8_" + var + ", sp_h9_" + var + ", sp_t_" + var + ");");
+    
+    // ========== 步骤5: Branchless 边界外推 ==========
+    // 原始逻辑: x < pFirst.location → 左外推, x >= pLast.location → 右外推
+    emit("    // Branchless boundary extrapolation");
+    oss.str("");
+    oss << "    float sp_leftExtrap_" << var << " = " << pointVars[0];
+    if (pFirst.derivative != 0.0f) {
+        oss << " + " << pFirst.derivative << " * (sp_x_" << var << " - " << pFirst.location << ")";
+    }
+    oss << ";";
+    emit(oss.str());
+    
+    oss.str("");
+    oss << "    float sp_rightExtrap_" << var << " = " << pointVars[pointCount - 1];
+    if (pLast.derivative != 0.0f) {
+        oss << " + " << pLast.derivative << " * (sp_x_" << var << " - " << pLast.location << ")";
+    }
+    oss << ";";
+    emit(oss.str());
+    
+    // step(edge, x) = 1.0 if x >= edge, else 0.0
+    // 左边界: x < pFirst.location → 使用 1.0 - step(pFirst.location, x)
+    // 右边界: x >= pLast.location → 使用 step(pLast.location, x)
+    oss.str("");
+    oss << "    float sp_inLeft_" << var << " = 1.0 - step(" << pFirst.location << ", sp_x_" << var << ");";
+    emit(oss.str());
+    
+    oss.str("");
+    oss << "    float sp_inRight_" << var << " = step(" << pLast.location << ", sp_x_" << var << ");";
+    emit(oss.str());
+    
+    // 最终结果: 优先左边界，其次右边界，否则内部插值
+    emit("    float " + var + " = mix(mix(sp_inner_" + var + ", sp_rightExtrap_" + var + ", sp_inRight_" + var + "), "
+         "sp_leftExtrap_" + var + ", sp_inLeft_" + var + ");");
     
     return var;
 }

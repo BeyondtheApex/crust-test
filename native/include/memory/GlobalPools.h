@@ -13,6 +13,7 @@
 #define CRUST_GLOBAL_POOLS_H
 
 #include "crust_core.h"
+#include "ipc/IpcService.h"
 #include <unordered_map>
 #include <cstdint>
 #include <mutex>
@@ -87,6 +88,41 @@ public:
      */
     void pruneUnusedCache();
     
+    // ========================================================================
+    // IPC 服务
+    // ========================================================================
+    
+    /**
+     * 启动 IPC 服务线程
+     * 线程在后台运行，不阻塞游戏主循环
+     * 
+     * @return 是否成功启动
+     */
+    bool startIpcService();
+    
+    /**
+     * 停止 IPC 服务线程
+     */
+    void stopIpcService();
+    
+    /**
+     * 设置 IPC 服务的活动世界
+     * 线程安全，可在游戏运行时调用
+     * 
+     * @param world 当前世界对象 (可为空)
+     */
+    void setIpcActiveWorld(class World* world);
+    
+    /**
+     * 检查 IPC 服务是否运行中
+     */
+    bool isIpcServiceRunning() const { return ipcService_.isRunning(); }
+    
+    /**
+     * 检查 IPC 是否已初始化
+     */
+    bool isIpcInitialized() const { return ipcService_.isInitialized(); }
+
 private:
     GlobalPools() 
         : empty_air_(nullptr)
@@ -112,6 +148,9 @@ private:
     
     /** 初始化标志 */
     bool initialized_;
+    
+    /** IPC 服务 */
+    ipc::IpcService ipcService_;
     
     // ========================================================================
     // 内部辅助方法

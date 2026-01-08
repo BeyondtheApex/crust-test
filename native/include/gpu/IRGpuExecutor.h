@@ -14,6 +14,7 @@
 #include "ComputeEngine.h"
 #include "ir_compiler.h"
 #include "gpu_data_layout.h"
+#include "sampling_config.h"
 
 #ifdef CRUST_USE_VULKAN
 
@@ -147,11 +148,16 @@ private:
     
     // === Buffers ===
     GpuBuffer m_coordParamsUBO;     // Set 0, Binding 0 (UBO, 48 bytes)
-    GpuBuffer m_outputSSBO;         // Set 0, Binding 1 (SSBO, 64 * 4 bytes)
+    GpuBuffer m_outputSSBO;         // Set 0, Binding 1 (SSBO, 动态大小)
+    GpuBuffer m_densityConfigUBO;   // Set 0, Binding 2 (UBO, 48 bytes) - 采样配置
+    GpuBuffer m_coordLUTSSBO;       // Set 0, Binding 3 (SSBO) - 坐标查找表
     GpuBuffer m_stagingBuffer;      // 用于结果回读
     GpuBuffer m_noiseDataSSBO;      // Set 1, Binding 0
     GpuBuffer m_splineDataSSBO;     // Set 1, Binding 1
     GpuBuffer m_blendedNoiseSSBO;   // Set 1, Binding 2
+    
+    // === 采样配置 ===
+    DensitySamplingConfig m_samplingConfig;
     
     // === 描述符集 ===
     VkDescriptorSet m_set0 = VK_NULL_HANDLE;

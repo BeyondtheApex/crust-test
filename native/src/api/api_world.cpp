@@ -84,3 +84,47 @@ CRUST_API int crust_hasColumn(int worldId, int cx, int cz) {
     ChunkColumn* column = world->getColumn(cx, cz);
     return column ? 1 : 0;
 }
+
+// ============================================================================
+// IPC 服务
+// ============================================================================
+
+/**
+ * 启动 IPC 服务后台线程
+ * @param worldId 活动世界 ID (-1 表示无世界)
+ * @return 1 成功，0 失败
+ */
+CRUST_API int crust_startIpcService(int worldId) {
+    World* world = nullptr;
+    if (worldId >= 0) {
+        world = WorldManager::getInstance().getWorld(worldId);
+    }
+    
+    GlobalPools::getInstance().setIpcActiveWorld(world);
+    return GlobalPools::getInstance().startIpcService() ? 1 : 0;
+}
+
+/**
+ * 停止 IPC 服务后台线程
+ */
+CRUST_API int crust_stopIpcService() {
+    GlobalPools::getInstance().stopIpcService();
+    return 1;
+}
+
+/**
+ * 设置 IPC 服务的活动世界
+ * @param worldId 世界 ID (-1 表示无世界)
+ */
+CRUST_API int crust_setIpcActiveWorld(int worldId) {
+    World* world = nullptr;
+    if (worldId >= 0) {
+        world = WorldManager::getInstance().getWorld(worldId);
+    }
+    GlobalPools::getInstance().setIpcActiveWorld(world);
+    return 1;
+}
+
+CRUST_API int crust_isIpcServiceRunning() {
+    return GlobalPools::getInstance().isIpcServiceRunning() ? 1 : 0;
+}

@@ -1,208 +1,327 @@
 /**
- * BlockStateRegistry - 方块状态属性注册表
+ * BlockStateRegistry - 方块状态属性注册表 (共享内存版)
  * 
- * 提供方块状态的属性查询（是否透明、是否需要 ticking 等）
- * 由 Java 层在启动时初始化
+ * 设计目标:
+ * 1. 共享内存友好 - 固定大小，无指针，可跨进程读取
+ * 2. 缓存友好 - 4字节 packed 结构，一次读取全属性
+ * 3. GUI 工具可直接 MapViewOfFile 读取
+ * 
+ * 内存布局 (约 258 KB):
+ * ┌─────────────────────────────────────────┐
+ * │ SharedBlockRegistryHeader (64 bytes)    │
+ * │   magic, version, maxStateId, palette   │
+ * ├─────────────────────────────────────────┤
+ * │ BlockStateData[65536] (256 KB)          │
+ * │   每个状态 4 字节 packed                 │
+ * ├─────────────────────────────────────────┤
+ * │ MapColorPalette[64] (256 bytes)         │
+ * │   mapColorId -> RGBA                    │
+ * └─────────────────────────────────────────┘
  */
 
 #ifndef CRUST_BLOCK_STATE_REGISTRY_H
 #define CRUST_BLOCK_STATE_REGISTRY_H
 
 #include "crust_core.h"
-#include <vector>
+#include <cstdint>
 #include <cstring>
+#include <atomic>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace crust {
 
-/**
- * 方块属性位标记
- */
+// ============================================================================
+// 常量定义
+// ============================================================================
+
+constexpr uint32_t BLOCK_REGISTRY_MAGIC = 0x52425243;  // "CRBR" (Crust Block Registry)
+constexpr uint32_t BLOCK_REGISTRY_VERSION = 1;
+constexpr size_t MAX_BLOCK_STATES = 65536;
+constexpr size_t MAP_COLOR_PALETTE_SIZE = 64;  // Minecraft MapColor 有 64 种
+
+#ifdef _WIN32
+constexpr const char* BLOCK_REGISTRY_SHM_NAME = "Local\\crust_block_registry";
+#else
+constexpr const char* BLOCK_REGISTRY_SHM_NAME = "/crust_block_registry";
+#endif
+
+// ============================================================================
+// 方块属性位标记
+// ============================================================================
+
 enum class BlockFlags : uint8_t {
-    None = 0,                  // 无标记
-    IsEmpty = 1 << 0,          // 空气方块
-    IsRandomlyTicking = 1 << 1,// 需要随机刻（作物、草方块等）
-    HasFluid = 1 << 2,         // 包含流体（水、岩浆）
-    IsTransparent = 1 << 3,    // 透明（玻璃、空气等）
-    IsLeaf = 1 << 4,           // 树叶（用于高度图计算）
-    BlocksMotion = 1 << 5,     // 阻挡移动（实心方块）
-    IsConditionallyOpaque = 1 << 6  // 条件性不透明（楼梯、台阶等需VoxelShape检测）
+    None = 0,
+    IsEmpty = 1 << 0,              // 空气方块
+    IsRandomlyTicking = 1 << 1,    // 需要随机刻
+    HasFluid = 1 << 2,             // 包含流体
+    IsTransparent = 1 << 3,        // 透明
+    IsLeaf = 1 << 4,               // 树叶
+    BlocksMotion = 1 << 5,         // 阻挡移动
+    IsConditionallyOpaque = 1 << 6 // 条件性不透明
 };
 
-/**
- * 面遮挡位标记 - 每个方向的遮挡状态
- * 用于非完整方块（楼梯、台阶）的光照传播检测
- * 每个方块状态对应6位，表示6个方向是否遮挡光照
- */
 enum FaceOcclusion : uint8_t {
-    FACE_NONE   = 0,       // 不遮挡任何面
-    FACE_DOWN   = 1 << 0,  // -Y (底面)
-    FACE_UP     = 1 << 1,  // +Y (顶面)
-    FACE_NORTH  = 1 << 2,  // -Z
-    FACE_SOUTH  = 1 << 3,  // +Z
-    FACE_WEST   = 1 << 4,  // -X
-    FACE_EAST   = 1 << 5,  // +X
-    FACE_ALL    = 0x3F     // 遮挡所有面（完全不透明方块）
+    FACE_NONE   = 0,
+    FACE_DOWN   = 1 << 0,
+    FACE_UP     = 1 << 1,
+    FACE_NORTH  = 1 << 2,
+    FACE_SOUTH  = 1 << 3,
+    FACE_WEST   = 1 << 4,
+    FACE_EAST   = 1 << 5,
+    FACE_ALL    = 0x3F
 };
 
-// 位运算符重载
+// BlockFlags 运算符
 inline BlockFlags operator|(BlockFlags a, BlockFlags b) {
     return static_cast<BlockFlags>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b));
 }
-
 inline BlockFlags operator&(BlockFlags a, BlockFlags b) {
     return static_cast<BlockFlags>(static_cast<uint8_t>(a) & static_cast<uint8_t>(b));
 }
-
 inline BlockFlags operator~(BlockFlags a) {
     return static_cast<BlockFlags>(~static_cast<uint8_t>(a));
 }
-
 inline bool operator!=(BlockFlags a, BlockFlags b) {
     return static_cast<uint8_t>(a) != static_cast<uint8_t>(b);
 }
-
 inline bool operator==(BlockFlags a, BlockFlags b) {
     return static_cast<uint8_t>(a) == static_cast<uint8_t>(b);
 }
 
+// ============================================================================
+// Packed 方块状态数据 (4 字节，缓存友好)
+// ============================================================================
+
 /**
- * 全局方块状态注册表
+ * 单个方块状态的所有属性，紧凑打包为 4 字节
+ * 使用 union 支持快速整体读写
+ */
+union BlockStateData {
+    struct {
+        uint8_t flags;          // [0] BlockFlags 位掩码
+        uint8_t lightInfo;      // [1] 高4位: emission(0-15), 低4位: opacity(0-15)
+        uint8_t faceOcclusion;  // [2] 面遮挡掩码 (6位)
+        uint8_t mapColorId;     // [3] 地图颜色索引 (0-63)
+    };
+    uint32_t packed;            // 整体读写 (原子性)
+    
+    // Helper methods
+    uint8_t getEmission() const { return (lightInfo >> 4) & 0xF; }
+    uint8_t getOpacity() const { return lightInfo & 0xF; }
+    void setEmission(uint8_t v) { lightInfo = (lightInfo & 0x0F) | ((v & 0xF) << 4); }
+    void setOpacity(uint8_t v) { lightInfo = (lightInfo & 0xF0) | (v & 0xF); }
+};
+static_assert(sizeof(BlockStateData) == 4, "BlockStateData must be 4 bytes");
+
+// ============================================================================
+// 共享内存头部
+// ============================================================================
+
+struct alignas(64) SharedBlockRegistryHeader {
+    uint32_t magic;             // BLOCK_REGISTRY_MAGIC
+    uint32_t version;           // BLOCK_REGISTRY_VERSION
+    uint32_t maxStateId;        // 当前注册的最大状态 ID
+    uint32_t paletteVersion;    // 调色盘版本 (变化时 GUI 重新拉取)
+    uint64_t timestamp;         // 最后更新时间戳
+    uint8_t  padding[40];       // 填充到 64 字节
+};
+static_assert(sizeof(SharedBlockRegistryHeader) == 64, "Header must be 64 bytes");
+
+// ============================================================================
+// 完整的共享内存布局
+// ============================================================================
+
+struct SharedBlockRegistry {
+    SharedBlockRegistryHeader header;
+    BlockStateData states[MAX_BLOCK_STATES];      // 256 KB
+    uint32_t colorPalette[MAP_COLOR_PALETTE_SIZE]; // 256 bytes (RGBA)
+};
+// 总计: 64 + 262144 + 256 = 262464 bytes ≈ 256.3 KB
+
+// ============================================================================
+// BlockStateRegistry - 管理器类
+// ============================================================================
+
+/**
+ * 全局方块状态注册表管理器
  * 
- * 单例，由 Java 层初始化
+ * 使用共享内存存储，GUI 工具可直接读取
  */
 class BlockStateRegistry {
 public:
     static BlockStateRegistry& instance();
     
     /**
-     * 初始化注册表
+     * 初始化注册表 (创建共享内存)
      * @param maxStateId 最大方块状态 ID
      */
     void initialize(int maxStateId);
     
     /**
+     * 关闭注册表 (释放共享内存)
+     */
+    void shutdown();
+    
+    /**
      * 设置方块属性
-     * @param stateId 方块状态 ID
-     * @param flags 属性标记
      */
-    void setBlockFlags(uint16_t stateId, BlockFlags flags);
+    void setBlockFlags(uint16_t stateId, BlockFlags flags) {
+        if (data_ && stateId < MAX_BLOCK_STATES) {
+            data_->states[stateId].flags = static_cast<uint8_t>(flags);
+        }
+    }
     
     /**
-     * 设置方块光照属性 (全局 LUT 优化)
-     * @param stateId 方块状态 ID
-     * @param emission 发光等级 (0-15)
-     * @param opacity 不透明度 (0-15, 0=完全透明, 15=完全不透明)
+     * 设置光照属性
      */
-    void setLightProperties(uint16_t stateId, uint8_t emission, uint8_t opacity);
+    void setLightProperties(uint16_t stateId, uint8_t emission, uint8_t opacity) {
+        if (data_ && stateId < MAX_BLOCK_STATES) {
+            data_->states[stateId].setEmission(emission);
+            data_->states[stateId].setOpacity(opacity);
+        }
+    }
     
     /**
-     * 设置方块面遮挡属性 (VoxelShape 优化)
-     * @param stateId 方块状态 ID
-     * @param faceOcclusion 6位的面遮挡掩码
+     * 设置面遮挡属性
      */
-    void setFaceOcclusion(uint16_t stateId, uint8_t faceOcclusion);
+    void setFaceOcclusion(uint16_t stateId, uint8_t faceOcclusion) {
+        if (data_ && stateId < MAX_BLOCK_STATES) {
+            data_->states[stateId].faceOcclusion = faceOcclusion;
+        }
+    }
     
     /**
-     * O(1) 查询方块发光等级
+     * 设置地图颜色 ID
      */
+    void setMapColor(uint16_t stateId, uint8_t colorId) {
+        if (data_ && stateId < MAX_BLOCK_STATES) {
+            data_->states[stateId].mapColorId = colorId;
+        }
+    }
+    
+    /**
+     * 设置调色盘颜色 (RGBA)
+     */
+    void setPaletteColor(uint8_t colorId, uint32_t rgba) {
+        if (data_ && colorId < MAP_COLOR_PALETTE_SIZE) {
+            data_->colorPalette[colorId] = rgba;
+        }
+    }
+    
+    // ========================================================================
+    // O(1) 查询方法
+    // ========================================================================
+    
     uint8_t getEmission(uint16_t stateId) const {
-        if (stateId >= 65536) return 0;
-        return emission_[stateId];
+        if (!data_ || stateId >= MAX_BLOCK_STATES) return 0;
+        return data_->states[stateId].getEmission();
     }
     
-    /**
-     * O(1) 查询方块不透明度
-     */
     uint8_t getOpacity(uint16_t stateId) const {
-        if (stateId >= 65536) return 15;  // 默认不透明
-        return opacity_[stateId];
+        if (!data_ || stateId >= MAX_BLOCK_STATES) return 15;
+        return data_->states[stateId].getOpacity();
     }
     
-    /**
-     * O(1) 查询方块面遮挡掩码
-     * @return 6位的面遮挡掩码, 用于光照传播
-     */
     uint8_t getFaceOcclusion(uint16_t stateId) const {
-        if (stateId >= 65536) return FACE_ALL;
-        return faceOcclusion_[stateId];
+        if (!data_ || stateId >= MAX_BLOCK_STATES) return FACE_ALL;
+        return data_->states[stateId].faceOcclusion;
     }
     
-    /**
-     * 检查光照是否可以从指定方向穿过方块
-     * @param stateId 方块状态 ID
-     * @param direction 方向索引 (0=下, 1=上, 2=北, 3=南, 4=西, 5=东)
-     * @return true 表示光照可以穿过
-     */
-    bool canLightPassFromDirection(uint16_t stateId, int direction) const {
-        if (stateId >= 65536) return false;
-        return (faceOcclusion_[stateId] & (1 << direction)) == 0;
+    uint8_t getMapColorId(uint16_t stateId) const {
+        if (!data_ || stateId >= MAX_BLOCK_STATES) return 0;
+        return data_->states[stateId].mapColorId;
     }
     
-    /**
-     * 是否为条件性不透明方块 (需要面检测)
-     */
-    bool isConditionallyOpaque(uint16_t stateId) const {
-        if (stateId >= flags_.size()) return false;
-        return (flags_[stateId] & BlockFlags::IsConditionallyOpaque) != BlockFlags::None;
-    }
-    
-    /**
-     * 获取方块属性位掩码（性能优化）
-     * 一次调用获取所有属性，减少多次查询开销
-     */
     BlockFlags getProperties(uint16_t stateId) const {
-        if (stateId == 0) {
-            return BlockFlags::IsEmpty;
-        }
-        if (stateId >= flags_.size()) {
-            return BlockFlags::None;
-        }
-        return flags_[stateId];
+        if (stateId == 0) return BlockFlags::IsEmpty;
+        if (!data_ || stateId >= MAX_BLOCK_STATES) return BlockFlags::None;
+        return static_cast<BlockFlags>(data_->states[stateId].flags);
     }
     
     /**
-     * 查询方块属性（按 ID）
+     * 获取完整的 packed 状态 (一次内存访问)
      */
+    BlockStateData getState(uint16_t stateId) const {
+        if (!data_ || stateId >= MAX_BLOCK_STATES) {
+            BlockStateData empty{};
+            return empty;
+        }
+        return data_->states[stateId];
+    }
+    
+    bool canLightPassFromDirection(uint16_t stateId, int direction) const {
+        if (!data_ || stateId >= MAX_BLOCK_STATES) return false;
+        return (data_->states[stateId].faceOcclusion & (1 << direction)) == 0;
+    }
+    
+    bool isConditionallyOpaque(uint16_t stateId) const {
+        if (!data_ || stateId >= MAX_BLOCK_STATES) return false;
+        return (data_->states[stateId].flags & static_cast<uint8_t>(BlockFlags::IsConditionallyOpaque)) != 0;
+    }
+    
     bool isEmpty(uint16_t stateId) const {
-        return stateId == 0 || (stateId < flags_.size() && (flags_[stateId] & BlockFlags::IsEmpty) != BlockFlags::None);
+        if (stateId == 0) return true;
+        if (!data_ || stateId >= MAX_BLOCK_STATES) return false;
+        return (data_->states[stateId].flags & static_cast<uint8_t>(BlockFlags::IsEmpty)) != 0;
     }
     
     bool isRandomlyTicking(uint16_t stateId) const {
-        return stateId < flags_.size() && (flags_[stateId] & BlockFlags::IsRandomlyTicking) != BlockFlags::None;
+        if (!data_ || stateId >= MAX_BLOCK_STATES) return false;
+        return (data_->states[stateId].flags & static_cast<uint8_t>(BlockFlags::IsRandomlyTicking)) != 0;
     }
     
     bool hasFluid(uint16_t stateId) const {
-        return stateId < flags_.size() && (flags_[stateId] & BlockFlags::HasFluid) != BlockFlags::None;
+        if (!data_ || stateId >= MAX_BLOCK_STATES) return false;
+        return (data_->states[stateId].flags & static_cast<uint8_t>(BlockFlags::HasFluid)) != 0;
     }
     
     bool isTransparent(uint16_t stateId) const {
-        return stateId == 0 || (stateId < flags_.size() && (flags_[stateId] & BlockFlags::IsTransparent) != BlockFlags::None);
+        if (stateId == 0) return true;
+        if (!data_ || stateId >= MAX_BLOCK_STATES) return false;
+        return (data_->states[stateId].flags & static_cast<uint8_t>(BlockFlags::IsTransparent)) != 0;
     }
     
-    /**
-     * 查询方块属性（按位掩码，用于 branchless 优化）
-     */
+    // 兼容旧 API
     bool isEmpty(BlockFlags props) const {
         return (props & BlockFlags::IsEmpty) != BlockFlags::None;
     }
-    
     bool isRandomlyTicking(BlockFlags props) const {
         return (props & BlockFlags::IsRandomlyTicking) != BlockFlags::None;
     }
-    
     bool hasFluid(BlockFlags props) const {
         return (props & BlockFlags::HasFluid) != BlockFlags::None;
     }
     
+    /**
+     * 获取共享内存数据指针 (用于导出)
+     */
+    const SharedBlockRegistry* getSharedData() const { return data_; }
+    
 private:
     BlockStateRegistry();
+    ~BlockStateRegistry();
     
-    std::vector<BlockFlags> flags_;
+    SharedBlockRegistry* data_ = nullptr;
     
-    // 光照属性全局查找表 (LUT) - 预分配65536项,O(1)查询
-    uint8_t emission_[65536];      // 发光等级 0-15
-    uint8_t opacity_[65536];       // 不透明度 0-15
-    uint8_t faceOcclusion_[65536]; // 面遮挡掩码 (6位)
+#ifdef _WIN32
+    HANDLE hMapFile_ = nullptr;
+#else
+    int shmFd_ = -1;
+#endif
 };
 
 } // namespace crust

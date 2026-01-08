@@ -214,3 +214,14 @@ CRUST_API void crust_setBlockFaceOcclusionBulk(uint16_t* stateIds, uint8_t* face
         registry.setFaceOcclusion(stateIds[i], faceOcclusions[i]);
     }
 }
+
+CRUST_API void crust_setBlockMapColor(uint16_t stateId, uint8_t colorId) {
+    BlockStateRegistry::instance().setMapColor(stateId, colorId);
+}
+
+CRUST_API void crust_setBlockMapColorBulk(uint16_t* stateIds, uint8_t* colorIds, int count) {
+    auto& registry = BlockStateRegistry::instance();
+    for (int i = 0; i < count; i++) {
+        registry.setMapColor(stateIds[i], colorIds[i]);
+    }
+}

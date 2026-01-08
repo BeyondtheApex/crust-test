@@ -163,25 +163,26 @@ public class CrustMemory {
     public static final int HEIGHTMAP_POSITIONS = 256;
     
     // ========================================================================
-    // ChunkColumn 布局常量 (2560 bytes, 64-byte aligned)
+    // ChunkColumn 布局常量 (3840 bytes, 64-byte aligned)
     // 
     // 所有偏移量常量由 jextract 从 C++ 头文件生成，使用 CrustNative.CRUST_COLUMN_OFFSET_*
     // ========================================================================
     
-    /** ChunkColumn 总大小 (包含 sectionStatus_ 缓存) */
-    public static final int COLUMN_SIZE = 2816;
+    /** ChunkColumn 总大小 (包含 sectionHandles_ 和 sectionStatus_ 缓存) */
+    public static final int COLUMN_SIZE = 3840;
     
     /** ChunkColumn 内偏移量 (备注用，实际读取使用 CrustNative.CRUST_COLUMN_OFFSET_*) */
-    // existsMask_[4]        : 偏移 0,    32 bytes (uint64_t[4])
-    // nonEmptyMask_[4]      : 偏移 32,   32 bytes (uint64_t[4])
-    // pages_[4]             : 偏移 64,   32 bytes (指针数组)
-    // chunkX_, chunkZ_      : 偏移 96,   8 bytes
-    // sectionCount_         : 偏移 104,  2 bytes
-    // heightmapData_        : 偏移 128,  2048 bytes
-    // surfaceSectionY_      : 偏移 2176, 256 bytes
-    // needsGenerationMask_  : 偏移 2432, 32 bytes
-    // completedMask_        : 偏移 2464, 32 bytes
-    // phaseAComputed_       : 偏移 2496, 1 byte
+    // existsMask_[4]         : 偏移 0,    32 bytes (uint64_t[4])
+    // nonEmptyMask_[4]       : 偏移 32,   32 bytes (uint64_t[4])
+    // sectionHandles_[256]   : 偏移 64,   1024 bytes (uint32_t 内联句柄数组，支持跨进程共享)
+    // chunkX_, chunkZ_       : 偏移 1088, 8 bytes
+    // sectionCount_          : 偏移 1096, 2 bytes
+    // heightmapData_         : 偏移 1152, 2048 bytes
+    // surfaceSectionY_       : 偏移 3200, 256 bytes
+    // needsGenerationMask_   : 偏移 3456, 32 bytes
+    // completedMask_         : 偏移 3488, 32 bytes
+    // phaseAComputed_        : 偏移 3520, 1 byte
+    // sectionStatus_[256]    : 偏移 3584, 256 bytes
     
     // ========================================================================
     // Section 生成状态常量 (对应 C++ GenerationStatus 枚举)
@@ -969,9 +970,7 @@ public class CrustMemory {
     /**
      * 从 ChunkColumn 缓存读取 Section 生成状态 (最快路径)
      * 
-     * 直接读取 sectionStatus_[256] 缓存数组，避免：
-     * 1. 解引用 pages_[] 指针
-     * 2. 解引用 Section* 指针
+     * 直接读取 sectionStatus_[256] 缓存数组，避免指针追逐
      * 
      * @param column ChunkColumn MemorySegment
      * @param sectionY Section Y 坐标 [-128, 127]

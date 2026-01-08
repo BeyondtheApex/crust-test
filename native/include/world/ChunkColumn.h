@@ -97,12 +97,6 @@ public:
     static constexpr int MAX_WORLD_Y = MAX_SECTION_Y * SECTION_SIZE + 15;  // 2047
     static constexpr int Y_OFFSET = 128;                  // 将 [-128, 127] 映射到 [0, 255]
     
-    // 分页参数
-    static constexpr int PAGE_SHIFT = 6;                  // 2^6 = 64 per page
-    static constexpr int PAGE_SIZE = 1 << PAGE_SHIFT;    // 64
-    static constexpr int PAGE_MASK = PAGE_SIZE - 1;      // 0x3F
-    static constexpr int DIRECTORY_SIZE = SECTION_COUNT >> PAGE_SHIFT; // 4 pages
-    
     // Bitmask 参数
     static constexpr int BITMASK_LONGS = SECTION_COUNT / 64; // 4 uint64_t
     
@@ -467,13 +461,12 @@ private:
     //    每 bit 表示对应 Section 是否有非空气方块
     uint64_t nonEmptyMask_[BITMASK_LONGS];
     
-    // 3. 两级分页数组 (128 字节)
-    //    L1: pages_[4] - 指向 Page 的指针
-    //    L2: uint32_t[64] - Section 句柄数组 (使用 SectionPool 句柄)
-    //    
-    //    使用 32位句柄替代 64位指针，节省一半内存
+    // 3. Section 句柄数组 (1024 字节 = 256 × 4 字节)
+    //    内联数组替代原来的两级分页，支持跨进程共享内存访问
+    //    sectionHandles_[idx] = Section 句柄 (32位)
+    //    idx = sectionY + 128 (将 [-128, 127] 映射到 [0, 255])
     //    句柄通过 SectionPool::handleToSection() 转换为指针
-    uint32_t* pages_[DIRECTORY_SIZE];
+    uint32_t sectionHandles_[SECTION_COUNT];
     
     // 4. 坐标
     int chunkX_;

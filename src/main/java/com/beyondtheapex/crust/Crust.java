@@ -144,7 +144,7 @@ public class Crust {
         CrustBlockRegistry.initBlockStateRegistry(maxStateId);
         
         // 遍历所有 BlockState 并注册属性
-        int emptyCount = 0, tickingCount = 0, fluidCount = 0;
+        int emptyCount = 0, tickingCount = 0, fluidCount = 0, mapColorCount = 0;
         
         for (BlockState state : Block.BLOCK_STATE_REGISTRY) {
             int stateId = Block.BLOCK_STATE_REGISTRY.getId(state);
@@ -194,10 +194,17 @@ public class Crust {
             if (stateId != 0 && (emission > 0 || opacity < 15)) {
                 CrustBlockRegistry.setBlockLightProperties((short) stateId, (byte) emission, (byte) opacity);
             }
+            
+            // 设置地图颜色 ID (用于 2D 地图渲染)
+            MapColor mapColor = state.getMapColor(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+            if (mapColor != null && mapColor.id > 0) {
+                CrustBlockRegistry.setBlockMapColor((short) stateId, (byte) mapColor.id);
+                mapColorCount++;
+            }
         }
         
-        LOGGER.info("[Crust] BlockStateRegistry initialized: {} empty, {} ticking, {} fluid", 
-                    emptyCount, tickingCount, fluidCount);
+        LOGGER.info("[Crust] BlockStateRegistry initialized: {} empty, {} ticking, {} fluid, {} with mapColor", 
+                    emptyCount, tickingCount, fluidCount, mapColorCount);
     }
 
     // Add the example block item to the building blocks tab

@@ -95,41 +95,42 @@
 #define CRUST_COLUMN_OFFSET_NONEMPTY_MASK        32   /* uint64_t[4], 32 bytes */
 #define CRUST_COLUMN_SIZE_BITMASK                32
 
-/* 分页指针区域 (用于查找 Section 句柄) */
-#define CRUST_COLUMN_OFFSET_PAGES                64   /* uint32_t*[4], 32 bytes (64位指针) */
-#define CRUST_COLUMN_PAGES_COUNT                  4
+/* Section 句柄数组 (内联，支持跨进程共享内存访问) */
+#define CRUST_COLUMN_OFFSET_SECTION_HANDLES      64   /* uint32_t[256], 1024 bytes */
+#define CRUST_COLUMN_SECTION_HANDLES_COUNT      256   /* 每个 Section 一个句柄 */
+#define CRUST_COLUMN_SECTION_HANDLES_SIZE      1024   /* 256 × 4 bytes */
 
 /* 坐标区域 */
-#define CRUST_COLUMN_OFFSET_CHUNK_X              96   /* int32_t */
-#define CRUST_COLUMN_OFFSET_CHUNK_Z             100   /* int32_t */
+#define CRUST_COLUMN_OFFSET_CHUNK_X            1088   /* int32_t */
+#define CRUST_COLUMN_OFFSET_CHUNK_Z            1092   /* int32_t */
 
 /* 统计缓存区域 */
-#define CRUST_COLUMN_OFFSET_SECTION_COUNT       104   /* int16_t */
-#define CRUST_COLUMN_OFFSET_CACHED_TOP_Y        106   /* int16_t */
-#define CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y     108   /* int16_t */
-#define CRUST_COLUMN_OFFSET_FLAGS_COL           110   /* uint16_t */
+#define CRUST_COLUMN_OFFSET_SECTION_COUNT      1096   /* int16_t */
+#define CRUST_COLUMN_OFFSET_CACHED_TOP_Y       1098   /* int16_t */
+#define CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y    1100   /* int16_t */
+#define CRUST_COLUMN_OFFSET_FLAGS_COL          1102   /* uint16_t */
 
 /* 高度图区域 (4种类型，每种 256 x int16_t = 512 bytes) */
-#define CRUST_COLUMN_OFFSET_HEIGHTMAP           128   /* alignas(64), 2048 bytes total */
+#define CRUST_COLUMN_OFFSET_HEIGHTMAP          1152   /* alignas(64), 2048 bytes total */
 #define CRUST_COLUMN_HEIGHTMAP_STRIDE           512
-#define CRUST_COLUMN_HEIGHTMAP_WORLD_SURFACE    128   /* offset for WORLD_SURFACE */
-#define CRUST_COLUMN_HEIGHTMAP_MOTION_BLOCKING  640   /* offset for MOTION_BLOCKING */
-#define CRUST_COLUMN_HEIGHTMAP_OCEAN_FLOOR     1152   /* offset for OCEAN_FLOOR */
-#define CRUST_COLUMN_HEIGHTMAP_MOTION_NO_LEAF  1664   /* offset for MOTION_BLOCKING_NO_LEAVES */
+#define CRUST_COLUMN_HEIGHTMAP_WORLD_SURFACE   1152   /* offset for WORLD_SURFACE */
+#define CRUST_COLUMN_HEIGHTMAP_MOTION_BLOCKING 1664   /* offset for MOTION_BLOCKING */
+#define CRUST_COLUMN_HEIGHTMAP_OCEAN_FLOOR     2176   /* offset for OCEAN_FLOOR */
+#define CRUST_COLUMN_HEIGHTMAP_MOTION_NO_LEAF  2688   /* offset for MOTION_BLOCKING_NO_LEAVES */
 
 /* Phase A 生成元数据区域 */
-#define CRUST_COLUMN_OFFSET_SURFACE_SECTION_Y  2176   /* int8_t[16][16], 256 bytes */
-#define CRUST_COLUMN_OFFSET_NEEDS_GEN_MASK     2432   /* uint64_t[4], 32 bytes */
-#define CRUST_COLUMN_OFFSET_COMPLETED_MASK     2464   /* uint64_t[4], 32 bytes */
-#define CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED   2496   /* bool (1 byte) */
+#define CRUST_COLUMN_OFFSET_SURFACE_SECTION_Y  3200   /* int8_t[16][16], 256 bytes */
+#define CRUST_COLUMN_OFFSET_NEEDS_GEN_MASK     3456   /* uint64_t[4], 32 bytes */
+#define CRUST_COLUMN_OFFSET_COMPLETED_MASK     3488   /* uint64_t[4], 32 bytes */
+#define CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED   3520   /* bool (1 byte) */
 
 /* Section 状态缓存区域 (调度器专用) */
 /* Java 调度器可通过 FFM 直接读取此连续数组，避免指针追逐 */
-#define CRUST_COLUMN_OFFSET_SECTION_STATUS     2560   /* uint8_t[256], 256 bytes */
+#define CRUST_COLUMN_OFFSET_SECTION_STATUS     3584   /* uint8_t[256], 256 bytes, alignas(64) */
 #define CRUST_COLUMN_SECTION_STATUS_COUNT       256   /* 每个 Section 一个字节 */
 
 /* ChunkColumn 总大小 (64字节对齐) */
-#define CRUST_COLUMN_SIZE                      2816   /* 包含 sectionStatus_ 缓存 */
+#define CRUST_COLUMN_SIZE                      3840   /* 包含 sectionHandles_ 和 sectionStatus_ */
 
 /* Bitmask 操作辅助常量 */
 #define CRUST_BITMASK_LONGS                       4
@@ -144,13 +145,6 @@
 /* 句柄常量 */
 #define CRUST_INVALID_SECTION_HANDLE       0xFFFFFFFF
 #define CRUST_INVALID_COLUMN_HANDLE        0xFFFFFFFF
-
-/* 分页常量 (用于 Section 句柄查找) */
-/* pages_[pageIndex][slotIndex] = Section 句柄 */
-/* pageIndex = (sectionY + 128) >> 6, slotIndex = (sectionY + 128) & 63 */
-#define CRUST_PAGE_SHIFT                          6
-#define CRUST_PAGE_SIZE                          64
-#define CRUST_PAGE_MASK                          63
 
 /**
  * Crust API - FFM 导出接口声明
@@ -223,6 +217,40 @@ CRUST_API void crust_destroyWorld(int worldId);
 CRUST_API void crust_destroyAllWorlds();
 CRUST_API void* crust_getWorld(int worldId);
 CRUST_API int crust_getWorldCount();
+
+// ============================================================================
+// IPC 服务（独立线程模式）
+// ============================================================================
+
+/**
+ * 启动 IPC 服务后台线程
+ * 线程会自动处理来自 GUI 的请求，不阻塞游戏主循环
+ * 
+ * @param worldId 初始活动世界 ID (-1 表示无世界)
+ * @return 1 成功，0 失败
+ */
+CRUST_API int crust_startIpcService(int worldId);
+
+/**
+ * 停止 IPC 服务后台线程
+ * @return 1 成功
+ */
+CRUST_API int crust_stopIpcService();
+
+/**
+ * 设置 IPC 服务的活动世界
+ * 当切换世界时调用，线程安全
+ * 
+ * @param worldId 世界 ID (-1 表示无世界)
+ * @return 1 成功
+ */
+CRUST_API int crust_setIpcActiveWorld(int worldId);
+
+/**
+ * 检查 IPC 服务是否运行中
+ * @return 1 运行中，0 未运行
+ */
+CRUST_API int crust_isIpcServiceRunning();
 
 // ============================================================================
 // 方块操作 (已弃用 - 使用 Direct API)
@@ -877,6 +905,22 @@ CRUST_API void crust_setBlockFaceOcclusion(uint16_t stateId, uint8_t faceOcclusi
  * @param count 数组长度
  */
 CRUST_API void crust_setBlockFaceOcclusionBulk(uint16_t* stateIds, uint8_t* faceOcclusions, int count);
+
+/**
+ * 设置方块地图颜色 ID
+ * 用于 2D 地图渲染（如 JourneyMap 风格）
+ * @param stateId 方块状态 ID
+ * @param colorId 地图颜色 ID (0-63, 对应 Minecraft MapColor.id)
+ */
+CRUST_API void crust_setBlockMapColor(uint16_t stateId, uint8_t colorId);
+
+/**
+ * 批量设置方块地图颜色 ID
+ * @param stateIds 方块状态 ID 数组
+ * @param colorIds 对应的地图颜色 ID 数组
+ * @param count 数组长度
+ */
+CRUST_API void crust_setBlockMapColorBulk(uint16_t* stateIds, uint8_t* colorIds, int count);
 
 // ============================================================================
 // 光照引擎 API

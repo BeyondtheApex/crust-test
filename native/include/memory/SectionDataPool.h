@@ -66,13 +66,15 @@ private:
      * - SlotSize: 12544 字节（对齐后）
      * - ArenaSize: 64MB 字节（将被转换为约5120个slot）
      * - TLSCacheSize: 64（默认TLS缓存大小）
-     * - AutoConstruct: CRUST_DEFAULT_AUTO_CONSTRUCT（宏控制）
+     * - AutoConstruct: true（自动构造）
+     * - EnableGeneration: false（不启用 generation 验证，信任链由 ChunkColumn 验证）
      */
     using InternalPool = FixedObjectPool<
         SectionData,
         SLOT_SIZE,
         ARENA_SIZE_BYTES,  // 使用字节数而非slot数
-        64  // TLS 缓存大小
+        64,                // TLS 缓存大小
+        true              // 自动构造
     >;
     
     InternalPool pool_;  ///< 底层对象池实例
@@ -164,6 +166,13 @@ public:
     // ========================================================================
     // 池管理委托方法
     // ========================================================================
+    
+    /**
+     * 设置是否使用共享内存 (必须在 initialize 之前调用)
+     */
+    void setSharedMemoryMode(bool useShared) {
+        pool_.setSharedMemoryMode(useShared, memory::SharedPoolId::SECTION_DATA_POOL);
+    }
     
     /**
      * 初始化对象池（为每个分片预分配 Arena）

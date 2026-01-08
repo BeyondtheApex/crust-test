@@ -1,10 +1,10 @@
 /**
- * GlobalDirtyTracker.cpp - 全局脏状态追踪器实现
+ * GlobalDirtyTracker.cpp - 全局脏状态追踪器实现 (兼容层)
+ * 
+ * 委托给 SharedDirtyTracker 实现
  */
 
 #include "sync/GlobalDirtyTracker.h"
-#include <algorithm>
-#include <vector>
 
 namespace crust {
 
@@ -15,9 +15,45 @@ namespace crust {
 GlobalDirtyTracker::GlobalDirtyTracker() 
     : triggersEnabled_(true) 
 {
+    // 分配本地后备内存
+    size_t requiredSize = sync::SharedDirtyTracker::getRequiredSize();
+    localMemory_ = std::make_unique<uint8_t[]>(requiredSize);
+    
+    // 初始化本地追踪器
+    sharedTracker_.initialize(localMemory_.get());
+    
     // 默认触发规则：LIGHT_AFFECTED -> UNSAVED
-    // 当 Section 光照更新时，自动标记对应 Chunk 需要保存
     addTrigger(DirtyType::LIGHT_AFFECTED, DirtyType::UNSAVED);
+}
+
+// ============================================================================
+// 初始化
+// ============================================================================
+
+bool GlobalDirtyTracker::initializeShared(void* sharedMemory) {
+    if (!sharedMemory) return false;
+    
+    // 切换到共享内存
+    if (sharedTracker_.initialize(sharedMemory)) {
+        // 释放本地后备内存
+        localMemory_.reset();
+        return true;
+    }
+    return false;
+}
+
+bool GlobalDirtyTracker::attachShared(void* sharedMemory, bool readOnly) {
+    if (!sharedMemory) return false;
+    
+    if (sharedTracker_.attach(sharedMemory, readOnly)) {
+        localMemory_.reset();
+        return true;
+    }
+    return false;
+}
+
+bool GlobalDirtyTracker::isInitialized() const {
+    return sharedTracker_.isInitialized();
 }
 
 // ============================================================================
@@ -25,38 +61,19 @@ GlobalDirtyTracker::GlobalDirtyTracker()
 // ============================================================================
 
 bool GlobalDirtyTracker::addTrigger(DirtyType triggerType, DirtyType targetType) {
-    // 避免自触发
     if (triggerType == targetType) return false;
     
-    size_t triggerIdx = typeIndex(triggerType);
-    size_t targetIdx = typeIndex(targetType);
+    size_t triggerIdx = static_cast<size_t>(triggerType);
+    size_t targetIdx = static_cast<size_t>(targetType);
     
-    // 死锁检测：检查是否会形成环形依赖
-    if (triggers_[targetIdx].test(triggerIdx)) {
-        return false;  // A->B 且 B->A
+    if (triggerIdx >= static_cast<size_t>(DirtyType::COUNT) ||
+        targetIdx >= static_cast<size_t>(DirtyType::COUNT)) {
+        return false;
     }
     
-    // 深度优先搜索检测更复杂的环
-    std::bitset<static_cast<size_t>(DirtyType::COUNT)> visited;
-    std::vector<size_t> stack;
-    stack.push_back(targetIdx);
-    
-    while (!stack.empty()) {
-        size_t current = stack.back();
-        stack.pop_back();
-        
-        if (current == triggerIdx) {
-            return false;  // 检测到环
-        }
-        
-        if (visited.test(current)) continue;
-        visited.set(current);
-        
-        for (size_t i = 0; i < static_cast<size_t>(DirtyType::COUNT); ++i) {
-            if (triggers_[current].test(i) && !visited.test(i)) {
-                stack.push_back(i);
-            }
-        }
+    // 简单环检测
+    if (triggers_[targetIdx].test(triggerIdx)) {
+        return false;
     }
     
     triggers_[triggerIdx].set(targetIdx);
@@ -64,7 +81,13 @@ bool GlobalDirtyTracker::addTrigger(DirtyType triggerType, DirtyType targetType)
 }
 
 void GlobalDirtyTracker::removeTrigger(DirtyType triggerType, DirtyType targetType) {
-    triggers_[typeIndex(triggerType)].reset(typeIndex(targetType));
+    size_t triggerIdx = static_cast<size_t>(triggerType);
+    size_t targetIdx = static_cast<size_t>(targetType);
+    
+    if (triggerIdx < static_cast<size_t>(DirtyType::COUNT) &&
+        targetIdx < static_cast<size_t>(DirtyType::COUNT)) {
+        triggers_[triggerIdx].reset(targetIdx);
+    }
 }
 
 void GlobalDirtyTracker::clearTriggers() {
@@ -73,28 +96,18 @@ void GlobalDirtyTracker::clearTriggers() {
     }
 }
 
-// ============================================================================
-// 内部方法
-// ============================================================================
-
-bool GlobalDirtyTracker::markDirtyInternal(DirtyType type, int64_t packedPos) {
-    size_t idx = typeIndex(type);
-    SpinLockGuard guard(locks_[idx]);
-    auto result = dirtySets_[idx].insert(packedPos);
-    return result.second;  // true 表示真正新插入
-}
-
-void GlobalDirtyTracker::executeTriggers(DirtyType triggerType, int64_t packedPos) {
+void GlobalDirtyTracker::executeTriggers(DirtyType type, int sx, int sy, int sz) {
     if (!triggersEnabled_) return;
     
-    size_t triggerIdx = typeIndex(triggerType);
-    const auto& triggerBits = triggers_[triggerIdx];
+    size_t typeIdx = static_cast<size_t>(type);
+    if (typeIdx >= static_cast<size_t>(DirtyType::COUNT)) return;
+    
+    const auto& triggerBits = triggers_[typeIdx];
     
     for (size_t targetIdx = 0; targetIdx < static_cast<size_t>(DirtyType::COUNT); ++targetIdx) {
-        if (!triggerBits.test(targetIdx)) continue;
-        
-        // 所有类型统一使用 Section 坐标，无需转换
-        markDirtyInternal(static_cast<DirtyType>(targetIdx), packedPos);
+        if (triggerBits.test(targetIdx)) {
+            sharedTracker_.markDirty(toSharedType(static_cast<DirtyType>(targetIdx)), sx, sy, sz);
+        }
     }
 }
 
@@ -103,40 +116,27 @@ void GlobalDirtyTracker::executeTriggers(DirtyType triggerType, int64_t packedPo
 // ============================================================================
 
 void GlobalDirtyTracker::markDirty(DirtyType type, int64_t packedPos) {
-    // 只有真正新插入时才触发，避免重复触发和潜在死循环
-    if (markDirtyInternal(type, packedPos)) {
-        executeTriggers(type, packedPos);
+    int sx, sy, sz;
+    unpackSectionPos(packedPos, sx, sy, sz);
+    
+    if (sharedTracker_.markDirty(toSharedType(type), sx, sy, sz)) {
+        // 新标记，执行触发器
+        executeTriggers(type, sx, sy, sz);
     }
 }
 
 void GlobalDirtyTracker::markDirtyBulk(DirtyType type, const int64_t* positions, int count) {
     if (!positions || count <= 0) return;
     
-    // 收集新插入的位置
-    std::vector<int64_t> newlyInserted;
-    newlyInserted.reserve(count);  // 最坏情况全部是新的
-    
-    size_t idx = typeIndex(type);
-    {
-        SpinLockGuard guard(locks_[idx]);
-        for (int i = 0; i < count; ++i) {
-            auto result = dirtySets_[idx].insert(positions[i]);
-            if (result.second) {
-                newlyInserted.push_back(positions[i]);
-            }
-        }
-    }
-    
-    // 只对真正新插入的执行触发器
-    for (int64_t pos : newlyInserted) {
-        executeTriggers(type, pos);
+    for (int i = 0; i < count; ++i) {
+        markDirty(type, positions[i]);
     }
 }
 
 void GlobalDirtyTracker::markClean(DirtyType type, int64_t packedPos) {
-    size_t idx = typeIndex(type);
-    SpinLockGuard guard(locks_[idx]);
-    dirtySets_[idx].erase(packedPos);
+    int sx, sy, sz;
+    unpackSectionPos(packedPos, sx, sy, sz);
+    sharedTracker_.markClean(toSharedType(type), sx, sy, sz);
 }
 
 // ============================================================================
@@ -144,74 +144,47 @@ void GlobalDirtyTracker::markClean(DirtyType type, int64_t packedPos) {
 // ============================================================================
 
 bool GlobalDirtyTracker::isDirty(DirtyType type, int64_t packedPos) const {
-    size_t idx = typeIndex(type);
-    SpinLockGuard guard(locks_[idx]);
-    return dirtySets_[idx].contains(packedPos);
+    int sx, sy, sz;
+    unpackSectionPos(packedPos, sx, sy, sz);
+    return sharedTracker_.isDirty(toSharedType(type), sx, sy, sz);
 }
 
 size_t GlobalDirtyTracker::getDirtyCount(DirtyType type) const {
-    size_t idx = typeIndex(type);
-    SpinLockGuard guard(locks_[idx]);
-    return dirtySets_[idx].size();
+    return sharedTracker_.getDirtyCount(toSharedType(type));
 }
 
 int GlobalDirtyTracker::getDirtyPositions(DirtyType type, int64_t* outPositions, int maxCount) const {
     if (!outPositions || maxCount <= 0) return 0;
     
-    size_t idx = typeIndex(type);
-    SpinLockGuard guard(locks_[idx]);
-    
-    const auto& set = dirtySets_[idx];
     int count = 0;
-    for (auto it = set.begin(); it != set.end() && count < maxCount; ++it) {
-        outPositions[count++] = *it;
-    }
+    sharedTracker_.forEachDirty(toSharedType(type), [&](int sx, int sy, int sz) {
+        if (count >= maxCount) return false;
+        outPositions[count++] = packSectionPos(sx, sy, sz);
+        return true;
+    });
     return count;
 }
 
 int GlobalDirtyTracker::consumeDirtyPositions(DirtyType type, int64_t* outPositions, int maxCount) {
     if (!outPositions || maxCount <= 0) return 0;
     
-    size_t idx = typeIndex(type);
+    // 获取脏位置
+    int count = getDirtyPositions(type, outPositions, maxCount);
     
-    // 使用 swap 将整个 set 换出，避免 erase 的 O(N²) 灾难
-    ankerl::unordered_dense::set<int64_t> swappedOut;
-    {
-        SpinLockGuard guard(locks_[idx]);
-        std::swap(swappedOut, dirtySets_[idx]);
-    }
-    
-    // 从换出的 set 拷贝到输出数组
-    int count = 0;
-    for (auto it = swappedOut.begin(); it != swappedOut.end() && count < maxCount; ++it) {
-        outPositions[count++] = *it;
-    }
-    
-    // 如果有超出 maxCount 的元素，放回原 set
-    if (count < static_cast<int>(swappedOut.size())) {
-        SpinLockGuard guard(locks_[idx]);
-        int skipped = 0;
-        for (const auto& pos : swappedOut) {
-            if (skipped++ >= count) {
-                dirtySets_[idx].insert(pos);
-            }
-        }
+    // 清除已获取的位置
+    for (int i = 0; i < count; ++i) {
+        markClean(type, outPositions[i]);
     }
     
     return count;
 }
 
 void GlobalDirtyTracker::clear(DirtyType type) {
-    size_t idx = typeIndex(type);
-    SpinLockGuard guard(locks_[idx]);
-    dirtySets_[idx].clear();
+    sharedTracker_.clearType(toSharedType(type));
 }
 
 void GlobalDirtyTracker::clearAll() {
-    for (size_t i = 0; i < static_cast<size_t>(DirtyType::COUNT); ++i) {
-        SpinLockGuard guard(locks_[i]);
-        dirtySets_[i].clear();
-    }
+    sharedTracker_.clearAll();
 }
 
 } // namespace crust

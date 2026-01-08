@@ -79,6 +79,40 @@ CRUST_API void* crust_getWorld(int worldId);
 CRUST_API int crust_getWorldCount();
 
 // ============================================================================
+// IPC 服务（独立线程模式）
+// ============================================================================
+
+/**
+ * 启动 IPC 服务后台线程
+ * 线程会自动处理来自 GUI 的请求，不阻塞游戏主循环
+ * 
+ * @param worldId 初始活动世界 ID (-1 表示无世界)
+ * @return 1 成功，0 失败
+ */
+CRUST_API int crust_startIpcService(int worldId);
+
+/**
+ * 停止 IPC 服务后台线程
+ * @return 1 成功
+ */
+CRUST_API int crust_stopIpcService();
+
+/**
+ * 设置 IPC 服务的活动世界
+ * 当切换世界时调用，线程安全
+ * 
+ * @param worldId 世界 ID (-1 表示无世界)
+ * @return 1 成功
+ */
+CRUST_API int crust_setIpcActiveWorld(int worldId);
+
+/**
+ * 检查 IPC 服务是否运行中
+ * @return 1 运行中，0 未运行
+ */
+CRUST_API int crust_isIpcServiceRunning();
+
+// ============================================================================
 // 方块操作 (已弃用 - 使用 Direct API)
 // ============================================================================
 
@@ -731,6 +765,22 @@ CRUST_API void crust_setBlockFaceOcclusion(uint16_t stateId, uint8_t faceOcclusi
  * @param count 数组长度
  */
 CRUST_API void crust_setBlockFaceOcclusionBulk(uint16_t* stateIds, uint8_t* faceOcclusions, int count);
+
+/**
+ * 设置方块地图颜色 ID
+ * 用于 2D 地图渲染（如 JourneyMap 风格）
+ * @param stateId 方块状态 ID
+ * @param colorId 地图颜色 ID (0-63, 对应 Minecraft MapColor.id)
+ */
+CRUST_API void crust_setBlockMapColor(uint16_t stateId, uint8_t colorId);
+
+/**
+ * 批量设置方块地图颜色 ID
+ * @param stateIds 方块状态 ID 数组
+ * @param colorIds 对应的地图颜色 ID 数组
+ * @param count 数组长度
+ */
+CRUST_API void crust_setBlockMapColorBulk(uint16_t* stateIds, uint8_t* colorIds, int count);
 
 // ============================================================================
 // 光照引擎 API

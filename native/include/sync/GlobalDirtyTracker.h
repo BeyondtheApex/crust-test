@@ -1,42 +1,44 @@
 /**
- * GlobalDirtyTracker - 全局脏状态追踪器单例
+ * GlobalDirtyTracker - 全局脏状态追踪器 (兼容层)
+ * 
+ * 【重构说明】
+ * 此类现在是 SharedDirtyTracker 的薄包装，保持原有 API 兼容性。
+ * 内部委托给 SharedDirtyTracker 实现，支持共享内存跨进程读取。
  * 
  * 追踪需要处理的 Section 状态：
  * - DirtyType: 使用 int64_t 坐标存储 (统一使用 Section 坐标 sx, sy, sz)
  *   - UNSAVED: 需要保存到磁盘
  *   - LIGHT_AFFECTED: 光照已更新
- * 
- * 设计特点：
- * - 所有状态都使用 int64_t 坐标存储，避免指针反查开销
- * - 使用 ankerl::unordered_dense::set 开放寻址哈希集
- * - 每种类型独立锁，支持高并发
- * - 触发器机制：标记某类型时可自动触发其他类型
  */
 
 #ifndef CRUST_GLOBAL_DIRTY_TRACKER_H
 #define CRUST_GLOBAL_DIRTY_TRACKER_H
 
-#include "crust_core.h"
-#include "memory/Allocator.h"  // for SpinLock
-#include "ankerl/unordered_dense.h"
+#include "sync/SharedDirtyTracker.h"
+#include <cstdint>
 #include <array>
 #include <bitset>
-#include <cstdint>
+#include <memory>
 
 namespace crust {
 
 /**
  * 脏标记类型 (统一使用 Section 坐标: sx, sy, sz)
+ * 
+ * 【兼容性】保留原有枚举，内部映射到 SharedDirtyType
  */
 enum class DirtyType : uint8_t {
     UNSAVED = 0,              // 需要保存到磁盘
     LIGHT_AFFECTED = 1,       // 光照已更新
+    MESH_DIRTY = 2,           // 网格需要重建
     
-    COUNT = 2
+    COUNT = 8                 // 与 SharedDirtyType 对齐
 };
 
 /**
- * 全局脏状态追踪器
+ * 全局脏状态追踪器 (兼容层)
+ * 
+ * 内部使用 SharedDirtyTracker 实现，支持共享内存跨进程读取。
  */
 class GlobalDirtyTracker {
 public:
@@ -51,24 +53,48 @@ public:
     GlobalDirtyTracker& operator=(const GlobalDirtyTracker&) = delete;
     
     // ========================================================================
+    // 初始化 (新增)
+    // ========================================================================
+    
+    /**
+     * 初始化共享内存追踪器 (主进程调用)
+     * @param sharedMemory 共享内存基地址
+     * @return 是否成功
+     */
+    bool initializeShared(void* sharedMemory);
+    
+    /**
+     * 附加到已存在的共享内存 (GUI/调试进程调用)
+     * @param sharedMemory 共享内存基地址
+     * @param readOnly 是否只读
+     * @return 是否成功
+     */
+    bool attachShared(void* sharedMemory, bool readOnly = true);
+    
+    /**
+     * 检查是否已初始化
+     */
+    bool isInitialized() const;
+    
+    /**
+     * 获取内部 SharedDirtyTracker (用于直接访问)
+     */
+    sync::SharedDirtyTracker* getSharedTracker() { return &sharedTracker_; }
+    const sync::SharedDirtyTracker* getSharedTracker() const { return &sharedTracker_; }
+    
+    // ========================================================================
     // 坐标打包工具
     // ========================================================================
     
     /**
-     * 打包 Section 坐标 (用于 LIGHT_AFFECTED)
+     * 打包 Section 坐标
      */
     static int64_t packSectionPos(int sx, int sy, int sz) {
-        // sx: 22位, sy: 8位 (偏移128), sz: 22位
-        int64_t syOffset = static_cast<int64_t>(sy + 128) & 0xFF;
-        return (static_cast<int64_t>(sx) & 0x3FFFFF) |
-               (syOffset << 22) |
-               ((static_cast<int64_t>(sz) & 0x3FFFFF) << 30);
+        return sync::SharedDirtyTracker::packSectionPos(sx, sy, sz);
     }
     
     static void unpackSectionPos(int64_t packed, int& sx, int& sy, int& sz) {
-        sx = static_cast<int32_t>((packed << 42) >> 42);  // 符号扩展 22 位
-        sy = static_cast<int32_t>((packed >> 22) & 0xFF) - 128;
-        sz = static_cast<int32_t>((packed << 12) >> 42);  // 符号扩展 22 位
+        sync::SharedDirtyTracker::unpackSectionPos(packed, sx, sy, sz);
     }
     
     // ========================================================================
@@ -118,15 +144,12 @@ public:
     void clearAll();
     
     // ========================================================================
-    // 触发器配置
+    // 触发器配置 (保留接口，但简化实现)
     // ========================================================================
     
     /**
      * 添加触发规则：当 triggerType 被标记时，自动触发 targetType
-     * 
-     * 所有类型统一使用 Section 坐标，无需坐标转换
-     * 
-     * @return true 成功，false 检测到环形依赖
+     * @return true 成功
      */
     bool addTrigger(DirtyType triggerType, DirtyType targetType);
     
@@ -150,23 +173,23 @@ private:
     GlobalDirtyTracker();
     ~GlobalDirtyTracker() = default;
     
-    // 存储
-    std::array<ankerl::unordered_dense::set<int64_t>, 
-               static_cast<size_t>(DirtyType::COUNT)> dirtySets_;
-    mutable std::array<SpinLock, static_cast<size_t>(DirtyType::COUNT)> locks_;
+    // 共享内存追踪器
+    sync::SharedDirtyTracker sharedTracker_;
     
-    // 触发器：triggers_[i].test(j) 表示类型 i 触发类型 j
+    // 本地后备存储 (未初始化共享内存时使用)
+    std::unique_ptr<uint8_t[]> localMemory_;
+    
+    // 触发器配置
     std::array<std::bitset<static_cast<size_t>(DirtyType::COUNT)>, 
                static_cast<size_t>(DirtyType::COUNT)> triggers_;
     bool triggersEnabled_ = true;
     
     // 内部方法
-    bool markDirtyInternal(DirtyType type, int64_t packedPos);  // 返回是否为新插入
-    void executeTriggers(DirtyType type, int64_t packedPos);
-    
-    static size_t typeIndex(DirtyType type) {
-        return static_cast<size_t>(type);
+    static sync::SharedDirtyType toSharedType(DirtyType type) {
+        return static_cast<sync::SharedDirtyType>(static_cast<uint8_t>(type));
     }
+    
+    void executeTriggers(DirtyType type, int sx, int sy, int sz);
 };
 
 } // namespace crust
