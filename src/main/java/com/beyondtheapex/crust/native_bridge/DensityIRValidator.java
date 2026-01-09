@@ -1,6 +1,8 @@
 package com.beyondtheapex.crust.native_bridge;
 
 import com.beyondtheapex.crust.generated.CrustNative;
+import com.beyondtheapex.crust.mixin.server.MultiNoiseBiomeSourceAccessor;
+import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
@@ -10,6 +12,10 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.StructureManager;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeSource;
+import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.Beardifier;
 import net.minecraft.world.level.levelgen.DensityFunction;
@@ -31,7 +37,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
-
 
 /**
  * Validates that IR interpretation matches vanilla DensityFunction results.
@@ -72,6 +77,44 @@ public class DensityIRValidator {
             this.maxError = maxErr;
             this.avgError = avgErr;
             this.passed = (maxErr <= ERROR_THRESHOLD);
+        }
+    }
+    
+    /**
+     * 单个气候函数的验证结果
+     */
+    public static class ClimateFunctionResult {
+        public final String name;
+        public final double maxError;
+        public final boolean passed;
+        
+        public ClimateFunctionResult(String name, double maxError, boolean passed) {
+            this.name = name;
+            this.maxError = maxError;
+            this.passed = passed;
+        }
+    }
+    
+    /**
+     * Biome 气候参数采样验证结果
+     */
+    public static class BiomeClimateValidationResult {
+        public final int totalPoints;
+        public final Map<String, ClimateFunctionResult> functionResults;
+        public final int biomeMatches;
+        public final double biomeMatchRate;
+        public final boolean allPassed;
+        
+        public BiomeClimateValidationResult(
+                int totalPoints,
+                Map<String, ClimateFunctionResult> functionResults,
+                int biomeMatches,
+                boolean allPassed) {
+            this.totalPoints = totalPoints;
+            this.functionResults = functionResults;
+            this.biomeMatches = biomeMatches;
+            this.biomeMatchRate = totalPoints > 0 ? (biomeMatches * 100.0 / totalPoints) : 0;
+            this.allPassed = allPassed;
         }
     }
     
@@ -1712,7 +1755,8 @@ public class DensityIRValidator {
             int noiseIdx = testSerializer.addPerlinSimplexNoise(vanillaNoise);
             
             // 构建包含此噪声的 IR (使用 Constant 作为占位根节点)
-            byte[] irData = testSerializer.serialize(DensityFunctions.constant(0.0));
+            // 使用 serializePreservingPerlinSimplex 以保留预添加的噪声数据
+            byte[] irData = testSerializer.serializePreservingPerlinSimplex(DensityFunctions.constant(0.0));
             
             // 加载到 C++ 槽位
             final int SLOT = 14;  // 使用专用槽位
@@ -1962,5 +2006,195 @@ public class DensityIRValidator {
         LOGGER.warn("  No chunk with structure effects found in search area");
         LOGGER.warn("  Using chunk (0,0) anyway - test may show 0 Beardifier points");
         return new ChunkPos(0, 0);
+    }
+    
+    // ========== Biome Climate Sampling Validation ==========
+    
+    /**
+     * 验证群系气候参数采样
+     * 对比 C++ IR 和原版 Minecraft 的气候参数 (temperature, humidity, continentalness, etc.)
+     * 
+     * @param server MinecraftServer 实例
+     * @return 验证结果对象
+     */
+    public BiomeClimateValidationResult validateBiomeClimateSampling(MinecraftServer server) {
+        LOGGER.info("========== Biome Climate Sampling Validation ==========");
+        
+        try {
+            // 获取 Overworld
+            ResourceKey<Level> overworldKey = Level.OVERWORLD;
+            var level = server.getLevel(overworldKey);
+            if (level == null) {
+                LOGGER.error("Cannot get overworld level");
+                return new BiomeClimateValidationResult(0, new HashMap<>(), 0, false);
+            }
+            
+            ChunkGenerator generator = level.getChunkSource().getGenerator();
+            if (!(generator instanceof NoiseBasedChunkGenerator noiseGen)) {
+                LOGGER.error("Not a NoiseBasedChunkGenerator");
+                return new BiomeClimateValidationResult(0, new HashMap<>(), 0, false);
+            }
+            
+            // 获取 BiomeSource
+            BiomeSource biomeSource = noiseGen.getBiomeSource();
+            if (!(biomeSource instanceof MultiNoiseBiomeSource mnbs)) {
+                LOGGER.error("Not a MultiNoiseBiomeSource");
+                return new BiomeClimateValidationResult(0, new HashMap<>(), 0, false);
+            }
+            
+            // 获取 Climate.Sampler 和 NoiseRouter
+            RandomState randomState = level.getChunkSource().randomState();
+            NoiseRouter router = randomState.router();
+            Climate.Sampler vanillaSampler = randomState.sampler();
+            
+            // 序列化 NoiseRouter 的气候相关函数到 C++
+            LOGGER.info("Serializing climate functions...");
+            
+            // 需要序列化: temperature, vegetation(humidity), continents, erosion, depth, ridges
+            DensityFunction[] climateFuncs = {
+                router.temperature(),
+                router.vegetation(),
+                router.continents(),
+                router.erosion(),
+                router.depth(),
+                router.ridges()
+            };
+            String[] funcNames = {"temperature", "vegetation", "continents", "erosion", "depth", "ridges"};
+            
+            // 为每个函数加载到单独的 slot
+            final int BASE_SLOT = 20;  // 使用 slot 20-25 进行群系测试
+            
+            // 跟踪每个函数的最大误差
+            double[] maxErrors = new double[funcNames.length];
+            
+            try (Arena arena = Arena.ofConfined()) {
+                for (int i = 0; i < climateFuncs.length; i++) {
+                    byte[] irData = serializer.serialize(climateFuncs[i]);
+                    MemorySegment dataSeg = arena.allocate(irData.length);
+                    dataSeg.copyFrom(MemorySegment.ofArray(irData));
+                    
+                    int loadResult = CrustNative.crust_ir_load(BASE_SLOT + i, dataSeg, irData.length);
+                    if (loadResult == 0) {
+                        LOGGER.error("Failed to load {} IR", funcNames[i]);
+                        return new BiomeClimateValidationResult(0, new HashMap<>(), 0, false);
+                    }
+                    LOGGER.info("  Loaded {} to slot {}", funcNames[i], BASE_SLOT + i);
+                }
+                
+                // 获取 biome 注册表
+                Registry<Biome> biomeRegistry = level.registryAccess().registryOrThrow(Registries.BIOME);
+                
+                // 获取 ParameterList 用于查找 biome
+                Climate.ParameterList<Holder<Biome>> parameterList = 
+                    ((MultiNoiseBiomeSourceAccessor)(Object)mnbs).invokeParameters();
+                
+                // 测试多个世界坐标
+                int biomeMatches = 0;
+                
+                Random rand = new Random(42);
+                int numSamples = 500;
+                
+                LOGGER.info("Testing {} sample points...", numSamples);
+                
+                for (int sample = 0; sample < numSamples; sample++) {
+                    // 生成随机坐标 (四分之一坐标)
+                    int qx = rand.nextInt(4096) - 2048;
+                    int qy = rand.nextInt(96) - 16;  // Y: -64 to 320 块坐标，对应 -16 到 80 四分之一坐标
+                    int qz = rand.nextInt(4096) - 2048;
+                    
+                    // 转换为块坐标用于 IR 评估
+                    int bx = qx * 4;
+                    int by = qy * 4;
+                    int bz = qz * 4;
+                    
+                    // 原版采样
+                    Climate.TargetPoint vanillaTarget = vanillaSampler.sample(qx, qy, qz);
+                    
+                    // C++ IR 采样
+                    double[] cppValues = {
+                        CrustNative.crust_ir_evaluate(BASE_SLOT + 0, bx, by, bz),
+                        CrustNative.crust_ir_evaluate(BASE_SLOT + 1, bx, by, bz),
+                        CrustNative.crust_ir_evaluate(BASE_SLOT + 2, bx, by, bz),
+                        CrustNative.crust_ir_evaluate(BASE_SLOT + 3, bx, by, bz),
+                        CrustNative.crust_ir_evaluate(BASE_SLOT + 4, bx, by, bz),
+                        CrustNative.crust_ir_evaluate(BASE_SLOT + 5, bx, by, bz)
+                    };
+                    
+                    // 对比气候参数 (注意：vanillaTarget 使用 quantized long 值)
+                    double[] vanillaValues = {
+                        Climate.unquantizeCoord(vanillaTarget.temperature()),
+                        Climate.unquantizeCoord(vanillaTarget.humidity()),
+                        Climate.unquantizeCoord(vanillaTarget.continentalness()),
+                        Climate.unquantizeCoord(vanillaTarget.erosion()),
+                        Climate.unquantizeCoord(vanillaTarget.depth()),
+                        Climate.unquantizeCoord(vanillaTarget.weirdness())
+                    };
+                    
+                    // 计算每个函数的误差
+                    for (int i = 0; i < funcNames.length; i++) {
+                        double err = Math.abs(cppValues[i] - vanillaValues[i]);
+                        maxErrors[i] = Math.max(maxErrors[i], err);
+                    }
+                    
+                    // 使用 C++ 气候参数查找 biome 并与原版对比
+                    Climate.TargetPoint cppTarget = Climate.target(
+                        Climate.quantizeCoord((float)cppValues[0]),
+                        Climate.quantizeCoord((float)cppValues[1]),
+                        Climate.quantizeCoord((float)cppValues[2]),
+                        Climate.quantizeCoord((float)cppValues[3]),
+                        Climate.quantizeCoord((float)cppValues[4]),
+                        Climate.quantizeCoord((float)cppValues[5])
+                    );
+                    
+                    Holder<Biome> vanillaBiome = parameterList.findValue(vanillaTarget);
+                    Holder<Biome> cppBiome = parameterList.findValue(cppTarget);
+                    
+                    if (vanillaBiome.value() == cppBiome.value()) {
+                        biomeMatches++;
+                    } else if (sample < 10) {
+                        int vanillaId = biomeRegistry.getId(vanillaBiome.value());
+                        int cppId = biomeRegistry.getId(cppBiome.value());
+                        LOGGER.warn("  Biome mismatch at ({},{},{}): vanilla={}, cpp={}", 
+                            qx, qy, qz, vanillaId, cppId);
+                    }
+                }
+                
+                // 清理 slots
+                for (int i = 0; i < climateFuncs.length; i++) {
+                    CrustNative.crust_ir_unload(BASE_SLOT + i);
+                }
+                
+                // 构建结果
+                Map<String, ClimateFunctionResult> functionResults = new HashMap<>();
+                boolean allFuncsPassed = true;
+                for (int i = 0; i < funcNames.length; i++) {
+                    boolean passed = maxErrors[i] < 1e-9;
+                    functionResults.put(funcNames[i], new ClimateFunctionResult(funcNames[i], maxErrors[i], passed));
+                    if (!passed) allFuncsPassed = false;
+                }
+                
+                boolean allPassed = allFuncsPassed && (biomeMatches == numSamples);
+                
+                // 输出结果
+                LOGGER.info("========== Biome Climate Validation Results ==========");
+                for (int i = 0; i < funcNames.length; i++) {
+                    LOGGER.info("  {}: max error = {}", funcNames[i], maxErrors[i]);
+                }
+                LOGGER.info("  Biome matches: {}/{} ({:.2f}%)", 
+                    biomeMatches, numSamples, (biomeMatches * 100.0 / numSamples));
+                
+                if (allPassed) {
+                    LOGGER.info("  ✓ Biome Climate Validation: PASS");
+                } else {
+                    LOGGER.error("  ✗ Biome Climate Validation: FAIL");
+                }
+                
+                return new BiomeClimateValidationResult(numSamples, functionResults, biomeMatches, allPassed);
+            }
+            
+        } catch (Exception e) {
+            LOGGER.error("Biome climate validation failed: {}", e.getMessage(), e);
+            return new BiomeClimateValidationResult(0, new HashMap<>(), 0, false);
+        }
     }
 }

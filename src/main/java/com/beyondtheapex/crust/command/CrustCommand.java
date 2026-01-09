@@ -6,6 +6,7 @@ import com.beyondtheapex.crust.native_bridge.NativeLoader;
 import com.beyondtheapex.crust.native_bridge.CrustStats;
 import com.beyondtheapex.crust.native_bridge.CrustSection;
 import com.beyondtheapex.crust.native_bridge.CrustMemory;
+import com.beyondtheapex.crust.native_bridge.DensityIRValidator;
 import com.beyondtheapex.crust.api.ICrustSection;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
@@ -84,8 +85,12 @@ public class CrustCommand {
                     .executes(CrustCommand::validateIR))
                 .then(Commands.literal("validatebeard")
                     .executes(CrustCommand::validateBeardifier))
+                .then(Commands.literal("validatebiome")
+                    .executes(CrustCommand::validateBiome))
                 .then(Commands.literal("exportir")
                     .executes(CrustCommand::exportIR))
+                .then(Commands.literal("exportbiome")
+                    .executes(CrustCommand::exportBiome))
         );
         
         Crust.LOGGER.info("[Crust] Commands registered");
@@ -797,6 +802,108 @@ public class CrustCommand {
         } catch (Exception e) {
             source.sendSystemMessage(Component.literal("§c[Crust] 导出 IR 出错: " + e.getMessage()));
             Crust.LOGGER.error("IR export error", e);
+            return 0;
+        }
+    }
+    
+    /**
+     * /crust validatebiome - 验证 C++ IR 的 biome 气候参数采样
+     * 
+     * 测试 NoiseRouter 的 6 个气候函数通过 C++ IR 计算的结果
+     * 与 Java 原版结果的一致性。这是验证整个 biome 选择流程的基础。
+     */
+    private static int validateBiome(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        
+        if (source.getServer() == null) {
+            source.sendSystemMessage(Component.literal("§c[Crust] 需要服务器实例才能验证 biome 采样"));
+            return 0;
+        }
+        
+        source.sendSystemMessage(Component.literal("§e[Crust] 开始验证 Biome 气候参数采样..."));
+        source.sendSystemMessage(Component.literal("§7[Crust] 测试 NoiseRouter 的 6 个气候函数: temperature, vegetation, continents, erosion, depth, ridges"));
+        
+        try {
+            DensityIRValidator validator = new DensityIRValidator();
+            DensityIRValidator.BiomeClimateValidationResult result = 
+                validator.validateBiomeClimateSampling(source.getServer());
+            
+            // 显示结果
+            source.sendSystemMessage(Component.literal(""));
+            source.sendSystemMessage(Component.literal("§6===== Biome 气候参数验证结果 ====="));
+            source.sendSystemMessage(Component.literal(String.format(
+                "§7测试点数: %d", result.totalPoints)));
+            
+            // 显示每个函数的结果
+            for (var entry : result.functionResults.entrySet()) {
+                String name = entry.getKey();
+                var funcResult = entry.getValue();
+                String status = funcResult.passed ? "§a✓" : "§c✗";
+                source.sendSystemMessage(Component.literal(String.format(
+                    "%s %s: 最大误差 %.2e, %s",
+                    status, name, funcResult.maxError,
+                    funcResult.passed ? "通过" : "失败")));
+            }
+            
+            source.sendSystemMessage(Component.literal(""));
+            if (result.allPassed) {
+                source.sendSystemMessage(Component.literal(
+                    "§a[Crust] ✓ 全部通过! C++ IR 可以正确计算 biome 气候参数"));
+                return 1;
+            } else {
+                source.sendSystemMessage(Component.literal(
+                    "§c[Crust] ✗ 部分函数失败! 请查看日志获取详细信息"));
+                return 0;
+            }
+            
+        } catch (Exception e) {
+            source.sendSystemMessage(Component.literal("§c[Crust] Biome 验证出错: " + e.getMessage()));
+            Crust.LOGGER.error("Biome climate validation error", e);
+            return 0;
+        }
+    }
+    
+    /**
+     * /crust exportbiome - 导出 BiomeSearchTree 数据和测试用例
+     * 
+     * 导出目录: run/crust_dumps/ir_export/
+     *   - biomeSearchTree.bin : BiomeEntry 二进制数据
+     *   - biomeSearchTree.csv : 测试用例 (气候参数 -> biome ID)
+     *   - biomeRegistry.csv   : biome ID -> 名称映射
+     */
+    private static int exportBiome(CommandContext<CommandSourceStack> context) {
+        CommandSourceStack source = context.getSource();
+        
+        if (source.getServer() == null) {
+            source.sendSystemMessage(Component.literal("§c[Crust] 需要服务器实例才能导出 BiomeSearchTree"));
+            return 0;
+        }
+        
+        source.sendSystemMessage(Component.literal("§e[Crust] 开始导出 BiomeSearchTree..."));
+        
+        try {
+            com.beyondtheapex.crust.native_bridge.DensityIRExporter exporter = 
+                new com.beyondtheapex.crust.native_bridge.DensityIRExporter();
+            
+            boolean success = exporter.exportBiomeSearchTree(source.getServer(), (name, message) -> {
+                source.sendSystemMessage(Component.literal("§7[Crust] " + message));
+            });
+            
+            if (success) {
+                source.sendSystemMessage(Component.literal("§a[Crust] BiomeSearchTree 导出完成！"));
+                source.sendSystemMessage(Component.literal("§7导出目录: §fcrust_dumps/ir_export/"));
+                source.sendSystemMessage(Component.literal("§7  - biomeSearchTree.bin"));
+                source.sendSystemMessage(Component.literal("§7  - biomeSearchTree.csv"));
+                source.sendSystemMessage(Component.literal("§7  - biomeRegistry.csv"));
+            } else {
+                source.sendSystemMessage(Component.literal("§c[Crust] BiomeSearchTree 导出失败，请查看日志"));
+            }
+            
+            return success ? 1 : 0;
+            
+        } catch (Exception e) {
+            source.sendSystemMessage(Component.literal("§c[Crust] 导出 BiomeSearchTree 出错: " + e.getMessage()));
+            Crust.LOGGER.error("BiomeSearchTree export error", e);
             return 0;
         }
     }

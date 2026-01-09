@@ -155,6 +155,8 @@ private:
     GpuBuffer m_noiseDataSSBO;      // Set 1, Binding 0
     GpuBuffer m_splineDataSSBO;     // Set 1, Binding 1
     GpuBuffer m_blendedNoiseSSBO;   // Set 1, Binding 2
+    GpuBuffer m_endIslandSSBO;      // Set 1, Binding 3
+    GpuBuffer m_perlinSimplexSSBO;  // Set 1, Binding 4
     
     // === 采样配置 ===
     DensitySamplingConfig m_samplingConfig;

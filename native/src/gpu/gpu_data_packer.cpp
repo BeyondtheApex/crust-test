@@ -64,18 +64,25 @@ std::vector<uint8_t> GpuDataPacker::packNoiseData(const DensityIR& ir) {
         totalOctaveCount += static_cast<uint32_t>(normalNoise.second.octaves.size());
     }
     
-    // 计算各部分偏移和大小
+    // === SoA 布局计算 ===
+    // Header (32 bytes)
+    // └─ GpuNormalNoiseDef[normalNoiseCount]   (80 bytes each)
+    // └─ GpuPerlinOctaveMeta[octaveCount]      (16 bytes each)
+    // └─ GpuOctavePermTable[octaveCount]       (1024 bytes each)
+    
     size_t headerSize = sizeof(GpuNoiseDataHeader);
     size_t defArraySize = normalNoiseCount * sizeof(GpuNormalNoiseDef);
-    size_t octaveArraySize = totalOctaveCount * sizeof(GpuNoiseInstance);
+    size_t metaArraySize = totalOctaveCount * sizeof(GpuPerlinOctaveMeta);
+    size_t permArraySize = totalOctaveCount * sizeof(GpuOctavePermTable);
     
-    // 对齐到 16 字节
     size_t defArrayOffset = headerSize;
-    size_t octaveArrayOffset = defArrayOffset + defArraySize;
-    // 确保 octave 数组 16 字节对齐
-    octaveArrayOffset = (octaveArrayOffset + 15) & ~15;
+    size_t metaArrayOffset = defArrayOffset + defArraySize;
+    // 确保 16 字节对齐
+    metaArrayOffset = (metaArrayOffset + 15) & ~15;
+    size_t permArrayOffset = metaArrayOffset + metaArraySize;
+    permArrayOffset = (permArrayOffset + 15) & ~15;
     
-    size_t totalSize = octaveArrayOffset + octaveArraySize;
+    size_t totalSize = permArrayOffset + permArraySize;
     result.resize(totalSize, 0);
     
     // 写入头部
@@ -83,15 +90,16 @@ std::vector<uint8_t> GpuDataPacker::packNoiseData(const DensityIR& ir) {
     header->normalNoiseCount = normalNoiseCount;
     header->octaveCount = totalOctaveCount;
     header->defArrayOffset = static_cast<uint32_t>(defArrayOffset);
-    header->octaveArrayOffset = static_cast<uint32_t>(octaveArrayOffset);
+    header->metaArrayOffset = static_cast<uint32_t>(metaArrayOffset);
+    header->permArrayOffset = static_cast<uint32_t>(permArrayOffset);
     
-    // 写入 NormalNoise 定义数组
+    // 获取数组指针
     GpuNormalNoiseDef* defs = reinterpret_cast<GpuNormalNoiseDef*>(
         result.data() + defArrayOffset);
-    
-    // 写入八度数据数组
-    GpuNoiseInstance* octaves = reinterpret_cast<GpuNoiseInstance*>(
-        result.data() + octaveArrayOffset);
+    GpuPerlinOctaveMeta* metas = reinterpret_cast<GpuPerlinOctaveMeta*>(
+        result.data() + metaArrayOffset);
+    GpuOctavePermTable* perms = reinterpret_cast<GpuOctavePermTable*>(
+        result.data() + permArrayOffset);
     
     uint32_t currentOctaveOffset = 0;
     
@@ -106,27 +114,21 @@ std::vector<uint8_t> GpuDataPacker::packNoiseData(const DensityIR& ir) {
         def.first.lowestFreqInputFactor = static_cast<float>(normalNoise.first.lowestFreqInputFactor);
         def.first.lowestFreqValueFactor = static_cast<float>(normalNoise.first.lowestFreqValueFactor);
         
-        // 写入 first 的所有八度
+        // 写入 first 的所有八度 (SoA)
         for (size_t j = 0; j < normalNoise.first.octaves.size(); j++) {
             const auto& octave = normalNoise.first.octaves[j];
-            GpuNoiseInstance& inst = octaves[currentOctaveOffset++];
+            uint32_t idx = currentOctaveOffset++;
             
-            // 复制 permutation 表 (uint8 -> int32)
+            // Meta (SoA)
+            metas[idx].xo = static_cast<float>(octave.xo);
+            metas[idx].yo = static_cast<float>(octave.yo);
+            metas[idx].zo = static_cast<float>(octave.zo);
+            metas[idx].amplitude = (j < normalNoise.first.amplitudes.size()) 
+                ? static_cast<float>(normalNoise.first.amplitudes[j]) : 0.0f;
+            
+            // Perm (SoA) - 只需要 256 项，shader 用 & 0xFF
             for (int k = 0; k < 256; k++) {
-                inst.permutation[k] = static_cast<int32_t>(octave.permutation[k]);
-                inst.permutation[k + 256] = inst.permutation[k];  // wrap
-            }
-            
-            // 偏移 (double -> float)
-            inst.xo = static_cast<float>(octave.xo);
-            inst.yo = static_cast<float>(octave.yo);
-            inst.zo = static_cast<float>(octave.zo);
-            
-            // 振幅 (从 amplitudes 数组)
-            if (j < normalNoise.first.amplitudes.size()) {
-                inst.amplitude = static_cast<float>(normalNoise.first.amplitudes[j]);
-            } else {
-                inst.amplitude = 0.0f;
+                perms[idx].perm[k] = static_cast<int32_t>(octave.permutation[k]);
             }
         }
         
@@ -137,24 +139,19 @@ std::vector<uint8_t> GpuDataPacker::packNoiseData(const DensityIR& ir) {
         def.second.lowestFreqInputFactor = static_cast<float>(normalNoise.second.lowestFreqInputFactor);
         def.second.lowestFreqValueFactor = static_cast<float>(normalNoise.second.lowestFreqValueFactor);
         
-        // 写入 second 的所有八度
+        // 写入 second 的所有八度 (SoA)
         for (size_t j = 0; j < normalNoise.second.octaves.size(); j++) {
             const auto& octave = normalNoise.second.octaves[j];
-            GpuNoiseInstance& inst = octaves[currentOctaveOffset++];
+            uint32_t idx = currentOctaveOffset++;
+            
+            metas[idx].xo = static_cast<float>(octave.xo);
+            metas[idx].yo = static_cast<float>(octave.yo);
+            metas[idx].zo = static_cast<float>(octave.zo);
+            metas[idx].amplitude = (j < normalNoise.second.amplitudes.size())
+                ? static_cast<float>(normalNoise.second.amplitudes[j]) : 0.0f;
             
             for (int k = 0; k < 256; k++) {
-                inst.permutation[k] = static_cast<int32_t>(octave.permutation[k]);
-                inst.permutation[k + 256] = inst.permutation[k];
-            }
-            
-            inst.xo = static_cast<float>(octave.xo);
-            inst.yo = static_cast<float>(octave.yo);
-            inst.zo = static_cast<float>(octave.zo);
-            
-            if (j < normalNoise.second.amplitudes.size()) {
-                inst.amplitude = static_cast<float>(normalNoise.second.amplitudes[j]);
-            } else {
-                inst.amplitude = 0.0f;
+                perms[idx].perm[k] = static_cast<int32_t>(octave.permutation[k]);
             }
         }
         
@@ -324,6 +321,146 @@ std::vector<uint8_t> GpuDataPacker::packBlendedNoiseData(const DensityIR& ir) {
             dst.zo = static_cast<float>(src.zo);
             dst.amplitude = (i < bn.mainNoise.amplitudes.size()) ?
                 static_cast<float>(bn.mainNoise.amplitudes[i]) : 0.0f;
+        }
+    }
+    
+    return result;
+}
+
+// ============================================================================
+// EndIslandNoise 数据打包 (末地岛屿噪声)
+// ============================================================================
+
+std::vector<uint8_t> GpuDataPacker::packEndIslandNoiseData(const DensityIR& ir) {
+    std::vector<uint8_t> result;
+    
+    if (ir.endIslandData.empty()) {
+        return result;
+    }
+    
+    uint32_t instanceCount = static_cast<uint32_t>(ir.endIslandData.size());
+    
+    // 布局: DataHeader (16 bytes) + GpuEndIslandInstance[] (每个 1048 bytes)
+    // GpuEndIslandInstance: int32_t perm[256] + float xo,yo,zo + padding
+    constexpr size_t PERM_SIZE = 256 * sizeof(int32_t);  // 1024 bytes
+    constexpr size_t INSTANCE_SIZE = 1040;  // 对齐到 16 字节 (1024 + 12 + 4pad)
+    
+    size_t dataHeaderSize = 16;  // 简单头部: instanceCount + padding
+    size_t totalSize = dataHeaderSize + instanceCount * INSTANCE_SIZE;
+    
+    result.resize(totalSize, 0);
+    
+    // 写入头部
+    uint32_t* header = reinterpret_cast<uint32_t*>(result.data());
+    header[0] = instanceCount;
+    header[1] = static_cast<uint32_t>(dataHeaderSize);  // 数据起始偏移
+    header[2] = 0;  // reserved
+    header[3] = 0;  // reserved
+    
+    // 写入每个实例
+    for (uint32_t i = 0; i < instanceCount; i++) {
+        const auto& island = ir.endIslandData[i];
+        uint8_t* instancePtr = result.data() + dataHeaderSize + i * INSTANCE_SIZE;
+        
+        // 写入 permutation (只使用前 256 项)
+        int32_t* perm = reinterpret_cast<int32_t*>(instancePtr);
+        for (int j = 0; j < 256; j++) {
+            perm[j] = island.islandNoise.permutation[j];
+        }
+        
+        // 写入 xo, yo, zo (转为 float)
+        float* offsets = reinterpret_cast<float*>(instancePtr + PERM_SIZE);
+        offsets[0] = static_cast<float>(island.islandNoise.xo);
+        offsets[1] = static_cast<float>(island.islandNoise.yo);
+        offsets[2] = static_cast<float>(island.islandNoise.zo);
+        offsets[3] = 0.0f;  // padding
+    }
+    
+    return result;
+}
+
+// ============================================================================
+// PerlinSimplexNoise 数据打包 (装饰阶段噪声)
+// ============================================================================
+
+std::vector<uint8_t> GpuDataPacker::packPerlinSimplexNoiseData(const DensityIR& ir) {
+    std::vector<uint8_t> result;
+    
+    if (ir.perlinSimplexData.empty()) {
+        return result;
+    }
+    
+    // 统计总八度数 (只计算有效的八度)
+    uint32_t instanceCount = static_cast<uint32_t>(ir.perlinSimplexData.size());
+    uint32_t totalOctaveCount = 0;
+    
+    for (const auto& ps : ir.perlinSimplexData) {
+        for (int i = 0; i < ps.octaveCount && i < PerlinSimplexNoiseData::MAX_OCTAVES; i++) {
+            if (ps.octaveValid[i]) {
+                totalOctaveCount++;
+            }
+        }
+    }
+    
+    // 计算布局
+    size_t headerSize = sizeof(GpuPerlinSimplexDataHeader);
+    size_t instanceHeadersSize = instanceCount * sizeof(GpuPerlinSimplexHeader);
+    size_t octaveArraySize = totalOctaveCount * sizeof(GpuSimplexOctave);
+    
+    size_t headerArrayOffset = headerSize;
+    size_t octaveArrayOffset = headerArrayOffset + instanceHeadersSize;
+    octaveArrayOffset = (octaveArrayOffset + 15) & ~15; // 16 字节对齐
+    
+    size_t totalSize = octaveArrayOffset + octaveArraySize;
+    result.resize(totalSize, 0);
+    
+    // 写入数据头部
+    auto* dataHeader = reinterpret_cast<GpuPerlinSimplexDataHeader*>(result.data());
+    dataHeader->instanceCount = instanceCount;
+    dataHeader->totalOctaveCount = totalOctaveCount;
+    dataHeader->headerArrayOffset = static_cast<uint32_t>(headerArrayOffset);
+    dataHeader->octaveArrayOffset = static_cast<uint32_t>(octaveArrayOffset);
+    
+    // 获取指针
+    auto* instanceHeaders = reinterpret_cast<GpuPerlinSimplexHeader*>(
+        result.data() + headerArrayOffset);
+    auto* octaves = reinterpret_cast<GpuSimplexOctave*>(
+        result.data() + octaveArrayOffset);
+    
+    uint32_t currentOctaveOffset = 0;
+    
+    for (uint32_t i = 0; i < instanceCount; i++) {
+        const auto& ps = ir.perlinSimplexData[i];
+        auto& header = instanceHeaders[i];
+        
+        header.highestFreqInputFactor = static_cast<float>(ps.highestFreqInputFactor);
+        header.highestFreqValueFactor = static_cast<float>(ps.highestFreqValueFactor);
+        header.octaveCount = static_cast<uint32_t>(ps.octaveCount);
+        header.octaveArrayOffset = currentOctaveOffset;
+        
+        // 构建有效八度掩码
+        uint32_t validMask = 0;
+        for (int j = 0; j < ps.octaveCount && j < PerlinSimplexNoiseData::MAX_OCTAVES; j++) {
+            if (ps.octaveValid[j]) {
+                validMask |= (1u << j);
+            }
+        }
+        header.octaveValidMask = validMask;
+        
+        // 写入有效八度数据
+        for (int j = 0; j < ps.octaveCount && j < PerlinSimplexNoiseData::MAX_OCTAVES; j++) {
+            if (!ps.octaveValid[j]) continue;
+            
+            const auto& srcOctave = ps.octaves[j];
+            auto& dstOctave = octaves[currentOctaveOffset++];
+            
+            // 复制 permutation (只需要 256 项)
+            for (int k = 0; k < 256; k++) {
+                dstOctave.permutation[k] = static_cast<int32_t>(srcOctave.permutation[k]);
+            }
+            
+            dstOctave.xo = static_cast<float>(srcOctave.xo);
+            dstOctave.yo = static_cast<float>(srcOctave.yo);
         }
     }
     

@@ -135,6 +135,18 @@ struct IRCompileResult {
  * 使用 NodeGeneratorRegistry 注册自定义节点生成器
  * 使用 GLSLLibraryExtension 注入自定义 GLSL 库
  */
+/**
+ * @brief Y-invariant 缓存节点信息
+ * 
+ * 用于跟踪 FlatCache/Cache2D 节点，这些节点的子树只依赖 (x,z) 而不依赖 y。
+ * 可以在 y=0 时预计算并存储到共享内存，供所有 y 层复用。
+ */
+struct Cache2DNodeInfo {
+    uint32_t nodeIndex;       // 节点在 IR 中的索引
+    uint32_t sharedMemSlot;   // 共享内存槽位索引
+    generator::IRNodeType cacheType;  // FlatCache 或 Cache2D
+};
+
 class DensityIRCompiler {
 public:
     DensityIRCompiler() = default;
@@ -179,12 +191,22 @@ private:
     std::unordered_map<uint32_t, std::string> m_nodeVarMap; // 节点 -> 变量名映射
     const generator::DensityIR* m_currentIR = nullptr;
     
+    // Y-invariant 优化状态
+    std::vector<Cache2DNodeInfo> m_cache2dNodes;  // 所有 FlatCache/Cache2D 节点
+    bool m_inPhase2 = false;  // 当前是否在 Phase 2 (3D 计算阶段)
+    
     // 代码生成
     void emitHeader();
     void emitBindings();
+    void emitSharedMemoryDecls();  // 新增：生成共享内存声明
     void emitNoiseLibrary();
     void emitMainFunction();
     void emitFooter();
+    
+    // Y-invariant 分析
+    void analyzeCache2DNodes();   // 新增：分析并收集 Cache2D 节点
+    void emitPhase1Code();        // 新增：生成 Phase 1 (2D 预计算) 代码
+    void emitPhase2Code();        // 新增：生成 Phase 2 (3D 计算) 代码
     
     /**
      * @brief 访问并编译一个节点
@@ -242,6 +264,13 @@ std::string getBlendedNoiseLibraryGLSL();
  * 依赖于 uEndIsland SSBO，只在有 EndIsland 节点时添加
  */
 std::string getEndIslandLibraryGLSL();
+
+/**
+ * @brief 获取 PerlinSimplexNoise 专用函数 GLSL 代码
+ * 包含多八度 2D Simplex Noise
+ * 依赖于 uPerlinSimplex SSBO，只在有 PerlinSimplexNoise 节点时添加
+ */
+std::string getPerlinSimplexNoiseLibraryGLSL();
 
 /**
  * @brief 生成 Perlin 噪声查找的 GLSL 代码

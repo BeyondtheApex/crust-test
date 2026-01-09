@@ -114,7 +114,7 @@ public class DensityIRInterpreter {
             throw new IllegalArgumentException("Invalid IR magic: " + Integer.toHexString(magic));
         }
         int version = buf.getInt();
-        if (version < 1 || version > 5) {
+        if (version < 1 || version > 6) {
             throw new IllegalArgumentException("Unsupported IR version: " + version);
         }
         
@@ -144,7 +144,7 @@ public class DensityIRInterpreter {
                 int endIslandCount = buf.getInt();
                 int endIslandOffset = buf.getInt();
                 int endIslandSize = buf.getInt();
-                int reserved = buf.getInt();
+                // No reserved field in v4
             }
             
             // v5+ PerlinSimplexNoise data
@@ -152,7 +152,17 @@ public class DensityIRInterpreter {
                 int perlinSimplexCount = buf.getInt();
                 int perlinSimplexOffset = buf.getInt();
                 int perlinSimplexSize = buf.getInt();
-                int reserved5 = buf.getInt();
+                // No reserved field in v5
+            }
+            
+            // v6+ BiomeSearchTree data
+            if (version >= 6) {
+                int biomeEntryCount = buf.getInt();
+                int biomeEntryOffset = buf.getInt();
+                int biomeEntrySize = buf.getInt();
+                int reserved6_1 = buf.getInt();
+                int reserved6_2 = buf.getInt();
+                int reserved6_3 = buf.getInt(); // C++ struct padding for 8-byte alignment
             }
         }
         

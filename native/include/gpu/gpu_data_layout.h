@@ -129,10 +129,10 @@ struct alignas(16) GpuNormalNoiseDef {
 static_assert(sizeof(GpuNormalNoiseDef) == 80, "GpuNormalNoiseDef must be 80 bytes");
 
 /**
- * @brief PerlinNoise 八度参数 (不含 permutation)
+ * @brief PerlinNoise 八度元数据 (SoA 布局，16 bytes)
  * 
- * 配合 GpuPerlinOctavePerm 使用，分离元数据和 permutation 表
- * 以便更好的缓存性能。
+ * SoA 布局优化：将元数据与 permutation 表分离存储
+ * 元数据数组在 permutation 数组之前，提高缓存效率
  */
 struct GpuPerlinOctaveMeta {
     float xo, yo, zo;       // 原点偏移 (从 double 转换)
@@ -142,35 +142,33 @@ struct GpuPerlinOctaveMeta {
 static_assert(sizeof(GpuPerlinOctaveMeta) == 16, "GpuPerlinOctaveMeta must be 16 bytes");
 
 /**
- * @brief 单个噪声八度实例的 GPU 数据 (2080 bytes)
+ * @brief PerlinNoise 八度 Permutation 表 (SoA 布局，1024 bytes)
  * 
- * 包含:
- * - Permutation 表 (512 个 int32，用于 wrap-around)
- * - 原点偏移 (xo, yo, zo)
- * - 该八度的振幅
+ * 256 个 int32，shader 中使用 (permIdx & 0xFF) 访问
+ * 不再需要 wrap-around 复制
  */
-struct alignas(16) GpuNoiseInstance {
-    int32_t permutation[512];   // Permutation 表 (已 wrap: perm[i] == perm[i+256])
-    float xo, yo, zo;           // 原点偏移 (从 double 转换)
-    float amplitude;            // 该八度的振幅 (amplitudes[i])
+struct alignas(16) GpuOctavePermTable {
+    int32_t perm[256];  // Permutation 表 (仅 256 项，shader 用 & 0xFF)
 };
 
-static_assert(sizeof(GpuNoiseInstance) == 2064, "GpuNoiseInstance size check");
+static_assert(sizeof(GpuOctavePermTable) == 1024, "GpuOctavePermTable must be 1024 bytes");
 
 /**
  * @brief 噪声数据缓冲区头部 (32 bytes)
  * 
- * 新布局支持 NormalNoise 的多八度结构：
+ * SoA 布局:
  * Header (32 bytes)
  * └─ GpuNormalNoiseDef[normalNoiseCount]  // NormalNoise 定义数组
- * └─ GpuNoiseInstance[octaveCount]        // 所有八度的扁平数组
+ * └─ GpuPerlinOctaveMeta[octaveCount]     // 元数据数组 (xo, yo, zo, amplitude)
+ * └─ GpuOctavePermTable[octaveCount]      // Permutation 表数组
  */
 struct GpuNoiseDataHeader {
     uint32_t normalNoiseCount;  // NormalNoise 实例数量
     uint32_t octaveCount;       // 总八度数量 (所有 first + second 八度)
     uint32_t defArrayOffset;    // GpuNormalNoiseDef 数组偏移 (从 Header 开始)
-    uint32_t octaveArrayOffset; // GpuNoiseInstance 数组偏移 (从 Header 开始)
-    uint32_t _pad[4];
+    uint32_t metaArrayOffset;   // GpuPerlinOctaveMeta 数组偏移 (SoA)
+    uint32_t permArrayOffset;   // GpuOctavePermTable 数组偏移 (SoA)
+    uint32_t _pad[3];
 };
 
 static_assert(sizeof(GpuNoiseDataHeader) == 32, "GpuNoiseDataHeader must be 32 bytes");
@@ -249,6 +247,55 @@ struct GpuBlendedNoiseHeader {
 };
 
 // ============================================================================
+// Set 1, Binding 3: PerlinSimplexNoise 数据 (装饰阶段噪声)
+// ============================================================================
+
+/**
+ * @brief SimplexNoise 八度数据 (GPU 格式)
+ * 
+ * 用于 2D simplex noise 计算，每个八度包含:
+ * - permutation 表 (256 int32)
+ * - 原点偏移 (xo, yo)
+ */
+struct alignas(16) GpuSimplexOctave {
+    int32_t permutation[256];   // Permutation 表 (256 项, shader 用 & 0xFF)
+    float xo, yo;               // 原点偏移 (从 double 转换)
+    float _pad[2];              // 对齐到 16 字节
+};
+
+// 256 * 4 + 2 * 4 + 2 * 4 = 1024 + 8 + 8 = 1040
+static_assert(sizeof(GpuSimplexOctave) == 1040, "GpuSimplexOctave size check");
+
+/**
+ * @brief PerlinSimplexNoise 实例头部 (32 bytes)
+ * 
+ * 多八度 simplex 噪声，用于装饰阶段的植被/温度采样
+ */
+struct alignas(16) GpuPerlinSimplexHeader {
+    float highestFreqInputFactor;   // pow(2, lastOctave) - 频率缩放
+    float highestFreqValueFactor;   // 1 / (pow(2, octaveCount) - 1) - 值归一化
+    uint32_t octaveCount;           // 八度数量 (最大 16)
+    uint32_t octaveValidMask;       // 每位表示对应八度是否有效
+    uint32_t octaveArrayOffset;     // GpuSimplexOctave[] 偏移
+    uint32_t _pad[3];
+};
+
+static_assert(sizeof(GpuPerlinSimplexHeader) == 32, "GpuPerlinSimplexHeader must be 32 bytes");
+
+/**
+ * @brief PerlinSimplexNoise 数据缓冲区头部
+ */
+struct GpuPerlinSimplexDataHeader {
+    uint32_t instanceCount;     // PerlinSimplexNoise 实例数量
+    uint32_t totalOctaveCount;  // 所有实例的八度总数
+    uint32_t headerArrayOffset; // GpuPerlinSimplexHeader[] 偏移
+    uint32_t octaveArrayOffset; // GpuSimplexOctave[] 偏移
+    uint32_t _pad[4];
+};
+
+static_assert(sizeof(GpuPerlinSimplexDataHeader) == 32, "GpuPerlinSimplexDataHeader must be 32 bytes");
+
+// ============================================================================
 // 数据打包工具
 // ============================================================================
 
@@ -291,6 +338,20 @@ public:
      * @return 打包后的字节数据
      */
     static std::vector<uint8_t> packBlendedNoiseData(const generator::DensityIR& ir);
+    
+    /**
+     * @brief 打包 EndIslandNoise 数据 (末地岛屿噪声)
+     * @param ir DensityIR 对象
+     * @return 打包后的字节数据
+     */
+    static std::vector<uint8_t> packEndIslandNoiseData(const generator::DensityIR& ir);
+    
+    /**
+     * @brief 打包 PerlinSimplexNoise 数据 (装饰阶段噪声)
+     * @param ir DensityIR 对象
+     * @return 打包后的字节数据
+     */
+    static std::vector<uint8_t> packPerlinSimplexNoiseData(const generator::DensityIR& ir);
 };
 
 } // namespace gpu

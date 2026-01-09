@@ -185,7 +185,9 @@ GpuResult IRGpuExecutor::createDescriptorSetLayouts() {
     // Binding 0: NoiseData (SSBO)
     // Binding 1: SplineData (SSBO)
     // Binding 2: BlendedNoiseData (SSBO)
-    VkDescriptorSetLayoutBinding set1Bindings[3] = {};
+    // Binding 3: EndIslandData (SSBO)
+    // Binding 4: PerlinSimplexData (SSBO)
+    VkDescriptorSetLayoutBinding set1Bindings[5] = {};
     
     set1Bindings[0].binding = 0;
     set1Bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -202,9 +204,19 @@ GpuResult IRGpuExecutor::createDescriptorSetLayouts() {
     set1Bindings[2].descriptorCount = 1;
     set1Bindings[2].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     
+    set1Bindings[3].binding = 3;
+    set1Bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    set1Bindings[3].descriptorCount = 1;
+    set1Bindings[3].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    
+    set1Bindings[4].binding = 4;
+    set1Bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    set1Bindings[4].descriptorCount = 1;
+    set1Bindings[4].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    
     VkDescriptorSetLayoutCreateInfo set1Info{};
     set1Info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    set1Info.bindingCount = 3;
+    set1Info.bindingCount = 5;
     set1Info.pBindings = set1Bindings;
     
     if (vkCreateDescriptorSetLayout(device, &set1Info, nullptr, &m_set1Layout) != VK_SUCCESS) {
@@ -370,6 +382,24 @@ GpuResult IRGpuExecutor::createBuffers(const DensityIR& ir) {
         &m_blendedNoiseSSBO);
     if (result != GpuResult::Success) return result;
     
+    // EndIsland SSBO (Set 1, Binding 3)
+    auto endIslandData = GpuDataPacker::packEndIslandNoiseData(ir);
+    size_t endIslandSize = endIslandData.empty() ? 16 : endIslandData.size();
+    result = resourceSystem.createBuffer(
+        endIslandSize,
+        BufferUsage::StorageBuffer | BufferUsage::TransferDst,
+        &m_endIslandSSBO);
+    if (result != GpuResult::Success) return result;
+    
+    // PerlinSimplex SSBO (Set 1, Binding 4)
+    auto perlinSimplexData = GpuDataPacker::packPerlinSimplexNoiseData(ir);
+    size_t perlinSimplexSize = perlinSimplexData.empty() ? 16 : perlinSimplexData.size();
+    result = resourceSystem.createBuffer(
+        perlinSimplexSize,
+        BufferUsage::StorageBuffer | BufferUsage::TransferDst,
+        &m_perlinSimplexSSBO);
+    if (result != GpuResult::Success) return result;
+    
     GPU_LOG_DEBUG("[IRGpuExecutor] Buffers 创建成功");
     return GpuResult::Success;
 }
@@ -386,6 +416,8 @@ GpuResult IRGpuExecutor::uploadStaticData(const DensityIR& ir) {
     auto noiseData = GpuDataPacker::packNoiseData(ir);
     auto splineData = GpuDataPacker::packSplineData(ir);
     auto blendedData = GpuDataPacker::packBlendedNoiseData(ir);
+    auto endIslandData = GpuDataPacker::packEndIslandNoiseData(ir);
+    auto perlinSimplexData = GpuDataPacker::packPerlinSimplexNoiseData(ir);
     
     // 如果没有数据，填充空头部
     if (noiseData.empty()) {
@@ -396,6 +428,12 @@ GpuResult IRGpuExecutor::uploadStaticData(const DensityIR& ir) {
     }
     if (blendedData.empty()) {
         blendedData.resize(16, 0);
+    }
+    if (endIslandData.empty()) {
+        endIslandData.resize(16, 0);
+    }
+    if (perlinSimplexData.empty()) {
+        perlinSimplexData.resize(16, 0);
     }
     
     // 生成 DensityConfig 和 CoordLUT
@@ -466,6 +504,22 @@ GpuResult IRGpuExecutor::uploadStaticData(const DensityIR& ir) {
         return result;
     }
     
+    // 上传 EndIsland 数据
+    result = resourceSystem.uploadToBuffer(cmdBuffer, endIslandData.data(), endIslandData.size(),
+                                           m_endIslandSSBO.buffer, 0);
+    if (result != GpuResult::Success) {
+        vkDestroyCommandPool(core.getDevice(), tempPool, nullptr);
+        return result;
+    }
+    
+    // 上传 PerlinSimplex 数据
+    result = resourceSystem.uploadToBuffer(cmdBuffer, perlinSimplexData.data(), perlinSimplexData.size(),
+                                           m_perlinSimplexSSBO.buffer, 0);
+    if (result != GpuResult::Success) {
+        vkDestroyCommandPool(core.getDevice(), tempPool, nullptr);
+        return result;
+    }
+    
     vkEndCommandBuffer(cmdBuffer);
     
     // 提交并等待
@@ -479,8 +533,9 @@ GpuResult IRGpuExecutor::uploadStaticData(const DensityIR& ir) {
     
     vkDestroyCommandPool(core.getDevice(), tempPool, nullptr);
     
-    GPU_LOG_DEBUG("[IRGpuExecutor] 静态数据上传成功 (noise=%zu, spline=%zu, blended=%zu, lut=%zu bytes)",
+    GPU_LOG_DEBUG("[IRGpuExecutor] 静态数据上传成功 (noise=%zu, spline=%zu, blended=%zu, endIsland=%zu, perlinSimplex=%zu, lut=%zu bytes)",
                   noiseData.size(), splineData.size(), blendedData.size(), 
+                  endIslandData.size(), perlinSimplexData.size(),
                   coordLUT.size() * sizeof(CoordLUTEntry));
     return GpuResult::Success;
 }
@@ -508,8 +563,8 @@ GpuResult IRGpuExecutor::allocateDescriptorSets() {
 // ============================================================================
 
 GpuResult IRGpuExecutor::updateDescriptorSets() {
-    VkDescriptorBufferInfo bufferInfos[7] = {};
-    VkWriteDescriptorSet writes[7] = {};
+    VkDescriptorBufferInfo bufferInfos[9] = {};
+    VkWriteDescriptorSet writes[9] = {};
     
     // Set 0, Binding 0: CoordParams UBO
     bufferInfos[0].buffer = m_coordParamsUBO.buffer;
@@ -602,8 +657,34 @@ GpuResult IRGpuExecutor::updateDescriptorSets() {
     writes[6].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writes[6].pBufferInfo = &bufferInfos[6];
     
+    // Set 1, Binding 3: EndIsland SSBO
+    bufferInfos[7].buffer = m_endIslandSSBO.buffer;
+    bufferInfos[7].offset = 0;
+    bufferInfos[7].range = VK_WHOLE_SIZE;
+    
+    writes[7].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[7].dstSet = m_set1;
+    writes[7].dstBinding = 3;
+    writes[7].dstArrayElement = 0;
+    writes[7].descriptorCount = 1;
+    writes[7].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[7].pBufferInfo = &bufferInfos[7];
+    
+    // Set 1, Binding 4: PerlinSimplex SSBO
+    bufferInfos[8].buffer = m_perlinSimplexSSBO.buffer;
+    bufferInfos[8].offset = 0;
+    bufferInfos[8].range = VK_WHOLE_SIZE;
+    
+    writes[8].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[8].dstSet = m_set1;
+    writes[8].dstBinding = 4;
+    writes[8].dstArrayElement = 0;
+    writes[8].descriptorCount = 1;
+    writes[8].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[8].pBufferInfo = &bufferInfos[8];
+    
     auto& resourceSystem = ResourceSystem::instance();
-    resourceSystem.updateDescriptorSets(writes, 7);
+    resourceSystem.updateDescriptorSets(writes, 9);
     
     GPU_LOG_DEBUG("[IRGpuExecutor] 描述符集更新成功");
     return GpuResult::Success;
@@ -812,6 +893,8 @@ void IRGpuExecutor::shutdown() {
     resourceSystem.destroyBuffer(m_noiseDataSSBO);
     resourceSystem.destroyBuffer(m_splineDataSSBO);
     resourceSystem.destroyBuffer(m_blendedNoiseSSBO);
+    resourceSystem.destroyBuffer(m_endIslandSSBO);
+    resourceSystem.destroyBuffer(m_perlinSimplexSSBO);
     
     // 销毁 Pipeline
     if (m_pipeline != VK_NULL_HANDLE) {

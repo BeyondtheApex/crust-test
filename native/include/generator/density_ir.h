@@ -235,6 +235,132 @@ struct PerlinSimplexNoiseData {
     double getValue(double x, double y, bool useNoiseOffsets = true) const;
 };
 
+// =============================================================================
+// Biome Search Tree Structures (for MultiNoise biome selection)
+// =============================================================================
+
+/**
+ * @brief Climate parameter range (min/max pair, 16 bytes)
+ * 
+ * Matches Minecraft's Climate.Parameter with quantized long values.
+ * Values are scaled by 10000 (quantization factor).
+ */
+struct ClimateParameter {
+    int64_t min;    // Minimum value (quantized)
+    int64_t max;    // Maximum value (quantized)
+    
+    /**
+     * @brief Calculate distance from a point to this range
+     * @param point Quantized point value
+     * @return Distance (0 if point is within range)
+     */
+    int64_t distance(int64_t point) const {
+        int64_t aboveMax = point - max;
+        int64_t belowMin = min - point;
+        return aboveMax > 0 ? aboveMax : (belowMin > 0 ? belowMin : 0);
+    }
+};
+
+static_assert(sizeof(ClimateParameter) == 16, "ClimateParameter must be 16 bytes");
+
+/**
+ * @brief Target point for biome sampling (48 bytes)
+ * 
+ * Contains the 6 climate parameters sampled from NoiseRouter.
+ * All values are quantized (multiplied by 10000).
+ */
+struct ClimateTargetPoint {
+    int64_t temperature;
+    int64_t humidity;
+    int64_t continentalness;
+    int64_t erosion;
+    int64_t depth;
+    int64_t weirdness;
+    
+    /**
+     * @brief Create from unquantized float values
+     */
+    static ClimateTargetPoint fromFloats(float temp, float humid, float cont, 
+                                          float eros, float depth, float weird) {
+        constexpr float QUANT = 10000.0f;
+        return {
+            static_cast<int64_t>(temp * QUANT),
+            static_cast<int64_t>(humid * QUANT),
+            static_cast<int64_t>(cont * QUANT),
+            static_cast<int64_t>(eros * QUANT),
+            static_cast<int64_t>(depth * QUANT),
+            static_cast<int64_t>(weird * QUANT)
+        };
+    }
+};
+
+static_assert(sizeof(ClimateTargetPoint) == 48, "ClimateTargetPoint must be 48 bytes");
+
+/**
+ * @brief Biome parameter point defining a biome's climate requirements (128 bytes)
+ * 
+ * Contains 6 climate parameter ranges plus an offset value.
+ * The offset is added to fitness calculation to prefer certain biomes.
+ */
+struct BiomeParameterPoint {
+    ClimateParameter temperature;       // offset 0
+    ClimateParameter humidity;          // offset 16
+    ClimateParameter continentalness;   // offset 32
+    ClimateParameter erosion;           // offset 48
+    ClimateParameter depth;             // offset 64
+    ClimateParameter weirdness;         // offset 80
+    int64_t offset;                     // offset 96 (bias value, quantized)
+    
+    /**
+     * @brief Calculate fitness (squared distance) from a target point
+     * @param target Target climate values
+     * @return Squared distance (lower is better match)
+     */
+    int64_t fitness(const ClimateTargetPoint& target) const;
+};
+
+// 6 * 16 + 8 = 104 bytes
+static_assert(sizeof(BiomeParameterPoint) == 104, "BiomeParameterPoint must be 104 bytes");
+
+/**
+ * @brief Entry in the biome list (112 bytes)
+ * 
+ * Associates a BiomeParameterPoint with a biome ID.
+ */
+struct BiomeEntry {
+    BiomeParameterPoint parameters;     // Climate requirements (104 bytes)
+    uint32_t biomeId;                   // Biome ID (registry index or hash)
+    uint32_t _pad;                      // Padding to 8-byte align
+};
+
+// 104 + 4 + 4 = 112 bytes
+static_assert(sizeof(BiomeEntry) == 112, "BiomeEntry must be 112 bytes");
+
+/**
+ * @brief Biome search tree for efficient MultiNoise lookup
+ * 
+ * Uses a flat list with brute-force search for simplicity.
+ * For large biome counts, can be upgraded to R-tree.
+ */
+struct BiomeSearchTree {
+    std::vector<BiomeEntry> entries;
+    
+    /**
+     * @brief Find the best matching biome for a target point
+     * @param target Climate target point
+     * @return Biome ID of best match, or 0 if no entries
+     */
+    uint32_t findBiome(const ClimateTargetPoint& target) const;
+    
+    /**
+     * @brief Find biome with detailed fitness info
+     * @param target Climate target point
+     * @param outFitness Output: fitness value of best match
+     * @return Biome ID of best match
+     */
+    uint32_t findBiomeWithFitness(const ClimateTargetPoint& target, int64_t* outFitness) const;
+};
+
 /**
  * @brief Spline point for cubic spline interpolation (16 bytes)
  * 
@@ -374,6 +500,9 @@ public:
     // === PerlinSimplexNoise Data (for vegetation/temperature during decoration) ===
     std::vector<PerlinSimplexNoiseData> perlinSimplexData; // Multi-octave simplex noise
     
+    // === Biome Search Tree (for MultiNoise biome selection) ===
+    BiomeSearchTree biomeSearchTree;  // Biome parameter entries
+    
     // Root node index (usually 0)
     uint32_t rootIndex = 0;
     
@@ -448,23 +577,29 @@ private:
     void parsePerlinSimplexData(const uint8_t* data, size_t size, uint32_t offset, uint32_t count);
     
     /**
+     * @brief Parse BiomeSearchTree data from binary (v6)
+     */
+    void parseBiomeSearchTree(const uint8_t* data, size_t size, uint32_t offset, uint32_t count);
+    
+    /**
      * @brief Sample noise using internal noise data
      */
     double sampleNoise(uint32_t noiseIdx, double x, double y, double z) const;
 };
 
 /**
- * @brief Binary format header for serialization (96 bytes for v5+)
+ * @brief Binary format header for serialization (112 bytes for v6+)
  * 
  * Version 1: Basic IR without full noise data (48 bytes header)
  * Version 2: Includes complete noise data for accurate evaluation (64 bytes)
  * Version 3: Includes BlendedNoise data for 3D terrain noise (80 bytes)
  * Version 4: Includes EndIsland data for End dimension (80 bytes)
  * Version 5: Includes PerlinSimplexNoise for decoration (96 bytes)
+ * Version 6: Includes BiomeSearchTree for biome selection (112 bytes)
  */
 struct DensityIRHeader {
     uint32_t magic;             // 'CDIR' = 0x52494443
-    uint32_t version;           // Format version (1, 2, 3, 4, or 5)
+    uint32_t version;           // Format version (1, 2, 3, 4, 5, or 6)
     uint32_t nodeCount;         // Number of IR nodes
     uint32_t noiseCount;        // Number of noise params
     uint32_t splineCount;       // Number of spline entries
@@ -486,11 +621,17 @@ struct DensityIRHeader {
     uint32_t perlinSimplexCount;  // v5: Number of PerlinSimplexNoise entries
     uint32_t perlinSimplexOffset; // v5: Offset to PerlinSimplexNoise data
     uint32_t perlinSimplexSize;   // v5: Size of PerlinSimplexNoise data section
-    uint32_t _reserved1;          // Padding 1 for 8-byte alignment
-    uint32_t _reserved2;          // Padding 2 for 8-byte struct alignment (total 96 bytes)
+    // v6 extensions (for BiomeSearchTree):
+    uint32_t biomeEntryCount;     // v6: Number of BiomeEntry entries
+    uint32_t biomeEntryOffset;    // v6: Offset to BiomeEntry data
+    uint32_t biomeEntrySize;      // v6: Size of BiomeEntry data section
+    uint32_t _reserved1;          // Padding 1
+    uint32_t _reserved2;          // Padding 2
+    uint32_t _reserved3;          // Padding 3 for 8-byte alignment (total 112 bytes)
 };
 
-static_assert(sizeof(DensityIRHeader) == 96, "Header should be 96 bytes for v5");
+// Header layout: 8*4 + 2*8 + 4*4 + 3*4 + 3*4 + 6*4 = 32 + 16 + 16 + 12 + 12 + 24 = 112 bytes
+static_assert(sizeof(DensityIRHeader) == 112, "Header should be 112 bytes for v6");
 
 /**
  * @brief Named function registry for reference resolution

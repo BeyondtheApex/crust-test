@@ -17,7 +17,8 @@
     "BlockEntityMixin",
     "IOWorkerMixin",
     "ChunkMapMixin",
-    "ServerChunkCacheMixin"
+    "ServerChunkCacheMixin",
+    "MultiNoiseBiomeSourceAccessor"
   ],
   "client": [
   ],

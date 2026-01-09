@@ -435,6 +435,52 @@ TEST_F(IRGpuExecutorTest, CpuGpuComparisonMul) {
     executor.shutdown();
 }
 
+// ============================================================================
+// PerlinSimplexNoise CPU/GPU 对比测试
+// ============================================================================
+
+TEST_F(IRGpuExecutorTest, PerlinSimplexNoiseDataPacking) {
+    if (!m_gpuAvailable) GTEST_SKIP();
+    
+    // 创建一个包含 PerlinSimplexNoise 数据的 IR
+    auto ir = createConstantIR(0.0f);  // 基础 IR
+    
+    // 手动创建一个 PerlinSimplexNoise 实例
+    PerlinSimplexNoiseData psData;
+    psData.octaveCount = 4;
+    psData.highestFreqInputFactor = 8.0;  // pow(2, 3) = 8
+    psData.highestFreqValueFactor = 1.0 / 15.0;  // 1 / (pow(2, 4) - 1)
+    
+    // 初始化所有八度为有效
+    for (int i = 0; i < psData.octaveCount; i++) {
+        psData.octaveValid[i] = true;
+        // 初始化 permutation 表
+        for (int j = 0; j < 512; j++) {
+            psData.octaves[i].permutation[j] = (j * 37 + i * 17) % 256;
+        }
+        psData.octaves[i].xo = i * 0.5;
+        psData.octaves[i].yo = i * 0.3;
+        psData.octaves[i].zo = 0.0;
+    }
+    
+    ir->perlinSimplexData.push_back(psData);
+    
+    // 初始化 executor
+    IRGpuExecutor executor;
+    ASSERT_EQ(executor.initialize(*ir), GpuResult::Success);
+    
+    // 获取生成的 GLSL 代码，验证包含 PerlinSimplex 相关代码
+    const auto& glsl = executor.getGeneratedGLSL();
+    EXPECT_NE(glsl.find("uPerlinSimplex"), std::string::npos)
+        << "GLSL should contain uPerlinSimplex SSBO";
+    EXPECT_NE(glsl.find("computePerlinSimplexNoise"), std::string::npos)
+        << "GLSL should contain computePerlinSimplexNoise function";
+    
+    std::cout << "PerlinSimplexNoise GLSL generation verified" << std::endl;
+    
+    executor.shutdown();
+}
+
 } // namespace test
 } // namespace gpu
 } // namespace crust

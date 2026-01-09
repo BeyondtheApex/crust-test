@@ -77,7 +77,7 @@ public class DensityFunctionSerializer {
     private static final byte NODE_REFERENCE = 51;
     
     private static final int MAGIC = 0x52494443; // 'CDIR'
-    private static final int VERSION = 5;  // v5: includes PerlinSimplexNoise support
+    private static final int VERSION = 6;  // v6: includes BiomeSearchTree support
     private static final int NO_CHILD = 0xFFFFFFFF;
     
     // Serialization state
@@ -98,6 +98,9 @@ public class DensityFunctionSerializer {
     
     // Full PerlinSimplexNoise data for decoration (vegetation/temperature)
     private final List<PerlinSimplexNoiseFullData> perlinSimplexFullData = new ArrayList<>();
+    
+    // Biome search tree entries for MultiNoiseBiomeSource
+    private final List<BiomeEntryData> biomeEntries = new ArrayList<>();
     
     // Keep references to actual NormalNoise objects for Java IR evaluation
     private final List<NormalNoise> noiseObjects = new ArrayList<>();
@@ -233,11 +236,43 @@ public class DensityFunctionSerializer {
         noiseFullData.clear();
         blendedNoiseFullData.clear();  // Clear BlendedNoise full data
         endIslandFullData.clear();      // Clear EndIsland full data
+        perlinSimplexFullData.clear();  // Clear PerlinSimplexNoise full data
+        biomeEntries.clear();           // Clear BiomeSearchTree data
         noiseObjects.clear();
         blendedNoiseObjects.clear();  // Clear blended noises too
         splines.clear();
         functionToIndex.clear();
         constantCache.clear();  // Clear constant cache too
+        
+        int rootIndex = serializeNode(root);
+        
+        return buildBinary(rootIndex, root.minValue(), root.maxValue());
+    }
+    
+    /**
+     * Serialize a DensityFunction tree to binary format, preserving pre-added
+     * PerlinSimplexNoise data (for testing purposes).
+     */
+    public byte[] serializePreservingPerlinSimplex(DensityFunction root) {
+        // Save pre-added PerlinSimplexNoise data
+        List<PerlinSimplexNoiseFullData> savedPerlinSimplex = new ArrayList<>(perlinSimplexFullData);
+        
+        nodes.clear();
+        noises.clear();
+        noiseFullData.clear();
+        blendedNoiseFullData.clear();
+        endIslandFullData.clear();
+        // Don't clear perlinSimplexFullData here - restore it instead
+        biomeEntries.clear();
+        noiseObjects.clear();
+        blendedNoiseObjects.clear();
+        splines.clear();
+        functionToIndex.clear();
+        constantCache.clear();
+        
+        // Restore pre-added PerlinSimplexNoise data
+        perlinSimplexFullData.clear();
+        perlinSimplexFullData.addAll(savedPerlinSimplex);
         
         int rootIndex = serializeNode(root);
         
@@ -275,6 +310,55 @@ public class DensityFunctionSerializer {
         result.put("vein_gap", serialize(router.veinGap()));
         
         return result;
+    }
+    
+    /**
+     * Add biome entries from a Climate.ParameterList for BiomeSearchTree serialization.
+     * Call this before serialize() to include biome data in the output.
+     * 
+     * @param parameterList The biome parameter list (from MultiNoiseBiomeSource.parameters())
+     * @param biomeRegistry Function to convert biome object to registry ID
+     */
+    public <T> void addBiomeSearchTree(Climate.ParameterList<T> parameterList, java.util.function.ToIntFunction<T> biomeRegistry) {
+        biomeEntries.clear();
+        
+        for (com.mojang.datafixers.util.Pair<Climate.ParameterPoint, T> pair : parameterList.values()) {
+            Climate.ParameterPoint params = pair.getFirst();
+            T biome = pair.getSecond();
+            
+            BiomeEntryData entry = new BiomeEntryData();
+            
+            // Extract 6 ClimateParameter ranges
+            entry.temperatureMin = params.temperature().min();
+            entry.temperatureMax = params.temperature().max();
+            entry.humidityMin = params.humidity().min();
+            entry.humidityMax = params.humidity().max();
+            entry.continentalnessMin = params.continentalness().min();
+            entry.continentalnessMax = params.continentalness().max();
+            entry.erosionMin = params.erosion().min();
+            entry.erosionMax = params.erosion().max();
+            entry.depthMin = params.depth().min();
+            entry.depthMax = params.depth().max();
+            entry.weirdnessMin = params.weirdness().min();
+            entry.weirdnessMax = params.weirdness().max();
+            
+            // Offset
+            entry.offset = params.offset();
+            
+            // Biome ID
+            entry.biomeId = biomeRegistry.applyAsInt(biome);
+            
+            biomeEntries.add(entry);
+        }
+        
+        LOGGER.info("Added {} biome entries to BiomeSearchTree", biomeEntries.size());
+    }
+    
+    /**
+     * Get the number of biome entries currently loaded
+     */
+    public int getBiomeEntryCount() {
+        return biomeEntries.size();
     }
     
     /**
@@ -769,7 +853,7 @@ public class DensityFunctionSerializer {
     
     private byte[] buildBinary(int rootIndex, double minValue, double maxValue) {
         // Calculate sizes (must match C++ struct sizes)
-        int headerSize = 96;  // Extended header v5: includes PerlinSimplexNoise support (96 bytes with padding)
+        int headerSize = 112;  // Extended header v6: includes BiomeSearchTree support (112 bytes with padding)
         int nodeSize = 48;    // Padded to 48 bytes for alignment
         int noiseParamSize = 48; // seedOffset(8) + xzScale(8) + yScale(8) + octaves+pad(4) + pad(4) + ampLow(8) + ampHigh(8)
         int splineEntrySize = 8; // 4 bytes pointCount + 4 bytes pointOffset
@@ -812,6 +896,10 @@ public class DensityFunctionSerializer {
             perlinSimplexDataSize += ps.getSerializedSize();
         }
         
+        // Calculate BiomeSearchTree data size (v6)
+        int biomeEntryDataSize = biomeEntries.size() * BiomeEntryData.getSerializedSize();
+        int biomeEntryCount = biomeEntries.size();
+        
         int noiseDataOffset = headerSize 
             + nodes.size() * nodeSize
             + noises.size() * noiseParamSize
@@ -821,15 +909,16 @@ public class DensityFunctionSerializer {
         int blendedNoiseDataOffset = noiseDataOffset + noiseDataSize;
         int endIslandDataOffset = blendedNoiseDataOffset + blendedNoiseDataSize;
         int perlinSimplexDataOffset = endIslandDataOffset + endIslandDataSize;
+        int biomeEntryDataOffset = perlinSimplexDataOffset + perlinSimplexDataSize;
         
-        int totalSize = perlinSimplexDataOffset + perlinSimplexDataSize;
+        int totalSize = biomeEntryDataOffset + biomeEntryDataSize;
         
         ByteBuffer buffer = ByteBuffer.allocate(totalSize);
         buffer.order(ByteOrder.LITTLE_ENDIAN);
         
-        // Write extended header (96 bytes) - Version 5 includes PerlinSimplexNoise data
+        // Write extended header (112 bytes) - Version 6 includes BiomeSearchTree data
         buffer.putInt(MAGIC);
-        buffer.putInt(VERSION);  // Version 5: includes PerlinSimplexNoise
+        buffer.putInt(VERSION);  // Version 6: includes BiomeSearchTree
         buffer.putInt(nodes.size());
         buffer.putInt(noises.size());
         buffer.putInt(splines.size());
@@ -848,8 +937,12 @@ public class DensityFunctionSerializer {
         buffer.putInt(perlinSimplexCount);     // v5: Number of PerlinSimplexNoise entries
         buffer.putInt(perlinSimplexDataOffset); // v5: Offset to PerlinSimplexNoise data
         buffer.putInt(perlinSimplexDataSize);   // v5: Size of PerlinSimplexNoise data section
-        buffer.putInt(0);                       // v5: Reserved padding 1
-        buffer.putInt(0);                       // v5: Reserved padding 2 (for 8-byte struct alignment, total 96 bytes)
+        buffer.putInt(biomeEntryCount);         // v6: Number of BiomeEntry entries
+        buffer.putInt(biomeEntryDataOffset);    // v6: Offset to BiomeEntry data
+        buffer.putInt(biomeEntryDataSize);      // v6: Size of BiomeEntry data section
+        buffer.putInt(0);                       // v6: Reserved padding 1
+        buffer.putInt(0);                       // v6: Reserved padding 2
+        buffer.putInt(0);                       // v6: Reserved padding 3 (for C++ struct 8-byte alignment, total 112 bytes)
         
         // Write nodes
         for (IRNode node : nodes) {
@@ -902,6 +995,11 @@ public class DensityFunctionSerializer {
         // Write PerlinSimplexNoise data (v5)
         for (PerlinSimplexNoiseFullData ps : perlinSimplexFullData) {
             ps.writeTo(buffer);
+        }
+        
+        // Write BiomeSearchTree data (v6)
+        for (BiomeEntryData entry : biomeEntries) {
+            entry.writeTo(buffer);
         }
         
         return buffer.array();
@@ -1328,6 +1426,50 @@ public class DensityFunctionSerializer {
                 }
             }
             return size;
+        }
+    }
+    
+    /**
+     * Biome entry data for BiomeSearchTree serialization.
+     * Matches C++ BiomeEntry struct (112 bytes).
+     */
+    private static class BiomeEntryData {
+        // ClimateParameter: min (8 bytes) + max (8 bytes) = 16 bytes each
+        // 6 parameters = 96 bytes
+        long temperatureMin, temperatureMax;
+        long humidityMin, humidityMax;
+        long continentalnessMin, continentalnessMax;
+        long erosionMin, erosionMax;
+        long depthMin, depthMax;
+        long weirdnessMin, weirdnessMax;
+        long offset;        // Bias value (8 bytes)
+        int biomeId;        // Biome registry ID (4 bytes)
+        // Padding to 112 bytes: 4 bytes
+        
+        void writeTo(ByteBuffer buf) {
+            // Write 6 ClimateParameter ranges (6 * 16 = 96 bytes)
+            buf.putLong(temperatureMin);
+            buf.putLong(temperatureMax);
+            buf.putLong(humidityMin);
+            buf.putLong(humidityMax);
+            buf.putLong(continentalnessMin);
+            buf.putLong(continentalnessMax);
+            buf.putLong(erosionMin);
+            buf.putLong(erosionMax);
+            buf.putLong(depthMin);
+            buf.putLong(depthMax);
+            buf.putLong(weirdnessMin);
+            buf.putLong(weirdnessMax);
+            // Write offset (8 bytes)
+            buf.putLong(offset);
+            // Write biomeId (4 bytes) + padding (4 bytes) = 8 bytes
+            buf.putInt(biomeId);
+            buf.putInt(0); // padding
+        }
+        
+        static int getSerializedSize() {
+            // 6 * 16 (parameters) + 8 (offset) + 4 (biomeId) + 4 (padding) = 112 bytes
+            return 112;
         }
     }
 }

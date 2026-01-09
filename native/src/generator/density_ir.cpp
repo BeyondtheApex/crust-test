@@ -32,7 +32,7 @@ std::unique_ptr<DensityIR> DensityIR::fromBinary(const uint8_t* data, size_t siz
     if (header->magic != MAGIC) {
         throw std::runtime_error("DensityIR: Invalid magic number");
     }
-    if (header->version < 1 || header->version > 5) {
+    if (header->version < 1 || header->version > 6) {
         throw std::runtime_error("DensityIR: Unsupported version");
     }
     
@@ -40,7 +40,8 @@ std::unique_ptr<DensityIR> DensityIR::fromBinary(const uint8_t* data, size_t siz
     bool isV3 = (header->version >= 3);
     bool isV4 = (header->version >= 4);
     bool isV5 = (header->version >= 5);
-    size_t headerSize = isV5 ? 96 : (isV4 ? 80 : (isV2Plus ? 64 : 48));
+    bool isV6 = (header->version >= 6);
+    size_t headerSize = isV6 ? 112 : (isV5 ? 96 : (isV4 ? 80 : (isV2Plus ? 64 : 48)));
     
     if (size < headerSize) {
         throw std::runtime_error("DensityIR: Buffer too small for header");
@@ -107,6 +108,11 @@ std::unique_ptr<DensityIR> DensityIR::fromBinary(const uint8_t* data, size_t siz
     // Read PerlinSimplexNoise data (v5)
     if (isV5 && header->perlinSimplexCount > 0 && header->perlinSimplexOffset > 0) {
         ir->parsePerlinSimplexData(data, size, header->perlinSimplexOffset, header->perlinSimplexCount);
+    }
+    
+    // Read BiomeSearchTree data (v6)
+    if (isV6 && header->biomeEntryCount > 0 && header->biomeEntryOffset > 0) {
+        ir->parseBiomeSearchTree(data, size, header->biomeEntryOffset, header->biomeEntryCount);
     }
     
     return ir;
@@ -1327,6 +1333,62 @@ void DensityIR::parsePerlinSimplexData(const uint8_t* data, size_t size, uint32_
             }
         }
     }
+}
+
+// =============================================================================
+// BiomeSearchTree Implementation
+// =============================================================================
+
+int64_t BiomeParameterPoint::fitness(const ClimateTargetPoint& target) const {
+    // Calculate squared distance across all 7 dimensions
+    // Matches Minecraft's Climate.ParameterPoint.fitness()
+    int64_t d0 = temperature.distance(target.temperature);
+    int64_t d1 = humidity.distance(target.humidity);
+    int64_t d2 = continentalness.distance(target.continentalness);
+    int64_t d3 = erosion.distance(target.erosion);
+    int64_t d4 = depth.distance(target.depth);
+    int64_t d5 = weirdness.distance(target.weirdness);
+    
+    // Sum of squared distances + offset²
+    return d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3 + d4 * d4 + d5 * d5 + offset * offset;
+}
+
+uint32_t BiomeSearchTree::findBiome(const ClimateTargetPoint& target) const {
+    int64_t fitness;
+    return findBiomeWithFitness(target, &fitness);
+}
+
+uint32_t BiomeSearchTree::findBiomeWithFitness(const ClimateTargetPoint& target, int64_t* outFitness) const {
+    if (entries.empty()) {
+        if (outFitness) *outFitness = INT64_MAX;
+        return 0;  // No biome found
+    }
+    
+    uint32_t bestBiome = entries[0].biomeId;
+    int64_t bestFitness = entries[0].parameters.fitness(target);
+    
+    // Brute-force search through all entries
+    for (size_t i = 1; i < entries.size(); ++i) {
+        int64_t fitness = entries[i].parameters.fitness(target);
+        if (fitness < bestFitness) {
+            bestFitness = fitness;
+            bestBiome = entries[i].biomeId;
+        }
+    }
+    
+    if (outFitness) *outFitness = bestFitness;
+    return bestBiome;
+}
+
+void DensityIR::parseBiomeSearchTree(const uint8_t* data, size_t size, uint32_t offset, uint32_t count) {
+    // Validate buffer bounds
+    size_t required = offset + count * sizeof(BiomeEntry);
+    if (required > size) {
+        throw std::runtime_error("DensityIR: Buffer too small for BiomeSearchTree data");
+    }
+    
+    biomeSearchTree.entries.resize(count);
+    std::memcpy(biomeSearchTree.entries.data(), data + offset, count * sizeof(BiomeEntry));
 }
 
 } // namespace generator

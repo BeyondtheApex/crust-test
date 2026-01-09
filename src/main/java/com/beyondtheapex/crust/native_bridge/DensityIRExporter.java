@@ -1,10 +1,16 @@
 package com.beyondtheapex.crust.native_bridge;
 
+import net.minecraft.core.Holder;
+import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
+import com.beyondtheapex.crust.mixin.server.MultiNoiseBiomeSourceAccessor;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
@@ -17,6 +23,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
@@ -333,6 +341,245 @@ public class DensityIRExporter {
 
         } catch (IOException e) {
             LOGGER.error("Failed to write metadata: {}", e.getMessage());
+        }
+    }
+    
+    // ========================================================================
+    // BiomeSearchTree 导出 (v6)
+    // ========================================================================
+    
+    /**
+     * 导出 BiomeSearchTree 数据和测试用例
+     * 
+     * 导出文件:
+     *   - biomeSearchTree.bin : BiomeEntry 二进制数据
+     *   - biomeSearchTree.csv : 测试用例 (temp,humid,cont,eros,depth,weird,expectedBiomeId,biomeName)
+     *   - biomeRegistry.csv  : biomeId -> 生物群系名称映射
+     * 
+     * @param server MinecraftServer 实例
+     * @param progressCallback 进度回调
+     * @return 是否成功
+     */
+    public boolean exportBiomeSearchTree(MinecraftServer server, BiConsumer<String, String> progressCallback) {
+        LOGGER.info("========== Exporting BiomeSearchTree ==========");
+        
+        if (progressCallback != null) {
+            progressCallback.accept("biome_init", "正在导出 BiomeSearchTree...");
+        }
+        
+        try {
+            // 获取 Overworld
+            var level = server.getLevel(Level.OVERWORLD);
+            if (level == null) {
+                LOGGER.error("Cannot get overworld level");
+                return false;
+            }
+            
+            ChunkGenerator generator = level.getChunkSource().getGenerator();
+            if (!(generator instanceof NoiseBasedChunkGenerator noiseGen)) {
+                LOGGER.error("Not a NoiseBasedChunkGenerator");
+                return false;
+            }
+            
+            // 获取 BiomeSource
+            var biomeSource = noiseGen.getBiomeSource();
+            if (!(biomeSource instanceof MultiNoiseBiomeSource mnbs)) {
+                LOGGER.error("Not a MultiNoiseBiomeSource");
+                return false;
+            }
+            
+            // 获取 Climate.ParameterList (通过 mixin accessor 访问私有方法)
+            Climate.ParameterList<Holder<Biome>> parameterList = ((MultiNoiseBiomeSourceAccessor)(Object)mnbs).invokeParameters();
+            
+            // 获取 Biome 注册表 (使用 registryOrThrow 而不是 lookupOrThrow)
+            Registry<Biome> biomeRegistry = level.registryAccess().registryOrThrow(Registries.BIOME);
+            
+            // 创建导出目录
+            Path exportDir = Path.of(EXPORT_DIR);
+            Files.createDirectories(exportDir);
+            
+            // 1. 导出 BiomeEntry 二进制 (与 DensityFunctionSerializer 格式一致)
+            exportBiomeEntriesBinary(parameterList, biomeRegistry, exportDir);
+            
+            // 2. 导出 biome 注册表映射
+            exportBiomeRegistry(biomeRegistry, exportDir);
+            
+            // 3. 生成并导出测试用例
+            exportBiomeTestCases(parameterList, biomeRegistry, level.getChunkSource().randomState(), exportDir);
+            
+            LOGGER.info("========== BiomeSearchTree Export Complete ==========");
+            
+            if (progressCallback != null) {
+                progressCallback.accept("biome_done", "BiomeSearchTree 导出完成");
+            }
+            
+            return true;
+            
+        } catch (Exception e) {
+            LOGGER.error("Failed to export BiomeSearchTree: {}", e.getMessage(), e);
+            if (progressCallback != null) {
+                progressCallback.accept("biome_error", "BiomeSearchTree 导出失败: " + e.getMessage());
+            }
+            return false;
+        }
+    }
+    
+    /**
+     * 导出 BiomeEntry 二进制数据
+     * 格式与 DensityFunctionSerializer.BiomeEntryData 一致 (112 bytes per entry)
+     */
+    private void exportBiomeEntriesBinary(Climate.ParameterList<Holder<Biome>> parameterList,
+                                          Registry<Biome> biomeRegistry, Path exportDir) throws IOException {
+        var entries = parameterList.values();
+        int entryCount = entries.size();
+        
+        // 每个 BiomeEntry = 112 bytes
+        ByteBuffer buffer = ByteBuffer.allocate(entryCount * 112);
+        buffer.order(ByteOrder.LITTLE_ENDIAN);
+        
+        for (var pair : entries) {
+            Climate.ParameterPoint params = pair.getFirst();
+            Holder<Biome> biomeHolder = pair.getSecond();
+            int biomeId = biomeRegistry.getId(biomeHolder.value());
+            
+            // Write 6 ClimateParameter ranges (6 * 16 = 96 bytes)
+            buffer.putLong(params.temperature().min());
+            buffer.putLong(params.temperature().max());
+            buffer.putLong(params.humidity().min());
+            buffer.putLong(params.humidity().max());
+            buffer.putLong(params.continentalness().min());
+            buffer.putLong(params.continentalness().max());
+            buffer.putLong(params.erosion().min());
+            buffer.putLong(params.erosion().max());
+            buffer.putLong(params.depth().min());
+            buffer.putLong(params.depth().max());
+            buffer.putLong(params.weirdness().min());
+            buffer.putLong(params.weirdness().max());
+            // offset (8 bytes)
+            buffer.putLong(params.offset());
+            // biomeId (4 bytes) + padding (4 bytes)
+            buffer.putInt(biomeId);
+            buffer.putInt(0);
+        }
+        
+        Path binPath = exportDir.resolve("biomeSearchTree.bin");
+        Files.write(binPath, buffer.array(), StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+        LOGGER.info("Exported {} biome entries ({} bytes) to {}", entryCount, buffer.capacity(), binPath.getFileName());
+    }
+    
+    /**
+     * 导出 biome 注册表映射
+     */
+    private void exportBiomeRegistry(Registry<Biome> biomeRegistry, Path exportDir) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        sb.append("biomeId,biomeName\n");
+        
+        for (var entry : biomeRegistry.entrySet()) {
+            int id = biomeRegistry.getId(entry.getValue());
+            String name = entry.getKey().location().toString();
+            sb.append(id).append(",").append(name).append("\n");
+        }
+        
+        Path csvPath = exportDir.resolve("biomeRegistry.csv");
+        Files.writeString(csvPath, sb.toString(), StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+        LOGGER.info("Exported biome registry ({} entries) to {}", biomeRegistry.size(), csvPath.getFileName());
+    }
+    
+    /**
+     * 生成并导出 BiomeSearchTree 测试用例
+     * 使用 NoiseRouter 采样真实气候参数
+     */
+    private void exportBiomeTestCases(Climate.ParameterList<Holder<Biome>> parameterList,
+                                      Registry<Biome> biomeRegistry,
+                                      RandomState randomState, Path exportDir) throws IOException {
+        NoiseRouter router = randomState.router();
+        Climate.Sampler sampler = new Climate.Sampler(
+            router.temperature(),
+            router.vegetation(),
+            router.continents(),
+            router.erosion(),
+            router.depth(),
+            router.ridges(),
+            randomState.sampler().spawnTarget()
+        );
+        
+        List<BiomeTestCase> testCases = new ArrayList<>();
+        Random rand = new Random(42);
+        
+        // Pattern 1: 随机世界坐标采样
+        for (int i = 0; i < 500; i++) {
+            int x = rand.nextInt(16384) - 8192;
+            int y = rand.nextInt(320) - 64;
+            int z = rand.nextInt(16384) - 8192;
+            
+            // 采样气候参数 (quartPos)
+            Climate.TargetPoint target = sampler.sample(x >> 2, y >> 2, z >> 2);
+            
+            // 查找 biome
+            Holder<Biome> biome = parameterList.findValue(target);
+            int biomeId = biomeRegistry.getId(biome.value());
+            String biomeName = biomeRegistry.getKey(biome.value()).toString();
+            
+            testCases.add(new BiomeTestCase(target, biomeId, biomeName));
+        }
+        
+        // Pattern 2: Y轴扫描 (不同高度的 biome 变化)
+        int[][] xzPositions = {{0, 0}, {1000, 1000}, {-2000, 3000}, {5000, -1000}};
+        for (int[] xz : xzPositions) {
+            for (int y = -64; y <= 256; y += 8) {
+                Climate.TargetPoint target = sampler.sample(xz[0] >> 2, y >> 2, xz[1] >> 2);
+                Holder<Biome> biome = parameterList.findValue(target);
+                int biomeId = biomeRegistry.getId(biome.value());
+                String biomeName = biomeRegistry.getKey(biome.value()).toString();
+                testCases.add(new BiomeTestCase(target, biomeId, biomeName));
+            }
+        }
+        
+        // Pattern 3: 极端气候参数 (直接构造)
+        float[] extremeValues = {-2.0f, -1.0f, -0.5f, 0.0f, 0.5f, 1.0f, 2.0f};
+        for (float temp : extremeValues) {
+            for (float humid : new float[]{-1.0f, 0.0f, 1.0f}) {
+                for (float cont : new float[]{-1.0f, 0.0f, 1.0f}) {
+                    Climate.TargetPoint target = Climate.target(temp, humid, cont, 0.0f, 0.0f, 0.0f);
+                    Holder<Biome> biome = parameterList.findValue(target);
+                    int biomeId = biomeRegistry.getId(biome.value());
+                    String biomeName = biomeRegistry.getKey(biome.value()).toString();
+                    testCases.add(new BiomeTestCase(target, biomeId, biomeName));
+                }
+            }
+        }
+        
+        // 写入 CSV
+        StringBuilder sb = new StringBuilder();
+        sb.append("temperature,humidity,continentalness,erosion,depth,weirdness,expectedBiomeId,biomeName\n");
+        for (BiomeTestCase tc : testCases) {
+            sb.append(tc.target.temperature()).append(",");
+            sb.append(tc.target.humidity()).append(",");
+            sb.append(tc.target.continentalness()).append(",");
+            sb.append(tc.target.erosion()).append(",");
+            sb.append(tc.target.depth()).append(",");
+            sb.append(tc.target.weirdness()).append(",");
+            sb.append(tc.expectedBiomeId).append(",");
+            sb.append(tc.biomeName).append("\n");
+        }
+        
+        Path csvPath = exportDir.resolve("biomeSearchTree.csv");
+        Files.writeString(csvPath, sb.toString(), StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+        LOGGER.info("Exported {} biome test cases to {}", testCases.size(), csvPath.getFileName());
+    }
+    
+    /**
+     * Biome 测试用例
+     */
+    private static class BiomeTestCase {
+        Climate.TargetPoint target;
+        int expectedBiomeId;
+        String biomeName;
+        
+        BiomeTestCase(Climate.TargetPoint target, int expectedBiomeId, String biomeName) {
+            this.target = target;
+            this.expectedBiomeId = expectedBiomeId;
+            this.biomeName = biomeName;
         }
     }
 }

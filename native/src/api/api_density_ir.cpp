@@ -22,7 +22,7 @@ using namespace crust::generator;
 // ============================================================================
 
 namespace {
-    constexpr int MAX_IR_SLOTS = 16;
+    constexpr int MAX_IR_SLOTS = 32;  // 增加槽位数以支持 biome 验证 (slot 20-25)
     constexpr int MAX_NOISES = 256;
     
     // IR 槽位

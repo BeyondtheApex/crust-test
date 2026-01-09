@@ -17,9 +17,11 @@
 #include "plugins/shared_memory/IpcDiagnosticsPlugin.h"
 #include "plugins/common/MapPlugin.h"
 #include <crust/gui/map/SharedMemoryMarkProvider.h>
+#include "embedded_font.h"  // 嵌入的 Cubic_11 字体
 
 #include <iostream>
 #include <chrono>
+#include <cstring>  // for memcpy
 
 using namespace crust::gui;
 
@@ -373,6 +375,43 @@ int main(int argc, char** argv) {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable; 
+    io.Fonts->Clear();  // 清除默认字体
+    // 加载嵌入的自定义字体 (Cubic_11)
+    // 中文 glyph 范围
+    static const ImWchar glyphRanges[] = {
+        0x0020, 0x00FF, // 基本拉丁
+        0x2000, 0x206F, // 通用标点
+        0x3000, 0x303F, // CJK 符号和标点
+        0x3040, 0x309F, // 平假名
+        0x30A0, 0x30FF, // 片假名
+        0x4E00, 0x9FFF, // CJK 统一汉字
+        0xFF00, 0xFFEF, // 全角字符
+        0x2500, 0x2600, // 包含 ● ■ ▲ ▼ 等
+        0,
+    };
+    
+    // ImGui 需要可修改的内存，所以复制嵌入的字体数据
+    // 使用 ImGui 的内存分配器，让 ImGui 管理这块内存
+    void* fontDataCopy = IM_ALLOC(crust::gui::cubic11_size);
+    memcpy(fontDataCopy, crust::gui::cubic11_data, crust::gui::cubic11_size);
+    
+    ImFontConfig fontConfig;
+    fontConfig.FontDataOwnedByAtlas = true;  // 让 ImGui 管理复制的内存
+    
+    ImFont* customFont = io.Fonts->AddFontFromMemoryTTF(
+        fontDataCopy,
+        static_cast<int>(crust::gui::cubic11_size),
+        14.0f,
+        &fontConfig,
+        glyphRanges
+    );
+    
+    if (customFont) {
+        std::cout << "Loaded embedded font: Cubic_11 (" << crust::gui::cubic11_size << " bytes)" << std::endl;
+    } else {
+        std::cout << "Failed to load embedded font, using default" << std::endl;
+        io.Fonts->AddFontDefault();
+    }
     
     setupImGuiStyle();
     

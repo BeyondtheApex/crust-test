@@ -388,7 +388,21 @@ int32_t SharedMemoryBackend::getActiveWorld() const {
 }
 
 bool SharedMemoryBackend::isConnected() const {
-    return connected_;
+    if (!connected_) {
+        return false;
+    }
+    
+    // 只在 watchdog 已经进行过检查后才使用其状态
+    // 如果 watchdog 还未开始监控，或者还未执行首次检查，则只依赖 connected_ 变量
+    auto diag = g_ipcWatchdog.getDiagnostics();
+    if (diag.totalChecks > 0) {
+        // watchdog 已经检查过，使用其状态
+        if (diag.status == ipc::IpcHealthStatus::DISCONNECTED) {
+            return false;
+        }
+    }
+    
+    return true;
 }
 
 // ============================================================================
