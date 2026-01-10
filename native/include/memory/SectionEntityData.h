@@ -30,6 +30,10 @@
 
 namespace crust {
 
+// 前向声明
+class BlobStore;
+class ContainerPagePool;
+
 // ============================================================================
 // 常量定义
 // ============================================================================
@@ -55,8 +59,9 @@ public:
     SectionEntityData() : flags_(0) {}
     
     ~SectionEntityData() {
-        // 释放所有实体及其 NBT blob
-        clearAndRelease();
+        // 注意：资源释放由调用者负责
+        // 调用者应在销毁前调用 clearAndRelease(blobStore, containerPool)
+        // 析构函数不能访问 per-world 的 BlobStore/ContainerPagePool
     }
     
     // 禁止拷贝
@@ -141,12 +146,14 @@ public:
     
     /**
      * 通过 UUID 查找句柄
+     * 
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
      */
-    uint32_t findByUUID(uint64_t uuidHigh, uint64_t uuidLow) const {
+    uint32_t findByUUID(uint64_t uuidHigh, uint64_t uuidLow, EntityRegistry& registry) const {
         std::lock_guard<SpinLock> lock(mutex_);
         
         for (uint32_t handle : handles_) {
-            const EntityCore* core = EntityRegistry::getInstance().get(handle);
+            const EntityCore* core = registry.get(handle);
             if (core && core->uuid_high == uuidHigh && core->uuid_low == uuidLow) {
                 return handle;
             }
@@ -160,13 +167,14 @@ public:
      * 
      * @param uuidHigh UUID 高64位
      * @param uuidLow UUID 低64位
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
      * @return 分离的句柄，失败返回 INVALID_ENTITY_HANDLE
      */
-    uint32_t detachByUUID(uint64_t uuidHigh, uint64_t uuidLow) {
+    uint32_t detachByUUID(uint64_t uuidHigh, uint64_t uuidLow, EntityRegistry& registry) {
         std::lock_guard<SpinLock> lock(mutex_);
         
         for (auto it = handles_.begin(); it != handles_.end(); ++it) {
-            const EntityCore* core = EntityRegistry::getInstance().get(*it);
+            const EntityCore* core = registry.get(*it);
             if (core && core->uuid_high == uuidHigh && core->uuid_low == uuidLow) {
                 uint32_t handle = *it;
                 // O(1) 删除：用最后一个元素替换
@@ -201,14 +209,15 @@ public:
     /**
      * 遍历所有实体 (回调方式)
      * 
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
      * @param callback 回调函数 (handle, EntityCore*) → bool (返回 false 停止遍历)
      */
     template<typename Func>
-    void forEach(Func&& callback) {
+    void forEach(EntityRegistry& registry, Func&& callback) {
         std::lock_guard<SpinLock> lock(mutex_);
         
         for (uint32_t handle : handles_) {
-            EntityCore* core = EntityRegistry::getInstance().get(handle);
+            EntityCore* core = registry.get(handle);
             if (core) {
                 if (!callback(handle, core)) {
                     break;
@@ -219,13 +228,15 @@ public:
     
     /**
      * 遍历所有实体 (只读)
+     * 
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
      */
     template<typename Func>
-    void forEach(Func&& callback) const {
+    void forEach(EntityRegistry& registry, Func&& callback) const {
         std::lock_guard<SpinLock> lock(mutex_);
         
         for (uint32_t handle : handles_) {
-            const EntityCore* core = EntityRegistry::getInstance().get(handle);
+            const EntityCore* core = registry.get(handle);
             if (core) {
                 if (!callback(handle, core)) {
                     break;
@@ -249,70 +260,107 @@ public:
     /**
      * 添加实体
      * 
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore BlobStore 引用（从 WorldContext 获取）
      * @return 成功返回 handle，失败返回 INVALID_ENTITY_HANDLE
      */
     uint32_t addEntity(uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId,
-                       const void* nbtData, uint32_t nbtSize);
+                       const void* nbtData, uint32_t nbtSize, 
+                       EntityRegistry& registry, BlobStore& blobStore);
     
     /**
      * 更新实体 NBT (通过 UUID 查找)
+     * 
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore BlobStore 引用（从 WorldContext 获取）
      */
     bool updateEntity(uint64_t uuidHigh, uint64_t uuidLow,
-                      const void* nbtData, uint32_t nbtSize);
+                      const void* nbtData, uint32_t nbtSize, 
+                      EntityRegistry& registry, BlobStore& blobStore);
     
     /**
      * 更新实体 NBT (通过 handle，O(1))
+     * 
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore BlobStore 引用（从 WorldContext 获取）
      */
-    bool updateEntityByHandle(uint32_t handle, const void* nbtData, uint32_t nbtSize);
+    bool updateEntityByHandle(uint32_t handle, const void* nbtData, uint32_t nbtSize,
+                               EntityRegistry& registry, BlobStore& blobStore);
     
     /**
      * 移除实体 (通过 UUID 查找)
+     * 
+     * @param blobStore BlobStore 引用（从 WorldContext 获取）
+     * @param containerPool ContainerPagePool 引用（从 WorldContext 获取）
      */
-    bool removeEntity(uint64_t uuidHigh, uint64_t uuidLow);
+    bool removeEntity(uint64_t uuidHigh, uint64_t uuidLow,
+                      EntityRegistry& registry, BlobStore& blobStore, ContainerPagePool& containerPool);
     
     /**
      * 移除实体 (通过 handle，O(1))
      * 注意：此方法会释放实体资源
+     * 
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore BlobStore 引用（从 WorldContext 获取）
+     * @param containerPool ContainerPagePool 引用（从 WorldContext 获取）
      */
-    bool removeEntityByHandle(uint32_t handle);
+    bool removeEntityByHandle(uint32_t handle,
+                               EntityRegistry& registry, BlobStore& blobStore, ContainerPagePool& containerPool);
     
     /**
      * 检查实体是否存在
+     * 
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
      */
-    bool hasEntity(uint64_t uuidHigh, uint64_t uuidLow) const {
-        return findByUUID(uuidHigh, uuidLow) != INVALID_ENTITY_HANDLE;
+    bool hasEntity(uint64_t uuidHigh, uint64_t uuidLow, EntityRegistry& registry) const {
+        return findByUUID(uuidHigh, uuidLow, registry) != INVALID_ENTITY_HANDLE;
     }
     
     /**
      * 获取实体 NBT 数据 (通过 UUID 查找)
+     * 
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore BlobStore 引用（从 WorldContext 获取）
      */
     const void* getEntityNbt(uint64_t uuidHigh, uint64_t uuidLow, 
-                             uint32_t* outSize) const;
+                             uint32_t* outSize, EntityRegistry& registry, BlobStore& blobStore) const;
     
     /**
      * 获取实体 NBT 数据 (通过 handle，O(1))
+     * 
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore BlobStore 引用（从 WorldContext 获取）
      */
-    const void* getEntityNbtByHandle(uint32_t handle, uint32_t* outSize) const;
+    const void* getEntityNbtByHandle(uint32_t handle, uint32_t* outSize, 
+                                      EntityRegistry& registry, BlobStore& blobStore) const;
     
     /**
      * 获取实体容器页 ID (通过 UUID 查找)
+     * 
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
      */
-    uint32_t getEntityContainer(uint64_t uuidHigh, uint64_t uuidLow) const;
+    uint32_t getEntityContainer(uint64_t uuidHigh, uint64_t uuidLow, EntityRegistry& registry) const;
     
     /**
      * 获取实体容器页 ID (通过 handle，O(1))
+     * 
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
      */
-    uint32_t getEntityContainerByHandle(uint32_t handle) const;
+    uint32_t getEntityContainerByHandle(uint32_t handle, EntityRegistry& registry) const;
     
     /**
      * 设置实体容器页 ID (通过 UUID 查找)
+     * 
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
      */
-    bool setEntityContainer(uint64_t uuidHigh, uint64_t uuidLow, uint32_t pageId);
+    bool setEntityContainer(uint64_t uuidHigh, uint64_t uuidLow, uint32_t pageId, EntityRegistry& registry);
     
     /**
      * 设置实体容器页 ID (通过 handle，O(1))
+     * 
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
      */
-    bool setEntityContainerByHandle(uint32_t handle, uint32_t pageId);
+    bool setEntityContainerByHandle(uint32_t handle, uint32_t pageId, EntityRegistry& registry);
     
     // ========================================================================
     // 清理
@@ -335,8 +383,12 @@ public:
      * 3. 释放池中的 EntityCore 对象
      * 
      * 注意：应在区块卸载、保存完成后调用
+     * 
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore BlobStore 引用（从 WorldContext 获取）
+     * @param containerPool ContainerPagePool 引用（从 WorldContext 获取）
      */
-    void clearAndRelease();
+    void clearAndRelease(EntityRegistry& registry, BlobStore& blobStore, ContainerPagePool& containerPool);
     
     // ========================================================================
     // 序列化 (完整数据: EntityCore + NBT blob)
@@ -353,30 +405,41 @@ public:
      *   [nbt_data:nbt_size]   - NBT 数据 (如果有)
      *   [container_size:4]    - 容器数据大小 (0 表示无容器)
      *   [container_data:size] - 容器数据 (如果有)
+     * 
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore BlobStore 引用（从 WorldContext 获取）
      */
-    size_t getSerializedSize() const;
+    size_t getSerializedSize(EntityRegistry& registry, BlobStore& blobStore) const;
     
     /**
      * 序列化到 buffer
+     * 
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore BlobStore 引用（从 WorldContext 获取）
      */
-    size_t serialize(void* buffer, size_t bufferSize) const;
+    size_t serialize(void* buffer, size_t bufferSize, EntityRegistry& registry, BlobStore& blobStore) const;
     
     /**
      * 从 buffer 反序列化
      * 注意：会分配新的池对象和 BlobStore 条目
+     * 
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore BlobStore 引用（从 WorldContext 获取）
      */
-    bool deserialize(const void* buffer, size_t bufferSize);
+    bool deserialize(const void* buffer, size_t bufferSize, EntityRegistry& registry, BlobStore& blobStore);
     
     /**
      * 重映射容器 ID (反序列化后调用)
+     * 
+     * @param registry EntityRegistry 引用（从 WorldContext 获取）
      */
-    void remapContainerIds(const std::unordered_map<uint32_t, uint32_t>& idMapping) {
+    void remapContainerIds(const std::unordered_map<uint32_t, uint32_t>& idMapping, EntityRegistry& registry) {
         if (idMapping.empty()) return;
         
         std::lock_guard<SpinLock> lock(mutex_);
         
         for (uint32_t handle : handles_) {
-            EntityCore* core = EntityRegistry::getInstance().get(handle);
+            EntityCore* core = registry.get(handle);
             if (core && core->hasContainer()) {
                 auto it = idMapping.find(core->container_page_id);
                 if (it != idMapping.end()) {

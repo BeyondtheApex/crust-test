@@ -2,12 +2,15 @@
  * World - 世界管理器
  * 
  * 顶层入口，管理一个世界的所有子系统:
- * - Section 存储 (std::unordered_map)
+ * - WorldContext: Per-World 资源（内存池、脏追踪、共享内存）
  * - ChunkColumn 管理
  * - 光照引擎
  * - RegionManager 关联 (用于按需加载数据)
  * 
- * 注意：脏标记追踪已移至全局单例 GlobalDirtyTracker
+ * V2 架构变更：
+ * - 每个 World 拥有独立的 WorldContext
+ * - 内存池、脏追踪器、共享内存区域完全隔离
+ * - Section/ChunkColumn 结构不存储 World 引用
  */
 
 #ifndef CRUST_WORLD_H
@@ -16,7 +19,7 @@
 #include "crust_core.h"
 #include "section/Section.h"
 #include "world/ChunkColumn.h"
-#include "memory/ChunkColumnPool.h"
+#include "world/WorldContext.h"
 #include "ankerl/unordered_dense.h"
 #include <memory>
 #include <mutex>
@@ -26,6 +29,10 @@ namespace crust {
 
 // 前向声明
 class LightEngine;
+class WorldContext;
+class BlobStore;
+class ContainerPagePool;
+class UnifiedComplexDataStore;
 namespace io { class RegionManagerV4; }
 
 /**
@@ -37,8 +44,9 @@ public:
      * 构造函数
      * @param worldId 世界 ID (用于多维度)
      * @param isClient 是否为客户端实例
+     * @param worldName 世界名称（用于共享内存命名，默认使用 worldId）
      */
-    World(int worldId, bool isClient);
+    World(int worldId, bool isClient, const std::string& worldName = "");
     ~World();
     
     // 禁止拷贝
@@ -51,6 +59,38 @@ public:
     
     int getWorldId() const { return worldId_; }
     bool isClient() const { return isClient_; }
+    
+    // ========================================================================
+    // WorldContext 访问 (Per-World 资源)
+    // ========================================================================
+    
+    /**
+     * 获取 WorldContext
+     */
+    WorldContext& getContext() { return *context_; }
+    const WorldContext& getContext() const { return *context_; }
+    
+    // ========================================================================
+    // Per-World 资源便捷访问 (委托到 WorldContext)
+    // ========================================================================
+    
+    /**
+     * 获取 BlobStore
+     */
+    BlobStore& getBlobStore() { return context_->getBlobStore(); }
+    const BlobStore& getBlobStore() const { return context_->getBlobStore(); }
+    
+    /**
+     * 获取 ContainerPagePool
+     */
+    ContainerPagePool& getContainerPagePool() { return context_->getContainerPagePool(); }
+    const ContainerPagePool& getContainerPagePool() const { return context_->getContainerPagePool(); }
+    
+    /**
+     * 获取 UnifiedComplexDataStore
+     */
+    UnifiedComplexDataStore& getComplexDataStore() { return context_->getComplexDataStore(); }
+    const UnifiedComplexDataStore& getComplexDataStore() const { return context_->getComplexDataStore(); }
     
     // ========================================================================
     // RegionManager 关联 (用于按需从 LMDB 加载数据)
@@ -213,6 +253,10 @@ public:
 private:
     int worldId_;
     bool isClient_;
+    std::string worldName_;
+    
+    // Per-World 资源上下文 (内存池、脏追踪、共享内存)
+    std::unique_ptr<WorldContext> context_;
     
     // 关联的 RegionManager (用于按需从 LMDB 加载数据，不获取所有权)
     io::RegionManagerV4* regionManager_ = nullptr;
@@ -294,24 +338,9 @@ private:
     WorldManager() = default;
     ~WorldManager();
     
-    std::unordered_map<int, std::unique_ptr<World>> worlds_;
-    mutable std::mutex mutex_;
+    ankerl::unordered_dense::map<int, std::unique_ptr<World>> worlds_;
+    mutable std::shared_mutex mutex_;  // 读写锁：getWorld 用 shared_lock
 };
-
-// ============================================================================
-// 全局 RegionTable 访问
-// ============================================================================
-
-/**
- * 初始化全局 SharedRegionTable
- * 在 SharedMemoryArena 初始化后调用
- */
-void initializeGlobalRegionTable();
-
-/**
- * 关闭全局 SharedRegionTable
- */
-void shutdownGlobalRegionTable();
 
 } // namespace crust
 

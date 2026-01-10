@@ -28,6 +28,11 @@ namespace crust {
 class World;
 class ChunkColumn;
 class Section;
+class SectionDataPool;
+class UnifiedComplexDataStore;
+class BlobStore;
+class EntityRegistry;
+class BlockEntityRegistry;
 
 namespace io {
 
@@ -153,9 +158,17 @@ public:
      * @param cx Chunk X 坐标 (= Section X)
      * @param sy Section Y 坐标
      * @param cz Chunk Z 坐标 (= Section Z)
+     * @param pool SectionDataPool 引用（从 World::getContext() 获取）
+     * @param complexStore UnifiedComplexDataStore 引用（从 World::getContext() 获取）
+     * @param blobStore BlobStore 引用（从 World::getContext() 获取）
+     * @param entityRegistry EntityRegistry 引用（从 World::getContext() 获取）
+     * @param blockEntityRegistry BlockEntityRegistry 引用（从 World::getContext() 获取）
      * @return true if success
      */
-    bool writeSectionAt(Section* section, int32_t cx, int8_t sy, int32_t cz);
+    bool writeSectionAt(Section* section, int32_t cx, int8_t sy, int32_t cz, 
+                        SectionDataPool& pool, UnifiedComplexDataStore& complexStore, 
+                        BlobStore& blobStore, EntityRegistry& entityRegistry,
+                        BlockEntityRegistry& blockEntityRegistry);
     
     /**
      * 批量写入单个 Chunk 的所有脏 Section
@@ -189,7 +202,9 @@ private:
     V4WriterOptions options_;
     
     // Section 级别序列化
-    bool serializeSection(std::vector<uint8_t>& buffer, Section* section);
+    bool serializeSection(std::vector<uint8_t>& buffer, Section* section, SectionDataPool& pool,
+                          UnifiedComplexDataStore& complexStore, BlobStore& blobStore,
+                          EntityRegistry& entityRegistry, BlockEntityRegistry& blockEntityRegistry);
     bool serializeChunkMeta(std::vector<uint8_t>& buffer, ChunkColumn* chunk);
     bool serializeSectionHeader(std::vector<uint8_t>& buffer, Section* section);
 };
@@ -242,9 +257,17 @@ public:
     /**
      * 读取并解压 Section 数据
      * @param section 目标 Section (必须预先分配)
+     * @param pool SectionDataPool 引用（从 World::getContext() 获取）
+     * @param complexStore UnifiedComplexDataStore 引用（从 World::getContext() 获取）
+     * @param blobStore BlobStore 引用（从 World::getContext() 获取）
+     * @param entityRegistry EntityRegistry 引用（从 World::getContext() 获取）
+     * @param blockEntityRegistry BlockEntityRegistry 引用（从 World::getContext() 获取）
      * @return true if success
      */
-    bool loadSection(int32_t sx, int32_t sy, int32_t sz, Section* section);
+    bool loadSection(int32_t sx, int32_t sy, int32_t sz, Section* section, 
+                     SectionDataPool& pool, UnifiedComplexDataStore& complexStore,
+                     BlobStore& blobStore, EntityRegistry& entityRegistry,
+                     BlockEntityRegistry& blockEntityRegistry);
     
     /**
      * 检查 Section 是否存在
@@ -283,7 +306,9 @@ private:
     
     // Section 级别解析
     bool parseSectionData(const uint8_t* compressedData, size_t compressedSize,
-                          Section* section);
+                          Section* section, SectionDataPool& pool,
+                          UnifiedComplexDataStore& complexStore, BlobStore& blobStore,
+                          EntityRegistry& entityRegistry, BlockEntityRegistry& blockEntityRegistry);
     bool parseChunkMetaData(const uint8_t* compressedData, size_t compressedSize,
                             ChunkColumn* chunk);
     bool parseSectionHeader(const uint8_t* data, size_t size, Section* section);

@@ -44,8 +44,8 @@ public abstract class LevelChunkSectionMixin implements ICrustSection {
     // ========================================================================
     
     @Override
-    public void ba_crust$bindDirectWithCoords(MemorySegment sectionPtr, int worldId, int sx, int sy, int sz) {
-        ba_crust$core.bindDirectWithCoords(sectionPtr, worldId, sx, sy, sz);
+    public void ba_crust$bindDirectWithCoords(MemorySegment columnPtr, MemorySegment sectionPtr, int worldId, int sx, int sy, int sz) {
+        ba_crust$core.bindDirectWithCoords(columnPtr, sectionPtr, worldId, sx, sy, sz);
     }
     
     @Override

@@ -1,163 +1,30 @@
 /**
- * InstanceListPlugin 实现
+ * InstanceListPlugin 实现 (v2)
+ * 
+ * 使用 ProcessRegistryClient 实现两级结构：进程 -> 世界
  */
 
 #include "InstanceListPlugin.h"
+#include "../backends/shared_memory/SharedMemoryBackend.h"
 #include <imgui.h>
-
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <fcntl.h>
-#include <unistd.h>
-#endif
+#include <cstdio>
 
 namespace crust {
 namespace gui {
 
-// 从 SharedRegistry.h 复制必要的定义
-namespace {
-    constexpr uint32_t REGISTRY_MAGIC = 0x43525247;
-    constexpr size_t MAX_REGISTERED_WORLDS = 64;
-    constexpr size_t MAX_SHARED_NAME_LEN = 48;
-    
-#ifdef _WIN32
-    constexpr const char* REGISTRY_NAME = "Local\\crust_registry";
-#else
-    constexpr const char* REGISTRY_NAME = "/crust_registry";
-#endif
-
-    struct alignas(64) WorldEntryRaw {
-        uint32_t processId;
-        int32_t worldId;
-        char sharedMemoryName[MAX_SHARED_NAME_LEN];
-        uint32_t flags;
-        uint32_t reserved;
-    };
-    
-    struct RegistryHeaderRaw {
-        uint32_t magic;
-        uint32_t version;
-        uint32_t worldCount;
-        uint32_t ownerPid;
-        uint64_t creationTime;
-        char padding[256 - 24];
-    };
-    
-    struct SharedRegistryRaw {
-        RegistryHeaderRaw header;
-        WorldEntryRaw worlds[MAX_REGISTERED_WORLDS];
-    };
-}
-
 void InstanceListPlugin::refreshInstances() {
-    instances_.clear();
-    
-#ifdef _WIN32
-    // 打开注册表共享内存
-    HANDLE hMapFile = OpenFileMappingA(
-        FILE_MAP_READ,
-        FALSE,
-        REGISTRY_NAME
-    );
-    
-    if (!hMapFile) {
-        return;  // 注册表不存在
+    // 打开或刷新注册表
+    if (!registry_.isOpen()) {
+        registry_.open();
     }
     
-    // 映射视图
-    void* pBuf = MapViewOfFile(
-        hMapFile,
-        FILE_MAP_READ,
-        0, 0, 0
-    );
+    // 获取所有注册的进程（不检测心跳，只要共享内存存在就显示）
+    processes_ = registry_.getActiveProcesses(true, 0);
     
-    if (!pBuf) {
-        CloseHandle(hMapFile);
-        return;
+    // 确保展开状态向量大小匹配
+    if (expandedProcesses_.size() != processes_.size()) {
+        expandedProcesses_.resize(processes_.size(), true);  // 默认展开
     }
-    
-    // 读取注册表
-    auto* registry = static_cast<const SharedRegistryRaw*>(pBuf);
-    
-    if (registry->header.magic == REGISTRY_MAGIC) {
-        for (size_t i = 0; i < MAX_REGISTERED_WORLDS; ++i) {
-            const auto& entry = registry->worlds[i];
-            
-            // 检查槽位是否被占用
-            if (entry.processId != 0) {
-                InstanceInfo info;
-                info.worldId = entry.worldId;
-                info.processId = entry.processId;
-                info.sharedMemoryName = entry.sharedMemoryName;
-                info.isClient = (entry.flags & 1) != 0;
-                
-                // 检查进程是否还活着
-                HANDLE hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,
-                                              FALSE, entry.processId);
-                if (hProcess) {
-                    DWORD exitCode = 0;
-                    GetExitCodeProcess(hProcess, &exitCode);
-                    info.isConnected = (exitCode == STILL_ACTIVE);
-                    CloseHandle(hProcess);
-                } else {
-                    info.isConnected = false;
-                }
-                
-                instances_.push_back(info);
-            }
-        }
-    }
-    
-    UnmapViewOfFile(pBuf);
-    CloseHandle(hMapFile);
-    
-#else
-    // Unix 实现
-    int fd = shm_open(REGISTRY_NAME, O_RDONLY, 0666);
-    if (fd == -1) {
-        return;
-    }
-    
-    void* pBuf = mmap(nullptr, sizeof(SharedRegistryRaw),
-                      PROT_READ, MAP_SHARED, fd, 0);
-    close(fd);
-    
-    if (pBuf == MAP_FAILED) {
-        return;
-    }
-    
-    auto* registry = static_cast<const SharedRegistryRaw*>(pBuf);
-    
-    if (registry->header.magic == REGISTRY_MAGIC) {
-        for (size_t i = 0; i < MAX_REGISTERED_WORLDS; ++i) {
-            const auto& entry = registry->worlds[i];
-            
-            if (entry.processId != 0) {
-                InstanceInfo info;
-                info.worldId = entry.worldId;
-                info.processId = entry.processId;
-                info.sharedMemoryName = entry.sharedMemoryName;
-                info.isClient = (entry.flags & 1) != 0;
-                
-                // 检查进程是否存在 (通过 kill(pid, 0))
-                info.isConnected = (kill(entry.processId, 0) == 0);
-                
-                instances_.push_back(info);
-            }
-        }
-    }
-    
-    munmap(pBuf, sizeof(SharedRegistryRaw));
-#endif
 }
 
 void InstanceListPlugin::render(float deltaTime) {
@@ -178,118 +45,220 @@ void InstanceListPlugin::render(float deltaTime) {
         refreshInstances();
     }
     ImGui::SameLine();
-    ImGui::Text("%zu instances found", instances_.size());
+    
+    size_t totalWorlds = 0;
+    for (const auto& proc : processes_) {
+        totalWorlds += proc.worlds.size();
+    }
+    ImGui::Text("%zu processes, %zu worlds", processes_.size(), totalWorlds);
     
     ImGui::Separator();
     
-    // 实例列表
-    if (instances_.empty()) {
+    // 渲染进程树
+    renderProcessTree();
+    
+    ImGui::End();
+}
+
+void InstanceListPlugin::renderProcessTree() {
+    // 显示注册表连接状态
+    if (!registry_.isOpen()) {
+        ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.0f, 1.0f), 
+                           "ProcessRegistry not open (no game running?)");
+        if (ImGui::Button("Retry Open")) {
+            registry_.open();
+        }
+        return;
+    }
+    
+    if (processes_.empty()) {
         ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f), 
-                           "No Minecraft instances detected.");
+                           "No active Minecraft instances.");
         ImGui::TextWrapped("Make sure a Minecraft instance with Crust mod is running.");
-    } else {
-        // 表格显示
-        if (ImGui::BeginTable("instances", 4, 
-                              ImGuiTableFlags_Borders | 
-                              ImGuiTableFlags_RowBg |
-                              ImGuiTableFlags_Resizable)) {
+        return;
+    }
+    
+    // 遍历所有进程
+    for (size_t i = 0; i < processes_.size(); ++i) {
+        const auto& proc = processes_[i];
+        
+        // 进程节点
+        char procLabel[128];
+        snprintf(procLabel, sizeof(procLabel), "Process %u (%zu worlds)###proc%zu",
+                 proc.pid, proc.worlds.size(), i);
+        
+        bool procSelected = (proc.pid == selectedPid_ && selectedWorldId_ == -1);
+        
+        // 展开/折叠状态
+        ImGuiTreeNodeFlags nodeFlags = ImGuiTreeNodeFlags_OpenOnArrow | 
+                                       ImGuiTreeNodeFlags_SpanAvailWidth;
+        if (procSelected) {
+            nodeFlags |= ImGuiTreeNodeFlags_Selected;
+        }
+        if (expandedProcesses_[i]) {
+            ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+        }
+        
+        bool nodeOpen = ImGui::TreeNodeEx(procLabel, nodeFlags);
+        
+        // 进程节点点击
+        if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
+            selectedPid_ = proc.pid;
+            selectedWorldId_ = -1;
+        }
+        
+        // 进程状态指示
+        ImGui::SameLine();
+        if (proc.isAlive()) {
+            ImGui::TextColored(ImVec4(0.0f, 0.8f, 0.0f, 1.0f), "[Active]");
+        } else {
+            ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), "[Stale]");
+        }
+        
+        if (nodeOpen) {
+            expandedProcesses_[i] = true;
             
-            ImGui::TableSetupColumn("World ID", ImGuiTableColumnFlags_WidthFixed, 80);
-            ImGui::TableSetupColumn("PID", ImGuiTableColumnFlags_WidthFixed, 80);
-            ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 80);
-            ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableHeadersRow();
+            // 进程详情
+            ImGui::Indent();
+            ImGui::TextDisabled("IPC: %s", proc.ipcChannelName.c_str());
+            if (!proc.blockRegistryName.empty()) {
+                ImGui::TextDisabled("BlockReg: %s", proc.blockRegistryName.c_str());
+            }
+            ImGui::Unindent();
             
-            for (const auto& inst : instances_) {
-                ImGui::TableNextRow();
+            // 世界列表
+            for (const auto& world : proc.worlds) {
+                char worldLabel[256];
+                snprintf(worldLabel, sizeof(worldLabel), "    World %d: %s",
+                         world.worldId, world.worldName.c_str());
+                
+                bool worldSelected = (proc.pid == selectedPid_ && 
+                                      world.worldId == selectedWorldId_);
                 
                 // 检查是否是当前活动世界
                 bool isCurrentlyActive = false;
                 if (source_) {
-                    isCurrentlyActive = (inst.worldId == source_->getActiveWorld());
+                    isCurrentlyActive = (world.worldId == source_->getActiveWorld());
                 }
                 
-                // 选中高亮
-                bool isSelected = (inst.worldId == selectedWorldId_);
+                // 使用 Selectable 替代 TreeNodeEx，更简洁
+                if (ImGui::Selectable(worldLabel, worldSelected)) {
+                    selectedPid_ = proc.pid;
+                    selectedWorldId_ = world.worldId;
+                }
                 
-                ImGui::TableNextColumn();
-                
-                // 构建显示文本（当前活动的加星号）
-                char label[64];
+                // 活动状态（只在当前活动时显示）
                 if (isCurrentlyActive) {
-                    snprintf(label, sizeof(label), "* %d", inst.worldId);
-                } else {
-                    snprintf(label, sizeof(label), "%d", inst.worldId);
-                }
-                
-                if (ImGui::Selectable(label, isSelected, ImGuiSelectableFlags_SpanAllColumns)) {
-                    selectedWorldId_ = inst.worldId;
-                }
-                
-                ImGui::TableNextColumn();
-                ImGui::Text("%u", inst.processId);
-                
-                ImGui::TableNextColumn();
-                ImGui::Text("%s", inst.isClient ? "Client" : "Server");
-                
-                ImGui::TableNextColumn();
-                if (isCurrentlyActive) {
-                    ImGui::TextColored(ImVec4(0.3f, 1.0f, 0.3f, 1.0f), "Current");
-                } else if (inst.isConnected) {
-                    ImGui::TextColored(ImVec4(0.0f, 0.8f, 0.0f, 1.0f), "Active");
-                } else {
-                    ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), "Stale");
+                    ImGui::SameLine();
+                    ImGui::TextColored(ImVec4(0.3f, 1.0f, 0.3f, 1.0f), "[Current]");
                 }
             }
             
-            ImGui::EndTable();
+            ImGui::TreePop();
+        } else {
+            expandedProcesses_[i] = false;
         }
     }
     
-    // 选中实例的详情
-    if (selectedWorldId_ != -1) {
+    // 选中世界的详情和操作
+    renderSelectedDetails();
+}
+
+void InstanceListPlugin::renderSelectedDetails() {
+    if (selectedPid_ == 0) {
         ImGui::Separator();
-        ImGui::Text("Selected: World %d", selectedWorldId_);
-        
-        // 查找选中实例
-        for (const auto& inst : instances_) {
-            if (inst.worldId == selectedWorldId_) {
-                ImGui::Text("Shared Memory: %s", inst.sharedMemoryName.c_str());
-                
-                // 检查是否是当前活动的世界
-                bool isCurrentlyActive = false;
-                if (source_) {
-                    isCurrentlyActive = (inst.worldId == source_->getActiveWorld());
-                }
-                
-                if (isCurrentlyActive) {
-                    ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Currently Active");
-                    ImGui::TextWrapped("Select another instance from the list above to switch.");
-                } else {
-                    if (inst.isConnected) {
-                        if (ImGui::Button("Switch to This Instance")) {
-                            if (source_) {
-                                if (source_->connectToInstance(inst.sharedMemoryName.c_str())) {
-                                    // 切换成功，设置活动世界
-                                    source_->setActiveWorld(inst.worldId);
-                                } else {
-                                    // 切换失败 - 可以显示错误提示
-                                }
-                            }
-                        }
-                    } else {
-                        ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), "Instance not available (process ended)");
-                    }
-                }
+        ImGui::TextDisabled("Click on a process or world to select it.");
+        return;
+    }
+    
+    // 查找选中的进程
+    const ProcessSnapshot* selectedProc = nullptr;
+    for (const auto& proc : processes_) {
+        if (proc.pid == selectedPid_) {
+            selectedProc = &proc;
+            break;
+        }
+    }
+    
+    if (!selectedProc) {
+        return;
+    }
+    
+    ImGui::Separator();
+    
+    if (selectedWorldId_ == -1) {
+        // 选中了进程
+        ImGui::Text("Selected Process: %u", selectedPid_);
+        ImGui::Text("IPC Channel: %s", selectedProc->ipcChannelName.c_str());
+        if (!selectedProc->blockRegistryName.empty()) {
+            ImGui::Text("Block Registry: %s", selectedProc->blockRegistryName.c_str());
+        }
+        ImGui::Text("Worlds: %zu", selectedProc->worlds.size());
+    } else {
+        // 选中了世界
+        const WorldSnapshot* selectedWorld = nullptr;
+        for (const auto& world : selectedProc->worlds) {
+            if (world.worldId == selectedWorldId_) {
+                selectedWorld = &world;
                 break;
             }
         }
-    } else {
-        ImGui::Separator();
-        ImGui::TextDisabled("Click on an instance above to select it.");
+        
+        if (!selectedWorld) {
+            return;
+        }
+        
+        ImGui::Text("Selected: %s (World %d)", selectedWorld->worldName.c_str(), 
+                    selectedWorld->worldId);
+        ImGui::Text("Process: %u", selectedPid_);
+        ImGui::Text("Shared Memory: %s", selectedWorld->sharedMemoryName.c_str());
+        ImGui::Text("Sections: %u, Columns: %u", 
+                    selectedWorld->sectionCount, selectedWorld->columnCount);
+        
+        // 检查是否是当前活动世界
+        bool isCurrentlyActive = false;
+        if (source_) {
+            isCurrentlyActive = (selectedWorld->worldId == source_->getActiveWorld());
+        }
+        
+        if (isCurrentlyActive) {
+            ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Currently Active");
+        } else if (selectedProc->isAlive()) {
+            if (ImGui::Button("Connect to This World")) {
+                connectToWorld(*selectedProc, *selectedWorld);
+            }
+        } else {
+            ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), 
+                               "Process not available (ended)");
+        }
+    }
+}
+
+void InstanceListPlugin::connectToWorld(const ProcessSnapshot& proc, 
+                                        const WorldSnapshot& world) {
+    if (!source_) return;
+    
+    // 获取 SharedMemoryBackend 以便调用 connectToIpcChannel
+    auto* shmBackend = dynamic_cast<SharedMemoryBackend*>(source_);
+    
+    // 1. 连接到世界的共享内存
+    if (!source_->connectToInstance(world.sharedMemoryName.c_str())) {
+        // TODO: 显示错误
+        return;
     }
     
-    ImGui::End();
+    // 2. 连接到进程的 IPC 通道
+    if (shmBackend && !proc.ipcChannelName.empty()) {
+        shmBackend->connectToIpcChannel(proc.ipcChannelName.c_str());
+    }
+    
+    // 3. 连接到进程的 Block Registry
+    if (shmBackend && !proc.blockRegistryName.empty()) {
+        shmBackend->connectToBlockRegistry(proc.blockRegistryName.c_str());
+    }
+    
+    // 4. 设置活动世界
+    source_->setActiveWorld(world.worldId);
 }
 
 } // namespace gui

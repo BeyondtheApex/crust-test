@@ -365,10 +365,18 @@ public:
     size_t checkAndOpenNewSegments();
     
     // ========================================================================
-    // 单例访问
+    // 简化 API (Per-World 使用)
     // ========================================================================
     
-    static SharedMemoryArena& getInstance();
+    /**
+     * 简化的分配方法 (用于 WorldContext)
+     */
+    void* allocate(size_t size, size_t alignment) {
+        return allocateArena(size, alignment, SharedPoolId::SECTION_POOL, 0);
+    }
+    
+    // 注意：全局单例 getInstance() 已移除
+    // SharedMemoryArena 现在是 Per-World 的，通过 WorldContext.getSharedMemory() 获取
 
 private:
     std::string baseName_;                    // 基础名称 (不含 _N 后缀)
@@ -392,16 +400,8 @@ private:
                                SharedPoolId poolId, uint32_t slotSize);
 };
 
-// ============================================================================
-// 便利函数
-// ============================================================================
-
-/**
- * 获取全局共享内存 Arena
- */
-inline SharedMemoryArena& getSharedArena() {
-    return SharedMemoryArena::getInstance();
-}
+// 注意：全局便利函数 getSharedArena() 已移除
+// 请使用 WorldContext.getSharedMemory() 获取 Per-World 共享内存
 
 } // namespace memory
 } // namespace crust

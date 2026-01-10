@@ -7,9 +7,10 @@
 
 #include "crust_api.h"
 #include "world/World.h"
+#include "world/WorldContext.h"
 #include "memory/Allocator.h"
 #include "memory/SectionPool.h"
-#include "sync/GlobalDirtyTracker.h"
+#include "sync/DirtyTracker.h"
 #include <vector>
 #include <mutex>
 #include <unordered_map>
@@ -17,6 +18,50 @@
 #include <cstring>
 
 using namespace crust;
+
+// ============================================================================
+// 辅助函数：从 handle 查找对应的 World 和 SectionPool
+// ============================================================================
+
+/**
+ * 遍历所有 World 查找 handle 所属的 World
+ * @param handle Java handle
+ * @return 找到的 World 指针，未找到返回 nullptr
+ */
+static World* findWorldByHandle(int handle) {
+    // 遍历所有已注册的 World
+    auto& manager = WorldManager::getInstance();
+    
+    // 使用 WorldManager 的内部遍历（需要在 WorldManager 中添加或使用现有 API）
+    // 暂时使用一个简单的方案：尝试 worldId 0-15
+    for (int worldId = 0; worldId < 16; ++worldId) {
+        World* world = manager.getWorld(worldId);
+        if (world) {
+            auto& pool = world->getContext().getSectionPool();
+            if (pool.isJavaHandleValid(handle)) {
+                return world;
+            }
+        }
+    }
+    return nullptr;
+}
+
+/**
+ * 从 handle 获取 Section 指针，同时返回对应的 World
+ * @param handle Java handle
+ * @param outWorld 输出参数，返回找到的 World
+ * @return Section 指针，未找到返回 nullptr
+ */
+static Section* getSectionByHandle(int handle, World** outWorld = nullptr) {
+    World* world = findWorldByHandle(handle);
+    if (!world) {
+        if (outWorld) *outWorld = nullptr;
+        return nullptr;
+    }
+    
+    if (outWorld) *outWorld = world;
+    return world->getContext().getSectionPool().getByJavaHandle(handle);
+}
 
 // ============================================================================
 // Section Handle API 实现
@@ -30,39 +75,50 @@ CRUST_API int crust_getSectionHandle(int worldId, int sx, int sy, int sz) {
         Section* section = world->getOrCreateSection(sx, sy, sz);
         if (!section) return -1;
         
-        return SectionPool::getInstance().allocateJavaHandle(section, worldId, sx, sy, sz);
+        // 使用 per-world SectionPool
+        auto& context = world->getContext();
+        
+        return context.getSectionPool().allocateJavaHandle(section, worldId, sx, sy, sz);
 }
 
 CRUST_API int crust_isHandleValid(int handle) {
-    return SectionPool::getInstance().isJavaHandleValid(handle) ? 1 : 0;
+    // 遍历所有 World 查找 handle
+    return findWorldByHandle(handle) != nullptr ? 1 : 0;
 }
 
 CRUST_API uint16_t crust_getBlockByHandle(int handle, int x, int y, int z) {
-        Section* section = SectionPool::getInstance().getByJavaHandle(handle);
-        if (!section) return 0;  // AIR
-        return section->getBlock(x, y, z);
+        World* world = nullptr;
+        Section* section = getSectionByHandle(handle, &world);
+        if (!section || !world) return 0;  // AIR
+        auto& pool = world->getContext().getSectionDataPool();
+        return section->getBlock(pool, x, y, z);
 }
 
 CRUST_API void crust_setBlockByHandle(int handle, int x, int y, int z, uint16_t blockId) {
-        auto& pool = SectionPool::getInstance();
-        Section* section = pool.getByJavaHandle(handle);
-        if (!section) return;
+        World* world = nullptr;
+        Section* section = getSectionByHandle(handle, &world);
+        if (!section || !world) return;
         
         // 设置方块
-        section->setBlock(x, y, z, blockId);
+        auto& pool = world->getContext().getSectionDataPool();
+        section->setBlock(pool, x, y, z, blockId);
         
         // 获取坐标信息用于标记脏
-        int sx, sy, sz;
-        if (pool.getJavaHandleInfo(handle, nullptr, &sx, &sy, &sz)) {
-            GlobalDirtyTracker::getInstance().markDirty(
-    DirtyType::UNSAVED, 
-    GlobalDirtyTracker::packSectionPos(sx, sy, sz)
-);
+        auto& sectionPool = world->getContext().getSectionPool();
+        int worldId, sx, sy, sz;
+        if (sectionPool.getJavaHandleInfo(handle, &worldId, &sx, &sy, &sz)) {
+            // 使用 per-world DirtyTracker
+            world->getContext().getDirtyTracker().markDirty(
+                DirtyType::UNSAVED, sx, sy, sz
+            );
         }
 }
 
 CRUST_API void crust_releaseHandle(int handle) {
-    SectionPool::getInstance().releaseJavaHandle(handle);
+    World* world = findWorldByHandle(handle);
+    if (world) {
+        world->getContext().getSectionPool().releaseJavaHandle(handle);
+    }
 }
 
 // ============================================================================
@@ -72,8 +128,11 @@ CRUST_API void crust_releaseHandle(int handle) {
 CRUST_API int crust_packSection(int handle, CrustPackedSection* outPacked) {
     if (!outPacked) return 0;
     
-    Section* section = SectionPool::getInstance().getByJavaHandle(handle);
-    if (!section) return 0;
+    World* world = nullptr;
+    Section* section = getSectionByHandle(handle, &world);
+    if (!section || !world) return 0;
+    
+    auto& pool = world->getContext().getSectionDataPool();
     
     // 收集所有唯一的方块 ID，构建调色盘
     std::unordered_map<uint16_t, int> blockToPaletteIndex;
@@ -84,7 +143,7 @@ CRUST_API int crust_packSection(int handle, CrustPackedSection* outPacked) {
         int y = i >> 8;
         int z = (i >> 4) & 0xF;
         int x = i & 0xF;
-        rawData[i] = section->getBlock(x, y, z);
+        rawData[i] = section->getBlock(pool, x, y, z);
         
         if (blockToPaletteIndex.find(rawData[i]) == blockToPaletteIndex.end()) {
             blockToPaletteIndex[rawData[i]] = static_cast<int>(palette.size());
@@ -171,11 +230,14 @@ CRUST_API void crust_freePackedSection(CrustPackedSection* packed) {
 CRUST_API int crust_getRawSectionData(int handle, uint16_t* outData) {
     if (!outData) return 0;
     
-    Section* section = SectionPool::getInstance().getByJavaHandle(handle);
-    if (!section) return 0;
+    World* world = nullptr;
+    Section* section = getSectionByHandle(handle, &world);
+    if (!section || !world) return 0;
+    
+    auto& pool = world->getContext().getSectionDataPool();
     
     // 批量复制原始数据
-    const uint16_t* srcData = section->getBlockDataPtr();
+    const uint16_t* srcData = section->getBlockDataPtr(pool);
     if (srcData) {
         std::memcpy(outData, srcData, 4096 * sizeof(uint16_t));
     } else {
@@ -184,7 +246,7 @@ CRUST_API int crust_getRawSectionData(int handle, uint16_t* outData) {
             int y = i >> 8;
             int z = (i >> 4) & 0xF;
             int x = i & 0xF;
-            outData[i] = section->getBlock(x, y, z);
+            outData[i] = section->getBlock(pool, x, y, z);
         }
     }
     
@@ -196,7 +258,7 @@ CRUST_API int crust_getRawSectionData(int handle, uint16_t* outData) {
 // ============================================================================
 
 CRUST_API void crust_updateCountersIncremental(int handle, uint16_t oldId, uint16_t newId) {
-    Section* section = SectionPool::getInstance().getByJavaHandle(handle);
+    Section* section = getSectionByHandle(handle);
     if (!section) return;
     
     // 直接调用 Section 的 updateCounters 方法

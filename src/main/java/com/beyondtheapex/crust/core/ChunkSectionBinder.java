@@ -57,15 +57,18 @@ public class ChunkSectionBinder {
         int minSectionY = levelHeightAccessor.getMinSection();
         int sectionCount = sections.length;
         
-        // 批量获取所有 Section 指针
-        MemorySegment[] sectionPtrs = CrustChunk.ensureColumnAndGetSections(
+        // 使用 bindChunk 同时获取 Column 和所有 Section 指针
+        CrustChunk.ChunkBindingResult bindingResult = CrustChunk.bindChunk(
             worldId, chunkPos.x, chunkPos.z, minSectionY, sectionCount);
         
-        if (sectionPtrs == null) {
-            Crust.LOGGER.warn("[Crust] Failed to get section pointers for chunk [{},{}]", 
+        if (bindingResult == null || bindingResult.sections() == null) {
+            Crust.LOGGER.warn("[Crust] Failed to bind chunk [{},{}]", 
                 chunkPos.x, chunkPos.z);
             return;
         }
+        
+        MemorySegment columnPtr = bindingResult.column();
+        MemorySegment[] sectionPtrs = bindingResult.sections();
         
         // 获取 biome ID 映射
         IdMap<Holder<Biome>> biomeHolderIdMap = biomeRegistry.asHolderIdMap();
@@ -79,10 +82,10 @@ public class ChunkSectionBinder {
             if (sectionPtr == null) continue;
             
             if (section instanceof ICrustSection crustSection) {
-                // 使用带坐标的 Direct 绑定方式（支持网络编码）
+                // 使用带坐标的 Direct 绑定方式（包含 Column 指针）
                 int sectionY = minSectionY + i;
                 crustSection.ba_crust$bindDirectWithCoords(
-                    sectionPtr, worldId, chunkPos.x, sectionY, chunkPos.z);
+                    columnPtr, sectionPtr, worldId, chunkPos.x, sectionY, chunkPos.z);
                 crustSection.ba_crust$setBiomeIdMap(biomeHolderIdMap);
                 // 同步计数器到 Java
                 crustSection.ba_crust$syncCountersFromCore();
@@ -90,8 +93,9 @@ public class ChunkSectionBinder {
         }
         
         if (Crust.DEBUG) {
-            Crust.LOGGER.debug("[Crust] Bound {} sections for chunk [{},{}] worldId={}",
-                sectionCount, chunkPos.x, chunkPos.z, worldId);
+            Crust.LOGGER.debug("[Crust] Bound {} sections for chunk [{},{}] worldId={}, column=0x{}", 
+                sectionCount, chunkPos.x, chunkPos.z, worldId, 
+                columnPtr != null ? Long.toHexString(columnPtr.address()) : "null");
         }
     }
     

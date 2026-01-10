@@ -47,11 +47,12 @@ target_link_libraries(crust_gui_core PUBLIC
 # ============================================================================
 add_library(crust_gui_backend STATIC
     src/backends/shared_memory/SharedMemoryBackend.cpp
+    src/backends/shared_memory/ProcessRegistryClient.cpp
     # 包含主项目的实现 (避免链接 crust_native.dll)
     ${CMAKE_CURRENT_SOURCE_DIR}/../native/src/ipc/IpcRingBuffer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../native/src/ipc/IpcWatchdog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../native/src/sync/SharedDirtyTracker.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../native/src/world/SharedRegionTable.cpp
+    # SharedRegionTable.cpp 已废弃，Per-World RegionTable 在 native 端
 )
 
 target_include_directories(crust_gui_backend PUBLIC

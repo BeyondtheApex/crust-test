@@ -23,17 +23,18 @@ public class CrustBlobStore {
      * 
      * 如果相同内容已存在，返回已有的 ID
      * 
+     * @param worldId 世界 ID
      * @param data 二进制数据
      * @return Blob ID，失败返回 INVALID_BLOB_ID
      */
-    public static int intern(byte[] data) {
+    public static int intern(int worldId, byte[] data) {
         if (NativeLoader.isNotInitialized() || data == null || data.length == 0) {
             return INVALID_BLOB_ID;
         }
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment segment = arena.allocate(data.length);
             segment.copyFrom(MemorySegment.ofArray(data));
-            return CrustNative.crust_internBlob(segment, data.length);
+            return CrustNative.crust_internBlob(worldId, segment, data.length);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] internBlob failed: {}", e.getMessage());
             return INVALID_BLOB_ID;
@@ -43,16 +44,17 @@ public class CrustBlobStore {
     /**
      * 存储 MemorySegment 数据到 BlobStore
      * 
+     * @param worldId 世界 ID
      * @param data MemorySegment 数据
      * @param size 数据大小
      * @return Blob ID，失败返回 INVALID_BLOB_ID
      */
-    public static int intern(MemorySegment data, int size) {
+    public static int intern(int worldId, MemorySegment data, int size) {
         if (NativeLoader.isNotInitialized() || data == null || size <= 0) {
             return INVALID_BLOB_ID;
         }
         try {
-            return CrustNative.crust_internBlob(data, size);
+            return CrustNative.crust_internBlob(worldId, data, size);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] internBlob failed: {}", e.getMessage());
             return INVALID_BLOB_ID;
@@ -62,16 +64,17 @@ public class CrustBlobStore {
     /**
      * 从 BlobStore 获取数据
      * 
+     * @param worldId 世界 ID
      * @param blobId Blob ID
      * @return MemorySegment 数据，不存在返回 null
      */
-    public static MemorySegment get(int blobId) {
+    public static MemorySegment get(int worldId, int blobId) {
         if (NativeLoader.isNotInitialized() || blobId == INVALID_BLOB_ID) {
             return null;
         }
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment outSize = arena.allocate(ValueLayout.JAVA_INT);
-            MemorySegment ptr = CrustNative.crust_getBlob(blobId, outSize);
+            MemorySegment ptr = CrustNative.crust_getBlob(worldId, blobId, outSize);
             if (ptr.address() == 0) return null;
             int size = outSize.get(ValueLayout.JAVA_INT, 0);
             return ptr.reinterpret(size);
@@ -84,22 +87,24 @@ public class CrustBlobStore {
     /**
      * 从 BlobStore 获取数据为 byte[]
      * 
+     * @param worldId 世界 ID
      * @param blobId Blob ID
      * @return 数据副本，不存在返回 null
      */
-    public static byte[] getBytes(int blobId) {
-        MemorySegment segment = get(blobId);
+    public static byte[] getBytes(int worldId, int blobId) {
+        MemorySegment segment = get(worldId, blobId);
         if (segment == null) return null;
         return segment.toArray(ValueLayout.JAVA_BYTE);
     }
     
     /**
      * 增加 Blob 引用计数
+     * @param worldId 世界 ID
      */
-    public static void addRef(int blobId) {
+    public static void addRef(int worldId, int blobId) {
         if (NativeLoader.isNotInitialized() || blobId == INVALID_BLOB_ID) return;
         try {
-            CrustNative.crust_addBlobRef(blobId);
+            CrustNative.crust_addBlobRef(worldId, blobId);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] addBlobRef failed: {}", e.getMessage());
         }
@@ -108,11 +113,12 @@ public class CrustBlobStore {
     /**
      * 减少 Blob 引用计数
      * 当计数归零时，数据可能被回收
+     * @param worldId 世界 ID
      */
-    public static void release(int blobId) {
+    public static void release(int worldId, int blobId) {
         if (NativeLoader.isNotInitialized() || blobId == INVALID_BLOB_ID) return;
         try {
-            CrustNative.crust_releaseBlobRef(blobId);
+            CrustNative.crust_releaseBlobRef(worldId, blobId);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] releaseBlobRef failed: {}", e.getMessage());
         }

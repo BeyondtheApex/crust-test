@@ -30,6 +30,10 @@ namespace crust {
 class World;
 class ChunkColumn;
 class Section;
+class SectionDataPool;
+class BlobStore;
+class UnifiedComplexDataStore;
+class BlockEntityRegistry;
 
 namespace io {
 
@@ -88,7 +92,7 @@ private:
     int32_t maxChunkX_ = 0, maxChunkZ_ = 0;
     
     // 写入 Section 到池
-    void writeSectionToPool(Section* section, int8_t sectionY);
+    void writeSectionToPool(Section* section, int8_t sectionY, SectionDataPool& pool, BlobStore& blobStore, UnifiedComplexDataStore& complexStore, BlockEntityRegistry& blockEntityRegistry);
     
     // 写入复杂数据
     void writeComplexData(uint32_t complexId, int32_t chunkX, int32_t chunkZ, int8_t sectionY);

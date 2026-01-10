@@ -7,6 +7,10 @@
  * - 128 字节对齐内存布局
  * - Lazy 构造策略：只初始化 SectionHeader
  * 
+ * Per-World 模式:
+ * - 每个 World 拥有独立的 SectionDataPool 实例
+ * - 通过 WorldContext.getSectionDataPool() 获取
+ * 
  * 内存布局:
  * - SectionHeader (128 字节) - 需要构造
  * - blocks[4096] (8192 字节) - 不构造（Lazy）
@@ -26,6 +30,9 @@
 
 namespace crust {
 
+// 前向声明
+namespace memory { class SharedMemoryArena; }
+
 // ============================================================================
 // SectionDataPool - SectionData 专用对象池
 // ============================================================================
@@ -37,6 +44,10 @@ namespace crust {
  * - 128 字节对齐
  * - Handle-First API
  * - 64MB Arena（5120 个 slot）
+ * 
+ * 设计模式:
+ * - 实例模式 (Per-World): 每个 World 拥有独立的 SectionDataPool
+ * - 通过 WorldContext 获取对应的池实例
  */
 class SectionDataPool {
 public:
@@ -47,8 +58,11 @@ public:
     /** 每个 slot 的大小 (12416B 向上对齐到 128B = 12544B) */
     static constexpr size_t SLOT_SIZE = 12544;
     
-    /** 每个 Arena 的大小（字节）- 64MB */
-    static constexpr size_t ARENA_SIZE_BYTES = 64 * 1024 * 1024;  // 64MB
+    /** 每个 Arena 包含的 slot 数量 (最接近 64MB) */
+    static constexpr size_t SLOTS_PER_ARENA = 5349;
+    
+    /** 每个 Arena 的大小（字节）- 精确为 SLOT_SIZE 的倍数 */
+    static constexpr size_t ARENA_SIZE_BYTES = SLOTS_PER_ARENA * SLOT_SIZE;  // 67,097,856 bytes ≈ 63.99 MB
     
     /** 无效句柄常量 */
     static constexpr uint32_t INVALID_HANDLE = 0xFFFFFFFF;
@@ -78,16 +92,26 @@ private:
     >;
     
     InternalPool pool_;  ///< 底层对象池实例
+    memory::SharedMemoryArena* sharedMemory_;  ///< 共享内存 (Per-World)
+    size_t arenaSize_;  ///< Arena 大小
     
 public:
     // ========================================================================
-    // 单例访问
+    // 构造函数 (实例模式)
     // ========================================================================
     
-    static SectionDataPool& getInstance() {
-        static SectionDataPool instance;
-        return instance;
-    }
+    /**
+     * 创建 Per-World SectionDataPool 实例
+     * @param sharedMemory 可选的共享内存 Arena (nullptr 使用 mimalloc)
+     * @param arenaSize 每个 Arena 的大小 (字节)
+     */
+    explicit SectionDataPool(memory::SharedMemoryArena* sharedMemory = nullptr,
+                             size_t arenaSize = ARENA_SIZE_BYTES);
+    
+    /**
+     * 析构函数
+     */
+    ~SectionDataPool();
     
     // 禁止拷贝和赋值
     SectionDataPool(const SectionDataPool&) = delete;
@@ -168,10 +192,10 @@ public:
     // ========================================================================
     
     /**
-     * 设置是否使用共享内存 (必须在 initialize 之前调用)
+     * 设置共享内存 (Per-World 模式，在构造函数中调用)
      */
-    void setSharedMemoryMode(bool useShared) {
-        pool_.setSharedMemoryMode(useShared, memory::SharedPoolId::SECTION_DATA_POOL);
+    void setSharedMemory(memory::SharedMemoryArena* arena) {
+        pool_.setSharedMemory(arena, memory::SharedPoolId::SECTION_DATA_POOL);
     }
     
     /**
@@ -194,11 +218,6 @@ public:
     void clearAllData() {
         pool_.clearAllData();
     }
-    
-private:
-    // 私有构造函数（单例模式）
-    SectionDataPool() = default;
-    ~SectionDataPool() = default;
 };
 
 } // namespace crust

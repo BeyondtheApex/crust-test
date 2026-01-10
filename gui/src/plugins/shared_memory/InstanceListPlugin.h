@@ -1,7 +1,8 @@
 /**
- * InstanceListPlugin - 实例列表插件
+ * InstanceListPlugin - 实例列表插件 (v2)
  * 
- * 显示所有已注册的 Minecraft 世界实例
+ * 显示所有运行中的游戏进程及其世界实例
+ * 支持两级结构：进程 -> 世界
  */
 
 #ifndef CRUST_GUI_INSTANCE_LIST_PLUGIN_H
@@ -9,22 +10,12 @@
 
 #include <crust/gui/IGuiPlugin.h>
 #include <crust/gui/IVoxelSource.h>
+#include "../backends/shared_memory/ProcessRegistryClient.h"
 #include <vector>
 #include <string>
 
 namespace crust {
 namespace gui {
-
-/**
- * 世界实例信息
- */
-struct InstanceInfo {
-    int32_t worldId;
-    uint32_t processId;
-    std::string sharedMemoryName;
-    bool isConnected;
-    bool isClient;
-};
 
 class InstanceListPlugin : public IGuiPlugin {
 public:
@@ -41,7 +32,7 @@ public:
             "Instance List",    // name
             "instance_list",    // id
             "Connection",       // category
-            "1.0.0",           // version
+            "2.0.0",           // version
             visible_           // isVisible
         };
     }
@@ -53,6 +44,7 @@ public:
     
     void shutdown() override {
         source_ = nullptr;
+        registry_.close();
     }
     
     void render(float deltaTime) override;
@@ -60,22 +52,35 @@ public:
     bool isVisible() const override { return visible_; }
     void setVisible(bool visible) override { visible_ = visible; }
     
-    // 获取选中的实例 ID (-1 表示未选中)
+    // 获取选中的进程 PID (0 表示未选中)
+    uint32_t getSelectedPid() const { return selectedPid_; }
+    
+    // 获取选中的世界 ID (-1 表示未选中)
     int32_t getSelectedWorldId() const { return selectedWorldId_; }
     
 private:
     void refreshInstances();
+    void renderProcessTree();
+    void renderSelectedDetails();
+    void connectToWorld(const ProcessSnapshot& proc, const WorldSnapshot& world);
     
     IVoxelSource* source_ = nullptr;
     bool visible_ = true;
+    
+    // 进程注册表客户端
+    ProcessRegistryClient registry_;
     
     // 刷新间隔
     float refreshTimer_ = 0.0f;
     static constexpr float REFRESH_INTERVAL = 2.0f;  // 2秒刷新一次
     
-    // 实例列表
-    std::vector<InstanceInfo> instances_;
+    // 进程和世界列表
+    std::vector<ProcessSnapshot> processes_;
+    uint32_t selectedPid_ = 0;
     int32_t selectedWorldId_ = -1;
+    
+    // 展开状态
+    std::vector<bool> expandedProcesses_;
 };
 
 } // namespace gui

@@ -1,5 +1,5 @@
 /**
- * ChunkColumnPool - ChunkColumn 对象池分配器
+ * ChunkColumnPool - ChunkColumn 对象池分配器 (Per-World)
  * 
  * 基于 FixedObjectPool 模板的类型别名，提供：
  * - 16 分片锁减少竞争
@@ -7,6 +7,8 @@
  * - TLS Cache 实现 95%+ 无锁分配
  * - Java 安全句柄 API
  * - 跨进程共享内存支持 (所有数据使用偏移量/句柄，无指针)
+ * 
+ * 每个 World 拥有独立的 ChunkColumnPool，通过 WorldContext.getChunkColumnPool() 获取
  * 
  * ChunkColumn 内存布局 (编译时计算):
  * ┌─────────────────────────────────────────────────────────────┐
@@ -32,17 +34,19 @@
  * └─────────────────────────────────────────────────────────────┘
  * 总大小: 3840 bytes (64B 对齐)
  * 
- * 使用示例:
+ * 使用示例 (Per-World):
+ *   auto& pool = world->getContext().getChunkColumnPool();
+ *   
  *   // 分配
- *   auto [column, handle] = ChunkColumnPool::getInstance().allocateWithHandle();
- *   new (column) ChunkColumn(cx, cz);
+ *   auto [column, handle] = pool.allocateWithHandle();
+ *   new (column) ChunkColumn(world, cx, cz);
  *   
  *   // 通过句柄访问
- *   ChunkColumn* ptr = ChunkColumnPool::getInstance().handleToTyped(handle);
+ *   ChunkColumn* ptr = pool.handleToTyped(handle);
  *   
  *   // 释放
  *   column->~ChunkColumn();
- *   ChunkColumnPool::getInstance().deallocateHandle(handle);
+ *   pool.deallocateHandle(handle);
  */
 
 #ifndef CRUST_CHUNK_COLUMN_POOL_H
@@ -112,47 +116,127 @@ namespace ChunkColumnLayout {
 // ============================================================================
 
 /**
- * ChunkColumn 对象池
+ * ChunkColumn 对象池内部实现类型
  * 
  * 模板参数:
  * - T = ChunkColumn (前向声明)
- * - SlotSize = 2176 bytes (编译时计算)
- * - ArenaSize = 8MB (~3750 slots per arena)
+ * - SlotSize = 3840 bytes (编译时计算)
+ * - ArenaSize = 8MB (~2184 slots per arena)
  * - TLSCacheSize = 64 (每线程缓存 64 个句柄)
  * - AutoConstruct = false (ChunkColumn 有自定义构造函数)
  * - EnableGeneration = true (启用 generation 验证，用于检测 slot 是否过期)
  */
 using ChunkColumnPoolImpl = FixedObjectPool<
     ChunkColumn,
-    ChunkColumnLayout::SLOT_SIZE,     // 2176 bytes per slot
+    ChunkColumnLayout::SLOT_SIZE,     // 3840 bytes per slot
     8 * 1024 * 1024,                  // 8MB arena
     64,                                // TLS cache size
     false,                             // 不自动构造
     true                               // 启用 generation 验证
 >;
 
+// 前向声明
+namespace memory { class SharedMemoryArena; }
+
 /**
- * ChunkColumnPool 单例包装
+ * ChunkColumnPool - ChunkColumn 对象池
  * 
- * 保持与原有 API 兼容:
- * - ChunkColumnPool::getInstance().allocate()
- * - ChunkColumnPool::getInstance().deallocate(ptr)
- * - ChunkColumnPool::getInstance().initialize()
- * - ChunkColumnPool::getInstance().cleanup()
+ * ChunkColumnPool - ChunkColumn 对象池
+ * 
+ * Per-World 模式: 每个 World 拥有独立的 ChunkColumnPool
+ * 通过 WorldContext.getChunkColumnPool() 获取
  */
 class ChunkColumnPool {
 public:
-    // 获取单例 (返回底层池的引用)
-    static ChunkColumnPoolImpl& getInstance() {
-        static ChunkColumnPoolImpl instance;
-        return instance;
-    }
+    // ========================================================================
+    // 常量
+    // ========================================================================
     
-    // 禁止实例化
-    ChunkColumnPool() = delete;
-    ~ChunkColumnPool() = delete;
+    static constexpr size_t SLOT_SIZE = ChunkColumnLayout::SLOT_SIZE;
+    static constexpr size_t ARENA_SIZE = 8 * 1024 * 1024;  // 8MB
+    static constexpr uint32_t INVALID_HANDLE = 0xFFFFFFFF;
+    
+    // ========================================================================
+    // 构造函数 (Per-World 实例模式)
+    // ========================================================================
+    
+    /**
+     * 创建 Per-World ChunkColumnPool 实例
+     * @param sharedMemory 可选的共享内存 Arena (nullptr 使用 mimalloc)
+     * @param arenaSize 每个 Arena 的大小 (字节)
+     */
+    explicit ChunkColumnPool(memory::SharedMemoryArena* sharedMemory = nullptr,
+                             size_t arenaSize = ARENA_SIZE);
+    
+    /**
+     * 析构函数
+     */
+    ~ChunkColumnPool();
+    
+    // 禁止拷贝
     ChunkColumnPool(const ChunkColumnPool&) = delete;
     ChunkColumnPool& operator=(const ChunkColumnPool&) = delete;
+    
+    // ========================================================================
+    // Handle-First API (委托到内部池)
+    // ========================================================================
+    
+    std::pair<ChunkColumn*, uint32_t> allocateWithHandle() {
+        return pool_.allocateWithHandle();
+    }
+    
+    void deallocateHandle(uint32_t handle) {
+        pool_.deallocateHandle(handle);
+    }
+    
+    ChunkColumn* handleToTyped(uint32_t handle) {
+        return pool_.handleToTyped(handle);
+    }
+    
+    const ChunkColumn* handleToTyped(uint32_t handle) const {
+        return const_cast<ChunkColumnPool*>(this)->pool_.handleToTyped(handle);
+    }
+    
+    uint32_t ptrToHandle(const ChunkColumn* ptr) {
+        return pool_.ptrToHandle(const_cast<void*>(static_cast<const void*>(ptr)));
+    }
+    
+    void* allocate() {
+        return pool_.allocate();
+    }
+    
+    void deallocate(void* ptr) {
+        pool_.deallocate(ptr);
+    }
+    
+    // ========================================================================
+    // 池管理
+    // ========================================================================
+    
+    void setSharedMemory(memory::SharedMemoryArena* arena) {
+        pool_.setSharedMemory(arena, memory::SharedPoolId::CHUNK_COLUMN_POOL);
+    }
+    
+    void initialize() {
+        pool_.initialize();
+    }
+    
+    void cleanup() {
+        pool_.cleanup();
+    }
+    
+    size_t getAllocatedCount() const {
+        return pool_.getAllocatedCount();
+    }
+    
+    auto getStats() const {
+        return pool_.getStats();
+    }
+
+private:
+    ChunkColumnPoolImpl pool_;
+    memory::SharedMemoryArena* sharedMemory_;
+    size_t arenaSize_;
 };
 
 } // namespace crust

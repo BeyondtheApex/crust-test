@@ -73,20 +73,9 @@ enum class IpcOpcode : uint32_t {
     PING = 1,               // 心跳检测
     SET_ACTIVE_WORLD = 2,   // 设置活动世界 (GUI切换世界时使用)
     
-    // 查询操作 (批量支持)
-    QUERY_CHUNKS = 10,      // 查询多个 chunk 是否加载 (返回 0/1)
-    QUERY_CHUNK_HANDLES = 14, // 批量查询 chunk 句柄 (返回 uint32_t 句柄)
-    QUERY_SECTIONS = 11,    // 查询多个 section 是否加载
-    GET_CHUNK_DATA = 12,    // 获取 chunk 数据偏移
-    GET_SECTION_DATA = 13,  // 获取 section 数据偏移
-    
     // 统计信息
     GET_WORLD_STATS = 20,   // 获取世界统计信息
     GET_POOL_STATS = 21,    // 获取内存池统计
-    
-    // 遍历
-    LIST_LOADED_CHUNKS = 30, // 列出所有已加载的 chunk
-    LIST_LOADED_CHUNKS_RANGE = 31, // 列出指定范围内已加载的 chunk
 };
 
 enum class IpcStatus : uint32_t {
@@ -133,82 +122,6 @@ struct SetActiveWorldRequest {
 struct SetActiveWorldResponse {
     int32_t result;   // 1=成功, 0=失败
     int32_t worldId;  // 实际设置的世界ID
-};
-
-/**
- * QUERY_CHUNKS 请求负载
- * 格式: [count:4][cx0:4][cz0:4][cx1:4][cz1:4]...
- */
-struct QueryChunksRequest {
-    uint32_t count;
-    // 后跟 count 个 (cx, cz) 对
-};
-
-/**
- * QUERY_CHUNKS 响应负载
- * 格式: [count:4][result0:1][result1:1]... (1=已加载, 0=未加载)
- */
-struct QueryChunksResponse {
-    uint32_t count;
-    // 后跟 count 个 uint8_t 结果
-};
-
-/**
- * QUERY_CHUNK_HANDLES 请求负载
- * 格式: [count:4][cx0:4][cz0:4][cx1:4][cz1:4]...
- * 
- * 请求批量查询多个区块的 ChunkColumn 句柄
- */
-struct QueryChunkHandlesRequest {
-    uint32_t count;
-    // 后跟 count 个 (cx:int32, cz:int32) 对
-};
-
-/**
- * QUERY_CHUNK_HANDLES 响应负载  
- * 格式: [count:4][handle0:4][handle1:4]...
- * 
- * 返回每个坐标对应的 ChunkColumn 句柄
- * 句柄 = 0xFFFFFFFF 表示区块未加载
- */
-struct QueryChunkHandlesResponse {
-    uint32_t count;
-    // 后跟 count 个 uint32_t 句柄
-};
-
-/**
- * LIST_LOADED_CHUNKS_RANGE 请求负载
- * 请求获取指定区域内所有已加载区块的信息
- */
-struct ListChunksRangeRequest {
-    int32_t minCx;
-    int32_t minCz;
-    int32_t maxCx;
-    int32_t maxCz;
-};
-
-/**
- * LIST_LOADED_CHUNKS(_RANGE) 响应中的单个区块信息
- */
-struct IpcChunkInfo {
-    int32_t cx;
-    int32_t cz;
-    uint32_t handle;         // ChunkColumn 句柄
-    uint32_t sectionMask;    // 哪些 section 有数据 (低24位)
-};
-
-/**
- * GET_CHUNK_DATA 请求/响应
- */
-struct GetChunkDataRequest {
-    int32_t cx;
-    int32_t cz;
-};
-
-struct GetChunkDataResponse {
-    uint64_t columnOffset;   // ChunkColumn 在共享内存中的偏移 (0=不存在)
-    int32_t minSectionY;     // 最低 section Y
-    int32_t maxSectionY;     // 最高 section Y
 };
 
 /**
@@ -340,41 +253,11 @@ public:
                           uint32_t timeoutMs = 1000);
     
     /**
-     * 批量查询多个 chunk 是否加载
-     * @param positions 坐标数组 [(cx0,cz0), (cx1,cz1), ...]
-     * @param count 数量
-     * @param outResults 输出结果数组 (1=已加载)
-     * @return 是否成功
-     */
-    bool queryChunks(const int32_t* positions, uint32_t count, uint8_t* outResults);
-    
-    /**
-     * 批量查询多个 chunk 的句柄
-     * @param positions 坐标数组 [(cx0,cz0), (cx1,cz1), ...]
-     * @param count 数量
-     * @param outHandles 输出句柄数组 (INVALID_HANDLE=未加载)
-     * @return 是否成功
-     */
-    bool queryChunkHandles(const int32_t* positions, uint32_t count, uint32_t* outHandles);
-    
-    /**
      * 设置活动世界
      * @param worldId 世界ID，-1表示无活动世界
      * @return 设置后的世界ID，-1表示失败
      */
     int32_t setActiveWorld(int32_t worldId);
-    
-    /**
-     * 获取指定范围内所有已加载区块信息
-     * @param minCx, minCz 范围最小值 (包含)
-     * @param maxCx, maxCz 范围最大值 (包含)
-     * @param outChunks 输出区块信息数组
-     * @param maxCount 最大返回数量
-     * @return 实际返回的区块数量
-     */
-    uint32_t listLoadedChunksInRange(int32_t minCx, int32_t minCz,
-                                      int32_t maxCx, int32_t maxCz,
-                                      IpcChunkInfo* outChunks, uint32_t maxCount);
     
     /**
      * 获取世界统计信息

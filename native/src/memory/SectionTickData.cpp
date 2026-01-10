@@ -427,13 +427,11 @@ size_t SectionTickData::getMemoryUsage() const {
 }
 
 // ============================================================================
-// SectionTickDataPool å®žçŽ°
+// SectionTickDataPool 实现 (Per-World)
 // ============================================================================
 
-SectionTickDataPool& SectionTickDataPool::instance() {
-    static SectionTickDataPool pool;
-    return pool;
-}
+// 移除全局单例 - 现在由 WorldContext 创建和管理
+// SectionTickDataPool& SectionTickDataPool::instance() { ... }
 
 SectionTickDataPool::SectionTickDataPool() = default;
 SectionTickDataPool::~SectionTickDataPool() = default;

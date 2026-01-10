@@ -219,16 +219,17 @@ public class ItemComponentSerializer {
      * 从 BlobStore ID 反序列化组件数据并应用到 ItemStack
      * 
      * @param stack 目标物品堆栈
+     * @param worldId 世界 ID
      * @param blobId BlobStore 中的 ID
      * @param registries Registry 引用
      * @return 成功返回 true
      */
-    public static boolean deserializeFromBlob(ItemStack stack, int blobId, RegistryAccess registries) {
+    public static boolean deserializeFromBlob(ItemStack stack, int worldId, int blobId, RegistryAccess registries) {
         if (blobId == NO_EXTRA_DATA || blobId == CrustContainer.INVALID_PAGE_ID) {
             return true; // 无额外数据
         }
         
-        byte[] data = CrustBlobStore.getBytes(blobId);
+        byte[] data = CrustBlobStore.getBytes(worldId, blobId);
         if (data == null) {
             Crust.LOGGER.warn("[Crust] BlobStore entry not found: {}", blobId);
             return false;
@@ -244,16 +245,17 @@ public class ItemComponentSerializer {
     /**
      * 将组件数据存入 BlobStore 并返回 ID
      * 
+     * @param worldId 世界 ID
      * @param stack 物品堆栈
      * @param registries Registry 引用
      * @return BlobStore ID，无需存储返回 NO_EXTRA_DATA
      */
-    public static int serializeToBlob(ItemStack stack, RegistryAccess registries) {
+    public static int serializeToBlob(int worldId, ItemStack stack, RegistryAccess registries) {
         byte[] data = serialize(stack, registries);
         if (data == null) {
             return NO_EXTRA_DATA;
         }
         
-        return CrustBlobStore.intern(data);
+        return CrustBlobStore.intern(worldId, data);
     }
 }

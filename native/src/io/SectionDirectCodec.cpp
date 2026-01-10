@@ -1,5 +1,6 @@
 #include "io/SectionDirectCodec.h"
 #include "io/VarInt.h"
+#include "memory/SectionDataPool.h"
 #include "Logger.h"
 #include <cstring>
 #include <vector>
@@ -13,11 +14,11 @@ namespace io {
 // SectionDirectCodec 实现
 // ============================================================================
 
-int SectionDirectCodec::encode(ByteBuffer& buffer, Section* section) {
+int SectionDirectCodec::encode(ByteBuffer& buffer, Section* section, SectionDataPool& pool) {
     if (!section) return -1;
     
     // 确保 Section 已 inflate
-    SectionData* data = section->ensureInflated();
+    SectionData* data = section->ensureInflated(pool);
     if (!data) return -1;
     
     return encodeData(buffer, data);
@@ -102,11 +103,11 @@ int SectionDirectCodec::encodeBiomes(ByteBuffer& buffer, const SectionHeader& he
     return static_cast<int>(buffer.getPosition() - startPos);
 }
 
-int SectionDirectCodec::decode(ByteBuffer& buffer, Section* section) {
+int SectionDirectCodec::decode(ByteBuffer& buffer, Section* section, SectionDataPool& pool) {
     if (!section) return -1;
     
     // 确保 Section 已 inflate
-    SectionData* data = section->ensureInflated();
+    SectionData* data = section->ensureInflated(pool);
     if (!data) return -1;
     
     return decodeData(buffer, data);
@@ -180,10 +181,10 @@ int SectionDirectCodec::decodeBiomes(ByteBuffer& buffer, SectionHeader& header) 
     return static_cast<int>(buffer.getPosition() - startPos);
 }
 
-int SectionDirectCodec::calculateEncodedSize(Section* section) {
+int SectionDirectCodec::calculateEncodedSize(Section* section, SectionDataPool& pool) {
     if (!section) return -1;
     
-    SectionData* data = section->ensureInflated();
+    SectionData* data = section->ensureInflated(pool);
     if (!data) return -1;
     
     return calculateEncodedSizeData(data);

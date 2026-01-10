@@ -112,7 +112,8 @@ public abstract class BlockEntityMixin implements ICrustBlockEntityAccess {
     private void ba_crust$onSetRemoved(CallbackInfo ci) {
         if (ba_crust$handle == ICrustBlockEntityAccess.INVALID_HANDLE) return;
         
-        BlockEntityCore.onBlockEntityRemoved(
+        // 使用缓存的坐标，因为此时 BlockEntity 可能已经从世界移除
+        BlockEntityCore.onBlockEntityRemovedCached(
             ba_crust$lastWorldId,
             ba_crust$lastSectionX, ba_crust$lastSectionY, ba_crust$lastSectionZ,
             ba_crust$handle

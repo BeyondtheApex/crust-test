@@ -4,11 +4,15 @@
 
 #include "io/CrustRegionMmapIO.h"
 #include "world/World.h"
+#include "world/WorldContext.h"
 #include "section/Section.h"
 #include "memory/SectionData.h"
+#include "memory/SectionDataPool.h"
 #include "memory/SectionComplexData.h"
 #include "memory/UnifiedComplexData.h"
 #include "memory/UnifiedComplexDataStore.h"
+#include "entity/EntityRegistry.h"
+#include "entity/BlockEntityRegistry.h"
 
 #include <cstring>
 #include <algorithm>
@@ -67,6 +71,14 @@ int CrustRegionMmapWriter::writeFromWorld(World* world, int minCx, int minCz, in
 bool CrustRegionMmapWriter::writeChunk(ChunkColumn* chunk) {
     if (!chunk) return false;
     
+    // 获取 SectionDataPool、BlobStore、ComplexDataStore 和 Registries
+    World* world = chunk->getWorld();
+    if (!world) return false;
+    auto& pool = world->getContext().getSectionDataPool();
+    auto& blobStore = world->getContext().getBlobStore();
+    auto& complexStore = world->getContext().getComplexDataStore();
+    auto& blockEntityRegistry = world->getContext().getBlockEntityRegistry();
+    
     int cx = chunk->getChunkX();
     int cz = chunk->getChunkZ();
     
@@ -93,7 +105,7 @@ bool CrustRegionMmapWriter::writeChunk(ChunkColumn* chunk) {
         int bitIndex = sy - options_.minSectionY;
         sectionMask |= (1ULL << bitIndex);
         
-        writeSectionToPool(section, sy);
+        writeSectionToPool(section, sy, pool, blobStore, complexStore, blockEntityRegistry);
         sectionsWritten++;
     }
     
@@ -105,7 +117,7 @@ bool CrustRegionMmapWriter::writeChunk(ChunkColumn* chunk) {
     return true;
 }
 
-void CrustRegionMmapWriter::writeSectionToPool(Section* section, int8_t sectionY) {
+void CrustRegionMmapWriter::writeSectionToPool(Section* section, int8_t sectionY, SectionDataPool& pool, BlobStore& blobStore, UnifiedComplexDataStore& complexStore, BlockEntityRegistry& blockEntityRegistry) {
     // 预留空间
     size_t offset = sectionPool_.size();
     sectionPool_.resize(offset + FILE_SECTION_SIZE);
@@ -114,7 +126,7 @@ void CrustRegionMmapWriter::writeSectionToPool(Section* section, int8_t sectionY
     std::memset(fileSection, 0, sizeof(FileSectionData));
     
     // 获取 SectionData
-    SectionData* data = section->getSectionData();
+    SectionData* data = section->getSectionData(pool);
     
     if (data) {
         // 复制完整的 SectionData
@@ -139,12 +151,12 @@ void CrustRegionMmapWriter::writeSectionToPool(Section* section, int8_t sectionY
     
     // 写入复杂数据 (如果有) - 使用 UnifiedComplexData API
     if (options_.includeComplexData) {
-        UnifiedComplexData* unified = section->getComplexData();
+        UnifiedComplexData* unified = section->getComplexData(complexStore);
         if (unified) {
             // 序列化 BlockEntity 数据
             SectionComplexData* blockEntityData = unified->getBlockEntityData();
             if (blockEntityData && blockEntityData->getCount() > 0) {
-                size_t serializedSize = blockEntityData->getSerializedSize();
+                size_t serializedSize = blockEntityData->getSerializedSize(blockEntityRegistry, blobStore);
                 if (serializedSize > 0) {
                     ComplexDataIndex cidx;
                     cidx.chunk_x = 0;  // 将在 finish 中设置
@@ -156,7 +168,7 @@ void CrustRegionMmapWriter::writeSectionToPool(Section* section, int8_t sectionY
                     
                     size_t oldSize = complexPool_.size();
                     complexPool_.resize(oldSize + serializedSize);
-                    blockEntityData->serialize(complexPool_.data() + oldSize, serializedSize);
+                    blockEntityData->serialize(complexPool_.data() + oldSize, serializedSize, blockEntityRegistry, blobStore);
                     
                     complexIndices_.push_back(cidx);
                 }
@@ -475,6 +487,9 @@ const void* CrustRegionMmapReader::getComplexData(int32_t chunkX, int32_t chunkZ
 int CrustRegionMmapReader::loadToWorld(World* world, int offsetX, int offsetZ) {
     if (!world || !isValid()) return -1;
     
+    // 获取 SectionDataPool
+    auto& pool = world->getContext().getSectionDataPool();
+    
     int loadedCount = 0;
     
     forEachSection([&](int32_t cx, int32_t cz, int8_t sy, const FileSectionData* fileData) {
@@ -488,8 +503,8 @@ int CrustRegionMmapReader::loadToWorld(World* world, int offsetX, int offsetZ) {
         if (!section) return;
         
         // 膨胀并复制数据
-        section->inflate();
-        SectionData* targetData = section->getSectionData();
+        section->inflate(pool);
+        SectionData* targetData = section->getSectionData(pool);
         if (!targetData) return;
         
         // 使用安全的加载方法

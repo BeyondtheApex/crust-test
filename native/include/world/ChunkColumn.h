@@ -44,6 +44,7 @@ namespace crust {
 
 // 前向声明
 class Section;
+class World;
 
 /**
  * 高度图类型 (对应原版 Minecraft Heightmap.Types)
@@ -105,11 +106,12 @@ public:
     // ========================================================================
     
     /**
-     * 默认构造
+     * 构造 ChunkColumn
+     * @param world 所属的 World (用于获取 SectionPool 等资源)
      * @param chunkX 区块 X 坐标
      * @param chunkZ 区块 Z 坐标
      */
-    ChunkColumn(int chunkX, int chunkZ);
+    ChunkColumn(World* world, int chunkX, int chunkZ);
     
     /**
      * 析构 - 释放分配的页
@@ -121,9 +123,19 @@ public:
     ChunkColumn(const ChunkColumn&) = delete;
     ChunkColumn& operator=(const ChunkColumn&) = delete;
     
-    // 重载operator new/delete以使用对齐分配
-    void* operator new(size_t size);
-    void operator delete(void* ptr) noexcept;
+    // 注意：ChunkColumn 由 World::getOrCreateColumn 通过 Per-World 池分配
+    // 使用 pool.allocateWithHandle() + placement new 构造
+    // 不再需要 operator new/delete 重载
+    
+    // ========================================================================
+    // 所属 World
+    // ========================================================================
+    
+    /**
+     * 获取所属 World
+     * @return World 指针
+     */
+    World* getWorld() const { return world_; }
     
     // ========================================================================
     // 坐标信息
@@ -144,19 +156,23 @@ public:
     Section* getSection(int sectionY) const;
     
     /**
-     * 设置 Section
-     * @param sectionY Section Y 坐标
-     * @param section Section 指针 (nullptr 表示删除)
+     * 获取或创建 Section
+     * 
+     * 如果 Section 不存在，通过 World 分配新的 Section。
+     * 
+     * @param sectionY Section Y 坐标 [-128, 127]
+     * @return Section 指针
      */
-    void setSection(int sectionY, Section* section);
+    Section* getOrCreateSection(int sectionY);
     
     /**
-     * [优化] 通过句柄设置 Section (避免 ptrToHandle 转换)
+     * 通过句柄设置 Section
      * @param sectionY Section Y 坐标
      * @param section Section 指针
-     * @param handle 对应的 32 位句柄
+     * @param handle 对应的 32 位句柄 (从池分配时获得)
      * 
-     * 使用 Section::createWithHandle() 创建时可直接调用此方法
+     * 调用方应该使用池的 allocateWithHandle() 获取 section 和 handle，
+     * 然后调用此方法设置到 Column 中。
      */
     void setSectionByHandle(int sectionY, Section* section, uint32_t handle);
     
@@ -173,6 +189,61 @@ public:
      */
     bool hasSection(int sectionY) const;
     
+    // ========================================================================
+    // 方块访问便捷方法 (自动使用 World 的 SectionDataPool)
+    // ========================================================================
+    
+    /**
+     * 获取方块状态 ID
+     * @param sectionY Section Y 坐标 [-128, 127]
+     * @param x 局部 X 坐标 [0, 15]
+     * @param y 局部 Y 坐标 [0, 15]
+     * @param z 局部 Z 坐标 [0, 15]
+     * @return 方块状态 ID，Section 不存在返回 0
+     */
+    uint16_t getBlock(int sectionY, int x, int y, int z) const;
+    
+    /**
+     * 设置方块状态 ID
+     * @param sectionY Section Y 坐标 [-128, 127]
+     * @param x 局部 X 坐标 [0, 15]
+     * @param y 局部 Y 坐标 [0, 15]
+     * @param z 局部 Z 坐标 [0, 15]
+     * @param blockId 方块状态 ID
+     * @return true = 成功，false = Section 不存在
+     */
+    bool setBlock(int sectionY, int x, int y, int z, uint16_t blockId);
+    
+    /**
+     * 用指定 ID 填充指定 Section
+     * @param sectionY Section Y 坐标
+     * @param blockId 方块状态 ID
+     * @return true = 成功，false = Section 不存在
+     */
+    bool fillSection(int sectionY, uint16_t blockId);
+    
+    /**
+     * 获取 Section 的 SectionData 指针
+     * @param sectionY Section Y 坐标
+     * @return SectionData 指针，Section 不存在或未膨胀返回 nullptr
+     */
+    SectionData* getSectionData(int sectionY);
+    const SectionData* getSectionData(int sectionY) const;
+    
+    /**
+     * 确保 Section 已膨胀并返回 SectionData 指针
+     * @param sectionY Section Y 坐标
+     * @return SectionData 指针，Section 不存在返回 nullptr
+     */
+    SectionData* ensureSectionInflated(int sectionY);
+    
+    /**
+     * 重新计算 Section 的 LOD
+     * @param sectionY Section Y 坐标
+     * @return true = 成功，false = Section 不存在
+     */
+    bool recomputeSectionLOD(int sectionY);
+
     // ========================================================================
     // 非空状态管理
     // ========================================================================
@@ -448,10 +519,45 @@ public:
      */
     void invalidateHeightCache();
     
+    // ========================================================================
+    // Section 网络编解码
+    // ========================================================================
+    
+    /**
+     * 将指定 Section 编码为网络格式
+     * 
+     * @param sectionY Section Y 坐标 [-128, 127]
+     * @param outputBuffer 输出缓冲区
+     * @param bufferSize 缓冲区大小（建议 16KB）
+     * @return 写入的字节数，失败返回 -1
+     */
+    int32_t encodeSection(int sectionY, uint8_t* outputBuffer, int32_t bufferSize);
+    
+    /**
+     * 从网络格式解码到指定 Section
+     * 
+     * @param sectionY Section Y 坐标 [-128, 127]
+     * @param inputBuffer 输入缓冲区
+     * @param bufferSize 缓冲区大小
+     * @return 读取的字节数，失败返回 -1
+     */
+    int32_t decodeSection(int sectionY, const uint8_t* inputBuffer, int32_t bufferSize);
+    
+    /**
+     * 计算 Section 编码后的大小
+     * 
+     * @param sectionY Section Y 坐标 [-128, 127]
+     * @return 编码后的字节数，失败返回 -1
+     */
+    int32_t calculateSectionEncodedSize(int sectionY);
+    
 private:
     // ========================================================================
     // 数据成员 (~540 字节固定开销)
     // ========================================================================
+    
+    // 0. 所属 World (用于获取 SectionPool 等资源)
+    World* world_;
     
     // 1. 存在性 Bitmask (256 字节)
     //    每 bit 表示对应 Section 是否存在

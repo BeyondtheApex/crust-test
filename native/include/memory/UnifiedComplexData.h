@@ -33,6 +33,13 @@
 
 namespace crust {
 
+// 前向声明
+class EntityRegistry;
+class BlockEntityRegistry;
+
+// 前向声明
+class BlobStore;
+
 // ============================================================================
 // 数据类型标志位
 // ============================================================================
@@ -201,26 +208,35 @@ public:
     
     /**
      * 计算序列化所需的总大小
+     * @param entityRegistry 实体注册表
+     * @param blockEntityRegistry 方块实体注册表
+     * @param blobStore 用于获取 NBT blob 大小
      */
-    size_t getSerializedSize() const;
+    size_t getSerializedSize(EntityRegistry& entityRegistry, BlockEntityRegistry& blockEntityRegistry, BlobStore& blobStore) const;
     
     /**
      * 序列化到 buffer
      * 
      * @param buffer 输出缓冲区
      * @param maxSize 缓冲区最大大小
+     * @param entityRegistry 实体注册表
+     * @param blockEntityRegistry 方块实体注册表
+     * @param blobStore 用于读取 NBT blob 数据
      * @return 实际写入的字节数，失败返回 0
      */
-    size_t serialize(uint8_t* buffer, size_t maxSize) const;
+    size_t serialize(uint8_t* buffer, size_t maxSize, EntityRegistry& entityRegistry, BlockEntityRegistry& blockEntityRegistry, BlobStore& blobStore) const;
     
     /**
      * 从 buffer 反序列化
      * 
      * @param buffer 输入缓冲区
      * @param size 数据大小
+     * @param entityRegistry 实体注册表
+     * @param blockEntityRegistry 方块实体注册表
+     * @param blobStore 用于存储 NBT blob 数据
      * @return 成功返回 true
      */
-    bool deserialize(const uint8_t* buffer, size_t size);
+    bool deserialize(const uint8_t* buffer, size_t size, EntityRegistry& entityRegistry, BlockEntityRegistry& blockEntityRegistry, BlobStore& blobStore);
 
 private:
     // 数据指针 - 按需分配
@@ -245,7 +261,7 @@ private:
     }
     
     // 内部方法 - 调用者必须持有 mutex_
-    size_t getSerializedSizeUnlocked() const;
+    size_t getSerializedSizeUnlocked(EntityRegistry& entityRegistry, BlockEntityRegistry& blockEntityRegistry, BlobStore& blobStore) const;
 };
 // ============================================================================
 // 序列化格式

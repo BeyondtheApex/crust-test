@@ -2566,319 +2566,6 @@ public class CrustNative {
         }
     }
 
-    private static class crust_getSection {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_POINTER,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getSection");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * void *crust_getSection(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static FunctionDescriptor crust_getSection$descriptor() {
-        return crust_getSection.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * void *crust_getSection(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MethodHandle crust_getSection$handle() {
-        return crust_getSection.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * void *crust_getSection(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MemorySegment crust_getSection$address() {
-        return crust_getSection.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * void *crust_getSection(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MemorySegment crust_getSection(int worldId, int sx, int sy, int sz) {
-        var mh$ = crust_getSection.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getSection", worldId, sx, sy, sz);
-            }
-            return (MemorySegment)mh$.invokeExact(worldId, sx, sy, sz);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_getSectionData {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_POINTER,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getSectionData");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * void *crust_getSectionData(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static FunctionDescriptor crust_getSectionData$descriptor() {
-        return crust_getSectionData.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * void *crust_getSectionData(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MethodHandle crust_getSectionData$handle() {
-        return crust_getSectionData.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * void *crust_getSectionData(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MemorySegment crust_getSectionData$address() {
-        return crust_getSectionData.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * void *crust_getSectionData(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MemorySegment crust_getSectionData(int worldId, int sx, int sy, int sz) {
-        var mh$ = crust_getSectionData.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getSectionData", worldId, sx, sy, sz);
-            }
-            return (MemorySegment)mh$.invokeExact(worldId, sx, sy, sz);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_getSectionPtr {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_POINTER,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getSectionPtr");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * void *crust_getSectionPtr(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static FunctionDescriptor crust_getSectionPtr$descriptor() {
-        return crust_getSectionPtr.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * void *crust_getSectionPtr(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MethodHandle crust_getSectionPtr$handle() {
-        return crust_getSectionPtr.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * void *crust_getSectionPtr(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MemorySegment crust_getSectionPtr$address() {
-        return crust_getSectionPtr.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * void *crust_getSectionPtr(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MemorySegment crust_getSectionPtr(int worldId, int sx, int sy, int sz) {
-        var mh$ = crust_getSectionPtr.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getSectionPtr", worldId, sx, sy, sz);
-            }
-            return (MemorySegment)mh$.invokeExact(worldId, sx, sy, sz);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_loadSection {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_loadSection");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * void crust_loadSection(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static FunctionDescriptor crust_loadSection$descriptor() {
-        return crust_loadSection.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * void crust_loadSection(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MethodHandle crust_loadSection$handle() {
-        return crust_loadSection.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * void crust_loadSection(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MemorySegment crust_loadSection$address() {
-        return crust_loadSection.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * void crust_loadSection(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static void crust_loadSection(int worldId, int sx, int sy, int sz) {
-        var mh$ = crust_loadSection.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_loadSection", worldId, sx, sy, sz);
-            }
-            mh$.invokeExact(worldId, sx, sy, sz);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_unloadSection {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_unloadSection");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * void crust_unloadSection(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static FunctionDescriptor crust_unloadSection$descriptor() {
-        return crust_unloadSection.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * void crust_unloadSection(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MethodHandle crust_unloadSection$handle() {
-        return crust_unloadSection.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * void crust_unloadSection(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MemorySegment crust_unloadSection$address() {
-        return crust_unloadSection.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * void crust_unloadSection(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static void crust_unloadSection(int worldId, int sx, int sy, int sz) {
-        var mh$ = crust_unloadSection.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_unloadSection", worldId, sx, sy, sz);
-            }
-            mh$.invokeExact(worldId, sx, sy, sz);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
     private static class crust_unloadChunk {
         public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
             CrustNative.C_INT,
@@ -2995,444 +2682,6 @@ public class CrustNative {
                 traceDowncall("crust_saveAndUnloadChunk", managerId, worldId, cx, cz);
             }
             mh$.invokeExact(managerId, worldId, cx, cz);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_hasSection {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_hasSection");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * int crust_hasSection(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static FunctionDescriptor crust_hasSection$descriptor() {
-        return crust_hasSection.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * int crust_hasSection(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MethodHandle crust_hasSection$handle() {
-        return crust_hasSection.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * int crust_hasSection(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MemorySegment crust_hasSection$address() {
-        return crust_hasSection.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * int crust_hasSection(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static int crust_hasSection(int worldId, int sx, int sy, int sz) {
-        var mh$ = crust_hasSection.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_hasSection", worldId, sx, sy, sz);
-            }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_getSectionCount {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_INT,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getSectionCount");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * int crust_getSectionCount(int worldId)
-     * }
-     */
-    public static FunctionDescriptor crust_getSectionCount$descriptor() {
-        return crust_getSectionCount.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * int crust_getSectionCount(int worldId)
-     * }
-     */
-    public static MethodHandle crust_getSectionCount$handle() {
-        return crust_getSectionCount.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * int crust_getSectionCount(int worldId)
-     * }
-     */
-    public static MemorySegment crust_getSectionCount$address() {
-        return crust_getSectionCount.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * int crust_getSectionCount(int worldId)
-     * }
-     */
-    public static int crust_getSectionCount(int worldId) {
-        var mh$ = crust_getSectionCount.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getSectionCount", worldId);
-            }
-            return (int)mh$.invokeExact(worldId);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_fillSection {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_SHORT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_fillSection");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * void crust_fillSection(int worldId, int sx, int sy, int sz, uint16_t blockId)
-     * }
-     */
-    public static FunctionDescriptor crust_fillSection$descriptor() {
-        return crust_fillSection.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * void crust_fillSection(int worldId, int sx, int sy, int sz, uint16_t blockId)
-     * }
-     */
-    public static MethodHandle crust_fillSection$handle() {
-        return crust_fillSection.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * void crust_fillSection(int worldId, int sx, int sy, int sz, uint16_t blockId)
-     * }
-     */
-    public static MemorySegment crust_fillSection$address() {
-        return crust_fillSection.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * void crust_fillSection(int worldId, int sx, int sy, int sz, uint16_t blockId)
-     * }
-     */
-    public static void crust_fillSection(int worldId, int sx, int sy, int sz, short blockId) {
-        var mh$ = crust_fillSection.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_fillSection", worldId, sx, sy, sz, blockId);
-            }
-            mh$.invokeExact(worldId, sx, sy, sz, blockId);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_getSectionObject {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_POINTER,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getSectionObject");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * void *crust_getSectionObject(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static FunctionDescriptor crust_getSectionObject$descriptor() {
-        return crust_getSectionObject.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * void *crust_getSectionObject(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MethodHandle crust_getSectionObject$handle() {
-        return crust_getSectionObject.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * void *crust_getSectionObject(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MemorySegment crust_getSectionObject$address() {
-        return crust_getSectionObject.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * void *crust_getSectionObject(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MemorySegment crust_getSectionObject(int worldId, int sx, int sy, int sz) {
-        var mh$ = crust_getSectionObject.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getSectionObject", worldId, sx, sy, sz);
-            }
-            return (MemorySegment)mh$.invokeExact(worldId, sx, sy, sz);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_getSectionNonEmptyCount {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_SHORT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getSectionNonEmptyCount");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * uint16_t crust_getSectionNonEmptyCount(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static FunctionDescriptor crust_getSectionNonEmptyCount$descriptor() {
-        return crust_getSectionNonEmptyCount.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * uint16_t crust_getSectionNonEmptyCount(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MethodHandle crust_getSectionNonEmptyCount$handle() {
-        return crust_getSectionNonEmptyCount.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * uint16_t crust_getSectionNonEmptyCount(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MemorySegment crust_getSectionNonEmptyCount$address() {
-        return crust_getSectionNonEmptyCount.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * uint16_t crust_getSectionNonEmptyCount(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static short crust_getSectionNonEmptyCount(int worldId, int sx, int sy, int sz) {
-        var mh$ = crust_getSectionNonEmptyCount.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getSectionNonEmptyCount", worldId, sx, sy, sz);
-            }
-            return (short)mh$.invokeExact(worldId, sx, sy, sz);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_getSectionTickingCount {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_SHORT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getSectionTickingCount");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * uint16_t crust_getSectionTickingCount(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static FunctionDescriptor crust_getSectionTickingCount$descriptor() {
-        return crust_getSectionTickingCount.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * uint16_t crust_getSectionTickingCount(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MethodHandle crust_getSectionTickingCount$handle() {
-        return crust_getSectionTickingCount.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * uint16_t crust_getSectionTickingCount(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MemorySegment crust_getSectionTickingCount$address() {
-        return crust_getSectionTickingCount.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * uint16_t crust_getSectionTickingCount(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static short crust_getSectionTickingCount(int worldId, int sx, int sy, int sz) {
-        var mh$ = crust_getSectionTickingCount.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getSectionTickingCount", worldId, sx, sy, sz);
-            }
-            return (short)mh$.invokeExact(worldId, sx, sy, sz);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_getSectionFluidCount {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_SHORT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getSectionFluidCount");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * uint16_t crust_getSectionFluidCount(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static FunctionDescriptor crust_getSectionFluidCount$descriptor() {
-        return crust_getSectionFluidCount.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * uint16_t crust_getSectionFluidCount(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MethodHandle crust_getSectionFluidCount$handle() {
-        return crust_getSectionFluidCount.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * uint16_t crust_getSectionFluidCount(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static MemorySegment crust_getSectionFluidCount$address() {
-        return crust_getSectionFluidCount.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * uint16_t crust_getSectionFluidCount(int worldId, int sx, int sy, int sz)
-     * }
-     */
-    public static short crust_getSectionFluidCount(int worldId, int sx, int sy, int sz) {
-        var mh$ = crust_getSectionFluidCount.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getSectionFluidCount", worldId, sx, sy, sz);
-            }
-            return (short)mh$.invokeExact(worldId, sx, sy, sz);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -3564,6 +2813,1540 @@ public class CrustNative {
         }
     }
 
+    private static class crust_getColumnSection {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_POINTER,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getColumnSection");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *crust_getColumnSection(void *columnPtr, int sectionY)
+     * }
+     */
+    public static FunctionDescriptor crust_getColumnSection$descriptor() {
+        return crust_getColumnSection.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *crust_getColumnSection(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MethodHandle crust_getColumnSection$handle() {
+        return crust_getColumnSection.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *crust_getColumnSection(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MemorySegment crust_getColumnSection$address() {
+        return crust_getColumnSection.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *crust_getColumnSection(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MemorySegment crust_getColumnSection(MemorySegment columnPtr, int sectionY) {
+        var mh$ = crust_getColumnSection.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_getColumnSection", columnPtr, sectionY);
+            }
+            return (MemorySegment)mh$.invokeExact(columnPtr, sectionY);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_columnHasSection {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_INT,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_columnHasSection");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int crust_columnHasSection(void *columnPtr, int sectionY)
+     * }
+     */
+    public static FunctionDescriptor crust_columnHasSection$descriptor() {
+        return crust_columnHasSection.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int crust_columnHasSection(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MethodHandle crust_columnHasSection$handle() {
+        return crust_columnHasSection.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int crust_columnHasSection(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MemorySegment crust_columnHasSection$address() {
+        return crust_columnHasSection.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int crust_columnHasSection(void *columnPtr, int sectionY)
+     * }
+     */
+    public static int crust_columnHasSection(MemorySegment columnPtr, int sectionY) {
+        var mh$ = crust_columnHasSection.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_columnHasSection", columnPtr, sectionY);
+            }
+            return (int)mh$.invokeExact(columnPtr, sectionY);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_getColumnSectionCountDirect {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_INT,
+            CrustNative.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getColumnSectionCountDirect");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int crust_getColumnSectionCountDirect(void *columnPtr)
+     * }
+     */
+    public static FunctionDescriptor crust_getColumnSectionCountDirect$descriptor() {
+        return crust_getColumnSectionCountDirect.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int crust_getColumnSectionCountDirect(void *columnPtr)
+     * }
+     */
+    public static MethodHandle crust_getColumnSectionCountDirect$handle() {
+        return crust_getColumnSectionCountDirect.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int crust_getColumnSectionCountDirect(void *columnPtr)
+     * }
+     */
+    public static MemorySegment crust_getColumnSectionCountDirect$address() {
+        return crust_getColumnSectionCountDirect.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int crust_getColumnSectionCountDirect(void *columnPtr)
+     * }
+     */
+    public static int crust_getColumnSectionCountDirect(MemorySegment columnPtr) {
+        var mh$ = crust_getColumnSectionCountDirect.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_getColumnSectionCountDirect", columnPtr);
+            }
+            return (int)mh$.invokeExact(columnPtr);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_getColumnSectionNonEmptyCount {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_SHORT,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getColumnSectionNonEmptyCount");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * uint16_t crust_getColumnSectionNonEmptyCount(void *columnPtr, int sectionY)
+     * }
+     */
+    public static FunctionDescriptor crust_getColumnSectionNonEmptyCount$descriptor() {
+        return crust_getColumnSectionNonEmptyCount.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * uint16_t crust_getColumnSectionNonEmptyCount(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MethodHandle crust_getColumnSectionNonEmptyCount$handle() {
+        return crust_getColumnSectionNonEmptyCount.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * uint16_t crust_getColumnSectionNonEmptyCount(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MemorySegment crust_getColumnSectionNonEmptyCount$address() {
+        return crust_getColumnSectionNonEmptyCount.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * uint16_t crust_getColumnSectionNonEmptyCount(void *columnPtr, int sectionY)
+     * }
+     */
+    public static short crust_getColumnSectionNonEmptyCount(MemorySegment columnPtr, int sectionY) {
+        var mh$ = crust_getColumnSectionNonEmptyCount.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_getColumnSectionNonEmptyCount", columnPtr, sectionY);
+            }
+            return (short)mh$.invokeExact(columnPtr, sectionY);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_getColumnSectionTickingCount {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_SHORT,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getColumnSectionTickingCount");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * uint16_t crust_getColumnSectionTickingCount(void *columnPtr, int sectionY)
+     * }
+     */
+    public static FunctionDescriptor crust_getColumnSectionTickingCount$descriptor() {
+        return crust_getColumnSectionTickingCount.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * uint16_t crust_getColumnSectionTickingCount(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MethodHandle crust_getColumnSectionTickingCount$handle() {
+        return crust_getColumnSectionTickingCount.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * uint16_t crust_getColumnSectionTickingCount(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MemorySegment crust_getColumnSectionTickingCount$address() {
+        return crust_getColumnSectionTickingCount.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * uint16_t crust_getColumnSectionTickingCount(void *columnPtr, int sectionY)
+     * }
+     */
+    public static short crust_getColumnSectionTickingCount(MemorySegment columnPtr, int sectionY) {
+        var mh$ = crust_getColumnSectionTickingCount.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_getColumnSectionTickingCount", columnPtr, sectionY);
+            }
+            return (short)mh$.invokeExact(columnPtr, sectionY);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_getColumnSectionFluidCount {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_SHORT,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getColumnSectionFluidCount");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * uint16_t crust_getColumnSectionFluidCount(void *columnPtr, int sectionY)
+     * }
+     */
+    public static FunctionDescriptor crust_getColumnSectionFluidCount$descriptor() {
+        return crust_getColumnSectionFluidCount.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * uint16_t crust_getColumnSectionFluidCount(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MethodHandle crust_getColumnSectionFluidCount$handle() {
+        return crust_getColumnSectionFluidCount.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * uint16_t crust_getColumnSectionFluidCount(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MemorySegment crust_getColumnSectionFluidCount$address() {
+        return crust_getColumnSectionFluidCount.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * uint16_t crust_getColumnSectionFluidCount(void *columnPtr, int sectionY)
+     * }
+     */
+    public static short crust_getColumnSectionFluidCount(MemorySegment columnPtr, int sectionY) {
+        var mh$ = crust_getColumnSectionFluidCount.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_getColumnSectionFluidCount", columnPtr, sectionY);
+            }
+            return (short)mh$.invokeExact(columnPtr, sectionY);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_isColumnSectionUnsaved {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_INT,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_isColumnSectionUnsaved");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int crust_isColumnSectionUnsaved(void *columnPtr, int sectionY)
+     * }
+     */
+    public static FunctionDescriptor crust_isColumnSectionUnsaved$descriptor() {
+        return crust_isColumnSectionUnsaved.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int crust_isColumnSectionUnsaved(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MethodHandle crust_isColumnSectionUnsaved$handle() {
+        return crust_isColumnSectionUnsaved.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int crust_isColumnSectionUnsaved(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MemorySegment crust_isColumnSectionUnsaved$address() {
+        return crust_isColumnSectionUnsaved.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int crust_isColumnSectionUnsaved(void *columnPtr, int sectionY)
+     * }
+     */
+    public static int crust_isColumnSectionUnsaved(MemorySegment columnPtr, int sectionY) {
+        var mh$ = crust_isColumnSectionUnsaved.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_isColumnSectionUnsaved", columnPtr, sectionY);
+            }
+            return (int)mh$.invokeExact(columnPtr, sectionY);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_isColumnSectionCompleted {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_INT,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_isColumnSectionCompleted");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int crust_isColumnSectionCompleted(void *columnPtr, int sectionY)
+     * }
+     */
+    public static FunctionDescriptor crust_isColumnSectionCompleted$descriptor() {
+        return crust_isColumnSectionCompleted.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int crust_isColumnSectionCompleted(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MethodHandle crust_isColumnSectionCompleted$handle() {
+        return crust_isColumnSectionCompleted.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int crust_isColumnSectionCompleted(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MemorySegment crust_isColumnSectionCompleted$address() {
+        return crust_isColumnSectionCompleted.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int crust_isColumnSectionCompleted(void *columnPtr, int sectionY)
+     * }
+     */
+    public static int crust_isColumnSectionCompleted(MemorySegment columnPtr, int sectionY) {
+        var mh$ = crust_isColumnSectionCompleted.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_isColumnSectionCompleted", columnPtr, sectionY);
+            }
+            return (int)mh$.invokeExact(columnPtr, sectionY);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_markColumnSectionCompleted {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            CrustNative.C_POINTER,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_markColumnSectionCompleted");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void crust_markColumnSectionCompleted(void *columnPtr, int sectionY)
+     * }
+     */
+    public static FunctionDescriptor crust_markColumnSectionCompleted$descriptor() {
+        return crust_markColumnSectionCompleted.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void crust_markColumnSectionCompleted(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MethodHandle crust_markColumnSectionCompleted$handle() {
+        return crust_markColumnSectionCompleted.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void crust_markColumnSectionCompleted(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MemorySegment crust_markColumnSectionCompleted$address() {
+        return crust_markColumnSectionCompleted.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void crust_markColumnSectionCompleted(void *columnPtr, int sectionY)
+     * }
+     */
+    public static void crust_markColumnSectionCompleted(MemorySegment columnPtr, int sectionY) {
+        var mh$ = crust_markColumnSectionCompleted.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_markColumnSectionCompleted", columnPtr, sectionY);
+            }
+            mh$.invokeExact(columnPtr, sectionY);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_isColumnSectionUniform {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_INT,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_isColumnSectionUniform");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int crust_isColumnSectionUniform(void *columnPtr, int sectionY)
+     * }
+     */
+    public static FunctionDescriptor crust_isColumnSectionUniform$descriptor() {
+        return crust_isColumnSectionUniform.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int crust_isColumnSectionUniform(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MethodHandle crust_isColumnSectionUniform$handle() {
+        return crust_isColumnSectionUniform.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int crust_isColumnSectionUniform(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MemorySegment crust_isColumnSectionUniform$address() {
+        return crust_isColumnSectionUniform.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int crust_isColumnSectionUniform(void *columnPtr, int sectionY)
+     * }
+     */
+    public static int crust_isColumnSectionUniform(MemorySegment columnPtr, int sectionY) {
+        var mh$ = crust_isColumnSectionUniform.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_isColumnSectionUniform", columnPtr, sectionY);
+            }
+            return (int)mh$.invokeExact(columnPtr, sectionY);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_updateColumnSectionStatus {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            CrustNative.C_POINTER,
+            CrustNative.C_INT,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_updateColumnSectionStatus");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void crust_updateColumnSectionStatus(void *columnPtr, int sectionY, int isEmpty)
+     * }
+     */
+    public static FunctionDescriptor crust_updateColumnSectionStatus$descriptor() {
+        return crust_updateColumnSectionStatus.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void crust_updateColumnSectionStatus(void *columnPtr, int sectionY, int isEmpty)
+     * }
+     */
+    public static MethodHandle crust_updateColumnSectionStatus$handle() {
+        return crust_updateColumnSectionStatus.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void crust_updateColumnSectionStatus(void *columnPtr, int sectionY, int isEmpty)
+     * }
+     */
+    public static MemorySegment crust_updateColumnSectionStatus$address() {
+        return crust_updateColumnSectionStatus.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void crust_updateColumnSectionStatus(void *columnPtr, int sectionY, int isEmpty)
+     * }
+     */
+    public static void crust_updateColumnSectionStatus(MemorySegment columnPtr, int sectionY, int isEmpty) {
+        var mh$ = crust_updateColumnSectionStatus.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_updateColumnSectionStatus", columnPtr, sectionY, isEmpty);
+            }
+            mh$.invokeExact(columnPtr, sectionY, isEmpty);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_inflateColumnSection {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_POINTER,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_inflateColumnSection");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *crust_inflateColumnSection(void *columnPtr, int sectionY)
+     * }
+     */
+    public static FunctionDescriptor crust_inflateColumnSection$descriptor() {
+        return crust_inflateColumnSection.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *crust_inflateColumnSection(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MethodHandle crust_inflateColumnSection$handle() {
+        return crust_inflateColumnSection.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *crust_inflateColumnSection(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MemorySegment crust_inflateColumnSection$address() {
+        return crust_inflateColumnSection.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *crust_inflateColumnSection(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MemorySegment crust_inflateColumnSection(MemorySegment columnPtr, int sectionY) {
+        var mh$ = crust_inflateColumnSection.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_inflateColumnSection", columnPtr, sectionY);
+            }
+            return (MemorySegment)mh$.invokeExact(columnPtr, sectionY);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_getColumnSectionData {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_POINTER,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getColumnSectionData");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *crust_getColumnSectionData(void *columnPtr, int sectionY)
+     * }
+     */
+    public static FunctionDescriptor crust_getColumnSectionData$descriptor() {
+        return crust_getColumnSectionData.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *crust_getColumnSectionData(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MethodHandle crust_getColumnSectionData$handle() {
+        return crust_getColumnSectionData.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *crust_getColumnSectionData(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MemorySegment crust_getColumnSectionData$address() {
+        return crust_getColumnSectionData.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *crust_getColumnSectionData(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MemorySegment crust_getColumnSectionData(MemorySegment columnPtr, int sectionY) {
+        var mh$ = crust_getColumnSectionData.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_getColumnSectionData", columnPtr, sectionY);
+            }
+            return (MemorySegment)mh$.invokeExact(columnPtr, sectionY);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_getColumnBlock {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_SHORT,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT,
+            CrustNative.C_INT,
+            CrustNative.C_INT,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getColumnBlock");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * uint16_t crust_getColumnBlock(void *columnPtr, int sectionY, int x, int y, int z)
+     * }
+     */
+    public static FunctionDescriptor crust_getColumnBlock$descriptor() {
+        return crust_getColumnBlock.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * uint16_t crust_getColumnBlock(void *columnPtr, int sectionY, int x, int y, int z)
+     * }
+     */
+    public static MethodHandle crust_getColumnBlock$handle() {
+        return crust_getColumnBlock.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * uint16_t crust_getColumnBlock(void *columnPtr, int sectionY, int x, int y, int z)
+     * }
+     */
+    public static MemorySegment crust_getColumnBlock$address() {
+        return crust_getColumnBlock.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * uint16_t crust_getColumnBlock(void *columnPtr, int sectionY, int x, int y, int z)
+     * }
+     */
+    public static short crust_getColumnBlock(MemorySegment columnPtr, int sectionY, int x, int y, int z) {
+        var mh$ = crust_getColumnBlock.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_getColumnBlock", columnPtr, sectionY, x, y, z);
+            }
+            return (short)mh$.invokeExact(columnPtr, sectionY, x, y, z);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_setColumnBlock {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_INT,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT,
+            CrustNative.C_INT,
+            CrustNative.C_INT,
+            CrustNative.C_INT,
+            CrustNative.C_SHORT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_setColumnBlock");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int crust_setColumnBlock(void *columnPtr, int sectionY, int x, int y, int z, uint16_t blockId)
+     * }
+     */
+    public static FunctionDescriptor crust_setColumnBlock$descriptor() {
+        return crust_setColumnBlock.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int crust_setColumnBlock(void *columnPtr, int sectionY, int x, int y, int z, uint16_t blockId)
+     * }
+     */
+    public static MethodHandle crust_setColumnBlock$handle() {
+        return crust_setColumnBlock.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int crust_setColumnBlock(void *columnPtr, int sectionY, int x, int y, int z, uint16_t blockId)
+     * }
+     */
+    public static MemorySegment crust_setColumnBlock$address() {
+        return crust_setColumnBlock.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int crust_setColumnBlock(void *columnPtr, int sectionY, int x, int y, int z, uint16_t blockId)
+     * }
+     */
+    public static int crust_setColumnBlock(MemorySegment columnPtr, int sectionY, int x, int y, int z, short blockId) {
+        var mh$ = crust_setColumnBlock.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_setColumnBlock", columnPtr, sectionY, x, y, z, blockId);
+            }
+            return (int)mh$.invokeExact(columnPtr, sectionY, x, y, z, blockId);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_fillColumnSection {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_INT,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT,
+            CrustNative.C_SHORT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_fillColumnSection");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int crust_fillColumnSection(void *columnPtr, int sectionY, uint16_t blockId)
+     * }
+     */
+    public static FunctionDescriptor crust_fillColumnSection$descriptor() {
+        return crust_fillColumnSection.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int crust_fillColumnSection(void *columnPtr, int sectionY, uint16_t blockId)
+     * }
+     */
+    public static MethodHandle crust_fillColumnSection$handle() {
+        return crust_fillColumnSection.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int crust_fillColumnSection(void *columnPtr, int sectionY, uint16_t blockId)
+     * }
+     */
+    public static MemorySegment crust_fillColumnSection$address() {
+        return crust_fillColumnSection.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int crust_fillColumnSection(void *columnPtr, int sectionY, uint16_t blockId)
+     * }
+     */
+    public static int crust_fillColumnSection(MemorySegment columnPtr, int sectionY, short blockId) {
+        var mh$ = crust_fillColumnSection.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_fillColumnSection", columnPtr, sectionY, blockId);
+            }
+            return (int)mh$.invokeExact(columnPtr, sectionY, blockId);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_getColumnSectionBlockLightPtr {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_POINTER,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getColumnSectionBlockLightPtr");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *crust_getColumnSectionBlockLightPtr(void *columnPtr, int sectionY)
+     * }
+     */
+    public static FunctionDescriptor crust_getColumnSectionBlockLightPtr$descriptor() {
+        return crust_getColumnSectionBlockLightPtr.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *crust_getColumnSectionBlockLightPtr(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MethodHandle crust_getColumnSectionBlockLightPtr$handle() {
+        return crust_getColumnSectionBlockLightPtr.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *crust_getColumnSectionBlockLightPtr(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MemorySegment crust_getColumnSectionBlockLightPtr$address() {
+        return crust_getColumnSectionBlockLightPtr.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *crust_getColumnSectionBlockLightPtr(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MemorySegment crust_getColumnSectionBlockLightPtr(MemorySegment columnPtr, int sectionY) {
+        var mh$ = crust_getColumnSectionBlockLightPtr.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_getColumnSectionBlockLightPtr", columnPtr, sectionY);
+            }
+            return (MemorySegment)mh$.invokeExact(columnPtr, sectionY);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_getColumnSectionSkyLightPtr {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_POINTER,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getColumnSectionSkyLightPtr");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *crust_getColumnSectionSkyLightPtr(void *columnPtr, int sectionY)
+     * }
+     */
+    public static FunctionDescriptor crust_getColumnSectionSkyLightPtr$descriptor() {
+        return crust_getColumnSectionSkyLightPtr.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *crust_getColumnSectionSkyLightPtr(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MethodHandle crust_getColumnSectionSkyLightPtr$handle() {
+        return crust_getColumnSectionSkyLightPtr.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *crust_getColumnSectionSkyLightPtr(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MemorySegment crust_getColumnSectionSkyLightPtr$address() {
+        return crust_getColumnSectionSkyLightPtr.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *crust_getColumnSectionSkyLightPtr(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MemorySegment crust_getColumnSectionSkyLightPtr(MemorySegment columnPtr, int sectionY) {
+        var mh$ = crust_getColumnSectionSkyLightPtr.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_getColumnSectionSkyLightPtr", columnPtr, sectionY);
+            }
+            return (MemorySegment)mh$.invokeExact(columnPtr, sectionY);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_setColumnSectionBlockLight {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_INT,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT,
+            CrustNative.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_setColumnSectionBlockLight");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int crust_setColumnSectionBlockLight(void *columnPtr, int sectionY, const void *data)
+     * }
+     */
+    public static FunctionDescriptor crust_setColumnSectionBlockLight$descriptor() {
+        return crust_setColumnSectionBlockLight.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int crust_setColumnSectionBlockLight(void *columnPtr, int sectionY, const void *data)
+     * }
+     */
+    public static MethodHandle crust_setColumnSectionBlockLight$handle() {
+        return crust_setColumnSectionBlockLight.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int crust_setColumnSectionBlockLight(void *columnPtr, int sectionY, const void *data)
+     * }
+     */
+    public static MemorySegment crust_setColumnSectionBlockLight$address() {
+        return crust_setColumnSectionBlockLight.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int crust_setColumnSectionBlockLight(void *columnPtr, int sectionY, const void *data)
+     * }
+     */
+    public static int crust_setColumnSectionBlockLight(MemorySegment columnPtr, int sectionY, MemorySegment data) {
+        var mh$ = crust_setColumnSectionBlockLight.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_setColumnSectionBlockLight", columnPtr, sectionY, data);
+            }
+            return (int)mh$.invokeExact(columnPtr, sectionY, data);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_setColumnSectionSkyLight {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_INT,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT,
+            CrustNative.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_setColumnSectionSkyLight");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int crust_setColumnSectionSkyLight(void *columnPtr, int sectionY, const void *data)
+     * }
+     */
+    public static FunctionDescriptor crust_setColumnSectionSkyLight$descriptor() {
+        return crust_setColumnSectionSkyLight.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int crust_setColumnSectionSkyLight(void *columnPtr, int sectionY, const void *data)
+     * }
+     */
+    public static MethodHandle crust_setColumnSectionSkyLight$handle() {
+        return crust_setColumnSectionSkyLight.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int crust_setColumnSectionSkyLight(void *columnPtr, int sectionY, const void *data)
+     * }
+     */
+    public static MemorySegment crust_setColumnSectionSkyLight$address() {
+        return crust_setColumnSectionSkyLight.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int crust_setColumnSectionSkyLight(void *columnPtr, int sectionY, const void *data)
+     * }
+     */
+    public static int crust_setColumnSectionSkyLight(MemorySegment columnPtr, int sectionY, MemorySegment data) {
+        var mh$ = crust_setColumnSectionSkyLight.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_setColumnSectionSkyLight", columnPtr, sectionY, data);
+            }
+            return (int)mh$.invokeExact(columnPtr, sectionY, data);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_setColumnSurfaceSectionY {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            CrustNative.C_POINTER,
+            CrustNative.C_INT,
+            CrustNative.C_INT,
+            CrustNative.C_CHAR
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_setColumnSurfaceSectionY");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void crust_setColumnSurfaceSectionY(void *columnPtr, int localX, int localZ, int8_t sectionY)
+     * }
+     */
+    public static FunctionDescriptor crust_setColumnSurfaceSectionY$descriptor() {
+        return crust_setColumnSurfaceSectionY.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void crust_setColumnSurfaceSectionY(void *columnPtr, int localX, int localZ, int8_t sectionY)
+     * }
+     */
+    public static MethodHandle crust_setColumnSurfaceSectionY$handle() {
+        return crust_setColumnSurfaceSectionY.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void crust_setColumnSurfaceSectionY(void *columnPtr, int localX, int localZ, int8_t sectionY)
+     * }
+     */
+    public static MemorySegment crust_setColumnSurfaceSectionY$address() {
+        return crust_setColumnSurfaceSectionY.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void crust_setColumnSurfaceSectionY(void *columnPtr, int localX, int localZ, int8_t sectionY)
+     * }
+     */
+    public static void crust_setColumnSurfaceSectionY(MemorySegment columnPtr, int localX, int localZ, byte sectionY) {
+        var mh$ = crust_setColumnSurfaceSectionY.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_setColumnSurfaceSectionY", columnPtr, localX, localZ, sectionY);
+            }
+            mh$.invokeExact(columnPtr, localX, localZ, sectionY);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_getColumnSurfaceSectionY {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_CHAR,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getColumnSurfaceSectionY");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int8_t crust_getColumnSurfaceSectionY(void *columnPtr, int localX, int localZ)
+     * }
+     */
+    public static FunctionDescriptor crust_getColumnSurfaceSectionY$descriptor() {
+        return crust_getColumnSurfaceSectionY.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int8_t crust_getColumnSurfaceSectionY(void *columnPtr, int localX, int localZ)
+     * }
+     */
+    public static MethodHandle crust_getColumnSurfaceSectionY$handle() {
+        return crust_getColumnSurfaceSectionY.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int8_t crust_getColumnSurfaceSectionY(void *columnPtr, int localX, int localZ)
+     * }
+     */
+    public static MemorySegment crust_getColumnSurfaceSectionY$address() {
+        return crust_getColumnSurfaceSectionY.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int8_t crust_getColumnSurfaceSectionY(void *columnPtr, int localX, int localZ)
+     * }
+     */
+    public static byte crust_getColumnSurfaceSectionY(MemorySegment columnPtr, int localX, int localZ) {
+        var mh$ = crust_getColumnSurfaceSectionY.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_getColumnSurfaceSectionY", columnPtr, localX, localZ);
+            }
+            return (byte)mh$.invokeExact(columnPtr, localX, localZ);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_getColumnSurfaceSectionYArray {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_POINTER,
+            CrustNative.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getColumnSurfaceSectionYArray");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int8_t *crust_getColumnSurfaceSectionYArray(void *columnPtr)
+     * }
+     */
+    public static FunctionDescriptor crust_getColumnSurfaceSectionYArray$descriptor() {
+        return crust_getColumnSurfaceSectionYArray.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int8_t *crust_getColumnSurfaceSectionYArray(void *columnPtr)
+     * }
+     */
+    public static MethodHandle crust_getColumnSurfaceSectionYArray$handle() {
+        return crust_getColumnSurfaceSectionYArray.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int8_t *crust_getColumnSurfaceSectionYArray(void *columnPtr)
+     * }
+     */
+    public static MemorySegment crust_getColumnSurfaceSectionYArray$address() {
+        return crust_getColumnSurfaceSectionYArray.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int8_t *crust_getColumnSurfaceSectionYArray(void *columnPtr)
+     * }
+     */
+    public static MemorySegment crust_getColumnSurfaceSectionYArray(MemorySegment columnPtr) {
+        var mh$ = crust_getColumnSurfaceSectionYArray.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_getColumnSurfaceSectionYArray", columnPtr);
+            }
+            return (MemorySegment)mh$.invokeExact(columnPtr);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_setColumnSectionNeedsGeneration {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            CrustNative.C_POINTER,
+            CrustNative.C_INT,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_setColumnSectionNeedsGeneration");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void crust_setColumnSectionNeedsGeneration(void *columnPtr, int sectionY, int needsGeneration)
+     * }
+     */
+    public static FunctionDescriptor crust_setColumnSectionNeedsGeneration$descriptor() {
+        return crust_setColumnSectionNeedsGeneration.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void crust_setColumnSectionNeedsGeneration(void *columnPtr, int sectionY, int needsGeneration)
+     * }
+     */
+    public static MethodHandle crust_setColumnSectionNeedsGeneration$handle() {
+        return crust_setColumnSectionNeedsGeneration.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void crust_setColumnSectionNeedsGeneration(void *columnPtr, int sectionY, int needsGeneration)
+     * }
+     */
+    public static MemorySegment crust_setColumnSectionNeedsGeneration$address() {
+        return crust_setColumnSectionNeedsGeneration.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void crust_setColumnSectionNeedsGeneration(void *columnPtr, int sectionY, int needsGeneration)
+     * }
+     */
+    public static void crust_setColumnSectionNeedsGeneration(MemorySegment columnPtr, int sectionY, int needsGeneration) {
+        var mh$ = crust_setColumnSectionNeedsGeneration.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_setColumnSectionNeedsGeneration", columnPtr, sectionY, needsGeneration);
+            }
+            mh$.invokeExact(columnPtr, sectionY, needsGeneration);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_columnSectionNeedsGeneration {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_INT,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_columnSectionNeedsGeneration");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int crust_columnSectionNeedsGeneration(void *columnPtr, int sectionY)
+     * }
+     */
+    public static FunctionDescriptor crust_columnSectionNeedsGeneration$descriptor() {
+        return crust_columnSectionNeedsGeneration.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int crust_columnSectionNeedsGeneration(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MethodHandle crust_columnSectionNeedsGeneration$handle() {
+        return crust_columnSectionNeedsGeneration.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int crust_columnSectionNeedsGeneration(void *columnPtr, int sectionY)
+     * }
+     */
+    public static MemorySegment crust_columnSectionNeedsGeneration$address() {
+        return crust_columnSectionNeedsGeneration.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int crust_columnSectionNeedsGeneration(void *columnPtr, int sectionY)
+     * }
+     */
+    public static int crust_columnSectionNeedsGeneration(MemorySegment columnPtr, int sectionY) {
+        var mh$ = crust_columnSectionNeedsGeneration.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_columnSectionNeedsGeneration", columnPtr, sectionY);
+            }
+            return (int)mh$.invokeExact(columnPtr, sectionY);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class crust_ensureColumnAndGetSections {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
@@ -3622,252 +4405,6 @@ public class CrustNative {
                 traceDowncall("crust_ensureColumnAndGetSections", worldId, cx, cz, minSectionY, sectionCount, outSectionPtrs);
             }
             return (int)mh$.invokeExact(worldId, cx, cz, minSectionY, sectionCount, outSectionPtrs);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_inflateSectionDirect {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_POINTER,
-            CrustNative.C_POINTER
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_inflateSectionDirect");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * void *crust_inflateSectionDirect(void *section)
-     * }
-     */
-    public static FunctionDescriptor crust_inflateSectionDirect$descriptor() {
-        return crust_inflateSectionDirect.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * void *crust_inflateSectionDirect(void *section)
-     * }
-     */
-    public static MethodHandle crust_inflateSectionDirect$handle() {
-        return crust_inflateSectionDirect.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * void *crust_inflateSectionDirect(void *section)
-     * }
-     */
-    public static MemorySegment crust_inflateSectionDirect$address() {
-        return crust_inflateSectionDirect.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * void *crust_inflateSectionDirect(void *section)
-     * }
-     */
-    public static MemorySegment crust_inflateSectionDirect(MemorySegment section) {
-        var mh$ = crust_inflateSectionDirect.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_inflateSectionDirect", section);
-            }
-            return (MemorySegment)mh$.invokeExact(section);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_getSectionDataDirect {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_POINTER,
-            CrustNative.C_POINTER
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getSectionDataDirect");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * void *crust_getSectionDataDirect(void *section)
-     * }
-     */
-    public static FunctionDescriptor crust_getSectionDataDirect$descriptor() {
-        return crust_getSectionDataDirect.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * void *crust_getSectionDataDirect(void *section)
-     * }
-     */
-    public static MethodHandle crust_getSectionDataDirect$handle() {
-        return crust_getSectionDataDirect.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * void *crust_getSectionDataDirect(void *section)
-     * }
-     */
-    public static MemorySegment crust_getSectionDataDirect$address() {
-        return crust_getSectionDataDirect.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * void *crust_getSectionDataDirect(void *section)
-     * }
-     */
-    public static MemorySegment crust_getSectionDataDirect(MemorySegment section) {
-        var mh$ = crust_getSectionDataDirect.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getSectionDataDirect", section);
-            }
-            return (MemorySegment)mh$.invokeExact(section);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_setBlockDirect {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
-            CrustNative.C_POINTER,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_SHORT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_setBlockDirect");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * void crust_setBlockDirect(void *section, int x, int y, int z, uint16_t blockId)
-     * }
-     */
-    public static FunctionDescriptor crust_setBlockDirect$descriptor() {
-        return crust_setBlockDirect.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * void crust_setBlockDirect(void *section, int x, int y, int z, uint16_t blockId)
-     * }
-     */
-    public static MethodHandle crust_setBlockDirect$handle() {
-        return crust_setBlockDirect.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * void crust_setBlockDirect(void *section, int x, int y, int z, uint16_t blockId)
-     * }
-     */
-    public static MemorySegment crust_setBlockDirect$address() {
-        return crust_setBlockDirect.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * void crust_setBlockDirect(void *section, int x, int y, int z, uint16_t blockId)
-     * }
-     */
-    public static void crust_setBlockDirect(MemorySegment section, int x, int y, int z, short blockId) {
-        var mh$ = crust_setBlockDirect.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_setBlockDirect", section, x, y, z, blockId);
-            }
-            mh$.invokeExact(section, x, y, z, blockId);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_getBlockDirect {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_SHORT,
-            CrustNative.C_POINTER,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getBlockDirect");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * uint16_t crust_getBlockDirect(void *section, int x, int y, int z)
-     * }
-     */
-    public static FunctionDescriptor crust_getBlockDirect$descriptor() {
-        return crust_getBlockDirect.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * uint16_t crust_getBlockDirect(void *section, int x, int y, int z)
-     * }
-     */
-    public static MethodHandle crust_getBlockDirect$handle() {
-        return crust_getBlockDirect.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * uint16_t crust_getBlockDirect(void *section, int x, int y, int z)
-     * }
-     */
-    public static MemorySegment crust_getBlockDirect$address() {
-        return crust_getBlockDirect.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * uint16_t crust_getBlockDirect(void *section, int x, int y, int z)
-     * }
-     */
-    public static short crust_getBlockDirect(MemorySegment section, int x, int y, int z) {
-        var mh$ = crust_getBlockDirect.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getBlockDirect", section, x, y, z);
-            }
-            return (short)mh$.invokeExact(section, x, y, z);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -4055,128 +4592,6 @@ public class CrustNative {
         }
     }
 
-    private static class crust_calculateEncodedSizeByPtr {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_INT,
-            CrustNative.C_POINTER
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_calculateEncodedSizeByPtr");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * int32_t crust_calculateEncodedSizeByPtr(void *section)
-     * }
-     */
-    public static FunctionDescriptor crust_calculateEncodedSizeByPtr$descriptor() {
-        return crust_calculateEncodedSizeByPtr.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * int32_t crust_calculateEncodedSizeByPtr(void *section)
-     * }
-     */
-    public static MethodHandle crust_calculateEncodedSizeByPtr$handle() {
-        return crust_calculateEncodedSizeByPtr.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * int32_t crust_calculateEncodedSizeByPtr(void *section)
-     * }
-     */
-    public static MemorySegment crust_calculateEncodedSizeByPtr$address() {
-        return crust_calculateEncodedSizeByPtr.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * int32_t crust_calculateEncodedSizeByPtr(void *section)
-     * }
-     */
-    public static int crust_calculateEncodedSizeByPtr(MemorySegment section) {
-        var mh$ = crust_calculateEncodedSizeByPtr.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_calculateEncodedSizeByPtr", section);
-            }
-            return (int)mh$.invokeExact(section);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_encodeSectionByPtr {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_INT,
-            CrustNative.C_POINTER,
-            CrustNative.C_POINTER,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_encodeSectionByPtr");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * int32_t crust_encodeSectionByPtr(void *section, uint8_t *outputBuffer, int32_t outputBufferSize)
-     * }
-     */
-    public static FunctionDescriptor crust_encodeSectionByPtr$descriptor() {
-        return crust_encodeSectionByPtr.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * int32_t crust_encodeSectionByPtr(void *section, uint8_t *outputBuffer, int32_t outputBufferSize)
-     * }
-     */
-    public static MethodHandle crust_encodeSectionByPtr$handle() {
-        return crust_encodeSectionByPtr.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * int32_t crust_encodeSectionByPtr(void *section, uint8_t *outputBuffer, int32_t outputBufferSize)
-     * }
-     */
-    public static MemorySegment crust_encodeSectionByPtr$address() {
-        return crust_encodeSectionByPtr.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * int32_t crust_encodeSectionByPtr(void *section, uint8_t *outputBuffer, int32_t outputBufferSize)
-     * }
-     */
-    public static int crust_encodeSectionByPtr(MemorySegment section, MemorySegment outputBuffer, int outputBufferSize) {
-        var mh$ = crust_encodeSectionByPtr.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_encodeSectionByPtr", section, outputBuffer, outputBufferSize);
-            }
-            return (int)mh$.invokeExact(section, outputBuffer, outputBufferSize);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
     private static class crust_chunkHasUnsavedSections {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
@@ -4239,16 +4654,14 @@ public class CrustNative {
         }
     }
 
-    private static class crust_isSectionUnsaved {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+    private static class crust_clearChunkUnsavedFlags {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_INT
         );
 
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_isSectionUnsaved");
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_clearChunkUnsavedFlags");
 
         public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
     }
@@ -4256,45 +4669,106 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_isSectionUnsaved(int worldId, int sx, int sy, int sz)
+     * void crust_clearChunkUnsavedFlags(int worldId, int cx, int cz)
      * }
      */
-    public static FunctionDescriptor crust_isSectionUnsaved$descriptor() {
-        return crust_isSectionUnsaved.DESC;
+    public static FunctionDescriptor crust_clearChunkUnsavedFlags$descriptor() {
+        return crust_clearChunkUnsavedFlags.DESC;
     }
 
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_isSectionUnsaved(int worldId, int sx, int sy, int sz)
+     * void crust_clearChunkUnsavedFlags(int worldId, int cx, int cz)
      * }
      */
-    public static MethodHandle crust_isSectionUnsaved$handle() {
-        return crust_isSectionUnsaved.HANDLE;
+    public static MethodHandle crust_clearChunkUnsavedFlags$handle() {
+        return crust_clearChunkUnsavedFlags.HANDLE;
     }
 
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_isSectionUnsaved(int worldId, int sx, int sy, int sz)
+     * void crust_clearChunkUnsavedFlags(int worldId, int cx, int cz)
      * }
      */
-    public static MemorySegment crust_isSectionUnsaved$address() {
-        return crust_isSectionUnsaved.ADDR;
+    public static MemorySegment crust_clearChunkUnsavedFlags$address() {
+        return crust_clearChunkUnsavedFlags.ADDR;
     }
 
     /**
      * {@snippet lang=c :
-     * int crust_isSectionUnsaved(int worldId, int sx, int sy, int sz)
+     * void crust_clearChunkUnsavedFlags(int worldId, int cx, int cz)
      * }
      */
-    public static int crust_isSectionUnsaved(int worldId, int sx, int sy, int sz) {
-        var mh$ = crust_isSectionUnsaved.HANDLE;
+    public static void crust_clearChunkUnsavedFlags(int worldId, int cx, int cz) {
+        var mh$ = crust_clearChunkUnsavedFlags.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_isSectionUnsaved", worldId, sx, sy, sz);
+                traceDowncall("crust_clearChunkUnsavedFlags", worldId, cx, cz);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz);
+            mh$.invokeExact(worldId, cx, cz);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_markChunkUnsaved {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            CrustNative.C_INT,
+            CrustNative.C_INT,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_markChunkUnsaved");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void crust_markChunkUnsaved(int worldId, int cx, int cz)
+     * }
+     */
+    public static FunctionDescriptor crust_markChunkUnsaved$descriptor() {
+        return crust_markChunkUnsaved.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void crust_markChunkUnsaved(int worldId, int cx, int cz)
+     * }
+     */
+    public static MethodHandle crust_markChunkUnsaved$handle() {
+        return crust_markChunkUnsaved.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void crust_markChunkUnsaved(int worldId, int cx, int cz)
+     * }
+     */
+    public static MemorySegment crust_markChunkUnsaved$address() {
+        return crust_markChunkUnsaved.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void crust_markChunkUnsaved(int worldId, int cx, int cz)
+     * }
+     */
+    public static void crust_markChunkUnsaved(int worldId, int cx, int cz) {
+        var mh$ = crust_markChunkUnsaved.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_markChunkUnsaved", worldId, cx, cz);
+            }
+            mh$.invokeExact(worldId, cx, cz);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -9206,135 +9680,6 @@ public class CrustNative {
         }
     }
 
-    /**
-     * Variadic invoker class for:
-     * {@snippet lang=c :
-     * void *crust_allocSection()
-     * }
-     */
-    public static class crust_allocSection {
-        private static final FunctionDescriptor BASE_DESC = FunctionDescriptor.of(
-                CrustNative.C_POINTER        );
-        private static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_allocSection");
-
-        private final MethodHandle handle;
-        private final FunctionDescriptor descriptor;
-        private final MethodHandle spreader;
-
-        private crust_allocSection(MethodHandle handle, FunctionDescriptor descriptor, MethodHandle spreader) {
-            this.handle = handle;
-            this.descriptor = descriptor;
-            this.spreader = spreader;
-        }
-
-        /**
-         * Variadic invoker factory for:
-         * {@snippet lang=c :
-         * void *crust_allocSection()
-         * }
-         */
-        public static crust_allocSection makeInvoker(MemoryLayout... layouts) {
-            FunctionDescriptor desc$ = BASE_DESC.appendArgumentLayouts(layouts);
-            Linker.Option fva$ = Linker.Option.firstVariadicArg(BASE_DESC.argumentLayouts().size());
-            var mh$ = Linker.nativeLinker().downcallHandle(ADDR, desc$, fva$);
-            var spreader$ = mh$.asSpreader(Object[].class, layouts.length);
-            return new crust_allocSection(mh$, desc$, spreader$);
-        }
-
-        /**
-         * {@return the address}
-         */
-        public static MemorySegment address() {
-            return ADDR;
-        }
-
-        /**
-         * {@return the specialized method handle}
-         */
-        public MethodHandle handle() {
-            return handle;
-        }
-
-        /**
-         * {@return the specialized descriptor}
-         */
-        public FunctionDescriptor descriptor() {
-            return descriptor;
-        }
-
-        public MemorySegment apply(Object... x0) {
-            try {
-                if (TRACE_DOWNCALLS) {
-                    traceDowncall("crust_allocSection", x0);
-                }
-                return (MemorySegment) spreader.invokeExact(x0);
-            } catch(IllegalArgumentException | ClassCastException ex$)  {
-                throw ex$; // rethrow IAE from passing wrong number/type of args
-            } catch (Throwable ex$) {
-               throw new AssertionError("should not reach here", ex$);
-            }
-        }
-    }
-
-    private static class crust_freeSection {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
-            CrustNative.C_POINTER
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_freeSection");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * void crust_freeSection(void *section)
-     * }
-     */
-    public static FunctionDescriptor crust_freeSection$descriptor() {
-        return crust_freeSection.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * void crust_freeSection(void *section)
-     * }
-     */
-    public static MethodHandle crust_freeSection$handle() {
-        return crust_freeSection.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * void crust_freeSection(void *section)
-     * }
-     */
-    public static MemorySegment crust_freeSection$address() {
-        return crust_freeSection.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * void crust_freeSection(void *section)
-     * }
-     */
-    public static void crust_freeSection(MemorySegment section) {
-        var mh$ = crust_freeSection.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_freeSection", section);
-            }
-            mh$.invokeExact(section);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
     private static class crust_getSectionBlocks {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_POINTER,
@@ -10742,9 +11087,7 @@ public class CrustNative {
     private static class crust_getOrCreateComplexData {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT
         );
 
@@ -10756,7 +11099,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * uint32_t crust_getOrCreateComplexData(int worldId, int sx, int sy, int sz)
+     * uint32_t crust_getOrCreateComplexData(void *columnPtr, int sectionY)
      * }
      */
     public static FunctionDescriptor crust_getOrCreateComplexData$descriptor() {
@@ -10766,7 +11109,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * uint32_t crust_getOrCreateComplexData(int worldId, int sx, int sy, int sz)
+     * uint32_t crust_getOrCreateComplexData(void *columnPtr, int sectionY)
      * }
      */
     public static MethodHandle crust_getOrCreateComplexData$handle() {
@@ -10776,7 +11119,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * uint32_t crust_getOrCreateComplexData(int worldId, int sx, int sy, int sz)
+     * uint32_t crust_getOrCreateComplexData(void *columnPtr, int sectionY)
      * }
      */
     public static MemorySegment crust_getOrCreateComplexData$address() {
@@ -10785,16 +11128,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * uint32_t crust_getOrCreateComplexData(int worldId, int sx, int sy, int sz)
+     * uint32_t crust_getOrCreateComplexData(void *columnPtr, int sectionY)
      * }
      */
-    public static int crust_getOrCreateComplexData(int worldId, int sx, int sy, int sz) {
+    public static int crust_getOrCreateComplexData(MemorySegment columnPtr, int sectionY) {
         var mh$ = crust_getOrCreateComplexData.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getOrCreateComplexData", worldId, sx, sy, sz);
+                traceDowncall("crust_getOrCreateComplexData", columnPtr, sectionY);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz);
+            return (int)mh$.invokeExact(columnPtr, sectionY);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -10805,9 +11148,7 @@ public class CrustNative {
     private static class crust_getBlockEntityCount {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT
         );
 
@@ -10819,7 +11160,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_getBlockEntityCount(int worldId, int sx, int sy, int sz)
+     * int crust_getBlockEntityCount(void *columnPtr, int sectionY)
      * }
      */
     public static FunctionDescriptor crust_getBlockEntityCount$descriptor() {
@@ -10829,7 +11170,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_getBlockEntityCount(int worldId, int sx, int sy, int sz)
+     * int crust_getBlockEntityCount(void *columnPtr, int sectionY)
      * }
      */
     public static MethodHandle crust_getBlockEntityCount$handle() {
@@ -10839,7 +11180,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_getBlockEntityCount(int worldId, int sx, int sy, int sz)
+     * int crust_getBlockEntityCount(void *columnPtr, int sectionY)
      * }
      */
     public static MemorySegment crust_getBlockEntityCount$address() {
@@ -10848,16 +11189,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_getBlockEntityCount(int worldId, int sx, int sy, int sz)
+     * int crust_getBlockEntityCount(void *columnPtr, int sectionY)
      * }
      */
-    public static int crust_getBlockEntityCount(int worldId, int sx, int sy, int sz) {
+    public static int crust_getBlockEntityCount(MemorySegment columnPtr, int sectionY) {
         var mh$ = crust_getBlockEntityCount.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getBlockEntityCount", worldId, sx, sy, sz);
+                traceDowncall("crust_getBlockEntityCount", columnPtr, sectionY);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz);
+            return (int)mh$.invokeExact(columnPtr, sectionY);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -10868,9 +11209,7 @@ public class CrustNative {
     private static class crust_allocBlockEntityScratchpad {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_POINTER,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT
         );
@@ -10883,7 +11222,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void *crust_allocBlockEntityScratchpad(int worldId, int sx, int sy, int sz, int size)
+     * void *crust_allocBlockEntityScratchpad(void *columnPtr, int sectionY, int size)
      * }
      */
     public static FunctionDescriptor crust_allocBlockEntityScratchpad$descriptor() {
@@ -10893,7 +11232,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void *crust_allocBlockEntityScratchpad(int worldId, int sx, int sy, int sz, int size)
+     * void *crust_allocBlockEntityScratchpad(void *columnPtr, int sectionY, int size)
      * }
      */
     public static MethodHandle crust_allocBlockEntityScratchpad$handle() {
@@ -10903,7 +11242,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void *crust_allocBlockEntityScratchpad(int worldId, int sx, int sy, int sz, int size)
+     * void *crust_allocBlockEntityScratchpad(void *columnPtr, int sectionY, int size)
      * }
      */
     public static MemorySegment crust_allocBlockEntityScratchpad$address() {
@@ -10912,16 +11251,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * void *crust_allocBlockEntityScratchpad(int worldId, int sx, int sy, int sz, int size)
+     * void *crust_allocBlockEntityScratchpad(void *columnPtr, int sectionY, int size)
      * }
      */
-    public static MemorySegment crust_allocBlockEntityScratchpad(int worldId, int sx, int sy, int sz, int size) {
+    public static MemorySegment crust_allocBlockEntityScratchpad(MemorySegment columnPtr, int sectionY, int size) {
         var mh$ = crust_allocBlockEntityScratchpad.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_allocBlockEntityScratchpad", worldId, sx, sy, sz, size);
+                traceDowncall("crust_allocBlockEntityScratchpad", columnPtr, sectionY, size);
             }
-            return (MemorySegment)mh$.invokeExact(worldId, sx, sy, sz, size);
+            return (MemorySegment)mh$.invokeExact(columnPtr, sectionY, size);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -10932,9 +11271,7 @@ public class CrustNative {
     private static class crust_commitBlockEntity {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_INT,
@@ -10950,7 +11287,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_commitBlockEntity(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, int actualSize)
+     * int crust_commitBlockEntity(void *columnPtr, int sectionY, int localX, int localY, int localZ, int actualSize)
      * }
      */
     public static FunctionDescriptor crust_commitBlockEntity$descriptor() {
@@ -10960,7 +11297,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_commitBlockEntity(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, int actualSize)
+     * int crust_commitBlockEntity(void *columnPtr, int sectionY, int localX, int localY, int localZ, int actualSize)
      * }
      */
     public static MethodHandle crust_commitBlockEntity$handle() {
@@ -10970,7 +11307,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_commitBlockEntity(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, int actualSize)
+     * int crust_commitBlockEntity(void *columnPtr, int sectionY, int localX, int localY, int localZ, int actualSize)
      * }
      */
     public static MemorySegment crust_commitBlockEntity$address() {
@@ -10979,16 +11316,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_commitBlockEntity(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, int actualSize)
+     * int crust_commitBlockEntity(void *columnPtr, int sectionY, int localX, int localY, int localZ, int actualSize)
      * }
      */
-    public static int crust_commitBlockEntity(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, int actualSize) {
+    public static int crust_commitBlockEntity(MemorySegment columnPtr, int sectionY, int localX, int localY, int localZ, int actualSize) {
         var mh$ = crust_commitBlockEntity.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_commitBlockEntity", worldId, sx, sy, sz, localX, localY, localZ, actualSize);
+                traceDowncall("crust_commitBlockEntity", columnPtr, sectionY, localX, localY, localZ, actualSize);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, localX, localY, localZ, actualSize);
+            return (int)mh$.invokeExact(columnPtr, sectionY, localX, localY, localZ, actualSize);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -10999,9 +11336,7 @@ public class CrustNative {
     private static class crust_setBlockEntityNbt {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_INT,
@@ -11018,7 +11353,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_setBlockEntityNbt(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, const void *nbtData, int nbtSize)
+     * int crust_setBlockEntityNbt(void *columnPtr, int sectionY, int localX, int localY, int localZ, const void *nbtData, int nbtSize)
      * }
      */
     public static FunctionDescriptor crust_setBlockEntityNbt$descriptor() {
@@ -11028,7 +11363,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_setBlockEntityNbt(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, const void *nbtData, int nbtSize)
+     * int crust_setBlockEntityNbt(void *columnPtr, int sectionY, int localX, int localY, int localZ, const void *nbtData, int nbtSize)
      * }
      */
     public static MethodHandle crust_setBlockEntityNbt$handle() {
@@ -11038,7 +11373,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_setBlockEntityNbt(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, const void *nbtData, int nbtSize)
+     * int crust_setBlockEntityNbt(void *columnPtr, int sectionY, int localX, int localY, int localZ, const void *nbtData, int nbtSize)
      * }
      */
     public static MemorySegment crust_setBlockEntityNbt$address() {
@@ -11047,16 +11382,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_setBlockEntityNbt(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, const void *nbtData, int nbtSize)
+     * int crust_setBlockEntityNbt(void *columnPtr, int sectionY, int localX, int localY, int localZ, const void *nbtData, int nbtSize)
      * }
      */
-    public static int crust_setBlockEntityNbt(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, MemorySegment nbtData, int nbtSize) {
+    public static int crust_setBlockEntityNbt(MemorySegment columnPtr, int sectionY, int localX, int localY, int localZ, MemorySegment nbtData, int nbtSize) {
         var mh$ = crust_setBlockEntityNbt.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_setBlockEntityNbt", worldId, sx, sy, sz, localX, localY, localZ, nbtData, nbtSize);
+                traceDowncall("crust_setBlockEntityNbt", columnPtr, sectionY, localX, localY, localZ, nbtData, nbtSize);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, localX, localY, localZ, nbtData, nbtSize);
+            return (int)mh$.invokeExact(columnPtr, sectionY, localX, localY, localZ, nbtData, nbtSize);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -11067,9 +11402,7 @@ public class CrustNative {
     private static class crust_getBlockEntityNbt {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_POINTER,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_INT,
@@ -11085,7 +11418,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * const void *crust_getBlockEntityNbt(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, int *outSize)
+     * const void *crust_getBlockEntityNbt(void *columnPtr, int sectionY, int localX, int localY, int localZ, int *outSize)
      * }
      */
     public static FunctionDescriptor crust_getBlockEntityNbt$descriptor() {
@@ -11095,7 +11428,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * const void *crust_getBlockEntityNbt(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, int *outSize)
+     * const void *crust_getBlockEntityNbt(void *columnPtr, int sectionY, int localX, int localY, int localZ, int *outSize)
      * }
      */
     public static MethodHandle crust_getBlockEntityNbt$handle() {
@@ -11105,7 +11438,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * const void *crust_getBlockEntityNbt(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, int *outSize)
+     * const void *crust_getBlockEntityNbt(void *columnPtr, int sectionY, int localX, int localY, int localZ, int *outSize)
      * }
      */
     public static MemorySegment crust_getBlockEntityNbt$address() {
@@ -11114,16 +11447,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * const void *crust_getBlockEntityNbt(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, int *outSize)
+     * const void *crust_getBlockEntityNbt(void *columnPtr, int sectionY, int localX, int localY, int localZ, int *outSize)
      * }
      */
-    public static MemorySegment crust_getBlockEntityNbt(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, MemorySegment outSize) {
+    public static MemorySegment crust_getBlockEntityNbt(MemorySegment columnPtr, int sectionY, int localX, int localY, int localZ, MemorySegment outSize) {
         var mh$ = crust_getBlockEntityNbt.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getBlockEntityNbt", worldId, sx, sy, sz, localX, localY, localZ, outSize);
+                traceDowncall("crust_getBlockEntityNbt", columnPtr, sectionY, localX, localY, localZ, outSize);
             }
-            return (MemorySegment)mh$.invokeExact(worldId, sx, sy, sz, localX, localY, localZ, outSize);
+            return (MemorySegment)mh$.invokeExact(columnPtr, sectionY, localX, localY, localZ, outSize);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -11134,9 +11467,7 @@ public class CrustNative {
     private static class crust_copyBlockEntityNbt {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_INT,
@@ -11154,7 +11485,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_copyBlockEntityNbt(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, void *outBuffer, int maxSize, int *outActualSize)
+     * int crust_copyBlockEntityNbt(void *columnPtr, int sectionY, int localX, int localY, int localZ, void *outBuffer, int maxSize, int *outActualSize)
      * }
      */
     public static FunctionDescriptor crust_copyBlockEntityNbt$descriptor() {
@@ -11164,7 +11495,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_copyBlockEntityNbt(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, void *outBuffer, int maxSize, int *outActualSize)
+     * int crust_copyBlockEntityNbt(void *columnPtr, int sectionY, int localX, int localY, int localZ, void *outBuffer, int maxSize, int *outActualSize)
      * }
      */
     public static MethodHandle crust_copyBlockEntityNbt$handle() {
@@ -11174,7 +11505,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_copyBlockEntityNbt(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, void *outBuffer, int maxSize, int *outActualSize)
+     * int crust_copyBlockEntityNbt(void *columnPtr, int sectionY, int localX, int localY, int localZ, void *outBuffer, int maxSize, int *outActualSize)
      * }
      */
     public static MemorySegment crust_copyBlockEntityNbt$address() {
@@ -11183,16 +11514,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_copyBlockEntityNbt(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, void *outBuffer, int maxSize, int *outActualSize)
+     * int crust_copyBlockEntityNbt(void *columnPtr, int sectionY, int localX, int localY, int localZ, void *outBuffer, int maxSize, int *outActualSize)
      * }
      */
-    public static int crust_copyBlockEntityNbt(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, MemorySegment outBuffer, int maxSize, MemorySegment outActualSize) {
+    public static int crust_copyBlockEntityNbt(MemorySegment columnPtr, int sectionY, int localX, int localY, int localZ, MemorySegment outBuffer, int maxSize, MemorySegment outActualSize) {
         var mh$ = crust_copyBlockEntityNbt.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_copyBlockEntityNbt", worldId, sx, sy, sz, localX, localY, localZ, outBuffer, maxSize, outActualSize);
+                traceDowncall("crust_copyBlockEntityNbt", columnPtr, sectionY, localX, localY, localZ, outBuffer, maxSize, outActualSize);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, localX, localY, localZ, outBuffer, maxSize, outActualSize);
+            return (int)mh$.invokeExact(columnPtr, sectionY, localX, localY, localZ, outBuffer, maxSize, outActualSize);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -11203,9 +11534,7 @@ public class CrustNative {
     private static class crust_removeBlockEntity {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_INT,
@@ -11220,7 +11549,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_removeBlockEntity(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ)
+     * int crust_removeBlockEntity(void *columnPtr, int sectionY, int localX, int localY, int localZ)
      * }
      */
     public static FunctionDescriptor crust_removeBlockEntity$descriptor() {
@@ -11230,7 +11559,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_removeBlockEntity(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ)
+     * int crust_removeBlockEntity(void *columnPtr, int sectionY, int localX, int localY, int localZ)
      * }
      */
     public static MethodHandle crust_removeBlockEntity$handle() {
@@ -11240,7 +11569,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_removeBlockEntity(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ)
+     * int crust_removeBlockEntity(void *columnPtr, int sectionY, int localX, int localY, int localZ)
      * }
      */
     public static MemorySegment crust_removeBlockEntity$address() {
@@ -11249,16 +11578,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_removeBlockEntity(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ)
+     * int crust_removeBlockEntity(void *columnPtr, int sectionY, int localX, int localY, int localZ)
      * }
      */
-    public static int crust_removeBlockEntity(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ) {
+    public static int crust_removeBlockEntity(MemorySegment columnPtr, int sectionY, int localX, int localY, int localZ) {
         var mh$ = crust_removeBlockEntity.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_removeBlockEntity", worldId, sx, sy, sz, localX, localY, localZ);
+                traceDowncall("crust_removeBlockEntity", columnPtr, sectionY, localX, localY, localZ);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, localX, localY, localZ);
+            return (int)mh$.invokeExact(columnPtr, sectionY, localX, localY, localZ);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -11269,9 +11598,7 @@ public class CrustNative {
     private static class crust_hasBlockEntity {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_INT,
@@ -11286,7 +11613,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_hasBlockEntity(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ)
+     * int crust_hasBlockEntity(void *columnPtr, int sectionY, int localX, int localY, int localZ)
      * }
      */
     public static FunctionDescriptor crust_hasBlockEntity$descriptor() {
@@ -11296,7 +11623,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_hasBlockEntity(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ)
+     * int crust_hasBlockEntity(void *columnPtr, int sectionY, int localX, int localY, int localZ)
      * }
      */
     public static MethodHandle crust_hasBlockEntity$handle() {
@@ -11306,7 +11633,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_hasBlockEntity(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ)
+     * int crust_hasBlockEntity(void *columnPtr, int sectionY, int localX, int localY, int localZ)
      * }
      */
     public static MemorySegment crust_hasBlockEntity$address() {
@@ -11315,16 +11642,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_hasBlockEntity(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ)
+     * int crust_hasBlockEntity(void *columnPtr, int sectionY, int localX, int localY, int localZ)
      * }
      */
-    public static int crust_hasBlockEntity(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ) {
+    public static int crust_hasBlockEntity(MemorySegment columnPtr, int sectionY, int localX, int localY, int localZ) {
         var mh$ = crust_hasBlockEntity.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_hasBlockEntity", worldId, sx, sy, sz, localX, localY, localZ);
+                traceDowncall("crust_hasBlockEntity", columnPtr, sectionY, localX, localY, localZ);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, localX, localY, localZ);
+            return (int)mh$.invokeExact(columnPtr, sectionY, localX, localY, localZ);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -11335,9 +11662,7 @@ public class CrustNative {
     private static class crust_enumerateBlockEntities {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_POINTER,
             CrustNative.C_INT
@@ -11351,7 +11676,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_enumerateBlockEntities(int worldId, int sx, int sy, int sz, CrustBlockEntityInfo *outEntries, int maxCount)
+     * int crust_enumerateBlockEntities(void *columnPtr, int sectionY, CrustBlockEntityInfo *outEntries, int maxCount)
      * }
      */
     public static FunctionDescriptor crust_enumerateBlockEntities$descriptor() {
@@ -11361,7 +11686,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_enumerateBlockEntities(int worldId, int sx, int sy, int sz, CrustBlockEntityInfo *outEntries, int maxCount)
+     * int crust_enumerateBlockEntities(void *columnPtr, int sectionY, CrustBlockEntityInfo *outEntries, int maxCount)
      * }
      */
     public static MethodHandle crust_enumerateBlockEntities$handle() {
@@ -11371,7 +11696,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_enumerateBlockEntities(int worldId, int sx, int sy, int sz, CrustBlockEntityInfo *outEntries, int maxCount)
+     * int crust_enumerateBlockEntities(void *columnPtr, int sectionY, CrustBlockEntityInfo *outEntries, int maxCount)
      * }
      */
     public static MemorySegment crust_enumerateBlockEntities$address() {
@@ -11380,16 +11705,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_enumerateBlockEntities(int worldId, int sx, int sy, int sz, CrustBlockEntityInfo *outEntries, int maxCount)
+     * int crust_enumerateBlockEntities(void *columnPtr, int sectionY, CrustBlockEntityInfo *outEntries, int maxCount)
      * }
      */
-    public static int crust_enumerateBlockEntities(int worldId, int sx, int sy, int sz, MemorySegment outEntries, int maxCount) {
+    public static int crust_enumerateBlockEntities(MemorySegment columnPtr, int sectionY, MemorySegment outEntries, int maxCount) {
         var mh$ = crust_enumerateBlockEntities.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_enumerateBlockEntities", worldId, sx, sy, sz, outEntries, maxCount);
+                traceDowncall("crust_enumerateBlockEntities", columnPtr, sectionY, outEntries, maxCount);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, outEntries, maxCount);
+            return (int)mh$.invokeExact(columnPtr, sectionY, outEntries, maxCount);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -11399,9 +11724,7 @@ public class CrustNative {
 
     private static class crust_discardBlockEntityScratchpad {
         public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT
         );
 
@@ -11413,7 +11736,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void crust_discardBlockEntityScratchpad(int worldId, int sx, int sy, int sz)
+     * void crust_discardBlockEntityScratchpad(void *columnPtr, int sectionY)
      * }
      */
     public static FunctionDescriptor crust_discardBlockEntityScratchpad$descriptor() {
@@ -11423,7 +11746,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void crust_discardBlockEntityScratchpad(int worldId, int sx, int sy, int sz)
+     * void crust_discardBlockEntityScratchpad(void *columnPtr, int sectionY)
      * }
      */
     public static MethodHandle crust_discardBlockEntityScratchpad$handle() {
@@ -11433,7 +11756,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void crust_discardBlockEntityScratchpad(int worldId, int sx, int sy, int sz)
+     * void crust_discardBlockEntityScratchpad(void *columnPtr, int sectionY)
      * }
      */
     public static MemorySegment crust_discardBlockEntityScratchpad$address() {
@@ -11442,16 +11765,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * void crust_discardBlockEntityScratchpad(int worldId, int sx, int sy, int sz)
+     * void crust_discardBlockEntityScratchpad(void *columnPtr, int sectionY)
      * }
      */
-    public static void crust_discardBlockEntityScratchpad(int worldId, int sx, int sy, int sz) {
+    public static void crust_discardBlockEntityScratchpad(MemorySegment columnPtr, int sectionY) {
         var mh$ = crust_discardBlockEntityScratchpad.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_discardBlockEntityScratchpad", worldId, sx, sy, sz);
+                traceDowncall("crust_discardBlockEntityScratchpad", columnPtr, sectionY);
             }
-            mh$.invokeExact(worldId, sx, sy, sz);
+            mh$.invokeExact(columnPtr, sectionY);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -11543,9 +11866,7 @@ public class CrustNative {
     private static class crust_getOrCreateTickData {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT
         );
 
@@ -11557,7 +11878,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * uint32_t crust_getOrCreateTickData(int worldId, int sx, int sy, int sz)
+     * uint32_t crust_getOrCreateTickData(void *columnPtr, int sectionY)
      * }
      */
     public static FunctionDescriptor crust_getOrCreateTickData$descriptor() {
@@ -11567,7 +11888,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * uint32_t crust_getOrCreateTickData(int worldId, int sx, int sy, int sz)
+     * uint32_t crust_getOrCreateTickData(void *columnPtr, int sectionY)
      * }
      */
     public static MethodHandle crust_getOrCreateTickData$handle() {
@@ -11577,7 +11898,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * uint32_t crust_getOrCreateTickData(int worldId, int sx, int sy, int sz)
+     * uint32_t crust_getOrCreateTickData(void *columnPtr, int sectionY)
      * }
      */
     public static MemorySegment crust_getOrCreateTickData$address() {
@@ -11586,16 +11907,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * uint32_t crust_getOrCreateTickData(int worldId, int sx, int sy, int sz)
+     * uint32_t crust_getOrCreateTickData(void *columnPtr, int sectionY)
      * }
      */
-    public static int crust_getOrCreateTickData(int worldId, int sx, int sy, int sz) {
+    public static int crust_getOrCreateTickData(MemorySegment columnPtr, int sectionY) {
         var mh$ = crust_getOrCreateTickData.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getOrCreateTickData", worldId, sx, sy, sz);
+                traceDowncall("crust_getOrCreateTickData", columnPtr, sectionY);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz);
+            return (int)mh$.invokeExact(columnPtr, sectionY);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -11606,9 +11927,7 @@ public class CrustNative {
     private static class crust_getTickCount {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT
         );
@@ -11621,7 +11940,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_getTickCount(int worldId, int sx, int sy, int sz, int tickType)
+     * int crust_getTickCount(void *columnPtr, int sectionY, int tickType)
      * }
      */
     public static FunctionDescriptor crust_getTickCount$descriptor() {
@@ -11631,7 +11950,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_getTickCount(int worldId, int sx, int sy, int sz, int tickType)
+     * int crust_getTickCount(void *columnPtr, int sectionY, int tickType)
      * }
      */
     public static MethodHandle crust_getTickCount$handle() {
@@ -11641,7 +11960,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_getTickCount(int worldId, int sx, int sy, int sz, int tickType)
+     * int crust_getTickCount(void *columnPtr, int sectionY, int tickType)
      * }
      */
     public static MemorySegment crust_getTickCount$address() {
@@ -11650,16 +11969,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_getTickCount(int worldId, int sx, int sy, int sz, int tickType)
+     * int crust_getTickCount(void *columnPtr, int sectionY, int tickType)
      * }
      */
-    public static int crust_getTickCount(int worldId, int sx, int sy, int sz, int tickType) {
+    public static int crust_getTickCount(MemorySegment columnPtr, int sectionY, int tickType) {
         var mh$ = crust_getTickCount.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getTickCount", worldId, sx, sy, sz, tickType);
+                traceDowncall("crust_getTickCount", columnPtr, sectionY, tickType);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, tickType);
+            return (int)mh$.invokeExact(columnPtr, sectionY, tickType);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -11670,9 +11989,7 @@ public class CrustNative {
     private static class crust_addTick {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_INT,
@@ -11693,7 +12010,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_addTick(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, uint16_t targetId, int32_t delay, int64_t gameTime, int64_t subTickOrder, int8_t priority, int tickType)
+     * int crust_addTick(void *columnPtr, int sectionY, int localX, int localY, int localZ, uint16_t targetId, int32_t delay, int64_t gameTime, int64_t subTickOrder, int8_t priority, int tickType)
      * }
      */
     public static FunctionDescriptor crust_addTick$descriptor() {
@@ -11703,7 +12020,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_addTick(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, uint16_t targetId, int32_t delay, int64_t gameTime, int64_t subTickOrder, int8_t priority, int tickType)
+     * int crust_addTick(void *columnPtr, int sectionY, int localX, int localY, int localZ, uint16_t targetId, int32_t delay, int64_t gameTime, int64_t subTickOrder, int8_t priority, int tickType)
      * }
      */
     public static MethodHandle crust_addTick$handle() {
@@ -11713,7 +12030,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_addTick(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, uint16_t targetId, int32_t delay, int64_t gameTime, int64_t subTickOrder, int8_t priority, int tickType)
+     * int crust_addTick(void *columnPtr, int sectionY, int localX, int localY, int localZ, uint16_t targetId, int32_t delay, int64_t gameTime, int64_t subTickOrder, int8_t priority, int tickType)
      * }
      */
     public static MemorySegment crust_addTick$address() {
@@ -11722,16 +12039,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_addTick(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, uint16_t targetId, int32_t delay, int64_t gameTime, int64_t subTickOrder, int8_t priority, int tickType)
+     * int crust_addTick(void *columnPtr, int sectionY, int localX, int localY, int localZ, uint16_t targetId, int32_t delay, int64_t gameTime, int64_t subTickOrder, int8_t priority, int tickType)
      * }
      */
-    public static int crust_addTick(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, short targetId, int delay, long gameTime, long subTickOrder, byte priority, int tickType) {
+    public static int crust_addTick(MemorySegment columnPtr, int sectionY, int localX, int localY, int localZ, short targetId, int delay, long gameTime, long subTickOrder, byte priority, int tickType) {
         var mh$ = crust_addTick.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_addTick", worldId, sx, sy, sz, localX, localY, localZ, targetId, delay, gameTime, subTickOrder, priority, tickType);
+                traceDowncall("crust_addTick", columnPtr, sectionY, localX, localY, localZ, targetId, delay, gameTime, subTickOrder, priority, tickType);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, localX, localY, localZ, targetId, delay, gameTime, subTickOrder, priority, tickType);
+            return (int)mh$.invokeExact(columnPtr, sectionY, localX, localY, localZ, targetId, delay, gameTime, subTickOrder, priority, tickType);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -11742,9 +12059,7 @@ public class CrustNative {
     private static class crust_removeTick {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_INT,
@@ -11760,7 +12075,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_removeTick(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, int tickType)
+     * int crust_removeTick(void *columnPtr, int sectionY, int localX, int localY, int localZ, int tickType)
      * }
      */
     public static FunctionDescriptor crust_removeTick$descriptor() {
@@ -11770,7 +12085,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_removeTick(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, int tickType)
+     * int crust_removeTick(void *columnPtr, int sectionY, int localX, int localY, int localZ, int tickType)
      * }
      */
     public static MethodHandle crust_removeTick$handle() {
@@ -11780,7 +12095,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_removeTick(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, int tickType)
+     * int crust_removeTick(void *columnPtr, int sectionY, int localX, int localY, int localZ, int tickType)
      * }
      */
     public static MemorySegment crust_removeTick$address() {
@@ -11789,16 +12104,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_removeTick(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, int tickType)
+     * int crust_removeTick(void *columnPtr, int sectionY, int localX, int localY, int localZ, int tickType)
      * }
      */
-    public static int crust_removeTick(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, int tickType) {
+    public static int crust_removeTick(MemorySegment columnPtr, int sectionY, int localX, int localY, int localZ, int tickType) {
         var mh$ = crust_removeTick.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_removeTick", worldId, sx, sy, sz, localX, localY, localZ, tickType);
+                traceDowncall("crust_removeTick", columnPtr, sectionY, localX, localY, localZ, tickType);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, localX, localY, localZ, tickType);
+            return (int)mh$.invokeExact(columnPtr, sectionY, localX, localY, localZ, tickType);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -11809,9 +12124,7 @@ public class CrustNative {
     private static class crust_removeTickExact {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_INT,
@@ -11828,7 +12141,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_removeTickExact(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, uint16_t targetId, int tickType)
+     * int crust_removeTickExact(void *columnPtr, int sectionY, int localX, int localY, int localZ, uint16_t targetId, int tickType)
      * }
      */
     public static FunctionDescriptor crust_removeTickExact$descriptor() {
@@ -11838,7 +12151,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_removeTickExact(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, uint16_t targetId, int tickType)
+     * int crust_removeTickExact(void *columnPtr, int sectionY, int localX, int localY, int localZ, uint16_t targetId, int tickType)
      * }
      */
     public static MethodHandle crust_removeTickExact$handle() {
@@ -11848,7 +12161,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_removeTickExact(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, uint16_t targetId, int tickType)
+     * int crust_removeTickExact(void *columnPtr, int sectionY, int localX, int localY, int localZ, uint16_t targetId, int tickType)
      * }
      */
     public static MemorySegment crust_removeTickExact$address() {
@@ -11857,16 +12170,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_removeTickExact(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, uint16_t targetId, int tickType)
+     * int crust_removeTickExact(void *columnPtr, int sectionY, int localX, int localY, int localZ, uint16_t targetId, int tickType)
      * }
      */
-    public static int crust_removeTickExact(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, short targetId, int tickType) {
+    public static int crust_removeTickExact(MemorySegment columnPtr, int sectionY, int localX, int localY, int localZ, short targetId, int tickType) {
         var mh$ = crust_removeTickExact.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_removeTickExact", worldId, sx, sy, sz, localX, localY, localZ, targetId, tickType);
+                traceDowncall("crust_removeTickExact", columnPtr, sectionY, localX, localY, localZ, targetId, tickType);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, localX, localY, localZ, targetId, tickType);
+            return (int)mh$.invokeExact(columnPtr, sectionY, localX, localY, localZ, targetId, tickType);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -11877,9 +12190,7 @@ public class CrustNative {
     private static class crust_hasScheduledTick {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_INT,
@@ -11896,7 +12207,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_hasScheduledTick(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, uint16_t targetId, int tickType)
+     * int crust_hasScheduledTick(void *columnPtr, int sectionY, int localX, int localY, int localZ, uint16_t targetId, int tickType)
      * }
      */
     public static FunctionDescriptor crust_hasScheduledTick$descriptor() {
@@ -11906,7 +12217,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_hasScheduledTick(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, uint16_t targetId, int tickType)
+     * int crust_hasScheduledTick(void *columnPtr, int sectionY, int localX, int localY, int localZ, uint16_t targetId, int tickType)
      * }
      */
     public static MethodHandle crust_hasScheduledTick$handle() {
@@ -11916,7 +12227,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_hasScheduledTick(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, uint16_t targetId, int tickType)
+     * int crust_hasScheduledTick(void *columnPtr, int sectionY, int localX, int localY, int localZ, uint16_t targetId, int tickType)
      * }
      */
     public static MemorySegment crust_hasScheduledTick$address() {
@@ -11925,16 +12236,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_hasScheduledTick(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, uint16_t targetId, int tickType)
+     * int crust_hasScheduledTick(void *columnPtr, int sectionY, int localX, int localY, int localZ, uint16_t targetId, int tickType)
      * }
      */
-    public static int crust_hasScheduledTick(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, short targetId, int tickType) {
+    public static int crust_hasScheduledTick(MemorySegment columnPtr, int sectionY, int localX, int localY, int localZ, short targetId, int tickType) {
         var mh$ = crust_hasScheduledTick.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_hasScheduledTick", worldId, sx, sy, sz, localX, localY, localZ, targetId, tickType);
+                traceDowncall("crust_hasScheduledTick", columnPtr, sectionY, localX, localY, localZ, targetId, tickType);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, localX, localY, localZ, targetId, tickType);
+            return (int)mh$.invokeExact(columnPtr, sectionY, localX, localY, localZ, targetId, tickType);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -11945,9 +12256,7 @@ public class CrustNative {
     private static class crust_enumerateTicks {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_POINTER,
@@ -11962,7 +12271,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_enumerateTicks(int worldId, int sx, int sy, int sz, int tickType, CrustTickInfo *outEntries, int maxCount)
+     * int crust_enumerateTicks(void *columnPtr, int sectionY, int tickType, CrustTickInfo *outEntries, int maxCount)
      * }
      */
     public static FunctionDescriptor crust_enumerateTicks$descriptor() {
@@ -11972,7 +12281,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_enumerateTicks(int worldId, int sx, int sy, int sz, int tickType, CrustTickInfo *outEntries, int maxCount)
+     * int crust_enumerateTicks(void *columnPtr, int sectionY, int tickType, CrustTickInfo *outEntries, int maxCount)
      * }
      */
     public static MethodHandle crust_enumerateTicks$handle() {
@@ -11982,7 +12291,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_enumerateTicks(int worldId, int sx, int sy, int sz, int tickType, CrustTickInfo *outEntries, int maxCount)
+     * int crust_enumerateTicks(void *columnPtr, int sectionY, int tickType, CrustTickInfo *outEntries, int maxCount)
      * }
      */
     public static MemorySegment crust_enumerateTicks$address() {
@@ -11991,16 +12300,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_enumerateTicks(int worldId, int sx, int sy, int sz, int tickType, CrustTickInfo *outEntries, int maxCount)
+     * int crust_enumerateTicks(void *columnPtr, int sectionY, int tickType, CrustTickInfo *outEntries, int maxCount)
      * }
      */
-    public static int crust_enumerateTicks(int worldId, int sx, int sy, int sz, int tickType, MemorySegment outEntries, int maxCount) {
+    public static int crust_enumerateTicks(MemorySegment columnPtr, int sectionY, int tickType, MemorySegment outEntries, int maxCount) {
         var mh$ = crust_enumerateTicks.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_enumerateTicks", worldId, sx, sy, sz, tickType, outEntries, maxCount);
+                traceDowncall("crust_enumerateTicks", columnPtr, sectionY, tickType, outEntries, maxCount);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, tickType, outEntries, maxCount);
+            return (int)mh$.invokeExact(columnPtr, sectionY, tickType, outEntries, maxCount);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -12011,9 +12320,7 @@ public class CrustNative {
     private static class crust_getExpiredTicks {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_INT,
@@ -12029,7 +12336,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_getExpiredTicks(int worldId, int sx, int sy, int sz, int64_t gameTime, int tickType, CrustTickInfo *outEntries, int maxCount)
+     * int crust_getExpiredTicks(void *columnPtr, int sectionY, int64_t gameTime, int tickType, CrustTickInfo *outEntries, int maxCount)
      * }
      */
     public static FunctionDescriptor crust_getExpiredTicks$descriptor() {
@@ -12039,7 +12346,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_getExpiredTicks(int worldId, int sx, int sy, int sz, int64_t gameTime, int tickType, CrustTickInfo *outEntries, int maxCount)
+     * int crust_getExpiredTicks(void *columnPtr, int sectionY, int64_t gameTime, int tickType, CrustTickInfo *outEntries, int maxCount)
      * }
      */
     public static MethodHandle crust_getExpiredTicks$handle() {
@@ -12049,7 +12356,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_getExpiredTicks(int worldId, int sx, int sy, int sz, int64_t gameTime, int tickType, CrustTickInfo *outEntries, int maxCount)
+     * int crust_getExpiredTicks(void *columnPtr, int sectionY, int64_t gameTime, int tickType, CrustTickInfo *outEntries, int maxCount)
      * }
      */
     public static MemorySegment crust_getExpiredTicks$address() {
@@ -12058,16 +12365,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_getExpiredTicks(int worldId, int sx, int sy, int sz, int64_t gameTime, int tickType, CrustTickInfo *outEntries, int maxCount)
+     * int crust_getExpiredTicks(void *columnPtr, int sectionY, int64_t gameTime, int tickType, CrustTickInfo *outEntries, int maxCount)
      * }
      */
-    public static int crust_getExpiredTicks(int worldId, int sx, int sy, int sz, long gameTime, int tickType, MemorySegment outEntries, int maxCount) {
+    public static int crust_getExpiredTicks(MemorySegment columnPtr, int sectionY, long gameTime, int tickType, MemorySegment outEntries, int maxCount) {
         var mh$ = crust_getExpiredTicks.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getExpiredTicks", worldId, sx, sy, sz, gameTime, tickType, outEntries, maxCount);
+                traceDowncall("crust_getExpiredTicks", columnPtr, sectionY, gameTime, tickType, outEntries, maxCount);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, gameTime, tickType, outEntries, maxCount);
+            return (int)mh$.invokeExact(columnPtr, sectionY, gameTime, tickType, outEntries, maxCount);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -12078,9 +12385,7 @@ public class CrustNative {
     private static class crust_removeExpiredTicks {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_INT
@@ -12094,7 +12399,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_removeExpiredTicks(int worldId, int sx, int sy, int sz, int64_t gameTime, int tickType)
+     * int crust_removeExpiredTicks(void *columnPtr, int sectionY, int64_t gameTime, int tickType)
      * }
      */
     public static FunctionDescriptor crust_removeExpiredTicks$descriptor() {
@@ -12104,7 +12409,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_removeExpiredTicks(int worldId, int sx, int sy, int sz, int64_t gameTime, int tickType)
+     * int crust_removeExpiredTicks(void *columnPtr, int sectionY, int64_t gameTime, int tickType)
      * }
      */
     public static MethodHandle crust_removeExpiredTicks$handle() {
@@ -12114,7 +12419,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_removeExpiredTicks(int worldId, int sx, int sy, int sz, int64_t gameTime, int tickType)
+     * int crust_removeExpiredTicks(void *columnPtr, int sectionY, int64_t gameTime, int tickType)
      * }
      */
     public static MemorySegment crust_removeExpiredTicks$address() {
@@ -12123,16 +12428,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_removeExpiredTicks(int worldId, int sx, int sy, int sz, int64_t gameTime, int tickType)
+     * int crust_removeExpiredTicks(void *columnPtr, int sectionY, int64_t gameTime, int tickType)
      * }
      */
-    public static int crust_removeExpiredTicks(int worldId, int sx, int sy, int sz, long gameTime, int tickType) {
+    public static int crust_removeExpiredTicks(MemorySegment columnPtr, int sectionY, long gameTime, int tickType) {
         var mh$ = crust_removeExpiredTicks.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_removeExpiredTicks", worldId, sx, sy, sz, gameTime, tickType);
+                traceDowncall("crust_removeExpiredTicks", columnPtr, sectionY, gameTime, tickType);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, gameTime, tickType);
+            return (int)mh$.invokeExact(columnPtr, sectionY, gameTime, tickType);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -12142,9 +12447,7 @@ public class CrustNative {
 
     private static class crust_clearTicks {
         public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT
         );
@@ -12157,7 +12460,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void crust_clearTicks(int worldId, int sx, int sy, int sz, int tickType)
+     * void crust_clearTicks(void *columnPtr, int sectionY, int tickType)
      * }
      */
     public static FunctionDescriptor crust_clearTicks$descriptor() {
@@ -12167,7 +12470,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void crust_clearTicks(int worldId, int sx, int sy, int sz, int tickType)
+     * void crust_clearTicks(void *columnPtr, int sectionY, int tickType)
      * }
      */
     public static MethodHandle crust_clearTicks$handle() {
@@ -12177,7 +12480,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void crust_clearTicks(int worldId, int sx, int sy, int sz, int tickType)
+     * void crust_clearTicks(void *columnPtr, int sectionY, int tickType)
      * }
      */
     public static MemorySegment crust_clearTicks$address() {
@@ -12186,16 +12489,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * void crust_clearTicks(int worldId, int sx, int sy, int sz, int tickType)
+     * void crust_clearTicks(void *columnPtr, int sectionY, int tickType)
      * }
      */
-    public static void crust_clearTicks(int worldId, int sx, int sy, int sz, int tickType) {
+    public static void crust_clearTicks(MemorySegment columnPtr, int sectionY, int tickType) {
         var mh$ = crust_clearTicks.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_clearTicks", worldId, sx, sy, sz, tickType);
+                traceDowncall("crust_clearTicks", columnPtr, sectionY, tickType);
             }
-            mh$.invokeExact(worldId, sx, sy, sz, tickType);
+            mh$.invokeExact(columnPtr, sectionY, tickType);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -12206,9 +12509,7 @@ public class CrustNative {
     private static class crust_getChunkTickCount {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT
         );
 
@@ -12220,7 +12521,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_getChunkTickCount(int worldId, int cx, int cz, int tickType)
+     * int crust_getChunkTickCount(void *columnPtr, int tickType)
      * }
      */
     public static FunctionDescriptor crust_getChunkTickCount$descriptor() {
@@ -12230,7 +12531,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_getChunkTickCount(int worldId, int cx, int cz, int tickType)
+     * int crust_getChunkTickCount(void *columnPtr, int tickType)
      * }
      */
     public static MethodHandle crust_getChunkTickCount$handle() {
@@ -12240,7 +12541,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_getChunkTickCount(int worldId, int cx, int cz, int tickType)
+     * int crust_getChunkTickCount(void *columnPtr, int tickType)
      * }
      */
     public static MemorySegment crust_getChunkTickCount$address() {
@@ -12249,16 +12550,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_getChunkTickCount(int worldId, int cx, int cz, int tickType)
+     * int crust_getChunkTickCount(void *columnPtr, int tickType)
      * }
      */
-    public static int crust_getChunkTickCount(int worldId, int cx, int cz, int tickType) {
+    public static int crust_getChunkTickCount(MemorySegment columnPtr, int tickType) {
         var mh$ = crust_getChunkTickCount.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getChunkTickCount", worldId, cx, cz, tickType);
+                traceDowncall("crust_getChunkTickCount", columnPtr, tickType);
             }
-            return (int)mh$.invokeExact(worldId, cx, cz, tickType);
+            return (int)mh$.invokeExact(columnPtr, tickType);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -12269,9 +12570,7 @@ public class CrustNative {
     private static class crust_enumerateChunkTicks {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_POINTER,
             CrustNative.C_INT
@@ -12285,7 +12584,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_enumerateChunkTicks(int worldId, int cx, int cz, int tickType, CrustTickInfo *outEntries, int maxCount)
+     * int crust_enumerateChunkTicks(void *columnPtr, int tickType, CrustTickInfo *outEntries, int maxCount)
      * }
      */
     public static FunctionDescriptor crust_enumerateChunkTicks$descriptor() {
@@ -12295,7 +12594,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_enumerateChunkTicks(int worldId, int cx, int cz, int tickType, CrustTickInfo *outEntries, int maxCount)
+     * int crust_enumerateChunkTicks(void *columnPtr, int tickType, CrustTickInfo *outEntries, int maxCount)
      * }
      */
     public static MethodHandle crust_enumerateChunkTicks$handle() {
@@ -12305,7 +12604,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_enumerateChunkTicks(int worldId, int cx, int cz, int tickType, CrustTickInfo *outEntries, int maxCount)
+     * int crust_enumerateChunkTicks(void *columnPtr, int tickType, CrustTickInfo *outEntries, int maxCount)
      * }
      */
     public static MemorySegment crust_enumerateChunkTicks$address() {
@@ -12314,16 +12613,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_enumerateChunkTicks(int worldId, int cx, int cz, int tickType, CrustTickInfo *outEntries, int maxCount)
+     * int crust_enumerateChunkTicks(void *columnPtr, int tickType, CrustTickInfo *outEntries, int maxCount)
      * }
      */
-    public static int crust_enumerateChunkTicks(int worldId, int cx, int cz, int tickType, MemorySegment outEntries, int maxCount) {
+    public static int crust_enumerateChunkTicks(MemorySegment columnPtr, int tickType, MemorySegment outEntries, int maxCount) {
         var mh$ = crust_enumerateChunkTicks.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_enumerateChunkTicks", worldId, cx, cz, tickType, outEntries, maxCount);
+                traceDowncall("crust_enumerateChunkTicks", columnPtr, tickType, outEntries, maxCount);
             }
-            return (int)mh$.invokeExact(worldId, cx, cz, tickType, outEntries, maxCount);
+            return (int)mh$.invokeExact(columnPtr, tickType, outEntries, maxCount);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -12334,9 +12633,7 @@ public class CrustNative {
     private static class crust_getOrCreateEntityData {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT
         );
 
@@ -12348,7 +12645,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * uint32_t crust_getOrCreateEntityData(int worldId, int sx, int sy, int sz)
+     * uint32_t crust_getOrCreateEntityData(void *columnPtr, int sectionY)
      * }
      */
     public static FunctionDescriptor crust_getOrCreateEntityData$descriptor() {
@@ -12358,7 +12655,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * uint32_t crust_getOrCreateEntityData(int worldId, int sx, int sy, int sz)
+     * uint32_t crust_getOrCreateEntityData(void *columnPtr, int sectionY)
      * }
      */
     public static MethodHandle crust_getOrCreateEntityData$handle() {
@@ -12368,7 +12665,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * uint32_t crust_getOrCreateEntityData(int worldId, int sx, int sy, int sz)
+     * uint32_t crust_getOrCreateEntityData(void *columnPtr, int sectionY)
      * }
      */
     public static MemorySegment crust_getOrCreateEntityData$address() {
@@ -12377,16 +12674,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * uint32_t crust_getOrCreateEntityData(int worldId, int sx, int sy, int sz)
+     * uint32_t crust_getOrCreateEntityData(void *columnPtr, int sectionY)
      * }
      */
-    public static int crust_getOrCreateEntityData(int worldId, int sx, int sy, int sz) {
+    public static int crust_getOrCreateEntityData(MemorySegment columnPtr, int sectionY) {
         var mh$ = crust_getOrCreateEntityData.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getOrCreateEntityData", worldId, sx, sy, sz);
+                traceDowncall("crust_getOrCreateEntityData", columnPtr, sectionY);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz);
+            return (int)mh$.invokeExact(columnPtr, sectionY);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -12397,9 +12694,7 @@ public class CrustNative {
     private static class crust_getEntityCount {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT
         );
 
@@ -12411,7 +12706,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_getEntityCount(int worldId, int sx, int sy, int sz)
+     * int crust_getEntityCount(void *columnPtr, int sectionY)
      * }
      */
     public static FunctionDescriptor crust_getEntityCount$descriptor() {
@@ -12421,7 +12716,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_getEntityCount(int worldId, int sx, int sy, int sz)
+     * int crust_getEntityCount(void *columnPtr, int sectionY)
      * }
      */
     public static MethodHandle crust_getEntityCount$handle() {
@@ -12431,7 +12726,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_getEntityCount(int worldId, int sx, int sy, int sz)
+     * int crust_getEntityCount(void *columnPtr, int sectionY)
      * }
      */
     public static MemorySegment crust_getEntityCount$address() {
@@ -12440,16 +12735,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_getEntityCount(int worldId, int sx, int sy, int sz)
+     * int crust_getEntityCount(void *columnPtr, int sectionY)
      * }
      */
-    public static int crust_getEntityCount(int worldId, int sx, int sy, int sz) {
+    public static int crust_getEntityCount(MemorySegment columnPtr, int sectionY) {
         var mh$ = crust_getEntityCount.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getEntityCount", worldId, sx, sy, sz);
+                traceDowncall("crust_getEntityCount", columnPtr, sectionY);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz);
+            return (int)mh$.invokeExact(columnPtr, sectionY);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -12460,9 +12755,7 @@ public class CrustNative {
     private static class crust_addEntity {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_LONG_LONG,
@@ -12479,7 +12772,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_addEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, const void *nbtData, int nbtSize)
+     * int crust_addEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, const void *nbtData, int nbtSize)
      * }
      */
     public static FunctionDescriptor crust_addEntity$descriptor() {
@@ -12489,7 +12782,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_addEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, const void *nbtData, int nbtSize)
+     * int crust_addEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, const void *nbtData, int nbtSize)
      * }
      */
     public static MethodHandle crust_addEntity$handle() {
@@ -12499,7 +12792,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_addEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, const void *nbtData, int nbtSize)
+     * int crust_addEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, const void *nbtData, int nbtSize)
      * }
      */
     public static MemorySegment crust_addEntity$address() {
@@ -12508,16 +12801,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_addEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, const void *nbtData, int nbtSize)
+     * int crust_addEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, const void *nbtData, int nbtSize)
      * }
      */
-    public static int crust_addEntity(int worldId, int sx, int sy, int sz, long uuidHigh, long uuidLow, byte typeId, MemorySegment nbtData, int nbtSize) {
+    public static int crust_addEntity(MemorySegment columnPtr, int sectionY, long uuidHigh, long uuidLow, byte typeId, MemorySegment nbtData, int nbtSize) {
         var mh$ = crust_addEntity.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_addEntity", worldId, sx, sy, sz, uuidHigh, uuidLow, typeId, nbtData, nbtSize);
+                traceDowncall("crust_addEntity", columnPtr, sectionY, uuidHigh, uuidLow, typeId, nbtData, nbtSize);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, uuidHigh, uuidLow, typeId, nbtData, nbtSize);
+            return (int)mh$.invokeExact(columnPtr, sectionY, uuidHigh, uuidLow, typeId, nbtData, nbtSize);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -12528,9 +12821,7 @@ public class CrustNative {
     private static class crust_updateEntity {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_LONG_LONG,
@@ -12546,7 +12837,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_updateEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, const void *nbtData, int nbtSize)
+     * int crust_updateEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, const void *nbtData, int nbtSize)
      * }
      */
     public static FunctionDescriptor crust_updateEntity$descriptor() {
@@ -12556,7 +12847,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_updateEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, const void *nbtData, int nbtSize)
+     * int crust_updateEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, const void *nbtData, int nbtSize)
      * }
      */
     public static MethodHandle crust_updateEntity$handle() {
@@ -12566,7 +12857,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_updateEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, const void *nbtData, int nbtSize)
+     * int crust_updateEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, const void *nbtData, int nbtSize)
      * }
      */
     public static MemorySegment crust_updateEntity$address() {
@@ -12575,16 +12866,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_updateEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, const void *nbtData, int nbtSize)
+     * int crust_updateEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, const void *nbtData, int nbtSize)
      * }
      */
-    public static int crust_updateEntity(int worldId, int sx, int sy, int sz, long uuidHigh, long uuidLow, MemorySegment nbtData, int nbtSize) {
+    public static int crust_updateEntity(MemorySegment columnPtr, int sectionY, long uuidHigh, long uuidLow, MemorySegment nbtData, int nbtSize) {
         var mh$ = crust_updateEntity.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_updateEntity", worldId, sx, sy, sz, uuidHigh, uuidLow, nbtData, nbtSize);
+                traceDowncall("crust_updateEntity", columnPtr, sectionY, uuidHigh, uuidLow, nbtData, nbtSize);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, uuidHigh, uuidLow, nbtData, nbtSize);
+            return (int)mh$.invokeExact(columnPtr, sectionY, uuidHigh, uuidLow, nbtData, nbtSize);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -12595,9 +12886,7 @@ public class CrustNative {
     private static class crust_removeEntity {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_LONG_LONG
@@ -12611,7 +12900,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_removeEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow)
+     * int crust_removeEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
     public static FunctionDescriptor crust_removeEntity$descriptor() {
@@ -12621,7 +12910,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_removeEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow)
+     * int crust_removeEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
     public static MethodHandle crust_removeEntity$handle() {
@@ -12631,7 +12920,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_removeEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow)
+     * int crust_removeEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
     public static MemorySegment crust_removeEntity$address() {
@@ -12640,16 +12929,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_removeEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow)
+     * int crust_removeEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
-    public static int crust_removeEntity(int worldId, int sx, int sy, int sz, long uuidHigh, long uuidLow) {
+    public static int crust_removeEntity(MemorySegment columnPtr, int sectionY, long uuidHigh, long uuidLow) {
         var mh$ = crust_removeEntity.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_removeEntity", worldId, sx, sy, sz, uuidHigh, uuidLow);
+                traceDowncall("crust_removeEntity", columnPtr, sectionY, uuidHigh, uuidLow);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, uuidHigh, uuidLow);
+            return (int)mh$.invokeExact(columnPtr, sectionY, uuidHigh, uuidLow);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -12660,12 +12949,9 @@ public class CrustNative {
     private static class crust_moveEntity {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_LONG_LONG
@@ -12679,7 +12965,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_moveEntity(int worldId, int fromSx, int fromSy, int fromSz, int toSx, int toSy, int toSz, uint64_t uuidHigh, uint64_t uuidLow)
+     * int crust_moveEntity(void *fromColumnPtr, int fromSectionY, void *toColumnPtr, int toSectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
     public static FunctionDescriptor crust_moveEntity$descriptor() {
@@ -12689,7 +12975,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_moveEntity(int worldId, int fromSx, int fromSy, int fromSz, int toSx, int toSy, int toSz, uint64_t uuidHigh, uint64_t uuidLow)
+     * int crust_moveEntity(void *fromColumnPtr, int fromSectionY, void *toColumnPtr, int toSectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
     public static MethodHandle crust_moveEntity$handle() {
@@ -12699,7 +12985,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_moveEntity(int worldId, int fromSx, int fromSy, int fromSz, int toSx, int toSy, int toSz, uint64_t uuidHigh, uint64_t uuidLow)
+     * int crust_moveEntity(void *fromColumnPtr, int fromSectionY, void *toColumnPtr, int toSectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
     public static MemorySegment crust_moveEntity$address() {
@@ -12708,16 +12994,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_moveEntity(int worldId, int fromSx, int fromSy, int fromSz, int toSx, int toSy, int toSz, uint64_t uuidHigh, uint64_t uuidLow)
+     * int crust_moveEntity(void *fromColumnPtr, int fromSectionY, void *toColumnPtr, int toSectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
-    public static int crust_moveEntity(int worldId, int fromSx, int fromSy, int fromSz, int toSx, int toSy, int toSz, long uuidHigh, long uuidLow) {
+    public static int crust_moveEntity(MemorySegment fromColumnPtr, int fromSectionY, MemorySegment toColumnPtr, int toSectionY, long uuidHigh, long uuidLow) {
         var mh$ = crust_moveEntity.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_moveEntity", worldId, fromSx, fromSy, fromSz, toSx, toSy, toSz, uuidHigh, uuidLow);
+                traceDowncall("crust_moveEntity", fromColumnPtr, fromSectionY, toColumnPtr, toSectionY, uuidHigh, uuidLow);
             }
-            return (int)mh$.invokeExact(worldId, fromSx, fromSy, fromSz, toSx, toSy, toSz, uuidHigh, uuidLow);
+            return (int)mh$.invokeExact(fromColumnPtr, fromSectionY, toColumnPtr, toSectionY, uuidHigh, uuidLow);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -12728,9 +13014,7 @@ public class CrustNative {
     private static class crust_hasEntity {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_LONG_LONG
@@ -12744,7 +13028,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_hasEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow)
+     * int crust_hasEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
     public static FunctionDescriptor crust_hasEntity$descriptor() {
@@ -12754,7 +13038,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_hasEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow)
+     * int crust_hasEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
     public static MethodHandle crust_hasEntity$handle() {
@@ -12764,7 +13048,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_hasEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow)
+     * int crust_hasEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
     public static MemorySegment crust_hasEntity$address() {
@@ -12773,16 +13057,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_hasEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow)
+     * int crust_hasEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
-    public static int crust_hasEntity(int worldId, int sx, int sy, int sz, long uuidHigh, long uuidLow) {
+    public static int crust_hasEntity(MemorySegment columnPtr, int sectionY, long uuidHigh, long uuidLow) {
         var mh$ = crust_hasEntity.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_hasEntity", worldId, sx, sy, sz, uuidHigh, uuidLow);
+                traceDowncall("crust_hasEntity", columnPtr, sectionY, uuidHigh, uuidLow);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, uuidHigh, uuidLow);
+            return (int)mh$.invokeExact(columnPtr, sectionY, uuidHigh, uuidLow);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -12793,9 +13077,7 @@ public class CrustNative {
     private static class crust_getEntityNbt {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_POINTER,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_LONG_LONG,
@@ -12810,7 +13092,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * const void *crust_getEntityNbt(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, int *outSize)
+     * const void *crust_getEntityNbt(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, int *outSize)
      * }
      */
     public static FunctionDescriptor crust_getEntityNbt$descriptor() {
@@ -12820,7 +13102,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * const void *crust_getEntityNbt(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, int *outSize)
+     * const void *crust_getEntityNbt(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, int *outSize)
      * }
      */
     public static MethodHandle crust_getEntityNbt$handle() {
@@ -12830,7 +13112,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * const void *crust_getEntityNbt(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, int *outSize)
+     * const void *crust_getEntityNbt(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, int *outSize)
      * }
      */
     public static MemorySegment crust_getEntityNbt$address() {
@@ -12839,16 +13121,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * const void *crust_getEntityNbt(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, int *outSize)
+     * const void *crust_getEntityNbt(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, int *outSize)
      * }
      */
-    public static MemorySegment crust_getEntityNbt(int worldId, int sx, int sy, int sz, long uuidHigh, long uuidLow, MemorySegment outSize) {
+    public static MemorySegment crust_getEntityNbt(MemorySegment columnPtr, int sectionY, long uuidHigh, long uuidLow, MemorySegment outSize) {
         var mh$ = crust_getEntityNbt.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getEntityNbt", worldId, sx, sy, sz, uuidHigh, uuidLow, outSize);
+                traceDowncall("crust_getEntityNbt", columnPtr, sectionY, uuidHigh, uuidLow, outSize);
             }
-            return (MemorySegment)mh$.invokeExact(worldId, sx, sy, sz, uuidHigh, uuidLow, outSize);
+            return (MemorySegment)mh$.invokeExact(columnPtr, sectionY, uuidHigh, uuidLow, outSize);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -12859,9 +13141,7 @@ public class CrustNative {
     private static class crust_setEntityContainer {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_LONG_LONG,
@@ -12876,7 +13156,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_setEntityContainer(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint32_t containerPageId)
+     * int crust_setEntityContainer(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint32_t containerPageId)
      * }
      */
     public static FunctionDescriptor crust_setEntityContainer$descriptor() {
@@ -12886,7 +13166,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_setEntityContainer(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint32_t containerPageId)
+     * int crust_setEntityContainer(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint32_t containerPageId)
      * }
      */
     public static MethodHandle crust_setEntityContainer$handle() {
@@ -12896,7 +13176,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_setEntityContainer(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint32_t containerPageId)
+     * int crust_setEntityContainer(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint32_t containerPageId)
      * }
      */
     public static MemorySegment crust_setEntityContainer$address() {
@@ -12905,16 +13185,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_setEntityContainer(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint32_t containerPageId)
+     * int crust_setEntityContainer(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint32_t containerPageId)
      * }
      */
-    public static int crust_setEntityContainer(int worldId, int sx, int sy, int sz, long uuidHigh, long uuidLow, int containerPageId) {
+    public static int crust_setEntityContainer(MemorySegment columnPtr, int sectionY, long uuidHigh, long uuidLow, int containerPageId) {
         var mh$ = crust_setEntityContainer.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_setEntityContainer", worldId, sx, sy, sz, uuidHigh, uuidLow, containerPageId);
+                traceDowncall("crust_setEntityContainer", columnPtr, sectionY, uuidHigh, uuidLow, containerPageId);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, uuidHigh, uuidLow, containerPageId);
+            return (int)mh$.invokeExact(columnPtr, sectionY, uuidHigh, uuidLow, containerPageId);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -12925,9 +13205,7 @@ public class CrustNative {
     private static class crust_getEntityContainer {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_LONG_LONG
@@ -12941,7 +13219,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * uint32_t crust_getEntityContainer(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow)
+     * uint32_t crust_getEntityContainer(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
     public static FunctionDescriptor crust_getEntityContainer$descriptor() {
@@ -12951,7 +13229,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * uint32_t crust_getEntityContainer(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow)
+     * uint32_t crust_getEntityContainer(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
     public static MethodHandle crust_getEntityContainer$handle() {
@@ -12961,7 +13239,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * uint32_t crust_getEntityContainer(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow)
+     * uint32_t crust_getEntityContainer(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
     public static MemorySegment crust_getEntityContainer$address() {
@@ -12970,16 +13248,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * uint32_t crust_getEntityContainer(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow)
+     * uint32_t crust_getEntityContainer(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
-    public static int crust_getEntityContainer(int worldId, int sx, int sy, int sz, long uuidHigh, long uuidLow) {
+    public static int crust_getEntityContainer(MemorySegment columnPtr, int sectionY, long uuidHigh, long uuidLow) {
         var mh$ = crust_getEntityContainer.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getEntityContainer", worldId, sx, sy, sz, uuidHigh, uuidLow);
+                traceDowncall("crust_getEntityContainer", columnPtr, sectionY, uuidHigh, uuidLow);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, uuidHigh, uuidLow);
+            return (int)mh$.invokeExact(columnPtr, sectionY, uuidHigh, uuidLow);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -12990,9 +13268,7 @@ public class CrustNative {
     private static class crust_addEntityEx {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_LONG_LONG,
@@ -13009,7 +13285,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * uint32_t crust_addEntityEx(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, const void *nbtData, int nbtSize)
+     * uint32_t crust_addEntityEx(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, const void *nbtData, int nbtSize)
      * }
      */
     public static FunctionDescriptor crust_addEntityEx$descriptor() {
@@ -13019,7 +13295,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * uint32_t crust_addEntityEx(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, const void *nbtData, int nbtSize)
+     * uint32_t crust_addEntityEx(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, const void *nbtData, int nbtSize)
      * }
      */
     public static MethodHandle crust_addEntityEx$handle() {
@@ -13029,7 +13305,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * uint32_t crust_addEntityEx(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, const void *nbtData, int nbtSize)
+     * uint32_t crust_addEntityEx(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, const void *nbtData, int nbtSize)
      * }
      */
     public static MemorySegment crust_addEntityEx$address() {
@@ -13038,16 +13314,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * uint32_t crust_addEntityEx(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, const void *nbtData, int nbtSize)
+     * uint32_t crust_addEntityEx(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, const void *nbtData, int nbtSize)
      * }
      */
-    public static int crust_addEntityEx(int worldId, int sx, int sy, int sz, long uuidHigh, long uuidLow, byte typeId, MemorySegment nbtData, int nbtSize) {
+    public static int crust_addEntityEx(MemorySegment columnPtr, int sectionY, long uuidHigh, long uuidLow, byte typeId, MemorySegment nbtData, int nbtSize) {
         var mh$ = crust_addEntityEx.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_addEntityEx", worldId, sx, sy, sz, uuidHigh, uuidLow, typeId, nbtData, nbtSize);
+                traceDowncall("crust_addEntityEx", columnPtr, sectionY, uuidHigh, uuidLow, typeId, nbtData, nbtSize);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, uuidHigh, uuidLow, typeId, nbtData, nbtSize);
+            return (int)mh$.invokeExact(columnPtr, sectionY, uuidHigh, uuidLow, typeId, nbtData, nbtSize);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -13058,9 +13334,7 @@ public class CrustNative {
     private static class crust_findEntityHandle {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_LONG_LONG
@@ -13074,7 +13348,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * uint32_t crust_findEntityHandle(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow)
+     * uint32_t crust_findEntityHandle(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
     public static FunctionDescriptor crust_findEntityHandle$descriptor() {
@@ -13084,7 +13358,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * uint32_t crust_findEntityHandle(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow)
+     * uint32_t crust_findEntityHandle(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
     public static MethodHandle crust_findEntityHandle$handle() {
@@ -13094,7 +13368,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * uint32_t crust_findEntityHandle(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow)
+     * uint32_t crust_findEntityHandle(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
     public static MemorySegment crust_findEntityHandle$address() {
@@ -13103,16 +13377,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * uint32_t crust_findEntityHandle(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow)
+     * uint32_t crust_findEntityHandle(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow)
      * }
      */
-    public static int crust_findEntityHandle(int worldId, int sx, int sy, int sz, long uuidHigh, long uuidLow) {
+    public static int crust_findEntityHandle(MemorySegment columnPtr, int sectionY, long uuidHigh, long uuidLow) {
         var mh$ = crust_findEntityHandle.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_findEntityHandle", worldId, sx, sy, sz, uuidHigh, uuidLow);
+                traceDowncall("crust_findEntityHandle", columnPtr, sectionY, uuidHigh, uuidLow);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, uuidHigh, uuidLow);
+            return (int)mh$.invokeExact(columnPtr, sectionY, uuidHigh, uuidLow);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -13123,9 +13397,7 @@ public class CrustNative {
     private static class crust_updateEntityByHandle {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_POINTER,
@@ -13140,7 +13412,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_updateEntityByHandle(int worldId, int sx, int sy, int sz, uint32_t handle, const void *nbtData, int nbtSize)
+     * int crust_updateEntityByHandle(void *columnPtr, int sectionY, uint32_t handle, const void *nbtData, int nbtSize)
      * }
      */
     public static FunctionDescriptor crust_updateEntityByHandle$descriptor() {
@@ -13150,7 +13422,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_updateEntityByHandle(int worldId, int sx, int sy, int sz, uint32_t handle, const void *nbtData, int nbtSize)
+     * int crust_updateEntityByHandle(void *columnPtr, int sectionY, uint32_t handle, const void *nbtData, int nbtSize)
      * }
      */
     public static MethodHandle crust_updateEntityByHandle$handle() {
@@ -13160,7 +13432,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_updateEntityByHandle(int worldId, int sx, int sy, int sz, uint32_t handle, const void *nbtData, int nbtSize)
+     * int crust_updateEntityByHandle(void *columnPtr, int sectionY, uint32_t handle, const void *nbtData, int nbtSize)
      * }
      */
     public static MemorySegment crust_updateEntityByHandle$address() {
@@ -13169,16 +13441,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_updateEntityByHandle(int worldId, int sx, int sy, int sz, uint32_t handle, const void *nbtData, int nbtSize)
+     * int crust_updateEntityByHandle(void *columnPtr, int sectionY, uint32_t handle, const void *nbtData, int nbtSize)
      * }
      */
-    public static int crust_updateEntityByHandle(int worldId, int sx, int sy, int sz, int handle, MemorySegment nbtData, int nbtSize) {
+    public static int crust_updateEntityByHandle(MemorySegment columnPtr, int sectionY, int handle, MemorySegment nbtData, int nbtSize) {
         var mh$ = crust_updateEntityByHandle.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_updateEntityByHandle", worldId, sx, sy, sz, handle, nbtData, nbtSize);
+                traceDowncall("crust_updateEntityByHandle", columnPtr, sectionY, handle, nbtData, nbtSize);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, handle, nbtData, nbtSize);
+            return (int)mh$.invokeExact(columnPtr, sectionY, handle, nbtData, nbtSize);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -13189,9 +13461,7 @@ public class CrustNative {
     private static class crust_removeEntityByHandle {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT
         );
@@ -13204,7 +13474,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_removeEntityByHandle(int worldId, int sx, int sy, int sz, uint32_t handle)
+     * int crust_removeEntityByHandle(void *columnPtr, int sectionY, uint32_t handle)
      * }
      */
     public static FunctionDescriptor crust_removeEntityByHandle$descriptor() {
@@ -13214,7 +13484,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_removeEntityByHandle(int worldId, int sx, int sy, int sz, uint32_t handle)
+     * int crust_removeEntityByHandle(void *columnPtr, int sectionY, uint32_t handle)
      * }
      */
     public static MethodHandle crust_removeEntityByHandle$handle() {
@@ -13224,7 +13494,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_removeEntityByHandle(int worldId, int sx, int sy, int sz, uint32_t handle)
+     * int crust_removeEntityByHandle(void *columnPtr, int sectionY, uint32_t handle)
      * }
      */
     public static MemorySegment crust_removeEntityByHandle$address() {
@@ -13233,16 +13503,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_removeEntityByHandle(int worldId, int sx, int sy, int sz, uint32_t handle)
+     * int crust_removeEntityByHandle(void *columnPtr, int sectionY, uint32_t handle)
      * }
      */
-    public static int crust_removeEntityByHandle(int worldId, int sx, int sy, int sz, int handle) {
+    public static int crust_removeEntityByHandle(MemorySegment columnPtr, int sectionY, int handle) {
         var mh$ = crust_removeEntityByHandle.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_removeEntityByHandle", worldId, sx, sy, sz, handle);
+                traceDowncall("crust_removeEntityByHandle", columnPtr, sectionY, handle);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, handle);
+            return (int)mh$.invokeExact(columnPtr, sectionY, handle);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -13253,12 +13523,9 @@ public class CrustNative {
     private static class crust_moveEntityByHandle {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT
         );
@@ -13271,7 +13538,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_moveEntityByHandle(int worldId, int fromSx, int fromSy, int fromSz, int toSx, int toSy, int toSz, uint32_t handle)
+     * int crust_moveEntityByHandle(void *fromColumnPtr, int fromSectionY, void *toColumnPtr, int toSectionY, uint32_t handle)
      * }
      */
     public static FunctionDescriptor crust_moveEntityByHandle$descriptor() {
@@ -13281,7 +13548,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_moveEntityByHandle(int worldId, int fromSx, int fromSy, int fromSz, int toSx, int toSy, int toSz, uint32_t handle)
+     * int crust_moveEntityByHandle(void *fromColumnPtr, int fromSectionY, void *toColumnPtr, int toSectionY, uint32_t handle)
      * }
      */
     public static MethodHandle crust_moveEntityByHandle$handle() {
@@ -13291,7 +13558,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_moveEntityByHandle(int worldId, int fromSx, int fromSy, int fromSz, int toSx, int toSy, int toSz, uint32_t handle)
+     * int crust_moveEntityByHandle(void *fromColumnPtr, int fromSectionY, void *toColumnPtr, int toSectionY, uint32_t handle)
      * }
      */
     public static MemorySegment crust_moveEntityByHandle$address() {
@@ -13300,16 +13567,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_moveEntityByHandle(int worldId, int fromSx, int fromSy, int fromSz, int toSx, int toSy, int toSz, uint32_t handle)
+     * int crust_moveEntityByHandle(void *fromColumnPtr, int fromSectionY, void *toColumnPtr, int toSectionY, uint32_t handle)
      * }
      */
-    public static int crust_moveEntityByHandle(int worldId, int fromSx, int fromSy, int fromSz, int toSx, int toSy, int toSz, int handle) {
+    public static int crust_moveEntityByHandle(MemorySegment fromColumnPtr, int fromSectionY, MemorySegment toColumnPtr, int toSectionY, int handle) {
         var mh$ = crust_moveEntityByHandle.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_moveEntityByHandle", worldId, fromSx, fromSy, fromSz, toSx, toSy, toSz, handle);
+                traceDowncall("crust_moveEntityByHandle", fromColumnPtr, fromSectionY, toColumnPtr, toSectionY, handle);
             }
-            return (int)mh$.invokeExact(worldId, fromSx, fromSy, fromSz, toSx, toSy, toSz, handle);
+            return (int)mh$.invokeExact(fromColumnPtr, fromSectionY, toColumnPtr, toSectionY, handle);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -13319,6 +13586,7 @@ public class CrustNative {
 
     private static class crust_getEntityNbtByHandle {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_POINTER,
             CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_POINTER
@@ -13332,7 +13600,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * const void *crust_getEntityNbtByHandle(uint32_t handle, int *outSize)
+     * const void *crust_getEntityNbtByHandle(void *columnPtr, uint32_t handle, int *outSize)
      * }
      */
     public static FunctionDescriptor crust_getEntityNbtByHandle$descriptor() {
@@ -13342,7 +13610,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * const void *crust_getEntityNbtByHandle(uint32_t handle, int *outSize)
+     * const void *crust_getEntityNbtByHandle(void *columnPtr, uint32_t handle, int *outSize)
      * }
      */
     public static MethodHandle crust_getEntityNbtByHandle$handle() {
@@ -13352,7 +13620,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * const void *crust_getEntityNbtByHandle(uint32_t handle, int *outSize)
+     * const void *crust_getEntityNbtByHandle(void *columnPtr, uint32_t handle, int *outSize)
      * }
      */
     public static MemorySegment crust_getEntityNbtByHandle$address() {
@@ -13361,16 +13629,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * const void *crust_getEntityNbtByHandle(uint32_t handle, int *outSize)
+     * const void *crust_getEntityNbtByHandle(void *columnPtr, uint32_t handle, int *outSize)
      * }
      */
-    public static MemorySegment crust_getEntityNbtByHandle(int handle, MemorySegment outSize) {
+    public static MemorySegment crust_getEntityNbtByHandle(MemorySegment columnPtr, int handle, MemorySegment outSize) {
         var mh$ = crust_getEntityNbtByHandle.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getEntityNbtByHandle", handle, outSize);
+                traceDowncall("crust_getEntityNbtByHandle", columnPtr, handle, outSize);
             }
-            return (MemorySegment)mh$.invokeExact(handle, outSize);
+            return (MemorySegment)mh$.invokeExact(columnPtr, handle, outSize);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -13381,6 +13649,7 @@ public class CrustNative {
     private static class crust_setEntityContainerByHandle {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT
         );
@@ -13393,7 +13662,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_setEntityContainerByHandle(uint32_t handle, uint32_t containerPageId)
+     * int crust_setEntityContainerByHandle(void *columnPtr, uint32_t handle, uint32_t containerPageId)
      * }
      */
     public static FunctionDescriptor crust_setEntityContainerByHandle$descriptor() {
@@ -13403,7 +13672,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_setEntityContainerByHandle(uint32_t handle, uint32_t containerPageId)
+     * int crust_setEntityContainerByHandle(void *columnPtr, uint32_t handle, uint32_t containerPageId)
      * }
      */
     public static MethodHandle crust_setEntityContainerByHandle$handle() {
@@ -13413,7 +13682,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_setEntityContainerByHandle(uint32_t handle, uint32_t containerPageId)
+     * int crust_setEntityContainerByHandle(void *columnPtr, uint32_t handle, uint32_t containerPageId)
      * }
      */
     public static MemorySegment crust_setEntityContainerByHandle$address() {
@@ -13422,16 +13691,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_setEntityContainerByHandle(uint32_t handle, uint32_t containerPageId)
+     * int crust_setEntityContainerByHandle(void *columnPtr, uint32_t handle, uint32_t containerPageId)
      * }
      */
-    public static int crust_setEntityContainerByHandle(int handle, int containerPageId) {
+    public static int crust_setEntityContainerByHandle(MemorySegment columnPtr, int handle, int containerPageId) {
         var mh$ = crust_setEntityContainerByHandle.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_setEntityContainerByHandle", handle, containerPageId);
+                traceDowncall("crust_setEntityContainerByHandle", columnPtr, handle, containerPageId);
             }
-            return (int)mh$.invokeExact(handle, containerPageId);
+            return (int)mh$.invokeExact(columnPtr, handle, containerPageId);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -13442,6 +13711,7 @@ public class CrustNative {
     private static class crust_getEntityContainerByHandle {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT
         );
 
@@ -13453,7 +13723,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * uint32_t crust_getEntityContainerByHandle(uint32_t handle)
+     * uint32_t crust_getEntityContainerByHandle(void *columnPtr, uint32_t handle)
      * }
      */
     public static FunctionDescriptor crust_getEntityContainerByHandle$descriptor() {
@@ -13463,7 +13733,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * uint32_t crust_getEntityContainerByHandle(uint32_t handle)
+     * uint32_t crust_getEntityContainerByHandle(void *columnPtr, uint32_t handle)
      * }
      */
     public static MethodHandle crust_getEntityContainerByHandle$handle() {
@@ -13473,7 +13743,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * uint32_t crust_getEntityContainerByHandle(uint32_t handle)
+     * uint32_t crust_getEntityContainerByHandle(void *columnPtr, uint32_t handle)
      * }
      */
     public static MemorySegment crust_getEntityContainerByHandle$address() {
@@ -13482,16 +13752,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * uint32_t crust_getEntityContainerByHandle(uint32_t handle)
+     * uint32_t crust_getEntityContainerByHandle(void *columnPtr, uint32_t handle)
      * }
      */
-    public static int crust_getEntityContainerByHandle(int handle) {
+    public static int crust_getEntityContainerByHandle(MemorySegment columnPtr, int handle) {
         var mh$ = crust_getEntityContainerByHandle.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getEntityContainerByHandle", handle);
+                traceDowncall("crust_getEntityContainerByHandle", columnPtr, handle);
             }
-            return (int)mh$.invokeExact(handle);
+            return (int)mh$.invokeExact(columnPtr, handle);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -13502,6 +13772,7 @@ public class CrustNative {
     private static class crust_getEntityInfoByHandle {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_POINTER
         );
@@ -13514,7 +13785,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_getEntityInfoByHandle(uint32_t handle, CrustEntityInfo *outInfo)
+     * int crust_getEntityInfoByHandle(void *columnPtr, uint32_t handle, CrustEntityInfo *outInfo)
      * }
      */
     public static FunctionDescriptor crust_getEntityInfoByHandle$descriptor() {
@@ -13524,7 +13795,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_getEntityInfoByHandle(uint32_t handle, CrustEntityInfo *outInfo)
+     * int crust_getEntityInfoByHandle(void *columnPtr, uint32_t handle, CrustEntityInfo *outInfo)
      * }
      */
     public static MethodHandle crust_getEntityInfoByHandle$handle() {
@@ -13534,7 +13805,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_getEntityInfoByHandle(uint32_t handle, CrustEntityInfo *outInfo)
+     * int crust_getEntityInfoByHandle(void *columnPtr, uint32_t handle, CrustEntityInfo *outInfo)
      * }
      */
     public static MemorySegment crust_getEntityInfoByHandle$address() {
@@ -13543,16 +13814,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_getEntityInfoByHandle(uint32_t handle, CrustEntityInfo *outInfo)
+     * int crust_getEntityInfoByHandle(void *columnPtr, uint32_t handle, CrustEntityInfo *outInfo)
      * }
      */
-    public static int crust_getEntityInfoByHandle(int handle, MemorySegment outInfo) {
+    public static int crust_getEntityInfoByHandle(MemorySegment columnPtr, int handle, MemorySegment outInfo) {
         var mh$ = crust_getEntityInfoByHandle.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getEntityInfoByHandle", handle, outInfo);
+                traceDowncall("crust_getEntityInfoByHandle", columnPtr, handle, outInfo);
             }
-            return (int)mh$.invokeExact(handle, outInfo);
+            return (int)mh$.invokeExact(columnPtr, handle, outInfo);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -13563,9 +13834,7 @@ public class CrustNative {
     private static class crust_enumerateEntities {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_POINTER,
             CrustNative.C_INT
@@ -13579,7 +13848,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_enumerateEntities(int worldId, int sx, int sy, int sz, CrustEntityInfo *outEntries, int maxCount)
+     * int crust_enumerateEntities(void *columnPtr, int sectionY, CrustEntityInfo *outEntries, int maxCount)
      * }
      */
     public static FunctionDescriptor crust_enumerateEntities$descriptor() {
@@ -13589,7 +13858,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_enumerateEntities(int worldId, int sx, int sy, int sz, CrustEntityInfo *outEntries, int maxCount)
+     * int crust_enumerateEntities(void *columnPtr, int sectionY, CrustEntityInfo *outEntries, int maxCount)
      * }
      */
     public static MethodHandle crust_enumerateEntities$handle() {
@@ -13599,7 +13868,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_enumerateEntities(int worldId, int sx, int sy, int sz, CrustEntityInfo *outEntries, int maxCount)
+     * int crust_enumerateEntities(void *columnPtr, int sectionY, CrustEntityInfo *outEntries, int maxCount)
      * }
      */
     public static MemorySegment crust_enumerateEntities$address() {
@@ -13608,16 +13877,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_enumerateEntities(int worldId, int sx, int sy, int sz, CrustEntityInfo *outEntries, int maxCount)
+     * int crust_enumerateEntities(void *columnPtr, int sectionY, CrustEntityInfo *outEntries, int maxCount)
      * }
      */
-    public static int crust_enumerateEntities(int worldId, int sx, int sy, int sz, MemorySegment outEntries, int maxCount) {
+    public static int crust_enumerateEntities(MemorySegment columnPtr, int sectionY, MemorySegment outEntries, int maxCount) {
         var mh$ = crust_enumerateEntities.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_enumerateEntities", worldId, sx, sy, sz, outEntries, maxCount);
+                traceDowncall("crust_enumerateEntities", columnPtr, sectionY, outEntries, maxCount);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, outEntries, maxCount);
+            return (int)mh$.invokeExact(columnPtr, sectionY, outEntries, maxCount);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -13628,9 +13897,7 @@ public class CrustNative {
     private static class crust_enumerateEntitiesByType {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_CHAR,
             CrustNative.C_POINTER,
@@ -13645,7 +13912,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_enumerateEntitiesByType(int worldId, int sx, int sy, int sz, uint8_t typeId, CrustEntityInfo *outEntries, int maxCount)
+     * int crust_enumerateEntitiesByType(void *columnPtr, int sectionY, uint8_t typeId, CrustEntityInfo *outEntries, int maxCount)
      * }
      */
     public static FunctionDescriptor crust_enumerateEntitiesByType$descriptor() {
@@ -13655,7 +13922,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_enumerateEntitiesByType(int worldId, int sx, int sy, int sz, uint8_t typeId, CrustEntityInfo *outEntries, int maxCount)
+     * int crust_enumerateEntitiesByType(void *columnPtr, int sectionY, uint8_t typeId, CrustEntityInfo *outEntries, int maxCount)
      * }
      */
     public static MethodHandle crust_enumerateEntitiesByType$handle() {
@@ -13665,7 +13932,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_enumerateEntitiesByType(int worldId, int sx, int sy, int sz, uint8_t typeId, CrustEntityInfo *outEntries, int maxCount)
+     * int crust_enumerateEntitiesByType(void *columnPtr, int sectionY, uint8_t typeId, CrustEntityInfo *outEntries, int maxCount)
      * }
      */
     public static MemorySegment crust_enumerateEntitiesByType$address() {
@@ -13674,16 +13941,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_enumerateEntitiesByType(int worldId, int sx, int sy, int sz, uint8_t typeId, CrustEntityInfo *outEntries, int maxCount)
+     * int crust_enumerateEntitiesByType(void *columnPtr, int sectionY, uint8_t typeId, CrustEntityInfo *outEntries, int maxCount)
      * }
      */
-    public static int crust_enumerateEntitiesByType(int worldId, int sx, int sy, int sz, byte typeId, MemorySegment outEntries, int maxCount) {
+    public static int crust_enumerateEntitiesByType(MemorySegment columnPtr, int sectionY, byte typeId, MemorySegment outEntries, int maxCount) {
         var mh$ = crust_enumerateEntitiesByType.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_enumerateEntitiesByType", worldId, sx, sy, sz, typeId, outEntries, maxCount);
+                traceDowncall("crust_enumerateEntitiesByType", columnPtr, sectionY, typeId, outEntries, maxCount);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, typeId, outEntries, maxCount);
+            return (int)mh$.invokeExact(columnPtr, sectionY, typeId, outEntries, maxCount);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -13694,9 +13961,7 @@ public class CrustNative {
     private static class crust_allocEntityScratchpad {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_POINTER,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT
         );
@@ -13709,7 +13974,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void *crust_allocEntityScratchpad(int worldId, int sx, int sy, int sz, int size)
+     * void *crust_allocEntityScratchpad(void *columnPtr, int sectionY, int size)
      * }
      */
     public static FunctionDescriptor crust_allocEntityScratchpad$descriptor() {
@@ -13719,7 +13984,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void *crust_allocEntityScratchpad(int worldId, int sx, int sy, int sz, int size)
+     * void *crust_allocEntityScratchpad(void *columnPtr, int sectionY, int size)
      * }
      */
     public static MethodHandle crust_allocEntityScratchpad$handle() {
@@ -13729,7 +13994,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void *crust_allocEntityScratchpad(int worldId, int sx, int sy, int sz, int size)
+     * void *crust_allocEntityScratchpad(void *columnPtr, int sectionY, int size)
      * }
      */
     public static MemorySegment crust_allocEntityScratchpad$address() {
@@ -13738,16 +14003,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * void *crust_allocEntityScratchpad(int worldId, int sx, int sy, int sz, int size)
+     * void *crust_allocEntityScratchpad(void *columnPtr, int sectionY, int size)
      * }
      */
-    public static MemorySegment crust_allocEntityScratchpad(int worldId, int sx, int sy, int sz, int size) {
+    public static MemorySegment crust_allocEntityScratchpad(MemorySegment columnPtr, int sectionY, int size) {
         var mh$ = crust_allocEntityScratchpad.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_allocEntityScratchpad", worldId, sx, sy, sz, size);
+                traceDowncall("crust_allocEntityScratchpad", columnPtr, sectionY, size);
             }
-            return (MemorySegment)mh$.invokeExact(worldId, sx, sy, sz, size);
+            return (MemorySegment)mh$.invokeExact(columnPtr, sectionY, size);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -13758,9 +14023,7 @@ public class CrustNative {
     private static class crust_commitEntity {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_LONG_LONG,
@@ -13776,7 +14039,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_commitEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, int actualSize)
+     * int crust_commitEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, int actualSize)
      * }
      */
     public static FunctionDescriptor crust_commitEntity$descriptor() {
@@ -13786,7 +14049,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_commitEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, int actualSize)
+     * int crust_commitEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, int actualSize)
      * }
      */
     public static MethodHandle crust_commitEntity$handle() {
@@ -13796,7 +14059,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_commitEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, int actualSize)
+     * int crust_commitEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, int actualSize)
      * }
      */
     public static MemorySegment crust_commitEntity$address() {
@@ -13805,16 +14068,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_commitEntity(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, int actualSize)
+     * int crust_commitEntity(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, int actualSize)
      * }
      */
-    public static int crust_commitEntity(int worldId, int sx, int sy, int sz, long uuidHigh, long uuidLow, byte typeId, int actualSize) {
+    public static int crust_commitEntity(MemorySegment columnPtr, int sectionY, long uuidHigh, long uuidLow, byte typeId, int actualSize) {
         var mh$ = crust_commitEntity.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_commitEntity", worldId, sx, sy, sz, uuidHigh, uuidLow, typeId, actualSize);
+                traceDowncall("crust_commitEntity", columnPtr, sectionY, uuidHigh, uuidLow, typeId, actualSize);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, uuidHigh, uuidLow, typeId, actualSize);
+            return (int)mh$.invokeExact(columnPtr, sectionY, uuidHigh, uuidLow, typeId, actualSize);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -13824,9 +14087,7 @@ public class CrustNative {
 
     private static class crust_discardEntityScratchpad {
         public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT
         );
 
@@ -13838,7 +14099,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void crust_discardEntityScratchpad(int worldId, int sx, int sy, int sz)
+     * void crust_discardEntityScratchpad(void *columnPtr, int sectionY)
      * }
      */
     public static FunctionDescriptor crust_discardEntityScratchpad$descriptor() {
@@ -13848,7 +14109,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void crust_discardEntityScratchpad(int worldId, int sx, int sy, int sz)
+     * void crust_discardEntityScratchpad(void *columnPtr, int sectionY)
      * }
      */
     public static MethodHandle crust_discardEntityScratchpad$handle() {
@@ -13858,7 +14119,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void crust_discardEntityScratchpad(int worldId, int sx, int sy, int sz)
+     * void crust_discardEntityScratchpad(void *columnPtr, int sectionY)
      * }
      */
     public static MemorySegment crust_discardEntityScratchpad$address() {
@@ -13867,16 +14128,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * void crust_discardEntityScratchpad(int worldId, int sx, int sy, int sz)
+     * void crust_discardEntityScratchpad(void *columnPtr, int sectionY)
      * }
      */
-    public static void crust_discardEntityScratchpad(int worldId, int sx, int sy, int sz) {
+    public static void crust_discardEntityScratchpad(MemorySegment columnPtr, int sectionY) {
         var mh$ = crust_discardEntityScratchpad.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_discardEntityScratchpad", worldId, sx, sy, sz);
+                traceDowncall("crust_discardEntityScratchpad", columnPtr, sectionY);
             }
-            mh$.invokeExact(worldId, sx, sy, sz);
+            mh$.invokeExact(columnPtr, sectionY);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -13886,9 +14147,7 @@ public class CrustNative {
 
     private static class crust_clearEntities {
         public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT
         );
 
@@ -13900,7 +14159,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void crust_clearEntities(int worldId, int sx, int sy, int sz)
+     * void crust_clearEntities(void *columnPtr, int sectionY)
      * }
      */
     public static FunctionDescriptor crust_clearEntities$descriptor() {
@@ -13910,7 +14169,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void crust_clearEntities(int worldId, int sx, int sy, int sz)
+     * void crust_clearEntities(void *columnPtr, int sectionY)
      * }
      */
     public static MethodHandle crust_clearEntities$handle() {
@@ -13920,7 +14179,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void crust_clearEntities(int worldId, int sx, int sy, int sz)
+     * void crust_clearEntities(void *columnPtr, int sectionY)
      * }
      */
     public static MemorySegment crust_clearEntities$address() {
@@ -13929,16 +14188,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * void crust_clearEntities(int worldId, int sx, int sy, int sz)
+     * void crust_clearEntities(void *columnPtr, int sectionY)
      * }
      */
-    public static void crust_clearEntities(int worldId, int sx, int sy, int sz) {
+    public static void crust_clearEntities(MemorySegment columnPtr, int sectionY) {
         var mh$ = crust_clearEntities.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_clearEntities", worldId, sx, sy, sz);
+                traceDowncall("crust_clearEntities", columnPtr, sectionY);
             }
-            mh$.invokeExact(worldId, sx, sy, sz);
+            mh$.invokeExact(columnPtr, sectionY);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -13949,9 +14208,7 @@ public class CrustNative {
     private static class crust_getEntityInfo {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_LONG_LONG,
@@ -13966,7 +14223,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_getEntityInfo(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, CrustEntityInfo *outInfo)
+     * int crust_getEntityInfo(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, CrustEntityInfo *outInfo)
      * }
      */
     public static FunctionDescriptor crust_getEntityInfo$descriptor() {
@@ -13976,7 +14233,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_getEntityInfo(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, CrustEntityInfo *outInfo)
+     * int crust_getEntityInfo(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, CrustEntityInfo *outInfo)
      * }
      */
     public static MethodHandle crust_getEntityInfo$handle() {
@@ -13986,7 +14243,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_getEntityInfo(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, CrustEntityInfo *outInfo)
+     * int crust_getEntityInfo(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, CrustEntityInfo *outInfo)
      * }
      */
     public static MemorySegment crust_getEntityInfo$address() {
@@ -13995,16 +14252,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_getEntityInfo(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, CrustEntityInfo *outInfo)
+     * int crust_getEntityInfo(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, CrustEntityInfo *outInfo)
      * }
      */
-    public static int crust_getEntityInfo(int worldId, int sx, int sy, int sz, long uuidHigh, long uuidLow, MemorySegment outInfo) {
+    public static int crust_getEntityInfo(MemorySegment columnPtr, int sectionY, long uuidHigh, long uuidLow, MemorySegment outInfo) {
         var mh$ = crust_getEntityInfo.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getEntityInfo", worldId, sx, sy, sz, uuidHigh, uuidLow, outInfo);
+                traceDowncall("crust_getEntityInfo", columnPtr, sectionY, uuidHigh, uuidLow, outInfo);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, uuidHigh, uuidLow, outInfo);
+            return (int)mh$.invokeExact(columnPtr, sectionY, uuidHigh, uuidLow, outInfo);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -14015,9 +14272,7 @@ public class CrustNative {
     private static class crust_setEntityPosition {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_LONG_LONG,
@@ -14034,7 +14289,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_setEntityPosition(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, float posX, float posY, float posZ)
+     * int crust_setEntityPosition(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, float posX, float posY, float posZ)
      * }
      */
     public static FunctionDescriptor crust_setEntityPosition$descriptor() {
@@ -14044,7 +14299,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_setEntityPosition(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, float posX, float posY, float posZ)
+     * int crust_setEntityPosition(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, float posX, float posY, float posZ)
      * }
      */
     public static MethodHandle crust_setEntityPosition$handle() {
@@ -14054,7 +14309,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_setEntityPosition(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, float posX, float posY, float posZ)
+     * int crust_setEntityPosition(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, float posX, float posY, float posZ)
      * }
      */
     public static MemorySegment crust_setEntityPosition$address() {
@@ -14063,16 +14318,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_setEntityPosition(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, float posX, float posY, float posZ)
+     * int crust_setEntityPosition(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, float posX, float posY, float posZ)
      * }
      */
-    public static int crust_setEntityPosition(int worldId, int sx, int sy, int sz, long uuidHigh, long uuidLow, float posX, float posY, float posZ) {
+    public static int crust_setEntityPosition(MemorySegment columnPtr, int sectionY, long uuidHigh, long uuidLow, float posX, float posY, float posZ) {
         var mh$ = crust_setEntityPosition.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_setEntityPosition", worldId, sx, sy, sz, uuidHigh, uuidLow, posX, posY, posZ);
+                traceDowncall("crust_setEntityPosition", columnPtr, sectionY, uuidHigh, uuidLow, posX, posY, posZ);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, uuidHigh, uuidLow, posX, posY, posZ);
+            return (int)mh$.invokeExact(columnPtr, sectionY, uuidHigh, uuidLow, posX, posY, posZ);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -14083,9 +14338,7 @@ public class CrustNative {
     private static class crust_setEntityMotion {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_LONG_LONG,
@@ -14102,7 +14355,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_setEntityMotion(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, float motionX, float motionY, float motionZ)
+     * int crust_setEntityMotion(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, float motionX, float motionY, float motionZ)
      * }
      */
     public static FunctionDescriptor crust_setEntityMotion$descriptor() {
@@ -14112,7 +14365,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_setEntityMotion(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, float motionX, float motionY, float motionZ)
+     * int crust_setEntityMotion(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, float motionX, float motionY, float motionZ)
      * }
      */
     public static MethodHandle crust_setEntityMotion$handle() {
@@ -14122,7 +14375,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_setEntityMotion(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, float motionX, float motionY, float motionZ)
+     * int crust_setEntityMotion(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, float motionX, float motionY, float motionZ)
      * }
      */
     public static MemorySegment crust_setEntityMotion$address() {
@@ -14131,16 +14384,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_setEntityMotion(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, float motionX, float motionY, float motionZ)
+     * int crust_setEntityMotion(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, float motionX, float motionY, float motionZ)
      * }
      */
-    public static int crust_setEntityMotion(int worldId, int sx, int sy, int sz, long uuidHigh, long uuidLow, float motionX, float motionY, float motionZ) {
+    public static int crust_setEntityMotion(MemorySegment columnPtr, int sectionY, long uuidHigh, long uuidLow, float motionX, float motionY, float motionZ) {
         var mh$ = crust_setEntityMotion.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_setEntityMotion", worldId, sx, sy, sz, uuidHigh, uuidLow, motionX, motionY, motionZ);
+                traceDowncall("crust_setEntityMotion", columnPtr, sectionY, uuidHigh, uuidLow, motionX, motionY, motionZ);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, uuidHigh, uuidLow, motionX, motionY, motionZ);
+            return (int)mh$.invokeExact(columnPtr, sectionY, uuidHigh, uuidLow, motionX, motionY, motionZ);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -14151,9 +14404,7 @@ public class CrustNative {
     private static class crust_setEntityHealth {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_LONG_LONG,
@@ -14168,7 +14419,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_setEntityHealth(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, float health)
+     * int crust_setEntityHealth(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, float health)
      * }
      */
     public static FunctionDescriptor crust_setEntityHealth$descriptor() {
@@ -14178,7 +14429,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_setEntityHealth(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, float health)
+     * int crust_setEntityHealth(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, float health)
      * }
      */
     public static MethodHandle crust_setEntityHealth$handle() {
@@ -14188,7 +14439,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_setEntityHealth(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, float health)
+     * int crust_setEntityHealth(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, float health)
      * }
      */
     public static MemorySegment crust_setEntityHealth$address() {
@@ -14197,16 +14448,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_setEntityHealth(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, float health)
+     * int crust_setEntityHealth(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, float health)
      * }
      */
-    public static int crust_setEntityHealth(int worldId, int sx, int sy, int sz, long uuidHigh, long uuidLow, float health) {
+    public static int crust_setEntityHealth(MemorySegment columnPtr, int sectionY, long uuidHigh, long uuidLow, float health) {
         var mh$ = crust_setEntityHealth.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_setEntityHealth", worldId, sx, sy, sz, uuidHigh, uuidLow, health);
+                traceDowncall("crust_setEntityHealth", columnPtr, sectionY, uuidHigh, uuidLow, health);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, uuidHigh, uuidLow, health);
+            return (int)mh$.invokeExact(columnPtr, sectionY, uuidHigh, uuidLow, health);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -14217,9 +14468,7 @@ public class CrustNative {
     private static class crust_setEntityState {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_LONG_LONG,
@@ -14236,7 +14485,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_setEntityState(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t onGround, uint8_t fallFlying, int16_t fire)
+     * int crust_setEntityState(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t onGround, uint8_t fallFlying, int16_t fire)
      * }
      */
     public static FunctionDescriptor crust_setEntityState$descriptor() {
@@ -14246,7 +14495,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_setEntityState(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t onGround, uint8_t fallFlying, int16_t fire)
+     * int crust_setEntityState(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t onGround, uint8_t fallFlying, int16_t fire)
      * }
      */
     public static MethodHandle crust_setEntityState$handle() {
@@ -14256,7 +14505,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_setEntityState(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t onGround, uint8_t fallFlying, int16_t fire)
+     * int crust_setEntityState(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t onGround, uint8_t fallFlying, int16_t fire)
      * }
      */
     public static MemorySegment crust_setEntityState$address() {
@@ -14265,16 +14514,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_setEntityState(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t onGround, uint8_t fallFlying, int16_t fire)
+     * int crust_setEntityState(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t onGround, uint8_t fallFlying, int16_t fire)
      * }
      */
-    public static int crust_setEntityState(int worldId, int sx, int sy, int sz, long uuidHigh, long uuidLow, byte onGround, byte fallFlying, short fire) {
+    public static int crust_setEntityState(MemorySegment columnPtr, int sectionY, long uuidHigh, long uuidLow, byte onGround, byte fallFlying, short fire) {
         var mh$ = crust_setEntityState.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_setEntityState", worldId, sx, sy, sz, uuidHigh, uuidLow, onGround, fallFlying, fire);
+                traceDowncall("crust_setEntityState", columnPtr, sectionY, uuidHigh, uuidLow, onGround, fallFlying, fire);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, uuidHigh, uuidLow, onGround, fallFlying, fire);
+            return (int)mh$.invokeExact(columnPtr, sectionY, uuidHigh, uuidLow, onGround, fallFlying, fire);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -14285,9 +14534,7 @@ public class CrustNative {
     private static class crust_setEntityBoundingBox {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_LONG_LONG,
@@ -14303,7 +14550,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_setEntityBoundingBox(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t bbWidth, uint8_t bbHeight)
+     * int crust_setEntityBoundingBox(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t bbWidth, uint8_t bbHeight)
      * }
      */
     public static FunctionDescriptor crust_setEntityBoundingBox$descriptor() {
@@ -14313,7 +14560,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_setEntityBoundingBox(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t bbWidth, uint8_t bbHeight)
+     * int crust_setEntityBoundingBox(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t bbWidth, uint8_t bbHeight)
      * }
      */
     public static MethodHandle crust_setEntityBoundingBox$handle() {
@@ -14323,7 +14570,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_setEntityBoundingBox(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t bbWidth, uint8_t bbHeight)
+     * int crust_setEntityBoundingBox(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t bbWidth, uint8_t bbHeight)
      * }
      */
     public static MemorySegment crust_setEntityBoundingBox$address() {
@@ -14332,16 +14579,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_setEntityBoundingBox(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t bbWidth, uint8_t bbHeight)
+     * int crust_setEntityBoundingBox(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t bbWidth, uint8_t bbHeight)
      * }
      */
-    public static int crust_setEntityBoundingBox(int worldId, int sx, int sy, int sz, long uuidHigh, long uuidLow, byte bbWidth, byte bbHeight) {
+    public static int crust_setEntityBoundingBox(MemorySegment columnPtr, int sectionY, long uuidHigh, long uuidLow, byte bbWidth, byte bbHeight) {
         var mh$ = crust_setEntityBoundingBox.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_setEntityBoundingBox", worldId, sx, sy, sz, uuidHigh, uuidLow, bbWidth, bbHeight);
+                traceDowncall("crust_setEntityBoundingBox", columnPtr, sectionY, uuidHigh, uuidLow, bbWidth, bbHeight);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, uuidHigh, uuidLow, bbWidth, bbHeight);
+            return (int)mh$.invokeExact(columnPtr, sectionY, uuidHigh, uuidLow, bbWidth, bbHeight);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -14352,9 +14599,7 @@ public class CrustNative {
     private static class crust_setEntityFlags {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_LONG_LONG,
             CrustNative.C_LONG_LONG,
@@ -14370,7 +14615,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_setEntityFlags(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t flags, uint8_t flags2)
+     * int crust_setEntityFlags(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t flags, uint8_t flags2)
      * }
      */
     public static FunctionDescriptor crust_setEntityFlags$descriptor() {
@@ -14380,7 +14625,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_setEntityFlags(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t flags, uint8_t flags2)
+     * int crust_setEntityFlags(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t flags, uint8_t flags2)
      * }
      */
     public static MethodHandle crust_setEntityFlags$handle() {
@@ -14390,7 +14635,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_setEntityFlags(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t flags, uint8_t flags2)
+     * int crust_setEntityFlags(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t flags, uint8_t flags2)
      * }
      */
     public static MemorySegment crust_setEntityFlags$address() {
@@ -14399,16 +14644,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_setEntityFlags(int worldId, int sx, int sy, int sz, uint64_t uuidHigh, uint64_t uuidLow, uint8_t flags, uint8_t flags2)
+     * int crust_setEntityFlags(void *columnPtr, int sectionY, uint64_t uuidHigh, uint64_t uuidLow, uint8_t flags, uint8_t flags2)
      * }
      */
-    public static int crust_setEntityFlags(int worldId, int sx, int sy, int sz, long uuidHigh, long uuidLow, byte flags, byte flags2) {
+    public static int crust_setEntityFlags(MemorySegment columnPtr, int sectionY, long uuidHigh, long uuidLow, byte flags, byte flags2) {
         var mh$ = crust_setEntityFlags.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_setEntityFlags", worldId, sx, sy, sz, uuidHigh, uuidLow, flags, flags2);
+                traceDowncall("crust_setEntityFlags", columnPtr, sectionY, uuidHigh, uuidLow, flags, flags2);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, uuidHigh, uuidLow, flags, flags2);
+            return (int)mh$.invokeExact(columnPtr, sectionY, uuidHigh, uuidLow, flags, flags2);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -14419,9 +14664,7 @@ public class CrustNative {
     private static class crust_getChunkEntityCount {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT
+            CrustNative.C_POINTER
         );
 
         public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getChunkEntityCount");
@@ -14432,7 +14675,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_getChunkEntityCount(int worldId, int cx, int cz)
+     * int crust_getChunkEntityCount(void *columnPtr)
      * }
      */
     public static FunctionDescriptor crust_getChunkEntityCount$descriptor() {
@@ -14442,7 +14685,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_getChunkEntityCount(int worldId, int cx, int cz)
+     * int crust_getChunkEntityCount(void *columnPtr)
      * }
      */
     public static MethodHandle crust_getChunkEntityCount$handle() {
@@ -14452,7 +14695,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_getChunkEntityCount(int worldId, int cx, int cz)
+     * int crust_getChunkEntityCount(void *columnPtr)
      * }
      */
     public static MemorySegment crust_getChunkEntityCount$address() {
@@ -14461,16 +14704,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_getChunkEntityCount(int worldId, int cx, int cz)
+     * int crust_getChunkEntityCount(void *columnPtr)
      * }
      */
-    public static int crust_getChunkEntityCount(int worldId, int cx, int cz) {
+    public static int crust_getChunkEntityCount(MemorySegment columnPtr) {
         var mh$ = crust_getChunkEntityCount.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getChunkEntityCount", worldId, cx, cz);
+                traceDowncall("crust_getChunkEntityCount", columnPtr);
             }
-            return (int)mh$.invokeExact(worldId, cx, cz);
+            return (int)mh$.invokeExact(columnPtr);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -14481,9 +14724,7 @@ public class CrustNative {
     private static class crust_enumerateChunkEntities {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_POINTER,
             CrustNative.C_INT
         );
@@ -14496,7 +14737,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_enumerateChunkEntities(int worldId, int cx, int cz, CrustEntityInfo *outEntries, int maxCount)
+     * int crust_enumerateChunkEntities(void *columnPtr, CrustEntityInfo *outEntries, int maxCount)
      * }
      */
     public static FunctionDescriptor crust_enumerateChunkEntities$descriptor() {
@@ -14506,7 +14747,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_enumerateChunkEntities(int worldId, int cx, int cz, CrustEntityInfo *outEntries, int maxCount)
+     * int crust_enumerateChunkEntities(void *columnPtr, CrustEntityInfo *outEntries, int maxCount)
      * }
      */
     public static MethodHandle crust_enumerateChunkEntities$handle() {
@@ -14516,7 +14757,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_enumerateChunkEntities(int worldId, int cx, int cz, CrustEntityInfo *outEntries, int maxCount)
+     * int crust_enumerateChunkEntities(void *columnPtr, CrustEntityInfo *outEntries, int maxCount)
      * }
      */
     public static MemorySegment crust_enumerateChunkEntities$address() {
@@ -14525,16 +14766,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_enumerateChunkEntities(int worldId, int cx, int cz, CrustEntityInfo *outEntries, int maxCount)
+     * int crust_enumerateChunkEntities(void *columnPtr, CrustEntityInfo *outEntries, int maxCount)
      * }
      */
-    public static int crust_enumerateChunkEntities(int worldId, int cx, int cz, MemorySegment outEntries, int maxCount) {
+    public static int crust_enumerateChunkEntities(MemorySegment columnPtr, MemorySegment outEntries, int maxCount) {
         var mh$ = crust_enumerateChunkEntities.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_enumerateChunkEntities", worldId, cx, cz, outEntries, maxCount);
+                traceDowncall("crust_enumerateChunkEntities", columnPtr, outEntries, maxCount);
             }
-            return (int)mh$.invokeExact(worldId, cx, cz, outEntries, maxCount);
+            return (int)mh$.invokeExact(columnPtr, outEntries, maxCount);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -14545,9 +14786,7 @@ public class CrustNative {
     private static class crust_setStructureStart {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_SHORT,
             CrustNative.C_INT,
@@ -14565,7 +14804,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_setStructureStart(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, int32_t startChunkX, int32_t startChunkZ, int32_t references, const void *childrenNbt, int childrenNbtSize)
+     * int crust_setStructureStart(void *columnPtr, int sectionY, uint16_t structureTypeId, int32_t startChunkX, int32_t startChunkZ, int32_t references, const void *childrenNbt, int childrenNbtSize)
      * }
      */
     public static FunctionDescriptor crust_setStructureStart$descriptor() {
@@ -14575,7 +14814,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_setStructureStart(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, int32_t startChunkX, int32_t startChunkZ, int32_t references, const void *childrenNbt, int childrenNbtSize)
+     * int crust_setStructureStart(void *columnPtr, int sectionY, uint16_t structureTypeId, int32_t startChunkX, int32_t startChunkZ, int32_t references, const void *childrenNbt, int childrenNbtSize)
      * }
      */
     public static MethodHandle crust_setStructureStart$handle() {
@@ -14585,7 +14824,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_setStructureStart(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, int32_t startChunkX, int32_t startChunkZ, int32_t references, const void *childrenNbt, int childrenNbtSize)
+     * int crust_setStructureStart(void *columnPtr, int sectionY, uint16_t structureTypeId, int32_t startChunkX, int32_t startChunkZ, int32_t references, const void *childrenNbt, int childrenNbtSize)
      * }
      */
     public static MemorySegment crust_setStructureStart$address() {
@@ -14594,16 +14833,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_setStructureStart(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, int32_t startChunkX, int32_t startChunkZ, int32_t references, const void *childrenNbt, int childrenNbtSize)
+     * int crust_setStructureStart(void *columnPtr, int sectionY, uint16_t structureTypeId, int32_t startChunkX, int32_t startChunkZ, int32_t references, const void *childrenNbt, int childrenNbtSize)
      * }
      */
-    public static int crust_setStructureStart(int worldId, int sx, int sy, int sz, short structureTypeId, int startChunkX, int startChunkZ, int references, MemorySegment childrenNbt, int childrenNbtSize) {
+    public static int crust_setStructureStart(MemorySegment columnPtr, int sectionY, short structureTypeId, int startChunkX, int startChunkZ, int references, MemorySegment childrenNbt, int childrenNbtSize) {
         var mh$ = crust_setStructureStart.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_setStructureStart", worldId, sx, sy, sz, structureTypeId, startChunkX, startChunkZ, references, childrenNbt, childrenNbtSize);
+                traceDowncall("crust_setStructureStart", columnPtr, sectionY, structureTypeId, startChunkX, startChunkZ, references, childrenNbt, childrenNbtSize);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, structureTypeId, startChunkX, startChunkZ, references, childrenNbt, childrenNbtSize);
+            return (int)mh$.invokeExact(columnPtr, sectionY, structureTypeId, startChunkX, startChunkZ, references, childrenNbt, childrenNbtSize);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -14614,9 +14853,7 @@ public class CrustNative {
     private static class crust_getStructureStart {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_SHORT,
             CrustNative.C_POINTER,
@@ -14634,7 +14871,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_getStructureStart(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, int32_t *outStartChunkX, int32_t *outStartChunkZ, int32_t *outReferences, const void **outChildrenNbt, int *outChildrenNbtSize)
+     * int crust_getStructureStart(void *columnPtr, int sectionY, uint16_t structureTypeId, int32_t *outStartChunkX, int32_t *outStartChunkZ, int32_t *outReferences, const void **outChildrenNbt, int *outChildrenNbtSize)
      * }
      */
     public static FunctionDescriptor crust_getStructureStart$descriptor() {
@@ -14644,7 +14881,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_getStructureStart(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, int32_t *outStartChunkX, int32_t *outStartChunkZ, int32_t *outReferences, const void **outChildrenNbt, int *outChildrenNbtSize)
+     * int crust_getStructureStart(void *columnPtr, int sectionY, uint16_t structureTypeId, int32_t *outStartChunkX, int32_t *outStartChunkZ, int32_t *outReferences, const void **outChildrenNbt, int *outChildrenNbtSize)
      * }
      */
     public static MethodHandle crust_getStructureStart$handle() {
@@ -14654,7 +14891,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_getStructureStart(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, int32_t *outStartChunkX, int32_t *outStartChunkZ, int32_t *outReferences, const void **outChildrenNbt, int *outChildrenNbtSize)
+     * int crust_getStructureStart(void *columnPtr, int sectionY, uint16_t structureTypeId, int32_t *outStartChunkX, int32_t *outStartChunkZ, int32_t *outReferences, const void **outChildrenNbt, int *outChildrenNbtSize)
      * }
      */
     public static MemorySegment crust_getStructureStart$address() {
@@ -14663,16 +14900,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_getStructureStart(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, int32_t *outStartChunkX, int32_t *outStartChunkZ, int32_t *outReferences, const void **outChildrenNbt, int *outChildrenNbtSize)
+     * int crust_getStructureStart(void *columnPtr, int sectionY, uint16_t structureTypeId, int32_t *outStartChunkX, int32_t *outStartChunkZ, int32_t *outReferences, const void **outChildrenNbt, int *outChildrenNbtSize)
      * }
      */
-    public static int crust_getStructureStart(int worldId, int sx, int sy, int sz, short structureTypeId, MemorySegment outStartChunkX, MemorySegment outStartChunkZ, MemorySegment outReferences, MemorySegment outChildrenNbt, MemorySegment outChildrenNbtSize) {
+    public static int crust_getStructureStart(MemorySegment columnPtr, int sectionY, short structureTypeId, MemorySegment outStartChunkX, MemorySegment outStartChunkZ, MemorySegment outReferences, MemorySegment outChildrenNbt, MemorySegment outChildrenNbtSize) {
         var mh$ = crust_getStructureStart.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getStructureStart", worldId, sx, sy, sz, structureTypeId, outStartChunkX, outStartChunkZ, outReferences, outChildrenNbt, outChildrenNbtSize);
+                traceDowncall("crust_getStructureStart", columnPtr, sectionY, structureTypeId, outStartChunkX, outStartChunkZ, outReferences, outChildrenNbt, outChildrenNbtSize);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, structureTypeId, outStartChunkX, outStartChunkZ, outReferences, outChildrenNbt, outChildrenNbtSize);
+            return (int)mh$.invokeExact(columnPtr, sectionY, structureTypeId, outStartChunkX, outStartChunkZ, outReferences, outChildrenNbt, outChildrenNbtSize);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -14683,9 +14920,7 @@ public class CrustNative {
     private static class crust_removeStructureStart {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_SHORT
         );
@@ -14698,7 +14933,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_removeStructureStart(int worldId, int sx, int sy, int sz, uint16_t structureTypeId)
+     * int crust_removeStructureStart(void *columnPtr, int sectionY, uint16_t structureTypeId)
      * }
      */
     public static FunctionDescriptor crust_removeStructureStart$descriptor() {
@@ -14708,7 +14943,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_removeStructureStart(int worldId, int sx, int sy, int sz, uint16_t structureTypeId)
+     * int crust_removeStructureStart(void *columnPtr, int sectionY, uint16_t structureTypeId)
      * }
      */
     public static MethodHandle crust_removeStructureStart$handle() {
@@ -14718,7 +14953,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_removeStructureStart(int worldId, int sx, int sy, int sz, uint16_t structureTypeId)
+     * int crust_removeStructureStart(void *columnPtr, int sectionY, uint16_t structureTypeId)
      * }
      */
     public static MemorySegment crust_removeStructureStart$address() {
@@ -14727,16 +14962,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_removeStructureStart(int worldId, int sx, int sy, int sz, uint16_t structureTypeId)
+     * int crust_removeStructureStart(void *columnPtr, int sectionY, uint16_t structureTypeId)
      * }
      */
-    public static int crust_removeStructureStart(int worldId, int sx, int sy, int sz, short structureTypeId) {
+    public static int crust_removeStructureStart(MemorySegment columnPtr, int sectionY, short structureTypeId) {
         var mh$ = crust_removeStructureStart.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_removeStructureStart", worldId, sx, sy, sz, structureTypeId);
+                traceDowncall("crust_removeStructureStart", columnPtr, sectionY, structureTypeId);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, structureTypeId);
+            return (int)mh$.invokeExact(columnPtr, sectionY, structureTypeId);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -14747,9 +14982,7 @@ public class CrustNative {
     private static class crust_getStructureStartCount {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT
         );
 
@@ -14761,7 +14994,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_getStructureStartCount(int worldId, int sx, int sy, int sz)
+     * int crust_getStructureStartCount(void *columnPtr, int sectionY)
      * }
      */
     public static FunctionDescriptor crust_getStructureStartCount$descriptor() {
@@ -14771,7 +15004,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_getStructureStartCount(int worldId, int sx, int sy, int sz)
+     * int crust_getStructureStartCount(void *columnPtr, int sectionY)
      * }
      */
     public static MethodHandle crust_getStructureStartCount$handle() {
@@ -14781,7 +15014,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_getStructureStartCount(int worldId, int sx, int sy, int sz)
+     * int crust_getStructureStartCount(void *columnPtr, int sectionY)
      * }
      */
     public static MemorySegment crust_getStructureStartCount$address() {
@@ -14790,16 +15023,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_getStructureStartCount(int worldId, int sx, int sy, int sz)
+     * int crust_getStructureStartCount(void *columnPtr, int sectionY)
      * }
      */
-    public static int crust_getStructureStartCount(int worldId, int sx, int sy, int sz) {
+    public static int crust_getStructureStartCount(MemorySegment columnPtr, int sectionY) {
         var mh$ = crust_getStructureStartCount.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getStructureStartCount", worldId, sx, sy, sz);
+                traceDowncall("crust_getStructureStartCount", columnPtr, sectionY);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz);
+            return (int)mh$.invokeExact(columnPtr, sectionY);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -14810,9 +15043,7 @@ public class CrustNative {
     private static class crust_addStructureReference {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_SHORT,
             CrustNative.C_LONG_LONG
@@ -14826,7 +15057,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_addStructureReference(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, int64_t chunkPos)
+     * int crust_addStructureReference(void *columnPtr, int sectionY, uint16_t structureTypeId, int64_t chunkPos)
      * }
      */
     public static FunctionDescriptor crust_addStructureReference$descriptor() {
@@ -14836,7 +15067,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_addStructureReference(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, int64_t chunkPos)
+     * int crust_addStructureReference(void *columnPtr, int sectionY, uint16_t structureTypeId, int64_t chunkPos)
      * }
      */
     public static MethodHandle crust_addStructureReference$handle() {
@@ -14846,7 +15077,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_addStructureReference(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, int64_t chunkPos)
+     * int crust_addStructureReference(void *columnPtr, int sectionY, uint16_t structureTypeId, int64_t chunkPos)
      * }
      */
     public static MemorySegment crust_addStructureReference$address() {
@@ -14855,16 +15086,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_addStructureReference(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, int64_t chunkPos)
+     * int crust_addStructureReference(void *columnPtr, int sectionY, uint16_t structureTypeId, int64_t chunkPos)
      * }
      */
-    public static int crust_addStructureReference(int worldId, int sx, int sy, int sz, short structureTypeId, long chunkPos) {
+    public static int crust_addStructureReference(MemorySegment columnPtr, int sectionY, short structureTypeId, long chunkPos) {
         var mh$ = crust_addStructureReference.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_addStructureReference", worldId, sx, sy, sz, structureTypeId, chunkPos);
+                traceDowncall("crust_addStructureReference", columnPtr, sectionY, structureTypeId, chunkPos);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, structureTypeId, chunkPos);
+            return (int)mh$.invokeExact(columnPtr, sectionY, structureTypeId, chunkPos);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -14875,9 +15106,7 @@ public class CrustNative {
     private static class crust_setStructureReferences {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_SHORT,
             CrustNative.C_POINTER,
@@ -14892,7 +15121,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_setStructureReferences(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, const int64_t *chunkPositions, int count)
+     * int crust_setStructureReferences(void *columnPtr, int sectionY, uint16_t structureTypeId, const int64_t *chunkPositions, int count)
      * }
      */
     public static FunctionDescriptor crust_setStructureReferences$descriptor() {
@@ -14902,7 +15131,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_setStructureReferences(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, const int64_t *chunkPositions, int count)
+     * int crust_setStructureReferences(void *columnPtr, int sectionY, uint16_t structureTypeId, const int64_t *chunkPositions, int count)
      * }
      */
     public static MethodHandle crust_setStructureReferences$handle() {
@@ -14912,7 +15141,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_setStructureReferences(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, const int64_t *chunkPositions, int count)
+     * int crust_setStructureReferences(void *columnPtr, int sectionY, uint16_t structureTypeId, const int64_t *chunkPositions, int count)
      * }
      */
     public static MemorySegment crust_setStructureReferences$address() {
@@ -14921,16 +15150,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_setStructureReferences(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, const int64_t *chunkPositions, int count)
+     * int crust_setStructureReferences(void *columnPtr, int sectionY, uint16_t structureTypeId, const int64_t *chunkPositions, int count)
      * }
      */
-    public static int crust_setStructureReferences(int worldId, int sx, int sy, int sz, short structureTypeId, MemorySegment chunkPositions, int count) {
+    public static int crust_setStructureReferences(MemorySegment columnPtr, int sectionY, short structureTypeId, MemorySegment chunkPositions, int count) {
         var mh$ = crust_setStructureReferences.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_setStructureReferences", worldId, sx, sy, sz, structureTypeId, chunkPositions, count);
+                traceDowncall("crust_setStructureReferences", columnPtr, sectionY, structureTypeId, chunkPositions, count);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, structureTypeId, chunkPositions, count);
+            return (int)mh$.invokeExact(columnPtr, sectionY, structureTypeId, chunkPositions, count);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -14941,9 +15170,7 @@ public class CrustNative {
     private static class crust_getStructureReferences {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_SHORT,
             CrustNative.C_POINTER,
@@ -14959,7 +15186,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_getStructureReferences(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, int64_t *outPositions, int maxCount, int *outActualCount)
+     * int crust_getStructureReferences(void *columnPtr, int sectionY, uint16_t structureTypeId, int64_t *outPositions, int maxCount, int *outActualCount)
      * }
      */
     public static FunctionDescriptor crust_getStructureReferences$descriptor() {
@@ -14969,7 +15196,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_getStructureReferences(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, int64_t *outPositions, int maxCount, int *outActualCount)
+     * int crust_getStructureReferences(void *columnPtr, int sectionY, uint16_t structureTypeId, int64_t *outPositions, int maxCount, int *outActualCount)
      * }
      */
     public static MethodHandle crust_getStructureReferences$handle() {
@@ -14979,7 +15206,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_getStructureReferences(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, int64_t *outPositions, int maxCount, int *outActualCount)
+     * int crust_getStructureReferences(void *columnPtr, int sectionY, uint16_t structureTypeId, int64_t *outPositions, int maxCount, int *outActualCount)
      * }
      */
     public static MemorySegment crust_getStructureReferences$address() {
@@ -14988,16 +15215,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_getStructureReferences(int worldId, int sx, int sy, int sz, uint16_t structureTypeId, int64_t *outPositions, int maxCount, int *outActualCount)
+     * int crust_getStructureReferences(void *columnPtr, int sectionY, uint16_t structureTypeId, int64_t *outPositions, int maxCount, int *outActualCount)
      * }
      */
-    public static int crust_getStructureReferences(int worldId, int sx, int sy, int sz, short structureTypeId, MemorySegment outPositions, int maxCount, MemorySegment outActualCount) {
+    public static int crust_getStructureReferences(MemorySegment columnPtr, int sectionY, short structureTypeId, MemorySegment outPositions, int maxCount, MemorySegment outActualCount) {
         var mh$ = crust_getStructureReferences.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getStructureReferences", worldId, sx, sy, sz, structureTypeId, outPositions, maxCount, outActualCount);
+                traceDowncall("crust_getStructureReferences", columnPtr, sectionY, structureTypeId, outPositions, maxCount, outActualCount);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, structureTypeId, outPositions, maxCount, outActualCount);
+            return (int)mh$.invokeExact(columnPtr, sectionY, structureTypeId, outPositions, maxCount, outActualCount);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -15008,9 +15235,7 @@ public class CrustNative {
     private static class crust_removeStructureReferences {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_SHORT
         );
@@ -15023,7 +15248,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_removeStructureReferences(int worldId, int sx, int sy, int sz, uint16_t structureTypeId)
+     * int crust_removeStructureReferences(void *columnPtr, int sectionY, uint16_t structureTypeId)
      * }
      */
     public static FunctionDescriptor crust_removeStructureReferences$descriptor() {
@@ -15033,7 +15258,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_removeStructureReferences(int worldId, int sx, int sy, int sz, uint16_t structureTypeId)
+     * int crust_removeStructureReferences(void *columnPtr, int sectionY, uint16_t structureTypeId)
      * }
      */
     public static MethodHandle crust_removeStructureReferences$handle() {
@@ -15043,7 +15268,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_removeStructureReferences(int worldId, int sx, int sy, int sz, uint16_t structureTypeId)
+     * int crust_removeStructureReferences(void *columnPtr, int sectionY, uint16_t structureTypeId)
      * }
      */
     public static MemorySegment crust_removeStructureReferences$address() {
@@ -15052,16 +15277,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_removeStructureReferences(int worldId, int sx, int sy, int sz, uint16_t structureTypeId)
+     * int crust_removeStructureReferences(void *columnPtr, int sectionY, uint16_t structureTypeId)
      * }
      */
-    public static int crust_removeStructureReferences(int worldId, int sx, int sy, int sz, short structureTypeId) {
+    public static int crust_removeStructureReferences(MemorySegment columnPtr, int sectionY, short structureTypeId) {
         var mh$ = crust_removeStructureReferences.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_removeStructureReferences", worldId, sx, sy, sz, structureTypeId);
+                traceDowncall("crust_removeStructureReferences", columnPtr, sectionY, structureTypeId);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, structureTypeId);
+            return (int)mh$.invokeExact(columnPtr, sectionY, structureTypeId);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -15071,9 +15296,7 @@ public class CrustNative {
 
     private static class crust_clearStructureData {
         public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT
         );
 
@@ -15085,7 +15308,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void crust_clearStructureData(int worldId, int sx, int sy, int sz)
+     * void crust_clearStructureData(void *columnPtr, int sectionY)
      * }
      */
     public static FunctionDescriptor crust_clearStructureData$descriptor() {
@@ -15095,7 +15318,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void crust_clearStructureData(int worldId, int sx, int sy, int sz)
+     * void crust_clearStructureData(void *columnPtr, int sectionY)
      * }
      */
     public static MethodHandle crust_clearStructureData$handle() {
@@ -15105,7 +15328,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void crust_clearStructureData(int worldId, int sx, int sy, int sz)
+     * void crust_clearStructureData(void *columnPtr, int sectionY)
      * }
      */
     public static MemorySegment crust_clearStructureData$address() {
@@ -15114,16 +15337,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * void crust_clearStructureData(int worldId, int sx, int sy, int sz)
+     * void crust_clearStructureData(void *columnPtr, int sectionY)
      * }
      */
-    public static void crust_clearStructureData(int worldId, int sx, int sy, int sz) {
+    public static void crust_clearStructureData(MemorySegment columnPtr, int sectionY) {
         var mh$ = crust_clearStructureData.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_clearStructureData", worldId, sx, sy, sz);
+                traceDowncall("crust_clearStructureData", columnPtr, sectionY);
             }
-            mh$.invokeExact(worldId, sx, sy, sz);
+            mh$.invokeExact(columnPtr, sectionY);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -15134,9 +15357,7 @@ public class CrustNative {
     private static class crust_hasStructureData {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT
         );
 
@@ -15148,7 +15369,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_hasStructureData(int worldId, int sx, int sy, int sz)
+     * int crust_hasStructureData(void *columnPtr, int sectionY)
      * }
      */
     public static FunctionDescriptor crust_hasStructureData$descriptor() {
@@ -15158,7 +15379,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_hasStructureData(int worldId, int sx, int sy, int sz)
+     * int crust_hasStructureData(void *columnPtr, int sectionY)
      * }
      */
     public static MethodHandle crust_hasStructureData$handle() {
@@ -15168,7 +15389,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_hasStructureData(int worldId, int sx, int sy, int sz)
+     * int crust_hasStructureData(void *columnPtr, int sectionY)
      * }
      */
     public static MemorySegment crust_hasStructureData$address() {
@@ -15177,16 +15398,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_hasStructureData(int worldId, int sx, int sy, int sz)
+     * int crust_hasStructureData(void *columnPtr, int sectionY)
      * }
      */
-    public static int crust_hasStructureData(int worldId, int sx, int sy, int sz) {
+    public static int crust_hasStructureData(MemorySegment columnPtr, int sectionY) {
         var mh$ = crust_hasStructureData.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_hasStructureData", worldId, sx, sy, sz);
+                traceDowncall("crust_hasStructureData", columnPtr, sectionY);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz);
+            return (int)mh$.invokeExact(columnPtr, sectionY);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -16566,15 +16787,16 @@ public class CrustNative {
         }
     }
 
-    private static class crust_encodeSectionDirect {
+    private static class crust_encodeColumnSection {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
             CrustNative.C_POINTER,
             CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT
         );
 
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_encodeSectionDirect");
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_encodeColumnSection");
 
         public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
     }
@@ -16582,45 +16804,45 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int32_t crust_encodeSectionDirect(uint8_t *outputBuffer, int32_t outputBufferSize, uint32_t sectionHandle)
+     * int32_t crust_encodeColumnSection(void *columnPtr, int sectionY, uint8_t *outputBuffer, int32_t bufferSize)
      * }
      */
-    public static FunctionDescriptor crust_encodeSectionDirect$descriptor() {
-        return crust_encodeSectionDirect.DESC;
+    public static FunctionDescriptor crust_encodeColumnSection$descriptor() {
+        return crust_encodeColumnSection.DESC;
     }
 
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int32_t crust_encodeSectionDirect(uint8_t *outputBuffer, int32_t outputBufferSize, uint32_t sectionHandle)
+     * int32_t crust_encodeColumnSection(void *columnPtr, int sectionY, uint8_t *outputBuffer, int32_t bufferSize)
      * }
      */
-    public static MethodHandle crust_encodeSectionDirect$handle() {
-        return crust_encodeSectionDirect.HANDLE;
+    public static MethodHandle crust_encodeColumnSection$handle() {
+        return crust_encodeColumnSection.HANDLE;
     }
 
     /**
      * Address for:
      * {@snippet lang=c :
-     * int32_t crust_encodeSectionDirect(uint8_t *outputBuffer, int32_t outputBufferSize, uint32_t sectionHandle)
+     * int32_t crust_encodeColumnSection(void *columnPtr, int sectionY, uint8_t *outputBuffer, int32_t bufferSize)
      * }
      */
-    public static MemorySegment crust_encodeSectionDirect$address() {
-        return crust_encodeSectionDirect.ADDR;
+    public static MemorySegment crust_encodeColumnSection$address() {
+        return crust_encodeColumnSection.ADDR;
     }
 
     /**
      * {@snippet lang=c :
-     * int32_t crust_encodeSectionDirect(uint8_t *outputBuffer, int32_t outputBufferSize, uint32_t sectionHandle)
+     * int32_t crust_encodeColumnSection(void *columnPtr, int sectionY, uint8_t *outputBuffer, int32_t bufferSize)
      * }
      */
-    public static int crust_encodeSectionDirect(MemorySegment outputBuffer, int outputBufferSize, int sectionHandle) {
-        var mh$ = crust_encodeSectionDirect.HANDLE;
+    public static int crust_encodeColumnSection(MemorySegment columnPtr, int sectionY, MemorySegment outputBuffer, int bufferSize) {
+        var mh$ = crust_encodeColumnSection.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_encodeSectionDirect", outputBuffer, outputBufferSize, sectionHandle);
+                traceDowncall("crust_encodeColumnSection", columnPtr, sectionY, outputBuffer, bufferSize);
             }
-            return (int)mh$.invokeExact(outputBuffer, outputBufferSize, sectionHandle);
+            return (int)mh$.invokeExact(columnPtr, sectionY, outputBuffer, bufferSize);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -16628,15 +16850,16 @@ public class CrustNative {
         }
     }
 
-    private static class crust_decodeSectionDirect {
+    private static class crust_decodeColumnSection {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
             CrustNative.C_POINTER,
             CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT
         );
 
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_decodeSectionDirect");
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_decodeColumnSection");
 
         public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
     }
@@ -16644,45 +16867,45 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int32_t crust_decodeSectionDirect(const uint8_t *inputBuffer, int32_t inputBufferSize, uint32_t sectionHandle)
+     * int32_t crust_decodeColumnSection(void *columnPtr, int sectionY, const uint8_t *inputBuffer, int32_t bufferSize)
      * }
      */
-    public static FunctionDescriptor crust_decodeSectionDirect$descriptor() {
-        return crust_decodeSectionDirect.DESC;
+    public static FunctionDescriptor crust_decodeColumnSection$descriptor() {
+        return crust_decodeColumnSection.DESC;
     }
 
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int32_t crust_decodeSectionDirect(const uint8_t *inputBuffer, int32_t inputBufferSize, uint32_t sectionHandle)
+     * int32_t crust_decodeColumnSection(void *columnPtr, int sectionY, const uint8_t *inputBuffer, int32_t bufferSize)
      * }
      */
-    public static MethodHandle crust_decodeSectionDirect$handle() {
-        return crust_decodeSectionDirect.HANDLE;
+    public static MethodHandle crust_decodeColumnSection$handle() {
+        return crust_decodeColumnSection.HANDLE;
     }
 
     /**
      * Address for:
      * {@snippet lang=c :
-     * int32_t crust_decodeSectionDirect(const uint8_t *inputBuffer, int32_t inputBufferSize, uint32_t sectionHandle)
+     * int32_t crust_decodeColumnSection(void *columnPtr, int sectionY, const uint8_t *inputBuffer, int32_t bufferSize)
      * }
      */
-    public static MemorySegment crust_decodeSectionDirect$address() {
-        return crust_decodeSectionDirect.ADDR;
+    public static MemorySegment crust_decodeColumnSection$address() {
+        return crust_decodeColumnSection.ADDR;
     }
 
     /**
      * {@snippet lang=c :
-     * int32_t crust_decodeSectionDirect(const uint8_t *inputBuffer, int32_t inputBufferSize, uint32_t sectionHandle)
+     * int32_t crust_decodeColumnSection(void *columnPtr, int sectionY, const uint8_t *inputBuffer, int32_t bufferSize)
      * }
      */
-    public static int crust_decodeSectionDirect(MemorySegment inputBuffer, int inputBufferSize, int sectionHandle) {
-        var mh$ = crust_decodeSectionDirect.HANDLE;
+    public static int crust_decodeColumnSection(MemorySegment columnPtr, int sectionY, MemorySegment inputBuffer, int bufferSize) {
+        var mh$ = crust_decodeColumnSection.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_decodeSectionDirect", inputBuffer, inputBufferSize, sectionHandle);
+                traceDowncall("crust_decodeColumnSection", columnPtr, sectionY, inputBuffer, bufferSize);
             }
-            return (int)mh$.invokeExact(inputBuffer, inputBufferSize, sectionHandle);
+            return (int)mh$.invokeExact(columnPtr, sectionY, inputBuffer, bufferSize);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -16690,13 +16913,14 @@ public class CrustNative {
         }
     }
 
-    private static class crust_calculateSectionEncodedSizeDirect {
+    private static class crust_calculateColumnSectionEncodedSize {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT
         );
 
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_calculateSectionEncodedSizeDirect");
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_calculateColumnSectionEncodedSize");
 
         public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
     }
@@ -16704,45 +16928,45 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int32_t crust_calculateSectionEncodedSizeDirect(uint32_t sectionHandle)
+     * int32_t crust_calculateColumnSectionEncodedSize(void *columnPtr, int sectionY)
      * }
      */
-    public static FunctionDescriptor crust_calculateSectionEncodedSizeDirect$descriptor() {
-        return crust_calculateSectionEncodedSizeDirect.DESC;
+    public static FunctionDescriptor crust_calculateColumnSectionEncodedSize$descriptor() {
+        return crust_calculateColumnSectionEncodedSize.DESC;
     }
 
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int32_t crust_calculateSectionEncodedSizeDirect(uint32_t sectionHandle)
+     * int32_t crust_calculateColumnSectionEncodedSize(void *columnPtr, int sectionY)
      * }
      */
-    public static MethodHandle crust_calculateSectionEncodedSizeDirect$handle() {
-        return crust_calculateSectionEncodedSizeDirect.HANDLE;
+    public static MethodHandle crust_calculateColumnSectionEncodedSize$handle() {
+        return crust_calculateColumnSectionEncodedSize.HANDLE;
     }
 
     /**
      * Address for:
      * {@snippet lang=c :
-     * int32_t crust_calculateSectionEncodedSizeDirect(uint32_t sectionHandle)
+     * int32_t crust_calculateColumnSectionEncodedSize(void *columnPtr, int sectionY)
      * }
      */
-    public static MemorySegment crust_calculateSectionEncodedSizeDirect$address() {
-        return crust_calculateSectionEncodedSizeDirect.ADDR;
+    public static MemorySegment crust_calculateColumnSectionEncodedSize$address() {
+        return crust_calculateColumnSectionEncodedSize.ADDR;
     }
 
     /**
      * {@snippet lang=c :
-     * int32_t crust_calculateSectionEncodedSizeDirect(uint32_t sectionHandle)
+     * int32_t crust_calculateColumnSectionEncodedSize(void *columnPtr, int sectionY)
      * }
      */
-    public static int crust_calculateSectionEncodedSizeDirect(int sectionHandle) {
-        var mh$ = crust_calculateSectionEncodedSizeDirect.HANDLE;
+    public static int crust_calculateColumnSectionEncodedSize(MemorySegment columnPtr, int sectionY) {
+        var mh$ = crust_calculateColumnSectionEncodedSize.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_calculateSectionEncodedSizeDirect", sectionHandle);
+                traceDowncall("crust_calculateColumnSectionEncodedSize", columnPtr, sectionY);
             }
-            return (int)mh$.invokeExact(sectionHandle);
+            return (int)mh$.invokeExact(columnPtr, sectionY);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -17612,6 +17836,7 @@ public class CrustNative {
     private static class crust_allocContainerPage {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
+            CrustNative.C_INT,
             CrustNative.C_CHAR,
             CrustNative.C_INT
         );
@@ -17624,7 +17849,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * uint32_t crust_allocContainerPage(uint8_t slotCount, uint32_t ownerId)
+     * uint32_t crust_allocContainerPage(int worldId, uint8_t slotCount, uint32_t ownerId)
      * }
      */
     public static FunctionDescriptor crust_allocContainerPage$descriptor() {
@@ -17634,7 +17859,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * uint32_t crust_allocContainerPage(uint8_t slotCount, uint32_t ownerId)
+     * uint32_t crust_allocContainerPage(int worldId, uint8_t slotCount, uint32_t ownerId)
      * }
      */
     public static MethodHandle crust_allocContainerPage$handle() {
@@ -17644,7 +17869,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * uint32_t crust_allocContainerPage(uint8_t slotCount, uint32_t ownerId)
+     * uint32_t crust_allocContainerPage(int worldId, uint8_t slotCount, uint32_t ownerId)
      * }
      */
     public static MemorySegment crust_allocContainerPage$address() {
@@ -17653,16 +17878,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * uint32_t crust_allocContainerPage(uint8_t slotCount, uint32_t ownerId)
+     * uint32_t crust_allocContainerPage(int worldId, uint8_t slotCount, uint32_t ownerId)
      * }
      */
-    public static int crust_allocContainerPage(byte slotCount, int ownerId) {
+    public static int crust_allocContainerPage(int worldId, byte slotCount, int ownerId) {
         var mh$ = crust_allocContainerPage.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_allocContainerPage", slotCount, ownerId);
+                traceDowncall("crust_allocContainerPage", worldId, slotCount, ownerId);
             }
-            return (int)mh$.invokeExact(slotCount, ownerId);
+            return (int)mh$.invokeExact(worldId, slotCount, ownerId);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -17672,6 +17897,7 @@ public class CrustNative {
 
     private static class crust_freeContainerPage {
         public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            CrustNative.C_INT,
             CrustNative.C_INT
         );
 
@@ -17683,7 +17909,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void crust_freeContainerPage(uint32_t pageId)
+     * void crust_freeContainerPage(int worldId, uint32_t pageId)
      * }
      */
     public static FunctionDescriptor crust_freeContainerPage$descriptor() {
@@ -17693,7 +17919,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void crust_freeContainerPage(uint32_t pageId)
+     * void crust_freeContainerPage(int worldId, uint32_t pageId)
      * }
      */
     public static MethodHandle crust_freeContainerPage$handle() {
@@ -17703,7 +17929,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void crust_freeContainerPage(uint32_t pageId)
+     * void crust_freeContainerPage(int worldId, uint32_t pageId)
      * }
      */
     public static MemorySegment crust_freeContainerPage$address() {
@@ -17712,16 +17938,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * void crust_freeContainerPage(uint32_t pageId)
+     * void crust_freeContainerPage(int worldId, uint32_t pageId)
      * }
      */
-    public static void crust_freeContainerPage(int pageId) {
+    public static void crust_freeContainerPage(int worldId, int pageId) {
         var mh$ = crust_freeContainerPage.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_freeContainerPage", pageId);
+                traceDowncall("crust_freeContainerPage", worldId, pageId);
             }
-            mh$.invokeExact(pageId);
+            mh$.invokeExact(worldId, pageId);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -17731,6 +17957,7 @@ public class CrustNative {
 
     private static class crust_getContainerSlotCount {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_INT
         );
@@ -17743,7 +17970,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_getContainerSlotCount(uint32_t pageId)
+     * int crust_getContainerSlotCount(int worldId, uint32_t pageId)
      * }
      */
     public static FunctionDescriptor crust_getContainerSlotCount$descriptor() {
@@ -17753,7 +17980,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_getContainerSlotCount(uint32_t pageId)
+     * int crust_getContainerSlotCount(int worldId, uint32_t pageId)
      * }
      */
     public static MethodHandle crust_getContainerSlotCount$handle() {
@@ -17763,7 +17990,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_getContainerSlotCount(uint32_t pageId)
+     * int crust_getContainerSlotCount(int worldId, uint32_t pageId)
      * }
      */
     public static MemorySegment crust_getContainerSlotCount$address() {
@@ -17772,16 +17999,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_getContainerSlotCount(uint32_t pageId)
+     * int crust_getContainerSlotCount(int worldId, uint32_t pageId)
      * }
      */
-    public static int crust_getContainerSlotCount(int pageId) {
+    public static int crust_getContainerSlotCount(int worldId, int pageId) {
         var mh$ = crust_getContainerSlotCount.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getContainerSlotCount", pageId);
+                traceDowncall("crust_getContainerSlotCount", worldId, pageId);
             }
-            return (int)mh$.invokeExact(pageId);
+            return (int)mh$.invokeExact(worldId, pageId);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -17792,6 +18019,7 @@ public class CrustNative {
     private static class crust_getContainerSlotsPtr {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_POINTER,
+            CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_POINTER
         );
@@ -17804,7 +18032,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void *crust_getContainerSlotsPtr(uint32_t pageId, uint8_t *outSlotCount)
+     * void *crust_getContainerSlotsPtr(int worldId, uint32_t pageId, uint8_t *outSlotCount)
      * }
      */
     public static FunctionDescriptor crust_getContainerSlotsPtr$descriptor() {
@@ -17814,7 +18042,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void *crust_getContainerSlotsPtr(uint32_t pageId, uint8_t *outSlotCount)
+     * void *crust_getContainerSlotsPtr(int worldId, uint32_t pageId, uint8_t *outSlotCount)
      * }
      */
     public static MethodHandle crust_getContainerSlotsPtr$handle() {
@@ -17824,7 +18052,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void *crust_getContainerSlotsPtr(uint32_t pageId, uint8_t *outSlotCount)
+     * void *crust_getContainerSlotsPtr(int worldId, uint32_t pageId, uint8_t *outSlotCount)
      * }
      */
     public static MemorySegment crust_getContainerSlotsPtr$address() {
@@ -17833,16 +18061,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * void *crust_getContainerSlotsPtr(uint32_t pageId, uint8_t *outSlotCount)
+     * void *crust_getContainerSlotsPtr(int worldId, uint32_t pageId, uint8_t *outSlotCount)
      * }
      */
-    public static MemorySegment crust_getContainerSlotsPtr(int pageId, MemorySegment outSlotCount) {
+    public static MemorySegment crust_getContainerSlotsPtr(int worldId, int pageId, MemorySegment outSlotCount) {
         var mh$ = crust_getContainerSlotsPtr.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getContainerSlotsPtr", pageId, outSlotCount);
+                traceDowncall("crust_getContainerSlotsPtr", worldId, pageId, outSlotCount);
             }
-            return (MemorySegment)mh$.invokeExact(pageId, outSlotCount);
+            return (MemorySegment)mh$.invokeExact(worldId, pageId, outSlotCount);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -17852,6 +18080,7 @@ public class CrustNative {
 
     private static class crust_setContainerSlot {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_CHAR,
@@ -17870,7 +18099,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_setContainerSlot(uint32_t pageId, uint8_t slotIndex, uint16_t itemId, uint8_t count, uint8_t flags, uint32_t auxValue, uint32_t extraRef)
+     * int crust_setContainerSlot(int worldId, uint32_t pageId, uint8_t slotIndex, uint16_t itemId, uint8_t count, uint8_t flags, uint32_t auxValue, uint32_t extraRef)
      * }
      */
     public static FunctionDescriptor crust_setContainerSlot$descriptor() {
@@ -17880,7 +18109,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_setContainerSlot(uint32_t pageId, uint8_t slotIndex, uint16_t itemId, uint8_t count, uint8_t flags, uint32_t auxValue, uint32_t extraRef)
+     * int crust_setContainerSlot(int worldId, uint32_t pageId, uint8_t slotIndex, uint16_t itemId, uint8_t count, uint8_t flags, uint32_t auxValue, uint32_t extraRef)
      * }
      */
     public static MethodHandle crust_setContainerSlot$handle() {
@@ -17890,7 +18119,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_setContainerSlot(uint32_t pageId, uint8_t slotIndex, uint16_t itemId, uint8_t count, uint8_t flags, uint32_t auxValue, uint32_t extraRef)
+     * int crust_setContainerSlot(int worldId, uint32_t pageId, uint8_t slotIndex, uint16_t itemId, uint8_t count, uint8_t flags, uint32_t auxValue, uint32_t extraRef)
      * }
      */
     public static MemorySegment crust_setContainerSlot$address() {
@@ -17899,16 +18128,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_setContainerSlot(uint32_t pageId, uint8_t slotIndex, uint16_t itemId, uint8_t count, uint8_t flags, uint32_t auxValue, uint32_t extraRef)
+     * int crust_setContainerSlot(int worldId, uint32_t pageId, uint8_t slotIndex, uint16_t itemId, uint8_t count, uint8_t flags, uint32_t auxValue, uint32_t extraRef)
      * }
      */
-    public static int crust_setContainerSlot(int pageId, byte slotIndex, short itemId, byte count, byte flags, int auxValue, int extraRef) {
+    public static int crust_setContainerSlot(int worldId, int pageId, byte slotIndex, short itemId, byte count, byte flags, int auxValue, int extraRef) {
         var mh$ = crust_setContainerSlot.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_setContainerSlot", pageId, slotIndex, itemId, count, flags, auxValue, extraRef);
+                traceDowncall("crust_setContainerSlot", worldId, pageId, slotIndex, itemId, count, flags, auxValue, extraRef);
             }
-            return (int)mh$.invokeExact(pageId, slotIndex, itemId, count, flags, auxValue, extraRef);
+            return (int)mh$.invokeExact(worldId, pageId, slotIndex, itemId, count, flags, auxValue, extraRef);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -17918,6 +18147,7 @@ public class CrustNative {
 
     private static class crust_getContainerSlot {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_CHAR,
@@ -17936,7 +18166,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_getContainerSlot(uint32_t pageId, uint8_t slotIndex, uint16_t *outItemId, uint8_t *outCount, uint8_t *outFlags, uint32_t *outAuxValue, uint32_t *outExtraRef)
+     * int crust_getContainerSlot(int worldId, uint32_t pageId, uint8_t slotIndex, uint16_t *outItemId, uint8_t *outCount, uint8_t *outFlags, uint32_t *outAuxValue, uint32_t *outExtraRef)
      * }
      */
     public static FunctionDescriptor crust_getContainerSlot$descriptor() {
@@ -17946,7 +18176,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_getContainerSlot(uint32_t pageId, uint8_t slotIndex, uint16_t *outItemId, uint8_t *outCount, uint8_t *outFlags, uint32_t *outAuxValue, uint32_t *outExtraRef)
+     * int crust_getContainerSlot(int worldId, uint32_t pageId, uint8_t slotIndex, uint16_t *outItemId, uint8_t *outCount, uint8_t *outFlags, uint32_t *outAuxValue, uint32_t *outExtraRef)
      * }
      */
     public static MethodHandle crust_getContainerSlot$handle() {
@@ -17956,7 +18186,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_getContainerSlot(uint32_t pageId, uint8_t slotIndex, uint16_t *outItemId, uint8_t *outCount, uint8_t *outFlags, uint32_t *outAuxValue, uint32_t *outExtraRef)
+     * int crust_getContainerSlot(int worldId, uint32_t pageId, uint8_t slotIndex, uint16_t *outItemId, uint8_t *outCount, uint8_t *outFlags, uint32_t *outAuxValue, uint32_t *outExtraRef)
      * }
      */
     public static MemorySegment crust_getContainerSlot$address() {
@@ -17965,16 +18195,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_getContainerSlot(uint32_t pageId, uint8_t slotIndex, uint16_t *outItemId, uint8_t *outCount, uint8_t *outFlags, uint32_t *outAuxValue, uint32_t *outExtraRef)
+     * int crust_getContainerSlot(int worldId, uint32_t pageId, uint8_t slotIndex, uint16_t *outItemId, uint8_t *outCount, uint8_t *outFlags, uint32_t *outAuxValue, uint32_t *outExtraRef)
      * }
      */
-    public static int crust_getContainerSlot(int pageId, byte slotIndex, MemorySegment outItemId, MemorySegment outCount, MemorySegment outFlags, MemorySegment outAuxValue, MemorySegment outExtraRef) {
+    public static int crust_getContainerSlot(int worldId, int pageId, byte slotIndex, MemorySegment outItemId, MemorySegment outCount, MemorySegment outFlags, MemorySegment outAuxValue, MemorySegment outExtraRef) {
         var mh$ = crust_getContainerSlot.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getContainerSlot", pageId, slotIndex, outItemId, outCount, outFlags, outAuxValue, outExtraRef);
+                traceDowncall("crust_getContainerSlot", worldId, pageId, slotIndex, outItemId, outCount, outFlags, outAuxValue, outExtraRef);
             }
-            return (int)mh$.invokeExact(pageId, slotIndex, outItemId, outCount, outFlags, outAuxValue, outExtraRef);
+            return (int)mh$.invokeExact(worldId, pageId, slotIndex, outItemId, outCount, outFlags, outAuxValue, outExtraRef);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -17984,6 +18214,7 @@ public class CrustNative {
 
     private static class crust_clearContainerSlot {
         public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_CHAR
         );
@@ -17996,7 +18227,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void crust_clearContainerSlot(uint32_t pageId, uint8_t slotIndex)
+     * void crust_clearContainerSlot(int worldId, uint32_t pageId, uint8_t slotIndex)
      * }
      */
     public static FunctionDescriptor crust_clearContainerSlot$descriptor() {
@@ -18006,7 +18237,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void crust_clearContainerSlot(uint32_t pageId, uint8_t slotIndex)
+     * void crust_clearContainerSlot(int worldId, uint32_t pageId, uint8_t slotIndex)
      * }
      */
     public static MethodHandle crust_clearContainerSlot$handle() {
@@ -18016,7 +18247,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void crust_clearContainerSlot(uint32_t pageId, uint8_t slotIndex)
+     * void crust_clearContainerSlot(int worldId, uint32_t pageId, uint8_t slotIndex)
      * }
      */
     public static MemorySegment crust_clearContainerSlot$address() {
@@ -18025,16 +18256,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * void crust_clearContainerSlot(uint32_t pageId, uint8_t slotIndex)
+     * void crust_clearContainerSlot(int worldId, uint32_t pageId, uint8_t slotIndex)
      * }
      */
-    public static void crust_clearContainerSlot(int pageId, byte slotIndex) {
+    public static void crust_clearContainerSlot(int worldId, int pageId, byte slotIndex) {
         var mh$ = crust_clearContainerSlot.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_clearContainerSlot", pageId, slotIndex);
+                traceDowncall("crust_clearContainerSlot", worldId, pageId, slotIndex);
             }
-            mh$.invokeExact(pageId, slotIndex);
+            mh$.invokeExact(worldId, pageId, slotIndex);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -18044,6 +18275,7 @@ public class CrustNative {
 
     private static class crust_clearContainer {
         public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            CrustNative.C_INT,
             CrustNative.C_INT
         );
 
@@ -18055,7 +18287,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void crust_clearContainer(uint32_t pageId)
+     * void crust_clearContainer(int worldId, uint32_t pageId)
      * }
      */
     public static FunctionDescriptor crust_clearContainer$descriptor() {
@@ -18065,7 +18297,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void crust_clearContainer(uint32_t pageId)
+     * void crust_clearContainer(int worldId, uint32_t pageId)
      * }
      */
     public static MethodHandle crust_clearContainer$handle() {
@@ -18075,7 +18307,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void crust_clearContainer(uint32_t pageId)
+     * void crust_clearContainer(int worldId, uint32_t pageId)
      * }
      */
     public static MemorySegment crust_clearContainer$address() {
@@ -18084,16 +18316,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * void crust_clearContainer(uint32_t pageId)
+     * void crust_clearContainer(int worldId, uint32_t pageId)
      * }
      */
-    public static void crust_clearContainer(int pageId) {
+    public static void crust_clearContainer(int worldId, int pageId) {
         var mh$ = crust_clearContainer.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_clearContainer", pageId);
+                traceDowncall("crust_clearContainer", worldId, pageId);
             }
-            mh$.invokeExact(pageId);
+            mh$.invokeExact(worldId, pageId);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -18103,6 +18335,7 @@ public class CrustNative {
 
     private static class crust_internBlob {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_POINTER,
             CrustNative.C_INT
@@ -18116,7 +18349,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * uint32_t crust_internBlob(const void *data, uint32_t size)
+     * uint32_t crust_internBlob(int worldId, const void *data, uint32_t size)
      * }
      */
     public static FunctionDescriptor crust_internBlob$descriptor() {
@@ -18126,7 +18359,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * uint32_t crust_internBlob(const void *data, uint32_t size)
+     * uint32_t crust_internBlob(int worldId, const void *data, uint32_t size)
      * }
      */
     public static MethodHandle crust_internBlob$handle() {
@@ -18136,7 +18369,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * uint32_t crust_internBlob(const void *data, uint32_t size)
+     * uint32_t crust_internBlob(int worldId, const void *data, uint32_t size)
      * }
      */
     public static MemorySegment crust_internBlob$address() {
@@ -18145,16 +18378,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * uint32_t crust_internBlob(const void *data, uint32_t size)
+     * uint32_t crust_internBlob(int worldId, const void *data, uint32_t size)
      * }
      */
-    public static int crust_internBlob(MemorySegment data, int size) {
+    public static int crust_internBlob(int worldId, MemorySegment data, int size) {
         var mh$ = crust_internBlob.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_internBlob", data, size);
+                traceDowncall("crust_internBlob", worldId, data, size);
             }
-            return (int)mh$.invokeExact(data, size);
+            return (int)mh$.invokeExact(worldId, data, size);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -18165,6 +18398,7 @@ public class CrustNative {
     private static class crust_getBlob {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_POINTER,
+            CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_POINTER
         );
@@ -18177,7 +18411,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * const void *crust_getBlob(uint32_t blobId, uint32_t *outSize)
+     * const void *crust_getBlob(int worldId, uint32_t blobId, uint32_t *outSize)
      * }
      */
     public static FunctionDescriptor crust_getBlob$descriptor() {
@@ -18187,7 +18421,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * const void *crust_getBlob(uint32_t blobId, uint32_t *outSize)
+     * const void *crust_getBlob(int worldId, uint32_t blobId, uint32_t *outSize)
      * }
      */
     public static MethodHandle crust_getBlob$handle() {
@@ -18197,7 +18431,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * const void *crust_getBlob(uint32_t blobId, uint32_t *outSize)
+     * const void *crust_getBlob(int worldId, uint32_t blobId, uint32_t *outSize)
      * }
      */
     public static MemorySegment crust_getBlob$address() {
@@ -18206,16 +18440,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * const void *crust_getBlob(uint32_t blobId, uint32_t *outSize)
+     * const void *crust_getBlob(int worldId, uint32_t blobId, uint32_t *outSize)
      * }
      */
-    public static MemorySegment crust_getBlob(int blobId, MemorySegment outSize) {
+    public static MemorySegment crust_getBlob(int worldId, int blobId, MemorySegment outSize) {
         var mh$ = crust_getBlob.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getBlob", blobId, outSize);
+                traceDowncall("crust_getBlob", worldId, blobId, outSize);
             }
-            return (MemorySegment)mh$.invokeExact(blobId, outSize);
+            return (MemorySegment)mh$.invokeExact(worldId, blobId, outSize);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -18225,6 +18459,7 @@ public class CrustNative {
 
     private static class crust_addBlobRef {
         public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            CrustNative.C_INT,
             CrustNative.C_INT
         );
 
@@ -18236,7 +18471,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void crust_addBlobRef(uint32_t blobId)
+     * void crust_addBlobRef(int worldId, uint32_t blobId)
      * }
      */
     public static FunctionDescriptor crust_addBlobRef$descriptor() {
@@ -18246,7 +18481,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void crust_addBlobRef(uint32_t blobId)
+     * void crust_addBlobRef(int worldId, uint32_t blobId)
      * }
      */
     public static MethodHandle crust_addBlobRef$handle() {
@@ -18256,7 +18491,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void crust_addBlobRef(uint32_t blobId)
+     * void crust_addBlobRef(int worldId, uint32_t blobId)
      * }
      */
     public static MemorySegment crust_addBlobRef$address() {
@@ -18265,16 +18500,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * void crust_addBlobRef(uint32_t blobId)
+     * void crust_addBlobRef(int worldId, uint32_t blobId)
      * }
      */
-    public static void crust_addBlobRef(int blobId) {
+    public static void crust_addBlobRef(int worldId, int blobId) {
         var mh$ = crust_addBlobRef.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_addBlobRef", blobId);
+                traceDowncall("crust_addBlobRef", worldId, blobId);
             }
-            mh$.invokeExact(blobId);
+            mh$.invokeExact(worldId, blobId);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -18284,6 +18519,7 @@ public class CrustNative {
 
     private static class crust_releaseBlobRef {
         public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            CrustNative.C_INT,
             CrustNative.C_INT
         );
 
@@ -18295,7 +18531,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void crust_releaseBlobRef(uint32_t blobId)
+     * void crust_releaseBlobRef(int worldId, uint32_t blobId)
      * }
      */
     public static FunctionDescriptor crust_releaseBlobRef$descriptor() {
@@ -18305,7 +18541,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void crust_releaseBlobRef(uint32_t blobId)
+     * void crust_releaseBlobRef(int worldId, uint32_t blobId)
      * }
      */
     public static MethodHandle crust_releaseBlobRef$handle() {
@@ -18315,7 +18551,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void crust_releaseBlobRef(uint32_t blobId)
+     * void crust_releaseBlobRef(int worldId, uint32_t blobId)
      * }
      */
     public static MemorySegment crust_releaseBlobRef$address() {
@@ -18324,16 +18560,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * void crust_releaseBlobRef(uint32_t blobId)
+     * void crust_releaseBlobRef(int worldId, uint32_t blobId)
      * }
      */
-    public static void crust_releaseBlobRef(int blobId) {
+    public static void crust_releaseBlobRef(int worldId, int blobId) {
         var mh$ = crust_releaseBlobRef.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_releaseBlobRef", blobId);
+                traceDowncall("crust_releaseBlobRef", worldId, blobId);
             }
-            mh$.invokeExact(blobId);
+            mh$.invokeExact(worldId, blobId);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -18344,9 +18580,7 @@ public class CrustNative {
     private static class crust_setBlockEntityContainer {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_INT,
@@ -18362,7 +18596,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_setBlockEntityContainer(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, uint32_t containerPageId)
+     * int crust_setBlockEntityContainer(void *columnPtr, int sectionY, int localX, int localY, int localZ, uint32_t containerPageId)
      * }
      */
     public static FunctionDescriptor crust_setBlockEntityContainer$descriptor() {
@@ -18372,7 +18606,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_setBlockEntityContainer(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, uint32_t containerPageId)
+     * int crust_setBlockEntityContainer(void *columnPtr, int sectionY, int localX, int localY, int localZ, uint32_t containerPageId)
      * }
      */
     public static MethodHandle crust_setBlockEntityContainer$handle() {
@@ -18382,7 +18616,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_setBlockEntityContainer(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, uint32_t containerPageId)
+     * int crust_setBlockEntityContainer(void *columnPtr, int sectionY, int localX, int localY, int localZ, uint32_t containerPageId)
      * }
      */
     public static MemorySegment crust_setBlockEntityContainer$address() {
@@ -18391,16 +18625,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_setBlockEntityContainer(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, uint32_t containerPageId)
+     * int crust_setBlockEntityContainer(void *columnPtr, int sectionY, int localX, int localY, int localZ, uint32_t containerPageId)
      * }
      */
-    public static int crust_setBlockEntityContainer(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, int containerPageId) {
+    public static int crust_setBlockEntityContainer(MemorySegment columnPtr, int sectionY, int localX, int localY, int localZ, int containerPageId) {
         var mh$ = crust_setBlockEntityContainer.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_setBlockEntityContainer", worldId, sx, sy, sz, localX, localY, localZ, containerPageId);
+                traceDowncall("crust_setBlockEntityContainer", columnPtr, sectionY, localX, localY, localZ, containerPageId);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, localX, localY, localZ, containerPageId);
+            return (int)mh$.invokeExact(columnPtr, sectionY, localX, localY, localZ, containerPageId);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -18411,9 +18645,7 @@ public class CrustNative {
     private static class crust_getBlockEntityContainer {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_INT,
@@ -18428,7 +18660,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * uint32_t crust_getBlockEntityContainer(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ)
+     * uint32_t crust_getBlockEntityContainer(void *columnPtr, int sectionY, int localX, int localY, int localZ)
      * }
      */
     public static FunctionDescriptor crust_getBlockEntityContainer$descriptor() {
@@ -18438,7 +18670,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * uint32_t crust_getBlockEntityContainer(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ)
+     * uint32_t crust_getBlockEntityContainer(void *columnPtr, int sectionY, int localX, int localY, int localZ)
      * }
      */
     public static MethodHandle crust_getBlockEntityContainer$handle() {
@@ -18448,7 +18680,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * uint32_t crust_getBlockEntityContainer(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ)
+     * uint32_t crust_getBlockEntityContainer(void *columnPtr, int sectionY, int localX, int localY, int localZ)
      * }
      */
     public static MemorySegment crust_getBlockEntityContainer$address() {
@@ -18457,16 +18689,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * uint32_t crust_getBlockEntityContainer(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ)
+     * uint32_t crust_getBlockEntityContainer(void *columnPtr, int sectionY, int localX, int localY, int localZ)
      * }
      */
-    public static int crust_getBlockEntityContainer(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ) {
+    public static int crust_getBlockEntityContainer(MemorySegment columnPtr, int sectionY, int localX, int localY, int localZ) {
         var mh$ = crust_getBlockEntityContainer.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getBlockEntityContainer", worldId, sx, sy, sz, localX, localY, localZ);
+                traceDowncall("crust_getBlockEntityContainer", columnPtr, sectionY, localX, localY, localZ);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, localX, localY, localZ);
+            return (int)mh$.invokeExact(columnPtr, sectionY, localX, localY, localZ);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -18477,9 +18709,7 @@ public class CrustNative {
     private static class crust_setBlockEntityEx {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_INT,
@@ -18496,7 +18726,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * uint32_t crust_setBlockEntityEx(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, const void *nbtData, int nbtSize)
+     * uint32_t crust_setBlockEntityEx(void *columnPtr, int sectionY, int localX, int localY, int localZ, const void *nbtData, int nbtSize)
      * }
      */
     public static FunctionDescriptor crust_setBlockEntityEx$descriptor() {
@@ -18506,7 +18736,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * uint32_t crust_setBlockEntityEx(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, const void *nbtData, int nbtSize)
+     * uint32_t crust_setBlockEntityEx(void *columnPtr, int sectionY, int localX, int localY, int localZ, const void *nbtData, int nbtSize)
      * }
      */
     public static MethodHandle crust_setBlockEntityEx$handle() {
@@ -18516,7 +18746,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * uint32_t crust_setBlockEntityEx(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, const void *nbtData, int nbtSize)
+     * uint32_t crust_setBlockEntityEx(void *columnPtr, int sectionY, int localX, int localY, int localZ, const void *nbtData, int nbtSize)
      * }
      */
     public static MemorySegment crust_setBlockEntityEx$address() {
@@ -18525,16 +18755,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * uint32_t crust_setBlockEntityEx(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, const void *nbtData, int nbtSize)
+     * uint32_t crust_setBlockEntityEx(void *columnPtr, int sectionY, int localX, int localY, int localZ, const void *nbtData, int nbtSize)
      * }
      */
-    public static int crust_setBlockEntityEx(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ, MemorySegment nbtData, int nbtSize) {
+    public static int crust_setBlockEntityEx(MemorySegment columnPtr, int sectionY, int localX, int localY, int localZ, MemorySegment nbtData, int nbtSize) {
         var mh$ = crust_setBlockEntityEx.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_setBlockEntityEx", worldId, sx, sy, sz, localX, localY, localZ, nbtData, nbtSize);
+                traceDowncall("crust_setBlockEntityEx", columnPtr, sectionY, localX, localY, localZ, nbtData, nbtSize);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, localX, localY, localZ, nbtData, nbtSize);
+            return (int)mh$.invokeExact(columnPtr, sectionY, localX, localY, localZ, nbtData, nbtSize);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -18545,9 +18775,7 @@ public class CrustNative {
     private static class crust_findBlockEntityHandle {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_INT,
@@ -18562,7 +18790,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * uint32_t crust_findBlockEntityHandle(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ)
+     * uint32_t crust_findBlockEntityHandle(void *columnPtr, int sectionY, int localX, int localY, int localZ)
      * }
      */
     public static FunctionDescriptor crust_findBlockEntityHandle$descriptor() {
@@ -18572,7 +18800,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * uint32_t crust_findBlockEntityHandle(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ)
+     * uint32_t crust_findBlockEntityHandle(void *columnPtr, int sectionY, int localX, int localY, int localZ)
      * }
      */
     public static MethodHandle crust_findBlockEntityHandle$handle() {
@@ -18582,7 +18810,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * uint32_t crust_findBlockEntityHandle(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ)
+     * uint32_t crust_findBlockEntityHandle(void *columnPtr, int sectionY, int localX, int localY, int localZ)
      * }
      */
     public static MemorySegment crust_findBlockEntityHandle$address() {
@@ -18591,16 +18819,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * uint32_t crust_findBlockEntityHandle(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ)
+     * uint32_t crust_findBlockEntityHandle(void *columnPtr, int sectionY, int localX, int localY, int localZ)
      * }
      */
-    public static int crust_findBlockEntityHandle(int worldId, int sx, int sy, int sz, int localX, int localY, int localZ) {
+    public static int crust_findBlockEntityHandle(MemorySegment columnPtr, int sectionY, int localX, int localY, int localZ) {
         var mh$ = crust_findBlockEntityHandle.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_findBlockEntityHandle", worldId, sx, sy, sz, localX, localY, localZ);
+                traceDowncall("crust_findBlockEntityHandle", columnPtr, sectionY, localX, localY, localZ);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, localX, localY, localZ);
+            return (int)mh$.invokeExact(columnPtr, sectionY, localX, localY, localZ);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -18611,9 +18839,7 @@ public class CrustNative {
     private static class crust_updateBlockEntityByHandle {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_POINTER,
@@ -18628,7 +18854,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_updateBlockEntityByHandle(int worldId, int sx, int sy, int sz, uint32_t handle, const void *nbtData, int nbtSize)
+     * int crust_updateBlockEntityByHandle(void *columnPtr, int sectionY, uint32_t handle, const void *nbtData, int nbtSize)
      * }
      */
     public static FunctionDescriptor crust_updateBlockEntityByHandle$descriptor() {
@@ -18638,7 +18864,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_updateBlockEntityByHandle(int worldId, int sx, int sy, int sz, uint32_t handle, const void *nbtData, int nbtSize)
+     * int crust_updateBlockEntityByHandle(void *columnPtr, int sectionY, uint32_t handle, const void *nbtData, int nbtSize)
      * }
      */
     public static MethodHandle crust_updateBlockEntityByHandle$handle() {
@@ -18648,7 +18874,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_updateBlockEntityByHandle(int worldId, int sx, int sy, int sz, uint32_t handle, const void *nbtData, int nbtSize)
+     * int crust_updateBlockEntityByHandle(void *columnPtr, int sectionY, uint32_t handle, const void *nbtData, int nbtSize)
      * }
      */
     public static MemorySegment crust_updateBlockEntityByHandle$address() {
@@ -18657,16 +18883,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_updateBlockEntityByHandle(int worldId, int sx, int sy, int sz, uint32_t handle, const void *nbtData, int nbtSize)
+     * int crust_updateBlockEntityByHandle(void *columnPtr, int sectionY, uint32_t handle, const void *nbtData, int nbtSize)
      * }
      */
-    public static int crust_updateBlockEntityByHandle(int worldId, int sx, int sy, int sz, int handle, MemorySegment nbtData, int nbtSize) {
+    public static int crust_updateBlockEntityByHandle(MemorySegment columnPtr, int sectionY, int handle, MemorySegment nbtData, int nbtSize) {
         var mh$ = crust_updateBlockEntityByHandle.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_updateBlockEntityByHandle", worldId, sx, sy, sz, handle, nbtData, nbtSize);
+                traceDowncall("crust_updateBlockEntityByHandle", columnPtr, sectionY, handle, nbtData, nbtSize);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, handle, nbtData, nbtSize);
+            return (int)mh$.invokeExact(columnPtr, sectionY, handle, nbtData, nbtSize);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -18677,9 +18903,7 @@ public class CrustNative {
     private static class crust_removeBlockEntityByHandle {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT
         );
@@ -18692,7 +18916,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_removeBlockEntityByHandle(int worldId, int sx, int sy, int sz, uint32_t handle)
+     * int crust_removeBlockEntityByHandle(void *columnPtr, int sectionY, uint32_t handle)
      * }
      */
     public static FunctionDescriptor crust_removeBlockEntityByHandle$descriptor() {
@@ -18702,7 +18926,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_removeBlockEntityByHandle(int worldId, int sx, int sy, int sz, uint32_t handle)
+     * int crust_removeBlockEntityByHandle(void *columnPtr, int sectionY, uint32_t handle)
      * }
      */
     public static MethodHandle crust_removeBlockEntityByHandle$handle() {
@@ -18712,7 +18936,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_removeBlockEntityByHandle(int worldId, int sx, int sy, int sz, uint32_t handle)
+     * int crust_removeBlockEntityByHandle(void *columnPtr, int sectionY, uint32_t handle)
      * }
      */
     public static MemorySegment crust_removeBlockEntityByHandle$address() {
@@ -18721,16 +18945,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_removeBlockEntityByHandle(int worldId, int sx, int sy, int sz, uint32_t handle)
+     * int crust_removeBlockEntityByHandle(void *columnPtr, int sectionY, uint32_t handle)
      * }
      */
-    public static int crust_removeBlockEntityByHandle(int worldId, int sx, int sy, int sz, int handle) {
+    public static int crust_removeBlockEntityByHandle(MemorySegment columnPtr, int sectionY, int handle) {
         var mh$ = crust_removeBlockEntityByHandle.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_removeBlockEntityByHandle", worldId, sx, sy, sz, handle);
+                traceDowncall("crust_removeBlockEntityByHandle", columnPtr, sectionY, handle);
             }
-            return (int)mh$.invokeExact(worldId, sx, sy, sz, handle);
+            return (int)mh$.invokeExact(columnPtr, sectionY, handle);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -18740,6 +18964,7 @@ public class CrustNative {
 
     private static class crust_getBlockEntityNbtByHandle {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_POINTER,
             CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_POINTER
@@ -18753,7 +18978,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * const void *crust_getBlockEntityNbtByHandle(uint32_t handle, int *outSize)
+     * const void *crust_getBlockEntityNbtByHandle(void *columnPtr, uint32_t handle, int *outSize)
      * }
      */
     public static FunctionDescriptor crust_getBlockEntityNbtByHandle$descriptor() {
@@ -18763,7 +18988,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * const void *crust_getBlockEntityNbtByHandle(uint32_t handle, int *outSize)
+     * const void *crust_getBlockEntityNbtByHandle(void *columnPtr, uint32_t handle, int *outSize)
      * }
      */
     public static MethodHandle crust_getBlockEntityNbtByHandle$handle() {
@@ -18773,7 +18998,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * const void *crust_getBlockEntityNbtByHandle(uint32_t handle, int *outSize)
+     * const void *crust_getBlockEntityNbtByHandle(void *columnPtr, uint32_t handle, int *outSize)
      * }
      */
     public static MemorySegment crust_getBlockEntityNbtByHandle$address() {
@@ -18782,16 +19007,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * const void *crust_getBlockEntityNbtByHandle(uint32_t handle, int *outSize)
+     * const void *crust_getBlockEntityNbtByHandle(void *columnPtr, uint32_t handle, int *outSize)
      * }
      */
-    public static MemorySegment crust_getBlockEntityNbtByHandle(int handle, MemorySegment outSize) {
+    public static MemorySegment crust_getBlockEntityNbtByHandle(MemorySegment columnPtr, int handle, MemorySegment outSize) {
         var mh$ = crust_getBlockEntityNbtByHandle.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getBlockEntityNbtByHandle", handle, outSize);
+                traceDowncall("crust_getBlockEntityNbtByHandle", columnPtr, handle, outSize);
             }
-            return (MemorySegment)mh$.invokeExact(handle, outSize);
+            return (MemorySegment)mh$.invokeExact(columnPtr, handle, outSize);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -18802,6 +19027,7 @@ public class CrustNative {
     private static class crust_setBlockEntityContainerByHandle {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_INT
         );
@@ -18814,7 +19040,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_setBlockEntityContainerByHandle(uint32_t handle, uint32_t containerPageId)
+     * int crust_setBlockEntityContainerByHandle(void *columnPtr, uint32_t handle, uint32_t containerPageId)
      * }
      */
     public static FunctionDescriptor crust_setBlockEntityContainerByHandle$descriptor() {
@@ -18824,7 +19050,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_setBlockEntityContainerByHandle(uint32_t handle, uint32_t containerPageId)
+     * int crust_setBlockEntityContainerByHandle(void *columnPtr, uint32_t handle, uint32_t containerPageId)
      * }
      */
     public static MethodHandle crust_setBlockEntityContainerByHandle$handle() {
@@ -18834,7 +19060,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_setBlockEntityContainerByHandle(uint32_t handle, uint32_t containerPageId)
+     * int crust_setBlockEntityContainerByHandle(void *columnPtr, uint32_t handle, uint32_t containerPageId)
      * }
      */
     public static MemorySegment crust_setBlockEntityContainerByHandle$address() {
@@ -18843,16 +19069,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_setBlockEntityContainerByHandle(uint32_t handle, uint32_t containerPageId)
+     * int crust_setBlockEntityContainerByHandle(void *columnPtr, uint32_t handle, uint32_t containerPageId)
      * }
      */
-    public static int crust_setBlockEntityContainerByHandle(int handle, int containerPageId) {
+    public static int crust_setBlockEntityContainerByHandle(MemorySegment columnPtr, int handle, int containerPageId) {
         var mh$ = crust_setBlockEntityContainerByHandle.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_setBlockEntityContainerByHandle", handle, containerPageId);
+                traceDowncall("crust_setBlockEntityContainerByHandle", columnPtr, handle, containerPageId);
             }
-            return (int)mh$.invokeExact(handle, containerPageId);
+            return (int)mh$.invokeExact(columnPtr, handle, containerPageId);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -18863,6 +19089,7 @@ public class CrustNative {
     private static class crust_getBlockEntityContainerByHandle {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT
         );
 
@@ -18874,7 +19101,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * uint32_t crust_getBlockEntityContainerByHandle(uint32_t handle)
+     * uint32_t crust_getBlockEntityContainerByHandle(void *columnPtr, uint32_t handle)
      * }
      */
     public static FunctionDescriptor crust_getBlockEntityContainerByHandle$descriptor() {
@@ -18884,7 +19111,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * uint32_t crust_getBlockEntityContainerByHandle(uint32_t handle)
+     * uint32_t crust_getBlockEntityContainerByHandle(void *columnPtr, uint32_t handle)
      * }
      */
     public static MethodHandle crust_getBlockEntityContainerByHandle$handle() {
@@ -18894,7 +19121,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * uint32_t crust_getBlockEntityContainerByHandle(uint32_t handle)
+     * uint32_t crust_getBlockEntityContainerByHandle(void *columnPtr, uint32_t handle)
      * }
      */
     public static MemorySegment crust_getBlockEntityContainerByHandle$address() {
@@ -18903,16 +19130,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * uint32_t crust_getBlockEntityContainerByHandle(uint32_t handle)
+     * uint32_t crust_getBlockEntityContainerByHandle(void *columnPtr, uint32_t handle)
      * }
      */
-    public static int crust_getBlockEntityContainerByHandle(int handle) {
+    public static int crust_getBlockEntityContainerByHandle(MemorySegment columnPtr, int handle) {
         var mh$ = crust_getBlockEntityContainerByHandle.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getBlockEntityContainerByHandle", handle);
+                traceDowncall("crust_getBlockEntityContainerByHandle", columnPtr, handle);
             }
-            return (int)mh$.invokeExact(handle);
+            return (int)mh$.invokeExact(columnPtr, handle);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -18923,6 +19150,7 @@ public class CrustNative {
     private static class crust_getBlockEntityInfoByHandle {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
+            CrustNative.C_POINTER,
             CrustNative.C_INT,
             CrustNative.C_POINTER
         );
@@ -18935,7 +19163,7 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int crust_getBlockEntityInfoByHandle(uint32_t handle, CrustBlockEntityInfo *outInfo)
+     * int crust_getBlockEntityInfoByHandle(void *columnPtr, uint32_t handle, CrustBlockEntityInfo *outInfo)
      * }
      */
     public static FunctionDescriptor crust_getBlockEntityInfoByHandle$descriptor() {
@@ -18945,7 +19173,7 @@ public class CrustNative {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int crust_getBlockEntityInfoByHandle(uint32_t handle, CrustBlockEntityInfo *outInfo)
+     * int crust_getBlockEntityInfoByHandle(void *columnPtr, uint32_t handle, CrustBlockEntityInfo *outInfo)
      * }
      */
     public static MethodHandle crust_getBlockEntityInfoByHandle$handle() {
@@ -18955,7 +19183,7 @@ public class CrustNative {
     /**
      * Address for:
      * {@snippet lang=c :
-     * int crust_getBlockEntityInfoByHandle(uint32_t handle, CrustBlockEntityInfo *outInfo)
+     * int crust_getBlockEntityInfoByHandle(void *columnPtr, uint32_t handle, CrustBlockEntityInfo *outInfo)
      * }
      */
     public static MemorySegment crust_getBlockEntityInfoByHandle$address() {
@@ -18964,16 +19192,16 @@ public class CrustNative {
 
     /**
      * {@snippet lang=c :
-     * int crust_getBlockEntityInfoByHandle(uint32_t handle, CrustBlockEntityInfo *outInfo)
+     * int crust_getBlockEntityInfoByHandle(void *columnPtr, uint32_t handle, CrustBlockEntityInfo *outInfo)
      * }
      */
-    public static int crust_getBlockEntityInfoByHandle(int handle, MemorySegment outInfo) {
+    public static int crust_getBlockEntityInfoByHandle(MemorySegment columnPtr, int handle, MemorySegment outInfo) {
         var mh$ = crust_getBlockEntityInfoByHandle.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getBlockEntityInfoByHandle", handle, outInfo);
+                traceDowncall("crust_getBlockEntityInfoByHandle", columnPtr, handle, outInfo);
             }
-            return (int)mh$.invokeExact(handle, outInfo);
+            return (int)mh$.invokeExact(columnPtr, handle, outInfo);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -20141,7 +20369,7 @@ public class CrustNative {
             C_POINTER.withName("packedData"),
             C_INT.withName("packedDataLength"),
             MemoryLayout.paddingLayout(4)
-        ).withName("$anon$542:9");
+        ).withName("$anon$544:9");
     
         /**
          * The layout of this struct
@@ -20438,7 +20666,7 @@ public class CrustNative {
             C_LONG_LONG.withName("memoryTotal"),
             C_INT.withName("worldCount"),
             C_INT.withName("padding")
-        ).withName("$anon$726:9");
+        ).withName("$anon$728:9");
     
         /**
          * The layout of this struct
@@ -21213,7 +21441,7 @@ public class CrustNative {
             C_INT.withName("padding"),
             C_LONG_LONG.withName("triggerTick"),
             C_LONG_LONG.withName("subTickOrder")
-        ).withName("$anon$1645:9");
+        ).withName("$anon$1647:9");
     
         /**
          * The layout of this struct
@@ -22067,7 +22295,7 @@ public class CrustNative {
             C_SHORT.withName("reserved2"),
             C_INT.withName("nbtSize"),
             C_POINTER.withName("nbtData")
-        ).withName("$anon$1762:9");
+        ).withName("$anon$1785:9");
     
         /**
          * The layout of this struct

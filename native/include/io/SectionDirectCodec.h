@@ -6,6 +6,10 @@
 #include <cstdint>
 
 namespace crust {
+
+// 前向声明
+class SectionDataPool;
+
 namespace io {
 
 /**
@@ -28,18 +32,20 @@ public:
      * 
      * @param buffer 输出缓冲区
      * @param section Section 指针（将自动 inflate 如果需要）
+     * @param pool SectionDataPool 引用（从 World::getContext() 获取）
      * @return 写入的字节数，失败返回 -1
      */
-    static int encode(ByteBuffer& buffer, Section* section);
+    static int encode(ByteBuffer& buffer, Section* section, SectionDataPool& pool);
     
     /**
      * 从网络格式解码到 Section
      * 
      * @param buffer 输入缓冲区
      * @param section Section 指针（将自动 inflate）
+     * @param pool SectionDataPool 引用（从 World::getContext() 获取）
      * @return 读取的字节数，失败返回 -1
      */
-    static int decode(ByteBuffer& buffer, Section* section);
+    static int decode(ByteBuffer& buffer, Section* section, SectionDataPool& pool);
     
     /**
      * 编码 SectionData 到网络格式（更底层）
@@ -63,9 +69,10 @@ public:
      * 计算编码后的大小
      * 
      * @param section Section 指针
+     * @param pool SectionDataPool 引用（从 World::getContext() 获取）
      * @return 编码后的字节数
      */
-    static int calculateEncodedSize(Section* section);
+    static int calculateEncodedSize(Section* section, SectionDataPool& pool);
     
     /**
      * 计算 SectionData 编码后的大小

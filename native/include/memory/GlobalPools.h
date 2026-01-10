@@ -14,9 +14,11 @@
 
 #include "crust_core.h"
 #include "ipc/IpcService.h"
+#include "ipc/ProcessRegistry.h"
 #include <unordered_map>
 #include <cstdint>
 #include <mutex>
+#include <string>
 
 namespace crust {
 
@@ -122,6 +124,44 @@ public:
      * 检查 IPC 是否已初始化
      */
     bool isIpcInitialized() const { return ipcService_.isInitialized(); }
+    
+    /**
+     * 获取当前进程的 IPC 通道名称
+     * 格式: "Local\\crust_ipc_{pid}"
+     */
+    const std::string& getIpcChannelName() const { return ipcChannelName_; }
+
+    // ========================================================================
+    // 进程注册表
+    // ========================================================================
+    
+    /**
+     * 获取进程注册表
+     */
+    ipc::ProcessRegistry& getProcessRegistry() { return processRegistry_; }
+    const ipc::ProcessRegistry& getProcessRegistry() const { return processRegistry_; }
+    
+    /**
+     * 注册世界到进程注册表
+     * 
+     * @param worldId 世界 ID
+     * @param worldName 世界名称
+     * @param sharedMemoryName 共享内存名称
+     * @return 是否成功
+     */
+    bool registerWorld(int32_t worldId, const char* worldName, 
+                       const char* sharedMemoryName);
+    
+    /**
+     * 注销世界
+     */
+    void unregisterWorld(int32_t worldId);
+    
+    /**
+     * 更新世界统计信息
+     */
+    void updateWorldStats(int32_t worldId, uint64_t memoryUsage,
+                          uint32_t sectionCount, uint32_t columnCount);
 
 private:
     GlobalPools() 
@@ -151,6 +191,12 @@ private:
     
     /** IPC 服务 */
     ipc::IpcService ipcService_;
+    
+    /** 进程注册表 */
+    ipc::ProcessRegistry processRegistry_;
+    
+    /** IPC 通道名称（格式: "Local\\crust_ipc_{pid}"） */
+    std::string ipcChannelName_;
     
     // ========================================================================
     // 内部辅助方法

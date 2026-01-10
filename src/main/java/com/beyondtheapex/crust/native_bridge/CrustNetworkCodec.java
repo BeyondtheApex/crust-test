@@ -3,6 +3,7 @@ package com.beyondtheapex.crust.native_bridge;
 import com.beyondtheapex.crust.generated.CrustNative;
 
 import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
@@ -19,6 +20,11 @@ import java.nio.ByteOrder;
  * - nonEmptyBlockCount: short (2字节)
  * - blockStates: PalettedContainer (调色板压缩)
  * - biomes: PalettedContainer (调色板压缩)
+ * 
+ * 注意：旧的 handle-based API 已被移除，请使用 column-based API：
+ * - encodeColumnSection(columnPtr, sectionY, ...)
+ * - decodeColumnSection(columnPtr, sectionY, ...)
+ * - calculateColumnSectionEncodedSize(columnPtr, sectionY)
  */
 @SuppressWarnings("preview")
 public class CrustNetworkCodec {
@@ -30,211 +36,116 @@ public class CrustNetworkCodec {
     public static final int LIGHT_DATA_SIZE = 2048;
     
     // ========================================================================
-    // Section 直接编解码
+    // Column-based Section 编解码 (Per-World 架构)
     // ========================================================================
     
-    /**
-     * 直接从 C++ Section 编码到网络格式
-     * 
-     * 编码流程：
-     * 1. 获取 Section 的 SectionData（如果需要会自动 inflate）
-     * 2. 编码 nonEmptyBlockCount (short)
-     * 3. 编码 blockStates PalettedContainer
-     * 4. 编码 biomes PalettedContainer
-     * 
-     * @param outputBuffer 输出缓冲区（建议 16KB）
-     * @param sectionHandle Section 句柄
-     * @return 写入的字节数，失败返回 -1
-     */
-    public static int encodeSectionDirect(MemorySegment outputBuffer, int sectionHandle) {
-        if (NativeLoader.isNotInitialized()) return -100;
+    // 手动绑定新 API（等待 jextract 重新生成）
+    private static final MethodHandle crust_encodeColumnSection;
+    private static final MethodHandle crust_decodeColumnSection;
+    private static final MethodHandle crust_calculateColumnSectionEncodedSize;
+    
+    static {
+        Linker linker = Linker.nativeLinker();
+        // 使用 loaderLookup 获取已加载库的符号（与 CrustNative 相同的方式）
+        SymbolLookup lookup = SymbolLookup.loaderLookup()
+            .or(Linker.nativeLinker().defaultLookup());
+        
+        MethodHandle encodeHandle = null;
+        MethodHandle decodeHandle = null;
+        MethodHandle calcSizeHandle = null;
+        
         try {
-            return CrustNative.crust_encodeSectionDirect(
-                outputBuffer,
-                (int) outputBuffer.byteSize(),
-                sectionHandle
-            );
-        } catch (Throwable t) {
-            com.beyondtheapex.crust.Crust.LOGGER.error("[Crust] encodeSectionDirect exception: {}", t.getMessage(), t);
-            return -200;
-        }
-    }
-    
-    /**
-     * 直接从 C++ Section 编码到 ByteBuffer
-     * 
-     * @param buffer Java ByteBuffer（直接缓冲区效率更高）
-     * @param sectionHandle Section 句柄
-     * @return 写入的字节数，失败返回 -1
-     */
-    public static int encodeSectionDirect(ByteBuffer buffer, int sectionHandle) {
-        if (!buffer.isDirect()) {
-            throw new IllegalArgumentException("Buffer must be direct");
-        }
-        MemorySegment segment = MemorySegment.ofBuffer(buffer);
-        int bytesWritten = encodeSectionDirect(segment, sectionHandle);
-        if (bytesWritten > 0) {
-            buffer.position(buffer.position() + bytesWritten);
-        }
-        return bytesWritten;
-    }
-    
-    /**
-     * 直接从 C++ Section 编码到 Netty ByteBuf
-     * 
-     * @param buf Netty ByteBuf
-     * @param sectionHandle Section 句柄
-     * @return 写入的字节数，失败返回 -1
-     */
-    public static int encodeSectionToNetty(io.netty.buffer.ByteBuf buf, int sectionHandle) {
-        if (NativeLoader.isNotInitialized()) return -100;
-        
-        // 确定编码大小
-        int encodedSize = calculateSectionEncodedSize(sectionHandle);
-        if (encodedSize <= 0) {
-            return -1;
-        }
-        
-        // 确保容量
-        buf.ensureWritable(encodedSize);
-        
-        int writerIndex = buf.writerIndex();
-        
-        // 尝试使用 direct buffer 如果可用
-        if (buf.hasMemoryAddress()) {
-            // 直接写入 native memory
-            long address = buf.memoryAddress() + writerIndex;
-            MemorySegment segment = MemorySegment.ofAddress(address).reinterpret(encodedSize);
-            int bytesWritten = encodeSectionDirect(segment, sectionHandle);
-            if (bytesWritten > 0) {
-                buf.writerIndex(writerIndex + bytesWritten);
-                return bytesWritten;
+            // int32_t crust_encodeColumnSection(void* columnPtr, int sectionY, uint8_t* outputBuffer, int32_t bufferSize)
+            var encodeAddr = lookup.find("crust_encodeColumnSection");
+            if (encodeAddr.isPresent()) {
+                encodeHandle = linker.downcallHandle(
+                    encodeAddr.get(),
+                    FunctionDescriptor.of(
+                        ValueLayout.JAVA_INT,      // return
+                        ValueLayout.ADDRESS,       // columnPtr
+                        ValueLayout.JAVA_INT,      // sectionY
+                        ValueLayout.ADDRESS,       // outputBuffer
+                        ValueLayout.JAVA_INT       // bufferSize
+                    )
+                );
             }
-            return bytesWritten;
+            
+            // int32_t crust_decodeColumnSection(void* columnPtr, int sectionY, const uint8_t* inputBuffer, int32_t bufferSize)
+            var decodeAddr = lookup.find("crust_decodeColumnSection");
+            if (decodeAddr.isPresent()) {
+                decodeHandle = linker.downcallHandle(
+                    decodeAddr.get(),
+                    FunctionDescriptor.of(
+                        ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_INT
+                    )
+                );
+            }
+            
+            // int32_t crust_calculateColumnSectionEncodedSize(void* columnPtr, int sectionY)
+            var calcSizeAddr = lookup.find("crust_calculateColumnSectionEncodedSize");
+            if (calcSizeAddr.isPresent()) {
+                calcSizeHandle = linker.downcallHandle(
+                    calcSizeAddr.get(),
+                    FunctionDescriptor.of(
+                        ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS,
+                        ValueLayout.JAVA_INT
+                    )
+                );
+            }
+        } catch (Throwable t) {
+            com.beyondtheapex.crust.Crust.LOGGER.warn("[Crust] Failed to bind column codec APIs: {}", t.getMessage());
         }
         
-        // 回退：使用 nio buffer
-        if (buf.nioBufferCount() > 0) {
-            ByteBuffer nioBuffer = buf.internalNioBuffer(writerIndex, encodedSize);
-            if (nioBuffer.isDirect()) {
-                MemorySegment segment = MemorySegment.ofBuffer(nioBuffer);
-                int bytesWritten = encodeSectionDirect(segment, sectionHandle);
-                if (bytesWritten > 0) {
-                    buf.writerIndex(writerIndex + bytesWritten);
-                    return bytesWritten;
-                }
-                return bytesWritten;
-            }
-        }
-        
-        // 最后回退：分配临时 direct buffer
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment tempBuffer = arena.allocate(encodedSize);
-            int bytesWritten = encodeSectionDirect(tempBuffer, sectionHandle);
-            if (bytesWritten > 0) {
-                // 复制到 ByteBuf
-                for (int i = 0; i < bytesWritten; i++) {
-                    buf.writeByte(tempBuffer.get(java.lang.foreign.ValueLayout.JAVA_BYTE, i));
-                }
-                return bytesWritten;
-            }
-            return bytesWritten;
-        }
+        crust_encodeColumnSection = encodeHandle;
+        crust_decodeColumnSection = decodeHandle;
+        crust_calculateColumnSectionEncodedSize = calcSizeHandle;
     }
     
     /**
-     * 从网络格式解码到 C++ Section
+     * 通过 Column 指针编码 Section 到网络格式
      * 
-     * @param inputBuffer 输入缓冲区
-     * @param sectionHandle Section 句柄
-     * @return 读取的字节数，失败返回 -1
-     */
-    public static int decodeSectionDirect(MemorySegment inputBuffer, int sectionHandle) {
-        if (NativeLoader.isNotInitialized()) return -1;
-        try {
-            return CrustNative.crust_decodeSectionDirect(
-                inputBuffer,
-                (int) inputBuffer.byteSize(),
-                sectionHandle
-            );
-        } catch (Throwable t) {
-            t.printStackTrace();
-            return -1;
-        }
-    }
-    
-    /**
-     * 计算 Section 编码后的大小
-     * 
-     * @param sectionHandle Section 句柄
-     * @return 编码后的字节数
-     */
-    public static int calculateSectionEncodedSize(int sectionHandle) {
-        if (NativeLoader.isNotInitialized()) return -1;
-        try {
-            return CrustNative.crust_calculateSectionEncodedSizeDirect(sectionHandle);
-        } catch (Throwable t) {
-            t.printStackTrace();
-            return -1;
-        }
-    }
-    
-    // ========================================================================
-    // 基于指针的 Section 编解码 API（新版）
-    // ========================================================================
-    
-    /**
-     * 计算 Section 编码后的大小（基于指针）
-     * 
-     * @param sectionPtr Section 指针
-     * @return 编码后的字节数，失败返回 -1
-     */
-    public static int calculateSectionEncodedSizeByPtr(MemorySegment sectionPtr) {
-        if (NativeLoader.isNotInitialized()) return -1;
-        if (sectionPtr == null || sectionPtr.equals(MemorySegment.NULL)) return -1;
-        try {
-            return CrustNative.crust_calculateEncodedSizeByPtr(sectionPtr);
-        } catch (Throwable t) {
-            t.printStackTrace();
-            return -1;
-        }
-    }
-    
-    /**
-     * 直接从 C++ Section 编码到 MemorySegment（基于指针）
-     * 
+     * @param columnPtr ChunkColumn 指针（通过 crust_getChunkColumnAddress 获取）
+     * @param sectionY Section Y 坐标 [-128, 127]
      * @param outputBuffer 输出缓冲区
-     * @param sectionPtr Section 指针
      * @return 写入的字节数，失败返回 -1
      */
-    public static int encodeSectionByPtr(MemorySegment outputBuffer, MemorySegment sectionPtr) {
+    public static int encodeColumnSection(MemorySegment columnPtr, int sectionY, MemorySegment outputBuffer) {
         if (NativeLoader.isNotInitialized()) return -100;
-        if (sectionPtr == null || sectionPtr.equals(MemorySegment.NULL)) return -1;
+        if (columnPtr == null || columnPtr.equals(MemorySegment.NULL)) return -1;
+        if (crust_encodeColumnSection == null) return -101;
+        
         try {
-            return CrustNative.crust_encodeSectionByPtr(
-                sectionPtr,
+            return (int) crust_encodeColumnSection.invokeExact(
+                columnPtr,
+                sectionY,
                 outputBuffer,
                 (int) outputBuffer.byteSize()
             );
         } catch (Throwable t) {
-            com.beyondtheapex.crust.Crust.LOGGER.error("[Crust] encodeSectionByPtr exception: {}", t.getMessage(), t);
+            com.beyondtheapex.crust.Crust.LOGGER.error("[Crust] encodeColumnSection exception: {}", t.getMessage(), t);
             return -200;
         }
     }
     
     /**
-     * 直接从 C++ Section 编码到 Netty ByteBuf（基于指针）
+     * 通过 Column 指针编码 Section 到 Netty ByteBuf
      * 
+     * @param columnPtr ChunkColumn 指针
+     * @param sectionY Section Y 坐标
      * @param buf Netty ByteBuf
-     * @param sectionPtr Section 指针
      * @return 写入的字节数，失败返回 -1
      */
-    public static int encodeSectionToNettyByPtr(io.netty.buffer.ByteBuf buf, MemorySegment sectionPtr) {
+    public static int encodeColumnSectionToNetty(MemorySegment columnPtr, int sectionY, io.netty.buffer.ByteBuf buf) {
         if (NativeLoader.isNotInitialized()) return -100;
-        if (sectionPtr == null || sectionPtr.equals(MemorySegment.NULL)) return -1;
+        if (columnPtr == null || columnPtr.equals(MemorySegment.NULL)) return -1;
         
         // 确定编码大小
-        int encodedSize = calculateSectionEncodedSizeByPtr(sectionPtr);
+        int encodedSize = calculateColumnSectionEncodedSize(columnPtr, sectionY);
         if (encodedSize <= 0) {
             return -1;
         }
@@ -246,13 +157,11 @@ public class CrustNetworkCodec {
         
         // 尝试使用 direct buffer 如果可用
         if (buf.hasMemoryAddress()) {
-            // 直接写入 native memory
             long address = buf.memoryAddress() + writerIndex;
             MemorySegment segment = MemorySegment.ofAddress(address).reinterpret(encodedSize);
-            int bytesWritten = encodeSectionByPtr(segment, sectionPtr);
+            int bytesWritten = encodeColumnSection(columnPtr, sectionY, segment);
             if (bytesWritten > 0) {
                 buf.writerIndex(writerIndex + bytesWritten);
-                return bytesWritten;
             }
             return bytesWritten;
         }
@@ -262,10 +171,9 @@ public class CrustNetworkCodec {
             ByteBuffer nioBuffer = buf.internalNioBuffer(writerIndex, encodedSize);
             if (nioBuffer.isDirect()) {
                 MemorySegment segment = MemorySegment.ofBuffer(nioBuffer);
-                int bytesWritten = encodeSectionByPtr(segment, sectionPtr);
+                int bytesWritten = encodeColumnSection(columnPtr, sectionY, segment);
                 if (bytesWritten > 0) {
                     buf.writerIndex(writerIndex + bytesWritten);
-                    return bytesWritten;
                 }
                 return bytesWritten;
             }
@@ -274,15 +182,59 @@ public class CrustNetworkCodec {
         // 最后回退：分配临时 direct buffer
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment tempBuffer = arena.allocate(encodedSize);
-            int bytesWritten = encodeSectionByPtr(tempBuffer, sectionPtr);
+            int bytesWritten = encodeColumnSection(columnPtr, sectionY, tempBuffer);
             if (bytesWritten > 0) {
-                // 复制到 ByteBuf
                 for (int i = 0; i < bytesWritten; i++) {
-                    buf.writeByte(tempBuffer.get(java.lang.foreign.ValueLayout.JAVA_BYTE, i));
+                    buf.writeByte(tempBuffer.get(ValueLayout.JAVA_BYTE, i));
                 }
-                return bytesWritten;
             }
             return bytesWritten;
+        }
+    }
+    
+    /**
+     * 通过 Column 指针从网络格式解码到 Section
+     * 
+     * @param columnPtr ChunkColumn 指针
+     * @param sectionY Section Y 坐标
+     * @param inputBuffer 输入缓冲区
+     * @return 读取的字节数，失败返回 -1
+     */
+    public static int decodeColumnSection(MemorySegment columnPtr, int sectionY, MemorySegment inputBuffer) {
+        if (NativeLoader.isNotInitialized()) return -100;
+        if (columnPtr == null || columnPtr.equals(MemorySegment.NULL)) return -1;
+        if (crust_decodeColumnSection == null) return -101;
+        
+        try {
+            return (int) crust_decodeColumnSection.invokeExact(
+                columnPtr,
+                sectionY,
+                inputBuffer,
+                (int) inputBuffer.byteSize()
+            );
+        } catch (Throwable t) {
+            com.beyondtheapex.crust.Crust.LOGGER.error("[Crust] decodeColumnSection exception: {}", t.getMessage(), t);
+            return -200;
+        }
+    }
+    
+    /**
+     * 通过 Column 指针计算 Section 编码后的大小
+     * 
+     * @param columnPtr ChunkColumn 指针
+     * @param sectionY Section Y 坐标
+     * @return 编码后的字节数，失败返回 -1
+     */
+    public static int calculateColumnSectionEncodedSize(MemorySegment columnPtr, int sectionY) {
+        if (NativeLoader.isNotInitialized()) return -100;
+        if (columnPtr == null || columnPtr.equals(MemorySegment.NULL)) return -1;
+        if (crust_calculateColumnSectionEncodedSize == null) return -101;
+        
+        try {
+            return (int) crust_calculateColumnSectionEncodedSize.invokeExact(columnPtr, sectionY);
+        } catch (Throwable t) {
+            com.beyondtheapex.crust.Crust.LOGGER.error("[Crust] calculateColumnSectionEncodedSize exception: {}", t.getMessage(), t);
+            return -200;
         }
     }
     

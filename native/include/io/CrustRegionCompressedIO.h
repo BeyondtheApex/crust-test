@@ -30,6 +30,12 @@ namespace crust {
 class World;
 class ChunkColumn;
 class Section;
+class SectionDataPool;
+class BlobStore;
+class ContainerPagePool;
+class UnifiedComplexDataStore;
+class EntityRegistry;
+class BlockEntityRegistry;
 
 namespace io {
 
@@ -95,10 +101,12 @@ private:
     std::vector<uint8_t> serializeChunk(ChunkColumn* chunk);
     
     // 序列化 Section 到字节流
-    void serializeSection(std::vector<uint8_t>& buffer, Section* section, int8_t sectionY);
+    void serializeSection(std::vector<uint8_t>& buffer, Section* section, int8_t sectionY, SectionDataPool& pool);
     
     // 序列化 Section 复杂数据
-    void serializeSectionComplexData(Section* section, int32_t chunkX, int32_t chunkZ, int8_t sectionY);
+    void serializeSectionComplexData(Section* section, int32_t chunkX, int32_t chunkZ, int8_t sectionY, 
+                                      UnifiedComplexDataStore& complexStore, ContainerPagePool& containerPool, BlobStore& blobStore,
+                                      EntityRegistry& entityRegistry, BlockEntityRegistry& blockEntityRegistry);
 };
 
 // ============================================================================
@@ -226,7 +234,7 @@ private:
                           int32_t targetCx, int32_t targetCz) const;
     
     // 反序列化复杂数据到 Section
-    bool deserializeComplexDataToSection(Section* section, int32_t chunkX, int32_t chunkZ, 
+    bool deserializeComplexDataToSection(World* world, Section* section, int32_t chunkX, int32_t chunkZ, 
                                           int8_t sectionY) const;
     
     // 解压复杂数据块

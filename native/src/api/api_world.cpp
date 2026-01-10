@@ -33,6 +33,10 @@ CRUST_API void crust_destroyWorld(int worldId) {
 
 CRUST_API void crust_destroyAllWorlds() {
     WorldManager::getInstance().destroyAll();
+    
+    // 同时清理 GlobalPools（注销 ProcessRegistry 等）
+    GlobalPools::getInstance().cleanup();
+    g_globalPoolsInitialized.store(false);  // 重置状态，允许下次重新初始化
 }
 
 CRUST_API void* crust_getWorld(int worldId) {

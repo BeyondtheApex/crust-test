@@ -23,8 +23,8 @@ MapPlugin::MapPlugin(IVoxelSource* source)
 void MapPlugin::initialize(IVoxelSource* source) {
     source_ = source;
     
-    // 添加默认图层
-    addLayer(std::make_unique<TerrainColorLayer>());
+    // 添加默认图层 - 将 source 传递给需要数据访问的图层
+    addLayer(std::make_unique<TerrainColorLayer>(source_));
     
     // 创建并添加 SectionMarkLayer
     auto sectionMarkLayer = std::make_unique<SectionMarkLayer>();

@@ -6,8 +6,10 @@
  */
 
 #include "SharedMemoryBackend.h"
+#include "ProcessRegistryClient.h"  // 进程发现
 #include <memory/SharedMemoryArena.h>  // MasterHeader, PoolArenaInfo, ShmHandle
-#include <world/SharedRegionTable.h>   // SharedRegionTable
+#include <world/RegionTable.h>  // RegionTableHeader, RTRegionPage
+// Note: SharedRegionTable 已废弃，RegionTable 现在是 Per-World 的
 #include <BlockStateRegistry.h>  // SharedBlockRegistry
 #include <ipc/IpcRingBuffer.h>   // IPC 通信
 #include <ipc/IpcWatchdog.h>     // IPC 健康监控
@@ -23,8 +25,8 @@ static ipc::IpcRingBuffer g_ipcClient;
 // IPC Watchdog 实例 (用于健康监控)
 static ipc::IpcWatchdog g_ipcWatchdog;
 
-// SharedRegionTable 实例 (用于直接查询 chunk 状态)
-static world::SharedRegionTable g_regionTable;
+// Note: SharedRegionTable 已移除，RegionTable 现在是 Per-World 的
+// GUI 需要通过 Per-World 共享内存或 IPC 查询获取 chunk 状态
 
 // ============================================================================
 // 句柄常量 (与 FixedObjectPool 保持一致)
@@ -67,114 +69,56 @@ bool SharedMemoryBackend::connect() {
     if (connected_) return true;
     
 #ifdef _WIN32
-    baseName_ = "Local\\crust_world_memory";
-    
-    // 1. 打开 Master 段 (段0)
-    HANDLE hMapping = OpenFileMappingW(FILE_MAP_READ, FALSE, L"Local\\crust_world_memory");
-    if (!hMapping) {
-        return false;  // 主进程未启动
+    // 尝试自动发现第一个可用的进程和世界
+    ProcessRegistryClient registry;
+    if (!registry.open()) {
+        return false;  // 没有游戏进程运行
     }
     
-    // 先映射 header 获取大小
-    void* headerView = MapViewOfFile(hMapping, FILE_MAP_READ, 0, 0, 
-                                      memory::MASTER_HEADER_SIZE);
-    if (!headerView) {
-        CloseHandle(hMapping);
-        return false;
+    auto processes = registry.getActiveProcesses(false, 5000);
+    if (processes.empty()) {
+        return false;  // 没有活跃进程
     }
     
-    auto* header = static_cast<const memory::MasterHeader*>(headerView);
-    
-    // 验证 magic 和 version
-    if (header->base.magic != memory::SHARED_ARENA_MAGIC) {
-        UnmapViewOfFile(headerView);
-        CloseHandle(hMapping);
-        return false;
-    }
-    
-    // 检查版本兼容性 (版本2支持多段)
-    if (header->base.version < 2) {
-        UnmapViewOfFile(headerView);
-        CloseHandle(hMapping);
-        return false;  // 需要新版本
-    }
-    
-    size_t segmentSize = static_cast<size_t>(header->base.segmentSize);
-    UnmapViewOfFile(headerView);
-    
-    // 重新映射完整区域
-    void* base = MapViewOfFile(hMapping, FILE_MAP_READ, 0, 0, segmentSize);
-    if (!base) {
-        CloseHandle(hMapping);
-        return false;
-    }
-    
-    // 添加到段列表
-    MemorySegment seg;
-    seg.baseAddress = base;
-    seg.size = segmentSize;
-    seg.name = baseName_;
-    seg.hMapping = hMapping;
-    segments_.push_back(std::move(seg));
-    
-    // 2. 检查并打开其他已存在的段
-    checkAndOpenNewSegments();
-    
-    // 3. 打开 Block Registry (可选 - 可能还不存在)
-    hBlockRegistry_ = OpenFileMappingW(FILE_MAP_READ, FALSE, L"Local\\crust_block_registry");
-    if (hBlockRegistry_) {
-        // BlockRegistry 大小是固定的
-        blockRegistrySize_ = sizeof(SharedBlockRegistry);
-        blockRegistryBase_ = MapViewOfFile(hBlockRegistry_, FILE_MAP_READ, 0, 0, blockRegistrySize_);
-        if (!blockRegistryBase_) {
-            CloseHandle(hBlockRegistry_);
-            hBlockRegistry_ = nullptr;
+    // 找到第一个有世界的进程
+    for (const auto& proc : processes) {
+        if (!proc.worlds.empty()) {
+            const auto& world = proc.worlds[0];
+            
+            // 连接到这个世界
+            if (!connectToInstance(world.sharedMemoryName.c_str())) {
+                continue;
+            }
+            
+            // 连接 IPC
+            if (!proc.ipcChannelName.empty()) {
+                connectToIpcChannel(proc.ipcChannelName.c_str());
+            }
+            
+            // 打开 Block Registry (如果有)
+            if (!proc.blockRegistryName.empty()) {
+                int len = MultiByteToWideChar(CP_UTF8, 0, proc.blockRegistryName.c_str(), -1, nullptr, 0);
+                std::wstring wBlockRegName(len, L'\0');
+                MultiByteToWideChar(CP_UTF8, 0, proc.blockRegistryName.c_str(), -1, &wBlockRegName[0], len);
+                
+                hBlockRegistry_ = OpenFileMappingW(FILE_MAP_READ, FALSE, wBlockRegName.c_str());
+                if (hBlockRegistry_) {
+                    blockRegistrySize_ = sizeof(SharedBlockRegistry);
+                    blockRegistryBase_ = MapViewOfFile(hBlockRegistry_, FILE_MAP_READ, 0, 0, blockRegistrySize_);
+                    if (!blockRegistryBase_) {
+                        CloseHandle(hBlockRegistry_);
+                        hBlockRegistry_ = nullptr;
+                    }
+                }
+            }
+            
+            return true;
         }
     }
     
-    // 4. 连接 IPC 通道 (用于查询)
-    if (!g_ipcClient.isInitialized()) {
-        g_ipcClient.connect(IPC_NAME);
-    }
-    
-    // 5. 初始化 Watchdog 并开始监控
-    if (g_ipcClient.isInitialized()) {
-        g_ipcWatchdog.attachClient(&g_ipcClient, IPC_NAME);
-        
-        // 配置 Watchdog
-        ipc::IpcWatchdogConfig config;
-        config.heartbeatIntervalMs = 1000;       // 1秒检测一次
-        config.heartbeatTimeoutMs = 5000;        // 5秒无响应视为超时
-        config.maxConsecutiveFailures = 3;       // 连续3次失败触发恢复
-        config.autoSoftReset = true;             // 自动软重启
-        config.autoReconnect = true;             // 自动重连
-        config.reconnectDelayMs = 1000;          // 重连延迟1秒
-        config.maxReconnectAttempts = 10;        // 最多尝试10次
-        g_ipcWatchdog.setConfig(config);
-        
-        g_ipcWatchdog.startMonitoring();
-    }
-    
-    // 6. 附加 DirtyTracker (只读)
-    if (!segments_.empty()) {
-        auto* masterHeader = static_cast<const memory::MasterHeader*>(segments_[0].baseAddress);
-        if (masterHeader->dirtyTrackerOffset > 0 && masterHeader->dirtyTrackerSize > 0) {
-            void* dirtyTrackerBase = static_cast<char*>(segments_[0].baseAddress) + masterHeader->dirtyTrackerOffset;
-            dirtyTracker_.attach(dirtyTrackerBase, true);  // readOnly = true
-        }
-        
-        // 7. 附加 RegionTable (只读)
-        if (masterHeader->regionTableOffset > 0 && masterHeader->regionTableSize > 0) {
-            void* regionTableBase = static_cast<char*>(segments_[0].baseAddress) + masterHeader->regionTableOffset;
-            g_regionTable.attach(regionTableBase, true);  // readOnly = true
-        }
-    }
-    
-    connected_ = true;
-    return true;
+    return false;  // 没有找到可用的世界
 #else
-    // Linux/POSIX 实现暂时不支持
-    return false;
+    return false;  // Linux/POSIX 暂不支持
 #endif
 }
 
@@ -184,8 +128,9 @@ void SharedMemoryBackend::disconnect() {
     // 停止 Watchdog 监控
     g_ipcWatchdog.stopMonitoring();
     
-    // 断开 RegionTable (在 unmap 内存之前)
-    g_regionTable.detach();
+    // 断开 RegionTable (只是清除指针，内存随共享内存一起释放)
+    regionTableBase_ = nullptr;
+    regionTableSize_ = 0;
     
     // 断开 DirtyTracker (在 unmap 内存之前)
     dirtyTracker_.detach();
@@ -228,13 +173,16 @@ bool SharedMemoryBackend::connectToInstance(const char* instanceName) {
     }
     
 #ifdef _WIN32
-    // 使用固定的共享内存基础名称
-    baseName_ = "Local\\crust_world_memory";
-    static constexpr wchar_t WORLD_MEMORY_NAME_W[] = L"Local\\crust_world_memory";
-    static constexpr wchar_t BLOCK_REGISTRY_NAME_W[] = L"Local\\crust_block_registry";
+    // instanceName 应该是完整的共享内存名称，如 "Local\\crust_world_1_12345_memory"
+    baseName_ = instanceName;
+    
+    // 转换为宽字符
+    int len = MultiByteToWideChar(CP_UTF8, 0, instanceName, -1, nullptr, 0);
+    std::wstring wInstanceName(len, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, instanceName, -1, &wInstanceName[0], len);
     
     // 1. 打开 Master 段 (段0)
-    HANDLE hMapping = OpenFileMappingW(FILE_MAP_READ, FALSE, WORLD_MEMORY_NAME_W);
+    HANDLE hMapping = OpenFileMappingW(FILE_MAP_READ, FALSE, wInstanceName.c_str());
     if (!hMapping) {
         return false;  // 共享内存不存在
     }
@@ -278,27 +226,95 @@ bool SharedMemoryBackend::connectToInstance(const char* instanceName) {
     // 检查并打开其他已存在的段
     checkAndOpenNewSegments();
     
-    // 2. 打开 Block Registry (可选)
-    hBlockRegistry_ = OpenFileMappingW(FILE_MAP_READ, FALSE, BLOCK_REGISTRY_NAME_W);
-    if (hBlockRegistry_) {
-        blockRegistrySize_ = sizeof(SharedBlockRegistry);
-        blockRegistryBase_ = MapViewOfFile(hBlockRegistry_, FILE_MAP_READ, 0, 0, blockRegistrySize_);
-        if (!blockRegistryBase_) {
-            CloseHandle(hBlockRegistry_);
-            hBlockRegistry_ = nullptr;
+    // 附加 DirtyTracker 和 RegionTable (从 MasterHeader 中获取偏移量)
+    if (!segments_.empty()) {
+        auto* masterHeader = static_cast<const memory::MasterHeader*>(segments_[0].baseAddress);
+        
+        // 附加 DirtyTracker (只读)
+        if (masterHeader->dirtyTrackerOffset > 0 && masterHeader->dirtyTrackerSize > 0) {
+            void* dirtyTrackerBase = static_cast<char*>(segments_[0].baseAddress) + masterHeader->dirtyTrackerOffset;
+            dirtyTracker_.attach(dirtyTrackerBase, true);  // readOnly = true
+        }
+        
+        // 附加 RegionTable (只读)
+        if (masterHeader->regionTableOffset > 0 && masterHeader->regionTableSize > 0) {
+            regionTableBase_ = static_cast<char*>(segments_[0].baseAddress) + masterHeader->regionTableOffset;
+            regionTableSize_ = static_cast<size_t>(masterHeader->regionTableSize);
         }
     }
     
-    // 3. 连接 IPC 通道
-    if (!g_ipcClient.isInitialized()) {
-        g_ipcClient.connect("Local\\crust_ipc");
-    }
+    // BlockRegistry 和 IPC 通道由调用方负责连接
+    // 使用 connectToBlockRegistry() 和 connectToIpcChannel()
     
     connected_ = true;
     connectedInstanceName_ = instanceName;
     return true;
 #else
     // Linux/POSIX 实现暂时不支持
+    return false;
+#endif
+}
+
+bool SharedMemoryBackend::connectToIpcChannel(const char* ipcChannelName) {
+    if (!ipcChannelName || ipcChannelName[0] == '\0') {
+        return false;
+    }
+    
+    // 如果已连接相同通道，直接返回成功
+    if (g_ipcClient.isInitialized()) {
+        // 注意：IpcRingBuffer 目前不支持查询当前连接的名称
+        // 暂时每次都重连
+    }
+    
+    // 连接到指定的 IPC 通道
+    if (!g_ipcClient.connect(ipcChannelName)) {
+        return false;
+    }
+    
+    // 更新 Watchdog 并启动监控
+    g_ipcWatchdog.attachClient(&g_ipcClient, ipcChannelName);
+    g_ipcWatchdog.startMonitoring();
+    
+    return true;
+}
+
+bool SharedMemoryBackend::connectToBlockRegistry(const char* blockRegistryName) {
+#ifdef _WIN32
+    if (!blockRegistryName || blockRegistryName[0] == '\0') {
+        return false;
+    }
+    
+    // 如果已有 BlockRegistry 连接，先断开
+    if (blockRegistryBase_) {
+        UnmapViewOfFile(blockRegistryBase_);
+        blockRegistryBase_ = nullptr;
+    }
+    if (hBlockRegistry_) {
+        CloseHandle(hBlockRegistry_);
+        hBlockRegistry_ = nullptr;
+    }
+    
+    // 转换为宽字符
+    int len = MultiByteToWideChar(CP_UTF8, 0, blockRegistryName, -1, nullptr, 0);
+    std::wstring wBlockRegName(len, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, blockRegistryName, -1, &wBlockRegName[0], len);
+    
+    // 打开 BlockRegistry 共享内存
+    hBlockRegistry_ = OpenFileMappingW(FILE_MAP_READ, FALSE, wBlockRegName.c_str());
+    if (!hBlockRegistry_) {
+        return false;
+    }
+    
+    blockRegistrySize_ = sizeof(SharedBlockRegistry);
+    blockRegistryBase_ = MapViewOfFile(hBlockRegistry_, FILE_MAP_READ, 0, 0, blockRegistrySize_);
+    if (!blockRegistryBase_) {
+        CloseHandle(hBlockRegistry_);
+        hBlockRegistry_ = nullptr;
+        return false;
+    }
+    
+    return true;
+#else
     return false;
 #endif
 }
@@ -460,46 +476,20 @@ WorldStats SharedMemoryBackend::getWorldStats() {
 
 void SharedMemoryBackend::queryChunkHandles(const int32_t* positions, uint32_t count,
                                              uint32_t* outHandles) {
-    if (!connected_ || !g_ipcClient.isInitialized()) {
-        for (uint32_t i = 0; i < count; ++i) {
-            outHandles[i] = INVALID_HANDLE;
-        }
-        return;
+    // TODO: 实现通过 IPC 批量查询区块句柄
+    // 目前返回无效句柄
+    for (uint32_t i = 0; i < count; ++i) {
+        outHandles[i] = INVALID_HANDLE;
     }
-    
-    // 使用 IPC 批量查询
-    g_ipcClient.queryChunkHandles(positions, count, outHandles);
 }
 
 std::vector<ChunkInfo> SharedMemoryBackend::getLoadedChunks(int32_t minCx, int32_t minCz,
                                                              int32_t maxCx, int32_t maxCz) {
-    std::vector<ChunkInfo> result;
+    (void)minCx; (void)minCz; (void)maxCx; (void)maxCz;
     
-    if (!connected_ || !g_ipcClient.isInitialized()) {
-        return result;
-    }
-    
-    // 使用 IPC 查询范围内的区块
-    constexpr uint32_t MAX_CHUNKS = 4096;
-    std::vector<ipc::IpcChunkInfo> ipcChunks(MAX_CHUNKS);
-    
-    uint32_t count = g_ipcClient.listLoadedChunksInRange(
-        minCx, minCz, maxCx, maxCz,
-        ipcChunks.data(), MAX_CHUNKS);
-    
-    // 转换格式
-    result.reserve(count);
-    for (uint32_t i = 0; i < count; ++i) {
-        ChunkInfo info{};
-        info.cx = ipcChunks[i].cx;
-        info.cz = ipcChunks[i].cz;
-        info.handle = ipcChunks[i].handle;
-        info.sectionMask = ipcChunks[i].sectionMask;
-        info.isLoaded = (ipcChunks[i].handle != INVALID_HANDLE);
-        result.push_back(info);
-    }
-    
-    return result;;
+    // TODO: 实现通过 IPC 查询范围内的区块
+    // 目前返回空列表
+    return {};
 }
 
 std::vector<PoolStats> SharedMemoryBackend::getPoolStats() {
@@ -573,6 +563,54 @@ std::vector<PoolStats> SharedMemoryBackend::getPoolStats() {
 
 // ============================================================================
 // 共享内存直接访问 (核心功能)
+// ============================================================================
+// RegionTable 访问
+// ============================================================================
+
+uint32_t SharedMemoryBackend::getChunkHandle(int cx, int cz) const {
+    if (!regionTableBase_ || regionTableSize_ == 0) {
+        return 0xFFFFFFFF;  // 无效句柄
+    }
+    
+    // RegionTable 结构：RegionTableHeader + RTRegionPage[RT_MAX_REGION_PAGES]
+    auto* header = static_cast<const world::RegionTableHeader*>(regionTableBase_);
+    
+    // 验证 magic
+    if (header->magic != world::RT_MAGIC) {
+        return 0xFFFFFFFF;
+    }
+    
+    // 计算 Region 坐标
+    int rx = cx >> world::RT_REGION_CHUNK_BITS;
+    int rz = cz >> world::RT_REGION_CHUNK_BITS;
+    
+    // 计算哈希桶索引
+    uint32_t hash = static_cast<uint32_t>((rx * 73856093) ^ (rz * 19349663)) & world::RT_HASH_BUCKET_MASK;
+    
+    // 遍历哈希链表
+    const auto* pages = reinterpret_cast<const world::RTRegionPage*>(
+        static_cast<const char*>(regionTableBase_) + sizeof(world::RegionTableHeader));
+    
+    uint32_t pageIdx = header->hashBuckets[hash].load(std::memory_order_acquire);
+    while (pageIdx != 0 && pageIdx <= world::RT_MAX_REGION_PAGES) {
+        const auto& page = pages[pageIdx - 1];  // 页索引从 1 开始
+        
+        if (page.rx == rx && page.rz == rz && 
+            page.flags.load(std::memory_order_acquire) == world::RTRegionPage::FLAG_IN_USE) {
+            // 找到 Region，获取 Chunk 句柄
+            int localX = cx & world::RT_REGION_CHUNK_MASK;
+            int localZ = cz & world::RT_REGION_CHUNK_MASK;
+            return page.handles[localZ][localX];
+        }
+        
+        pageIdx = page.nextPage.load(std::memory_order_acquire);
+    }
+    
+    return 0xFFFFFFFF;  // 未找到
+}
+
+// ============================================================================
+// Block Registry 和共享数据访问
 // ============================================================================
 
 const SharedBlockRegistry* SharedMemoryBackend::getBlockRegistry() {
@@ -718,20 +756,11 @@ ipc::IpcDiagnostics SharedMemoryBackend::getIpcDiagnostics() const {
 }
 
 // ============================================================================
-// RegionTable 接口实现
+// RegionTable 接口实现 (已废弃 - RegionTable 现在是 Per-World 的)
 // ============================================================================
 
-const world::SharedRegionTable& SharedMemoryBackend::getRegionTable() {
-    return g_regionTable;
-}
-
-uint32_t SharedMemoryBackend::getChunkHandle(int worldId, int cx, int cz) const {
-    return g_regionTable.getChunkHandle(worldId, cx, cz);
-}
-
-uint32_t SharedMemoryBackend::getChunkHandle(int cx, int cz) const {
-    return g_regionTable.getChunkHandle(activeWorldId_, cx, cz);
-}
+// Note: SharedRegionTable 已移除，这些方法现在返回无效值
+// GUI 需要通过 Per-World 共享内存或 IPC 查询获取 chunk 状态
 
 } // namespace gui
 } // namespace crust

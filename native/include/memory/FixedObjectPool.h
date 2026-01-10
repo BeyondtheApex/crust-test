@@ -17,8 +17,8 @@
  * - 32位句柄: [shard:4 | arenaIndex:12 | slotIndex:16]
  * - 最多支持 16 分片，4096 个 Arena，每个 Arena 65536 个 slot
  * 
- * 共享内存模式:
- * - 通过 setSharedMemoryMode() 启用
+ * 共享内存模式 (Per-World):
+ * - 通过 setSharedMemory(arena, poolId) 设置共享内存
  * - Arena 从 SharedMemoryArena 分配，跨进程可访问
  * - STL 容器 (如内部的 vector) 仍使用 mimalloc
  */
@@ -187,7 +187,7 @@ public:
         : allocatedCount_(0)
         , generation_(1)
         , initialized_(false)
-        , useSharedMemory_(false)
+        , sharedArena_(nullptr)
         , sharedPoolId_(memory::SharedPoolId::SECTION_POOL) {
         for (auto& shard : shards_) {
             shard.freeListHead = nullptr;
@@ -203,23 +203,23 @@ public:
     FixedObjectPool& operator=(const FixedObjectPool&) = delete;
     
     // ========================================================================
-    // 共享内存配置
+    // 共享内存配置 (Per-World)
     // ========================================================================
     
     /**
-     * 设置是否使用共享内存
+     * 设置 Per-World 共享内存
      * 必须在 initialize() 之前调用
      * 
-     * @param useShared 是否使用共享内存
+     * @param arena Per-World SharedMemoryArena 指针 (nullptr = 使用 mimalloc)
      * @param poolId 池标识符 (用于调试和区分不同池的数据)
      */
-    void setSharedMemoryMode(bool useShared, memory::SharedPoolId poolId = memory::SharedPoolId::SECTION_POOL) {
+    void setSharedMemory(memory::SharedMemoryArena* arena, memory::SharedPoolId poolId = memory::SharedPoolId::SECTION_POOL) {
         if (initialized_) return;  // 已初始化，不能更改
-        useSharedMemory_ = useShared;
+        sharedArena_ = arena;
         sharedPoolId_ = poolId;
     }
     
-    bool isUsingSharedMemory() const { return useSharedMemory_; }
+    bool isUsingSharedMemory() const { return sharedArena_ != nullptr; }
     
     // ========================================================================
     // 初始化与清理
@@ -774,11 +774,10 @@ private:
         void* ptr = nullptr;
         bool isShared = false;
         
-        if (useSharedMemory_) {
-            // 从共享内存分配 (自动扩容)
-            memory::SharedMemoryArena& sharedArena = memory::getSharedArena();
-            if (sharedArena.isInitialized() && !sharedArena.isReadOnly()) {
-                ptr = sharedArena.allocateArena(
+        if (sharedArena_) {
+            // 从 Per-World 共享内存分配 (自动扩容)
+            if (sharedArena_->isInitialized() && !sharedArena_->isReadOnly()) {
+                ptr = sharedArena_->allocateArena(
                     ACTUAL_ARENA_SIZE, 
                     64, 
                     sharedPoolId_, 
@@ -1071,8 +1070,8 @@ private:
     size_t generation_;
     bool initialized_;
     
-    // 共享内存配置
-    bool useSharedMemory_;
+    // 共享内存配置 (Per-World)
+    memory::SharedMemoryArena* sharedArena_;    // Per-World 共享内存指针 (nullptr = 使用 mimalloc)
     memory::SharedPoolId sharedPoolId_;
     
     // Java 安全句柄相关

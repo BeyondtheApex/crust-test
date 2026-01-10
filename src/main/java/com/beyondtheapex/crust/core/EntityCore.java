@@ -2,6 +2,7 @@ package com.beyondtheapex.crust.core;
 
 import com.beyondtheapex.crust.Crust;
 import com.beyondtheapex.crust.CrustWorldManager;
+import com.beyondtheapex.crust.native_bridge.CrustChunk;
 import com.beyondtheapex.crust.native_bridge.CrustContainerProxy;
 import com.beyondtheapex.crust.native_bridge.CrustEntity;
 import com.beyondtheapex.crust.native_bridge.NativeLoader;
@@ -12,12 +13,12 @@ import net.minecraft.world.Container;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.Level;
 
+import java.lang.foreign.MemorySegment;
 import java.util.UUID;
 
 /**
- * EntityCore - Entity 生命周期管理的核心业务逻辑
+ * EntityCore - Entity 生命周期管理的核心业务逻辑 (Column-based)
  * 
  * 处理：
  * 1. Entity 添加到世界 → 注册到 C++ EntityRegistry
@@ -44,6 +45,24 @@ public class EntityCore {
         return CrustWorldManager.getWorldId(serverLevel);
     }
     
+    /**
+     * 获取 Entity 位置对应的 ChunkColumn 指针
+     * @return columnPtr，失败返回 null
+     */
+    public static MemorySegment getColumnPtrForEntity(Entity entity) {
+        Level level = entity.level();
+        if (level == null || level.isClientSide()) return null;
+        if (!(level instanceof ServerLevel serverLevel)) return null;
+        
+        int worldId = CrustWorldManager.getWorldId(serverLevel);
+        if (worldId < 0) return null;
+        
+        int chunkX = SectionPos.blockToSectionCoord(entity.getX());
+        int chunkZ = SectionPos.blockToSectionCoord(entity.getZ());
+        
+        return CrustChunk.getOrCreateColumnSegment(worldId, chunkX, chunkZ);
+    }
+    
     // ========================================================================
     // Entity 生命周期管理
     // ========================================================================
@@ -66,8 +85,12 @@ public class EntityCore {
         
         // 计算 Section 坐标（使用原版方法确保负坐标正确）
         int sx = SectionPos.blockToSectionCoord(entity.getX());
-        int sy = SectionPos.blockToSectionCoord(entity.getY());
+        int sectionY = SectionPos.blockToSectionCoord(entity.getY());
         int sz = SectionPos.blockToSectionCoord(entity.getZ());
+        
+        // 获取 Column 指针
+        MemorySegment columnPtr = CrustChunk.getOrCreateColumnSegment(worldId, sx, sz);
+        if (columnPtr == null) return CrustEntity.INVALID_HANDLE;
         
         // 获取 UUID
         UUID uuid = entity.getUUID();
@@ -79,7 +102,7 @@ public class EntityCore {
         
         // 调用 C++ API 注册（暂不传 NBT，存档时再序列化）
         int handle = CrustEntity.addEntityEx(
-            worldId, sx, sy, sz,
+            columnPtr, sectionY,
             uuidHigh, uuidLow, typeId,
             null, 0
         );
@@ -95,11 +118,11 @@ public class EntityCore {
     }
     
     /**
-     * Entity 移除时调用
+     * Entity 移除时调用（使用缓存的坐标）
      * 从 C++ EntityRegistry 注销
      * 
      * @param worldId 世界 ID
-     * @param sx, sy, sz Section 坐标
+     * @param sx, sy, sz Section 坐标（sx=chunkX, sz=chunkZ）
      * @param handle C++ handle
      */
     public static void onEntityRemoved(int worldId, int sx, int sy, int sz, int handle) {
@@ -107,8 +130,11 @@ public class EntityCore {
         if (NativeLoader.isNotInitialized()) return;
         if (worldId < 0) return;
         
+        MemorySegment columnPtr = CrustChunk.getColumnSegment(worldId, sx, sz);
+        if (columnPtr == null) return;
+        
         try {
-            CrustEntity.removeEntityByHandle(worldId, sx, sy, sz, handle);
+            CrustEntity.removeEntityByHandle(columnPtr, sy, handle);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] Error removing entity: {}", e.getMessage());
         }
@@ -135,9 +161,15 @@ public class EntityCore {
         // 相同 Section 无需移动
         if (fromSx == toSx && fromSy == toSy && fromSz == toSz) return true;
         
+        // 获取源和目标 Column 指针
+        MemorySegment fromColumnPtr = CrustChunk.getColumnSegment(worldId, fromSx, fromSz);
+        MemorySegment toColumnPtr = CrustChunk.getOrCreateColumnSegment(worldId, toSx, toSz);
+        
+        if (fromColumnPtr == null || toColumnPtr == null) return false;
+        
         try {
             return CrustEntity.moveEntityByHandle(
-                worldId, fromSx, fromSy, fromSz, toSx, toSy, toSz, handle);
+                fromColumnPtr, fromSy, toColumnPtr, toSy, handle);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] Error moving entity: {}", e.getMessage());
             return false;
@@ -158,19 +190,26 @@ public class EntityCore {
     private static void bindContainer(Entity entity, int handle, Container container) {
         if (container.getContainerSize() <= 0) return;
         
+        // 获取 Column 指针
+        MemorySegment columnPtr = getColumnPtrForEntity(entity);
+        if (columnPtr == null) return;
+        
         // 检查是否已有容器代理
         if (entity instanceof CrustContainerAccess access) {
             CrustContainerProxy existingProxy = access.ba_crust$getContainerProxy();
             if (existingProxy != null) {
                 // 已有代理，直接绑定 pageId 到 handle
-                CrustEntity.setContainerByHandle(handle, existingProxy.getPageId());
+                CrustEntity.setContainerByHandle(columnPtr, handle, existingProxy.getPageId());
                 return;
             }
         }
         
         // 创建新的容器代理
+        int worldId = getWorldIdForEntity(entity);
+        if (worldId < 0) return;
+        
         int ownerId = entity.getUUID().hashCode();
-        CrustContainerProxy proxy = CrustContainerProxy.create(container.getContainerSize(), ownerId);
+        CrustContainerProxy proxy = CrustContainerProxy.create(worldId, container.getContainerSize(), ownerId);
         if (proxy == null) {
             Crust.LOGGER.warn("[Crust] Failed to create container proxy for Entity {}", entity.getUUID());
             return;
@@ -185,7 +224,7 @@ public class EntityCore {
         }
         
         // 绑定 pageId 到 Entity handle
-        CrustEntity.setContainerByHandle(handle, proxy.getPageId());
+        CrustEntity.setContainerByHandle(columnPtr, handle, proxy.getPageId());
         
         // 设置代理到 Entity
         if (entity instanceof CrustContainerAccess access) {
@@ -195,17 +234,19 @@ public class EntityCore {
     
     /**
      * 通过 handle 设置 Entity 容器
+     * @param columnPtr ChunkColumn 指针
      */
-    public static boolean setContainerByHandle(int handle, int containerPageId) {
+    public static boolean setContainerByHandle(MemorySegment columnPtr, int handle, int containerPageId) {
         if (handle == CrustEntity.INVALID_HANDLE) return false;
-        return CrustEntity.setContainerByHandle(handle, containerPageId);
+        return CrustEntity.setContainerByHandle(columnPtr, handle, containerPageId);
     }
     
     /**
      * 通过 handle 获取 Entity 容器
+     * @param columnPtr ChunkColumn 指针
      */
-    public static int getContainerByHandle(int handle) {
+    public static int getContainerByHandle(MemorySegment columnPtr, int handle) {
         if (handle == CrustEntity.INVALID_HANDLE) return CrustEntity.INVALID_CONTAINER;
-        return CrustEntity.getContainerByHandle(handle);
+        return CrustEntity.getContainerByHandle(columnPtr, handle);
     }
 }

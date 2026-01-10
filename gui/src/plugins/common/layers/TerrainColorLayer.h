@@ -2,14 +2,14 @@
  * TerrainColorLayer.h - 地形颜色图层
  * 
  * 显示已加载/未加载区块的状态
- * 直接使用 SharedRegionTable 查询 (无限范围，无 IPC 延迟)
+ * 通过 IVoxelSource 接口查询区块状态
  */
 
 #ifndef CRUST_GUI_TERRAIN_COLOR_LAYER_H
 #define CRUST_GUI_TERRAIN_COLOR_LAYER_H
 
 #include <crust/gui/map/IMapLayer.h>
-#include <backends/shared_memory/SharedMemoryBackend.h>
+#include <crust/gui/IVoxelSource.h>
 #include <imgui.h>
 #include <cstdint>
 
@@ -18,8 +18,11 @@ namespace gui {
 
 class TerrainColorLayer : public IMapLayer {
 public:
-    TerrainColorLayer() = default;
+    explicit TerrainColorLayer(IVoxelSource* source = nullptr)
+        : source_(source) {}
     ~TerrainColorLayer() override = default;
+    
+    void setSource(IVoxelSource* source) { source_ = source; }
     
     const char* getName() const override { return "Terrain"; }
     int getZOrder() const override { return 0; }  // 最底层
@@ -39,12 +42,16 @@ public:
                 const MapRenderContext& ctx) override {
         if (!ctx.drawList) return;
         
-        // 直接访问共享内存中的 RegionTable
-        const auto& regionTable = SharedMemoryBackend::getRegionTable();
-        if (!regionTable.isAttached()) {
-            // 未连接时显示提示
+        // 检查数据源
+        if (!source_) {
             ImVec2 center = viewport.worldToScreen(viewport.centerX, viewport.centerZ);
-            ctx.drawList->AddText(center, IM_COL32(255, 100, 100, 255), "RegionTable not connected");
+            ctx.drawList->AddText(center, IM_COL32(255, 100, 100, 255), "No data source");
+            return;
+        }
+        
+        if (!source_->isConnected()) {
+            ImVec2 center = viewport.worldToScreen(viewport.centerX, viewport.centerZ);
+            ctx.drawList->AddText(center, IM_COL32(255, 100, 100, 255), "Not connected - select a world");
             return;
         }
         
@@ -52,43 +59,20 @@ public:
         int minCx, minCz, maxCx, maxCz;
         viewport.getVisibleChunkRange(minCx, minCz, maxCx, maxCz);
         
-        // 计算可见的 Region 范围
-        int minRx = minCx >> world::REGION_CHUNK_BITS;
-        int minRz = minCz >> world::REGION_CHUNK_BITS;
-        int maxRx = maxCx >> world::REGION_CHUNK_BITS;
-        int maxRz = maxCz >> world::REGION_CHUNK_BITS;
-        
         loadedCount_ = 0;
         
-        // 使用 forEachRegionInRange 只遍历可见范围内的 Region
-        regionTable.forEachRegionInRange(
-            ctx.worldId, minRx, minRz, maxRx, maxRz,
-            [&](const world::RegionPage* page, int rx, int rz) {
-                // 使用 ChunkBitIterator 高效遍历 Region 中存在的 Chunk
-                world::ChunkBitIterator it(*page);
-                int localX, localZ;
-                while (it.next(localX, localZ)) {
-                    int cx = (rx << world::REGION_CHUNK_BITS) + localX;
-                    int cz = (rz << world::REGION_CHUNK_BITS) + localZ;
-                    
-                    // 检查是否在可见范围内
-                    if (cx >= minCx && cx <= maxCx && cz >= minCz && cz <= maxCz) {
-                        renderLoadedChunk(viewport, ctx, cx, cz);
-                        loadedCount_++;
-                    }
-                }
-                return true;  // 继续遍历
-            }
-        );
-        
-        // 渲染未加载的区块（可选，根据缩放级别决定是否渲染）
-        if (viewport.zoom >= 0.5) {
-            // 只在较高缩放级别显示未加载区块格子
-            for (int cz = minCz; cz <= maxCz; ++cz) {
-                for (int cx = minCx; cx <= maxCx; ++cx) {
-                    if (!regionTable.isChunkLoaded(ctx.worldId, cx, cz)) {
-                        renderUnloadedChunk(viewport, ctx, cx, cz);
-                    }
+        // 遍历可见区块
+        for (int cz = minCz; cz <= maxCz; ++cz) {
+            for (int cx = minCx; cx <= maxCx; ++cx) {
+                uint32_t handle = source_->getChunkHandle(cx, cz);
+                bool loaded = (handle != INVALID_HANDLE);
+                
+                if (loaded) {
+                    renderLoadedChunk(viewport, ctx, cx, cz);
+                    loadedCount_++;
+                } else if (viewport.zoom >= 0.5) {
+                    // 只在较高缩放级别显示未加载区块
+                    renderUnloadedChunk(viewport, ctx, cx, cz);
                 }
             }
         }
@@ -100,6 +84,7 @@ public:
     }
 
 private:
+    IVoxelSource* source_ = nullptr;
     bool enabled_ = true;
     int sampleY_ = 64;
     bool useHeightmap_ = true;

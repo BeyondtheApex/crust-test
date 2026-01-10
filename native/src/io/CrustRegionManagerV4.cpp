@@ -230,7 +230,12 @@ bool RegionManagerV4::loadSection(World* world, int32_t cx, int8_t sy, int32_t c
     if (!section) return false;
     
     // 从 LMDB 加载数据到 Section
-    return reader.loadSection(cx, sy, cz, section);
+    return reader.loadSection(cx, sy, cz, section, 
+                               world->getContext().getSectionDataPool(),
+                               world->getContext().getComplexDataStore(),
+                               world->getContext().getBlobStore(),
+                               world->getContext().getEntityRegistry(),
+                               world->getContext().getBlockEntityRegistry());
 }
 
 bool RegionManagerV4::sectionExists(int32_t cx, int8_t sy, int32_t cz) {

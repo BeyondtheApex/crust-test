@@ -1,15 +1,20 @@
 /**
- * UnifiedComplexDataStore - UnifiedComplexData 全局存储管理
+ * UnifiedComplexDataStore - UnifiedComplexData Per-World 存储管理
  * 
  * 设计目标:
  * 1. 替代分散的全局 map (g_entityDataMap, g_tickDataMap 等)
  * 2. 通过 Section.unified_complex_id_ 统一索引
  * 3. 16-shard 并行设计，减少锁竞争
  * 4. Section 卸载时自动清理关联数据
+ * 5. Per-World 隔离 - 每个 World 拥有独立的 Store
  * 
  * 性能优化:
  * - get() 无锁读取：调用者需保证 ID 的生命周期安全
  * - allocate/release 使用 SpinLock：减少锁等待开销
+ * 
+ * 使用方式:
+ * - 通过 WorldContext::getComplexDataStore() 获取 Per-World 实例
+ * - 不再使用全局单例 instance()
  */
 
 #ifndef CRUST_UNIFIED_COMPLEX_DATA_STORE_H
@@ -25,14 +30,16 @@
 namespace crust {
 
 /**
- * UnifiedComplexData 全局存储
+ * UnifiedComplexData Per-World 存储
  * 
- * 单例模式，线程安全
+ * 每个 World 拥有独立实例，通过 WorldContext 管理
  * 通过 uint32_t complex_id 索引到 UnifiedComplexData
  */
 class UnifiedComplexDataStore {
 public:
-    static UnifiedComplexDataStore& instance();
+    // 公共构造/析构 - 由 WorldContext 管理生命周期
+    UnifiedComplexDataStore();
+    ~UnifiedComplexDataStore();
     
     // 禁止拷贝
     UnifiedComplexDataStore(const UnifiedComplexDataStore&) = delete;
@@ -99,9 +106,6 @@ public:
     void compact();
 
 private:
-    UnifiedComplexDataStore();
-    ~UnifiedComplexDataStore();
-    
     // 16-shard 设计
     static constexpr size_t SHARD_COUNT = 16;
     static constexpr size_t SHARD_MASK = SHARD_COUNT - 1;

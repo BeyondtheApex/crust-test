@@ -124,9 +124,9 @@ public class SectionGenContext {
      * @return SectionData 指针，失败返回 null
      */
     public MemorySegment getSectionDataPointer() {
-        MemorySegment ptr = getSectionPointer();
-        if (ptr == null) return null;
-        return CrustChunk.inflateSectionDirect(ptr);
+        MemorySegment columnPtr = getColumnPointer();
+        if (columnPtr == null) return null;
+        return CrustChunk.inflateColumnSection(columnPtr, pos().y());
     }
     
     // ========================================================================

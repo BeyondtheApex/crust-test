@@ -29,6 +29,8 @@
 namespace crust {
 
 // 前向声明
+class SectionPool;  // Per-World Section 对象池
+class SectionDataPool;  // Per-World SectionData 对象池
 // class Palette;  // 已废弃，移至 deprecated/
 
 /**
@@ -93,13 +95,10 @@ inline const char* getGenerationStatusName(GenerationStatus status) {
 class Section {
 public:
     // ========================================================================
-    // 自定义内存分配（使用统一分配器）
+    // Placement new 重载（允许在预分配内存上构造）
+    // 注意：不再重载全局 operator new/delete，使用工厂方法 createWithHandle()
     // ========================================================================
     
-    void* operator new(size_t size);
-    void operator delete(void* ptr) noexcept;
-    
-    // Placement new 重载（允许在预分配内存上构造）
     void* operator new(size_t size, void* ptr) noexcept { return ptr; }
     void operator delete(void* ptr, void* place) noexcept { /* no-op */ }
     
@@ -112,16 +111,17 @@ public:
     // ========================================================================
     
     /**
-     * 创建 Section 并同时返回句柄
+     * 创建 Section 并同时返回句柄 (使用指定池)
      * 
      * 这是最高效的创建方式：
      * - 直接从 TLS 缓存获取句柄 (O(1))
      * - 通过句柄计算指针 (O(1) 算术运算)
      * - 使用 placement new 构造对象
      * 
+     * @param pool 要使用的 SectionPool (从 World::getContext() 获取)
      * @return (Section*, handle) 对
      */
-    static std::pair<Section*, uint32_t> createWithHandle();
+    static std::pair<Section*, uint32_t> createWithHandle(SectionPool& pool);
     
     // ========================================================================
     // 构造与析构
@@ -172,14 +172,18 @@ public:
     /**
      * 膨胀 - 将 LOD/UNIFORM/EMPTY 转换为 INFLATED
      * 分配 SectionData 并填充数据
+     * 
+     * @param pool SectionDataPool 引用（从 World::getContext() 获取）
      */
-    void inflate();
+    void inflate(SectionDataPool& pool);
     
     /**
      * 压缩 - 将 INFLATED 转换回 UNIFORM/LOD_ONLY/EMPTY
      * 释放 SectionData
+     * 
+     * @param pool SectionDataPool 引用（从 World::getContext() 获取）
      */
-    void deflate();
+    void deflate(SectionDataPool& pool);
     
     /** 检查是否已膨胀 */
     bool isInflated() const { return state_ == SectionState::INFLATED; }
@@ -192,24 +196,27 @@ public:
      * 获取 SectionData 指针（仅 INFLATED 状态有效）
      * Java FFM 可以通过这个指针访问所有数据
      * 
+     * @param pool SectionDataPool 引用（从 World::getContext() 获取）
      * @return SectionData* 或 nullptr
      */
-    SectionData* getSectionData() { 
-        return (state_ == SectionState::INFLATED) ? getDataPtr() : nullptr; 
+    SectionData* getSectionData(SectionDataPool& pool) { 
+        return (state_ == SectionState::INFLATED) ? getDataPtr(pool) : nullptr; 
     }
-    const SectionData* getSectionData() const { 
-        return (state_ == SectionState::INFLATED) ? getDataPtr() : nullptr; 
+    const SectionData* getSectionData(SectionDataPool& pool) const { 
+        return (state_ == SectionState::INFLATED) ? getDataPtr(pool) : nullptr; 
     }
     
     /**
      * 确保 INFLATED 并返回 SectionData 指针
      * 用于需要完整数据的场景（渲染、网络等）
+     * 
+     * @param pool SectionDataPool 引用（从 World::getContext() 获取）
      */
-    SectionData* ensureInflated() {
+    SectionData* ensureInflated(SectionDataPool& pool) {
         if (state_ != SectionState::INFLATED) {
-            inflate();
+            inflate(pool);
         }
-        return getDataPtr();
+        return getDataPtr(pool);
     }
     
     // ========================================================================
@@ -222,8 +229,11 @@ public:
     /** 获取可修改的 LOD 引用 (内部使用) */
     LODHeader& getLODMutable() { return lod_; }
     
-    /** 从当前数据重新计算 LODHeader */
-    void recomputeLOD();
+    /** 
+     * 从当前数据重新计算 LODHeader 
+     * @param pool SectionDataPool 引用（从 World::getContext() 获取）
+     */
+    void recomputeLOD(SectionDataPool& pool);
     
     // ========================================================================
     // 方块访问
@@ -237,28 +247,36 @@ public:
      * - UNIFORM: 返回 lod_.dominant_block_id
      * - INFLATED: 读取 data_->blocks[index]
      * - LOD_ONLY: 返回 lod_.dominant_block_id (近似)
+     * 
+     * @param pool SectionDataPool 引用（从 World::getContext() 获取）
      */
-    uint16_t getBlock(int x, int y, int z) const;
+    uint16_t getBlock(SectionDataPool& pool, int x, int y, int z) const;
     
     /**
      * 设置指定位置的方块状态 ID
      * 自动触发 CoW: 非 INFLATED 状态 → 自动 inflate()
+     * 
+     * @param pool SectionDataPool 引用（从 World::getContext() 获取）
      */
-    void setBlock(int x, int y, int z, uint16_t blockId);
+    void setBlock(SectionDataPool& pool, int x, int y, int z, uint16_t blockId);
     
-    /** 用指定 ID 填充整个 Section */
-    void fill(uint16_t blockId);
+    /** 
+     * 用指定 ID 填充整个 Section 
+     * @param pool SectionDataPool 引用（从 World::getContext() 获取）
+     */
+    void fill(SectionDataPool& pool, uint16_t blockId);
     
     /**
      * 获取原始方块数据指针（用于 FFM 直接访问）
      * 警告: 仅在 INFLATED 状态有效!
+     * @param pool SectionDataPool 引用（从 World::getContext() 获取）
      */
-    uint16_t* getBlockDataPtr() { 
-        SectionData* data = getDataPtr();
+    uint16_t* getBlockDataPtr(SectionDataPool& pool) { 
+        SectionData* data = getDataPtr(pool);
         return data ? data->blocks : nullptr; 
     }
-    const uint16_t* getBlockDataPtr() const { 
-        const SectionData* data = getDataPtr();
+    const uint16_t* getBlockDataPtr(SectionDataPool& pool) const { 
+        const SectionData* data = getDataPtr(pool);
         return data ? data->blocks : nullptr; 
     }
     
@@ -312,6 +330,7 @@ public:
      * 
      * 用途: 高度图计算
      * 
+     * @param pool SectionDataPool 引用（从 World::getContext() 获取）
      * @param localX 局部 X 坐标 (0-15)
      * @param localZ 局部 Z 坐标 (0-15)
      * @return 最高不透明方块的局部 Y (0-15), 如果整列透明则返回 -1
@@ -321,12 +340,36 @@ public:
      *      - UNIFORM: 如果是不透明方块返回 15, 否则返回 -1
      *      - INFLATED: 从上到下扫描 blocks 数组
      */
-    int findHighestOpaque(int localX, int localZ) const;
+    int findHighestOpaque(SectionDataPool& pool, int localX, int localZ) const;
     
     /** 获取计数器 (通过 LODHeader) */
     uint16_t getNonEmptyCount() const { return lod_.nonEmptyCount; }
     uint16_t getTickingCount() const { return lod_.tickingCount; }
     uint16_t getFluidCount() const { return lod_.fluidCount; }
+    
+    // ========================================================================
+    // 资源释放 (供 ChunkColumn 调用)
+    // ========================================================================
+    
+    /**
+     * 释放 SectionData
+     * 
+     * 必须在 delete Section 之前调用！
+     * 因为析构函数不持有 pool 引用，无法自动释放。
+     * 
+     * @param pool SectionDataPool 引用
+     */
+    void freeSectionData(SectionDataPool& pool);
+    
+    /**
+     * 释放 UnifiedComplexData
+     * 
+     * 必须在 delete Section 之前调用！
+     * 因为析构函数不持有 store 引用，无法自动释放。
+     * 
+     * @param store UnifiedComplexDataStore 引用（从 WorldContext 获取）
+     */
+    void releaseComplexData(UnifiedComplexDataStore& store);
     
     // ========================================================================
     // 乐观并发控制
@@ -420,31 +463,34 @@ public:
     /** 检查是否有复杂数据 */
     bool hasComplexData() const;
     
-    /** 获取统一复杂数据 (只读，可能为 nullptr) */
-    UnifiedComplexData* getComplexData();
-    const UnifiedComplexData* getComplexData() const;
+    /** 
+     * 获取统一复杂数据 (只读，可能为 nullptr)
+     * @param store Per-World 的 UnifiedComplexDataStore
+     */
+    UnifiedComplexData* getComplexData(UnifiedComplexDataStore& store);
+    const UnifiedComplexData* getComplexData(const UnifiedComplexDataStore& store) const;
     
-    /** 获取或创建统一复杂数据 */
-    UnifiedComplexData* getOrCreateComplexData();
+    /** 
+     * 获取或创建统一复杂数据
+     * @param store Per-World 的 UnifiedComplexDataStore
+     */
+    UnifiedComplexData* getOrCreateComplexData(UnifiedComplexDataStore& store);
     
-    /** 释放复杂数据 */
-    void releaseComplexData();
+    // 便捷方法 - BlockEntity (需要传入 store)
+    SectionComplexData* getBlockEntityData(UnifiedComplexDataStore& store);
+    SectionComplexData* getOrCreateBlockEntityData(UnifiedComplexDataStore& store);
     
-    // 便捷方法 - BlockEntity
-    SectionComplexData* getBlockEntityData();
-    SectionComplexData* getOrCreateBlockEntityData();
+    // 便捷方法 - Structure (需要传入 store)
+    SectionStructureData* getStructureData(UnifiedComplexDataStore& store);
+    SectionStructureData* getOrCreateStructureData(UnifiedComplexDataStore& store);
     
-    // 便捷方法 - Structure
-    SectionStructureData* getStructureData();
-    SectionStructureData* getOrCreateStructureData();
+    // 便捷方法 - Entity (需要传入 store)
+    SectionEntityData* getEntityData(UnifiedComplexDataStore& store);
+    SectionEntityData* getOrCreateEntityData(UnifiedComplexDataStore& store);
     
-    // 便捷方法 - Entity
-    SectionEntityData* getEntityData();
-    SectionEntityData* getOrCreateEntityData();
-    
-    // 便捷方法 - Tick
-    SectionTickData* getTickData();
-    SectionTickData* getOrCreateTickData();
+    // 便捷方法 - Tick (需要传入 store)
+    SectionTickData* getTickData(UnifiedComplexDataStore& store);
+    SectionTickData* getOrCreateTickData(UnifiedComplexDataStore& store);
     
 private:
     // ========================================================================
@@ -510,24 +556,21 @@ private:
     }
     
     /** 获取 SectionData 指针 (内部使用) */
-    SectionData* getDataPtr() const {
-        return SectionDataPool::getInstance().handleToPtr(data_handle_);
+    SectionData* getDataPtr(SectionDataPool& pool) const {
+        return pool.handleToPtr(data_handle_);
     }
     
     /** 检查是否为 uniform (所有方块相同) */
     bool isUniform(const uint16_t* data) const;
     
     /** 从 blocks_ 数据重新计算 LODHeader */
-    void computeLODFromBlocks();
+    void computeLODFromBlocks(SectionDataPool& pool);
     
     /** 从 LOD 上采样填充 blocks */
-    void upsampleFromLOD();
+    void upsampleFromLOD(SectionDataPool& pool);
     
     /** 分配 SectionData 并同时设置 data_handle_ (避免 ptrToHandle 转换) */
-    SectionData* allocateSectionDataWithHandle();
-    
-    /** 释放 SectionData (使用 data_handle_) */
-    void freeSectionData();
+    SectionData* allocateSectionDataWithHandle(SectionDataPool& pool);
     
 public:
     // ========================================================================

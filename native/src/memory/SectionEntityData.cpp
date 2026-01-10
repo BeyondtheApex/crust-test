@@ -11,22 +11,22 @@ namespace crust {
 // 生命周期
 // ============================================================================
 
-void SectionEntityData::clearAndRelease() {
+void SectionEntityData::clearAndRelease(EntityRegistry& registry, BlobStore& blobStore, ContainerPagePool& containerPool) {
     std::lock_guard<SpinLock> lock(mutex_);
     
     for (uint32_t handle : handles_) {
-        EntityCore* core = EntityRegistry::getInstance().get(handle);
+        EntityCore* core = registry.get(handle);
         if (core) {
             // 释放 NBT blob
             if (core->nbt_blob_ref != ENTITY_NULL_BLOB) {
-                BlobStore::instance().release(core->nbt_blob_ref);
+                blobStore.release(core->nbt_blob_ref);
             }
             // 释放容器页
             if (core->container_page_id != ENTITY_NULL_CONTAINER) {
-                ContainerPagePool::instance().freePage(core->container_page_id);
+                containerPool.freePage(core->container_page_id);
             }
         }
-        EntityRegistry::getInstance().release(handle);
+        registry.release(handle);
     }
     handles_.clear();
 }
@@ -36,21 +36,22 @@ void SectionEntityData::clearAndRelease() {
 // ============================================================================
 
 uint32_t SectionEntityData::addEntity(uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId,
-                                       const void* nbtData, uint32_t nbtSize) {
+                                       const void* nbtData, uint32_t nbtSize, 
+                                       EntityRegistry& registry, BlobStore& blobStore) {
     // 检查是否已存在
-    if (findByUUID(uuidHigh, uuidLow) != INVALID_ENTITY_HANDLE) {
+    if (findByUUID(uuidHigh, uuidLow, registry) != INVALID_ENTITY_HANDLE) {
         return INVALID_ENTITY_HANDLE;  // 已存在
     }
     
     // 从池中分配 (构造函数会初始化所有字段)
-    uint32_t handle = EntityRegistry::getInstance().allocate(uuidHigh, uuidLow, typeId);
+    uint32_t handle = registry.allocate(uuidHigh, uuidLow, typeId);
     if (handle == INVALID_ENTITY_HANDLE) return INVALID_ENTITY_HANDLE;
     
     // 如果有 NBT 数据，存储到 BlobStore
     if (nbtData && nbtSize > 0) {
-        EntityCore* core = EntityRegistry::getInstance().get(handle);
+        EntityCore* core = registry.get(handle);
         if (core) {
-            core->nbt_blob_ref = BlobStore::instance().intern(nbtData, nbtSize);
+            core->nbt_blob_ref = blobStore.intern(nbtData, nbtSize);
         }
     }
     // 否则保持构造函数设置的 ENTITY_NULL_BLOB (0xFFFFFFFF)
@@ -61,43 +62,30 @@ uint32_t SectionEntityData::addEntity(uint64_t uuidHigh, uint64_t uuidLow, uint8
 }
 
 bool SectionEntityData::updateEntity(uint64_t uuidHigh, uint64_t uuidLow,
-                                      const void* nbtData, uint32_t nbtSize) {
-    uint32_t handle = findByUUID(uuidHigh, uuidLow);
+                                      const void* nbtData, uint32_t nbtSize,
+                                      EntityRegistry& registry, BlobStore& blobStore) {
+    uint32_t handle = findByUUID(uuidHigh, uuidLow, registry);
     if (handle == INVALID_ENTITY_HANDLE) return false;
     
-    EntityCore* core = EntityRegistry::getInstance().get(handle);
-    if (!core) return false;
-    
-    // 释放旧的 NBT
-    if (core->nbt_blob_ref != 0xFFFFFFFF) {
-        BlobStore::instance().release(core->nbt_blob_ref);
-    }
-    
-    // 存储新的 NBT
-    if (nbtData && nbtSize > 0) {
-        core->nbt_blob_ref = BlobStore::instance().intern(nbtData, nbtSize);
-    } else {
-        core->nbt_blob_ref = 0xFFFFFFFF;
-    }
-    
-    return true;
+    return updateEntityByHandle(handle, nbtData, nbtSize, registry, blobStore);
 }
 
-bool SectionEntityData::updateEntityByHandle(uint32_t handle, const void* nbtData, uint32_t nbtSize) {
+bool SectionEntityData::updateEntityByHandle(uint32_t handle, const void* nbtData, 
+                                              uint32_t nbtSize, EntityRegistry& registry, BlobStore& blobStore) {
     if (handle == INVALID_ENTITY_HANDLE) return false;
     if (!hasHandle(handle)) return false;  // 验证 handle 属于此 section
     
-    EntityCore* core = EntityRegistry::getInstance().get(handle);
+    EntityCore* core = registry.get(handle);
     if (!core) return false;
     
     // 释放旧的 NBT
     if (core->nbt_blob_ref != 0xFFFFFFFF) {
-        BlobStore::instance().release(core->nbt_blob_ref);
+        blobStore.release(core->nbt_blob_ref);
     }
     
     // 存储新的 NBT
     if (nbtData && nbtSize > 0) {
-        core->nbt_blob_ref = BlobStore::instance().intern(nbtData, nbtSize);
+        core->nbt_blob_ref = blobStore.intern(nbtData, nbtSize);
     } else {
         core->nbt_blob_ref = 0xFFFFFFFF;
     }
@@ -105,75 +93,79 @@ bool SectionEntityData::updateEntityByHandle(uint32_t handle, const void* nbtDat
     return true;
 }
 
-bool SectionEntityData::removeEntity(uint64_t uuidHigh, uint64_t uuidLow) {
-    uint32_t handle = findByUUID(uuidHigh, uuidLow);
+bool SectionEntityData::removeEntity(uint64_t uuidHigh, uint64_t uuidLow,
+                                      EntityRegistry& registry, BlobStore& blobStore, ContainerPagePool& containerPool) {
+    uint32_t handle = findByUUID(uuidHigh, uuidLow, registry);
     if (handle == INVALID_ENTITY_HANDLE) return false;
     
-    return removeEntityByHandle(handle);
+    return removeEntityByHandle(handle, registry, blobStore, containerPool);
 }
 
-bool SectionEntityData::removeEntityByHandle(uint32_t handle) {
+bool SectionEntityData::removeEntityByHandle(uint32_t handle,
+                                              EntityRegistry& registry, BlobStore& blobStore, 
+                                              ContainerPagePool& containerPool) {
     if (handle == INVALID_ENTITY_HANDLE) return false;
     
     // 从句柄列表移除 (同时验证 handle 属于此 section)
     if (!removeHandle(handle)) return false;
     
     // 释放 NBT blob
-    EntityCore* core = EntityRegistry::getInstance().get(handle);
+    EntityCore* core = registry.get(handle);
     if (core) {
         if (core->nbt_blob_ref != 0xFFFFFFFF) {
-            BlobStore::instance().release(core->nbt_blob_ref);
+            blobStore.release(core->nbt_blob_ref);
         }
         // 释放容器页
         if (core->container_page_id != 0xFFFFFFFF) {
-            ContainerPagePool::instance().freePage(core->container_page_id);
+            containerPool.freePage(core->container_page_id);
         }
     }
     
     // 释放池中的对象
-    EntityRegistry::getInstance().release(handle);
+    registry.release(handle);
     
     return true;
 }
 
 const void* SectionEntityData::getEntityNbt(uint64_t uuidHigh, uint64_t uuidLow, 
-                                             uint32_t* outSize) const {
-    uint32_t handle = findByUUID(uuidHigh, uuidLow);
-    return getEntityNbtByHandle(handle, outSize);
+                                             uint32_t* outSize, EntityRegistry& registry, BlobStore& blobStore) const {
+    uint32_t handle = findByUUID(uuidHigh, uuidLow, registry);
+    return getEntityNbtByHandle(handle, outSize, registry, blobStore);
 }
 
-const void* SectionEntityData::getEntityNbtByHandle(uint32_t handle, uint32_t* outSize) const {
+const void* SectionEntityData::getEntityNbtByHandle(uint32_t handle, uint32_t* outSize,
+                                                     EntityRegistry& registry, BlobStore& blobStore) const {
     if (outSize) *outSize = 0;
     if (handle == INVALID_ENTITY_HANDLE) return nullptr;
     
-    const EntityCore* core = EntityRegistry::getInstance().get(handle);
+    const EntityCore* core = registry.get(handle);
     if (!core || core->nbt_blob_ref == 0xFFFFFFFF) return nullptr;
     
-    return BlobStore::instance().get(core->nbt_blob_ref, outSize);
+    return blobStore.get(core->nbt_blob_ref, outSize);
 }
 
-uint32_t SectionEntityData::getEntityContainer(uint64_t uuidHigh, uint64_t uuidLow) const {
-    uint32_t handle = findByUUID(uuidHigh, uuidLow);
-    return getEntityContainerByHandle(handle);
+uint32_t SectionEntityData::getEntityContainer(uint64_t uuidHigh, uint64_t uuidLow, EntityRegistry& registry) const {
+    uint32_t handle = findByUUID(uuidHigh, uuidLow, registry);
+    return getEntityContainerByHandle(handle, registry);
 }
 
-uint32_t SectionEntityData::getEntityContainerByHandle(uint32_t handle) const {
+uint32_t SectionEntityData::getEntityContainerByHandle(uint32_t handle, EntityRegistry& registry) const {
     if (handle == INVALID_ENTITY_HANDLE) return 0xFFFFFFFF;
     
-    const EntityCore* core = EntityRegistry::getInstance().get(handle);
+    const EntityCore* core = registry.get(handle);
     return core ? core->container_page_id : 0xFFFFFFFF;
 }
 
 bool SectionEntityData::setEntityContainer(uint64_t uuidHigh, uint64_t uuidLow, 
-                                            uint32_t pageId) {
-    uint32_t handle = findByUUID(uuidHigh, uuidLow);
-    return setEntityContainerByHandle(handle, pageId);
+                                            uint32_t pageId, EntityRegistry& registry) {
+    uint32_t handle = findByUUID(uuidHigh, uuidLow, registry);
+    return setEntityContainerByHandle(handle, pageId, registry);
 }
 
-bool SectionEntityData::setEntityContainerByHandle(uint32_t handle, uint32_t pageId) {
+bool SectionEntityData::setEntityContainerByHandle(uint32_t handle, uint32_t pageId, EntityRegistry& registry) {
     if (handle == INVALID_ENTITY_HANDLE) return false;
     
-    EntityCore* core = EntityRegistry::getInstance().get(handle);
+    EntityCore* core = registry.get(handle);
     if (!core) return false;
     
     core->container_page_id = pageId;
@@ -184,33 +176,14 @@ bool SectionEntityData::setEntityContainerByHandle(uint32_t handle, uint32_t pag
 // 序列化实现
 // ============================================================================
 
-/**
- * 实体序列化格式:
- * 
- * ┌─────────────────────────────────────────────────────────────┐
- * │ Header (4 bytes)                                             │
- * │  [0-3]   entity_count: uint32                                │
- * ├─────────────────────────────────────────────────────────────┤
- * │ 对于每个实体:                                                 │
- * │  [0-63]  EntityCore: 64 bytes (完整属性)                     │
- * │          - 注意: nbt_blob_ref 和 container_page_id 是原始 ID │
- * │  [64-67] nbt_size: uint32 (NBT 数据大小, 0 = 无 NBT)         │
- * │  [68+]   nbt_data: nbt_size bytes (如果 nbt_size > 0)        │
- * └─────────────────────────────────────────────────────────────┘
- * 
- * 注意: 
- * - container_page_id 只保存原始 ID，容器数据由 ContainerSerializer 统一序列化
- * - 反序列化后需调用 remapContainerIds() 重映射容器 ID
- */
-
-size_t SectionEntityData::getSerializedSize() const {
+size_t SectionEntityData::getSerializedSize(EntityRegistry& registry, BlobStore& blobStore) const {
     std::lock_guard<SpinLock> lock(mutex_);
     
     // 基础: 4 字节数量
     size_t size = 4;
     
     for (uint32_t handle : handles_) {
-        const EntityCore* core = EntityRegistry::getInstance().get(handle);
+        const EntityCore* core = registry.get(handle);
         if (!core) continue;
         
         // EntityCore (64 字节)
@@ -220,7 +193,7 @@ size_t SectionEntityData::getSerializedSize() const {
         size += 4;
         if (core->nbt_blob_ref != ENTITY_NULL_BLOB) {
             uint32_t nbtSize = 0;
-            BlobStore::instance().get(core->nbt_blob_ref, &nbtSize);
+            blobStore.get(core->nbt_blob_ref, &nbtSize);
             size += nbtSize;
         }
     }
@@ -228,7 +201,8 @@ size_t SectionEntityData::getSerializedSize() const {
     return size;
 }
 
-size_t SectionEntityData::serialize(void* buffer, size_t bufferSize) const {
+size_t SectionEntityData::serialize(void* buffer, size_t bufferSize, 
+                                     EntityRegistry& registry, BlobStore& blobStore) const {
     std::lock_guard<SpinLock> lock(mutex_);
     
     uint8_t* ptr = static_cast<uint8_t*>(buffer);
@@ -241,7 +215,7 @@ size_t SectionEntityData::serialize(void* buffer, size_t bufferSize) const {
     ptr += 4;
     
     for (uint32_t handle : handles_) {
-        const EntityCore* core = EntityRegistry::getInstance().get(handle);
+        const EntityCore* core = registry.get(handle);
         if (!core) continue;
         
         // 1. 写入 EntityCore (64 字节)
@@ -253,7 +227,7 @@ size_t SectionEntityData::serialize(void* buffer, size_t bufferSize) const {
         uint32_t nbtSize = 0;
         const void* nbtData = nullptr;
         if (core->nbt_blob_ref != ENTITY_NULL_BLOB) {
-            nbtData = BlobStore::instance().get(core->nbt_blob_ref, &nbtSize);
+            nbtData = blobStore.get(core->nbt_blob_ref, &nbtSize);
         }
         
         if (ptr + 4 > end) return 0;
@@ -270,7 +244,8 @@ size_t SectionEntityData::serialize(void* buffer, size_t bufferSize) const {
     return static_cast<size_t>(ptr - static_cast<uint8_t*>(buffer));
 }
 
-bool SectionEntityData::deserialize(const void* buffer, size_t bufferSize) {
+bool SectionEntityData::deserialize(const void* buffer, size_t bufferSize,
+                                     EntityRegistry& registry, BlobStore& blobStore) {
     if (bufferSize < 4) return false;
     
     const uint8_t* ptr = static_cast<const uint8_t*>(buffer);
@@ -309,14 +284,14 @@ bool SectionEntityData::deserialize(const void* buffer, size_t bufferSize) {
         }
         
         // 3. 分配新的 EntityCore
-        uint32_t handle = EntityRegistry::getInstance().allocate(
+        uint32_t handle = registry.allocate(
             tempCore.uuid_high, tempCore.uuid_low, tempCore.type_id);
         if (handle == 0xFFFFFFFF) continue;
         
         // 4. 复制属性到新分配的 EntityCore
-        EntityCore* core = EntityRegistry::getInstance().get(handle);
+        EntityCore* core = registry.get(handle);
         if (!core) {
-            EntityRegistry::getInstance().release(handle);
+            registry.release(handle);
             continue;
         }
         
@@ -335,7 +310,7 @@ bool SectionEntityData::deserialize(const void* buffer, size_t bufferSize) {
         
         // 5. 存储 NBT 到 BlobStore
         if (nbtData && nbtSize > 0) {
-            core->nbt_blob_ref = BlobStore::instance().intern(nbtData, nbtSize);
+            core->nbt_blob_ref = blobStore.intern(nbtData, nbtSize);
         }
         
         handles_.push_back(handle);

@@ -5,8 +5,27 @@
 #include "BlockStateRegistry.h"
 #include <cstring>
 #include <chrono>
+#include <cstdio>
 
 namespace crust {
+
+// ============================================================================
+// 辅助函数：生成带 PID 的共享内存名称
+// ============================================================================
+static std::string makeBlockRegistryName() {
+#ifdef _WIN32
+    DWORD pid = GetCurrentProcessId();
+    char buffer[128];
+    snprintf(buffer, sizeof(buffer), "Local\\crust_block_registry_%u", 
+             static_cast<unsigned>(pid));
+#else
+    pid_t pid = getpid();
+    char buffer[128];
+    snprintf(buffer, sizeof(buffer), "/crust_block_registry_%d", 
+             static_cast<int>(pid));
+#endif
+    return std::string(buffer);
+}
 
 // Minecraft MapColor 调色盘 (64 种颜色, RGBA 格式)
 // 来源: net.minecraft.world.level.material.MapColor
@@ -93,6 +112,9 @@ BlockStateRegistry& BlockStateRegistry::instance() {
 void BlockStateRegistry::initialize(int maxStateId) {
     if (data_) return;  // 已初始化
     
+    // 生成带 PID 的共享内存名称
+    shmName_ = makeBlockRegistryName();
+    
     const size_t shmSize = sizeof(SharedBlockRegistry);
     
 #ifdef _WIN32
@@ -103,7 +125,7 @@ void BlockStateRegistry::initialize(int maxStateId) {
         PAGE_READWRITE,
         0,
         static_cast<DWORD>(shmSize),
-        BLOCK_REGISTRY_SHM_NAME
+        shmName_.c_str()
     );
     
     if (!hMapFile_) return;
@@ -113,7 +135,7 @@ void BlockStateRegistry::initialize(int maxStateId) {
     );
 #else
     // Unix: shm_open
-    shmFd_ = shm_open(BLOCK_REGISTRY_SHM_NAME, O_CREAT | O_RDWR, 0666);
+    shmFd_ = shm_open(shmName_.c_str(), O_CREAT | O_RDWR, 0666);
     if (shmFd_ < 0) return;
     
     if (ftruncate(shmFd_, shmSize) < 0) {
@@ -172,11 +194,14 @@ void BlockStateRegistry::shutdown() {
 #else
     munmap(data_, sizeof(SharedBlockRegistry));
     close(shmFd_);
-    shm_unlink(BLOCK_REGISTRY_SHM_NAME);
+    if (!shmName_.empty()) {
+        shm_unlink(shmName_.c_str());
+    }
     shmFd_ = -1;
 #endif
     
     data_ = nullptr;
+    shmName_.clear();
 }
 
 } // namespace crust

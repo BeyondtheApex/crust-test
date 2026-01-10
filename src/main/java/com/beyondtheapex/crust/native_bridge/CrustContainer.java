@@ -24,14 +24,15 @@ public class CrustContainer {
     /**
      * 分配容器页
      * 
+     * @param worldId 世界 ID
      * @param slotCount 槽位数量 (5/9/27/54)
      * @param ownerId 所有者 ID (用于追踪)
      * @return 容器页 ID，失败返回 INVALID_PAGE_ID
      */
-    public static int allocPage(int slotCount, int ownerId) {
+    public static int allocPage(int worldId, int slotCount, int ownerId) {
         if (NativeLoader.isNotInitialized()) return INVALID_PAGE_ID;
         try {
-            return CrustNative.crust_allocContainerPage((byte) slotCount, ownerId);
+            return CrustNative.crust_allocContainerPage(worldId, (byte) slotCount, ownerId);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] allocContainerPage failed: {}", e.getMessage());
             return INVALID_PAGE_ID;
@@ -40,11 +41,12 @@ public class CrustContainer {
     
     /**
      * 释放容器页
+     * @param worldId 世界 ID
      */
-    public static void freePage(int pageId) {
+    public static void freePage(int worldId, int pageId) {
         if (NativeLoader.isNotInitialized()) return;
         try {
-            CrustNative.crust_freeContainerPage(pageId);
+            CrustNative.crust_freeContainerPage(worldId, pageId);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] freeContainerPage failed: {}", e.getMessage());
         }
@@ -52,11 +54,12 @@ public class CrustContainer {
     
     /**
      * 获取容器页的槽位数量
+     * @param worldId 世界 ID
      */
-    public static int getSlotCount(int pageId) {
+    public static int getSlotCount(int worldId, int pageId) {
         if (NativeLoader.isNotInitialized()) return 0;
         try {
-            return CrustNative.crust_getContainerSlotCount(pageId);
+            return CrustNative.crust_getContainerSlotCount(worldId, pageId);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] getContainerSlotCount failed: {}", e.getMessage());
             return 0;
@@ -70,6 +73,7 @@ public class CrustContainer {
     /**
      * 设置槽位数据
      * 
+     * @param worldId 世界 ID
      * @param pageId 容器页 ID
      * @param slotIndex 槽位索引
      * @param itemId 物品类型 ID
@@ -79,13 +83,13 @@ public class CrustContainer {
      * @param extraRef BlobStore 引用或子容器 ID
      * @return 成功返回 true
      */
-    public static boolean setSlot(int pageId, int slotIndex,
+    public static boolean setSlot(int worldId, int pageId, int slotIndex,
                                    int itemId, int count, int flags,
                                    int auxValue, int extraRef) {
         if (NativeLoader.isNotInitialized()) return false;
         try {
             int result = CrustNative.crust_setContainerSlot(
-                pageId, (byte) slotIndex,
+                worldId, pageId, (byte) slotIndex,
                 (short) itemId, (byte) count, (byte) flags,
                 auxValue, extraRef);
             return result != 0;
@@ -107,11 +111,12 @@ public class CrustContainer {
     /**
      * 获取槽位数据
      * 
+     * @param worldId 世界 ID
      * @param pageId 容器页 ID
      * @param slotIndex 槽位索引
      * @return 槽位数据，失败返回 null
      */
-    public static SlotData getSlot(int pageId, int slotIndex) {
+    public static SlotData getSlot(int worldId, int pageId, int slotIndex) {
         if (NativeLoader.isNotInitialized()) return null;
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment outItemId = arena.allocate(ValueLayout.JAVA_SHORT);
@@ -121,7 +126,7 @@ public class CrustContainer {
             MemorySegment outExtraRef = arena.allocate(ValueLayout.JAVA_INT);
             
             int result = CrustNative.crust_getContainerSlot(
-                pageId, (byte) slotIndex,
+                worldId, pageId, (byte) slotIndex,
                 outItemId, outCount, outFlags, outAuxValue, outExtraRef);
             
             if (result == 0) return null;
@@ -141,11 +146,12 @@ public class CrustContainer {
     
     /**
      * 清空单个槽位
+     * @param worldId 世界 ID
      */
-    public static void clearSlot(int pageId, int slotIndex) {
+    public static void clearSlot(int worldId, int pageId, int slotIndex) {
         if (NativeLoader.isNotInitialized()) return;
         try {
-            CrustNative.crust_clearContainerSlot(pageId, (byte) slotIndex);
+            CrustNative.crust_clearContainerSlot(worldId, pageId, (byte) slotIndex);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] clearContainerSlot failed: {}", e.getMessage());
         }
@@ -153,11 +159,12 @@ public class CrustContainer {
     
     /**
      * 清空整个容器
+     * @param worldId 世界 ID
      */
-    public static void clearAll(int pageId) {
+    public static void clearAll(int worldId, int pageId) {
         if (NativeLoader.isNotInitialized()) return;
         try {
-            CrustNative.crust_clearContainer(pageId);
+            CrustNative.crust_clearContainer(worldId, pageId);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] clearContainer failed: {}", e.getMessage());
         }
@@ -166,14 +173,15 @@ public class CrustContainer {
     /**
      * 获取槽位原始内存指针 (高性能场景)
      * 
+     * @param worldId 世界 ID
      * @param pageId 容器页 ID
      * @return MemorySegment，失败返回 null
      */
-    public static MemorySegment getSlotsPtr(int pageId) {
+    public static MemorySegment getSlotsPtr(int worldId, int pageId) {
         if (NativeLoader.isNotInitialized()) return null;
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment outSlotCount = arena.allocate(ValueLayout.JAVA_BYTE);
-            MemorySegment ptr = CrustNative.crust_getContainerSlotsPtr(pageId, outSlotCount);
+            MemorySegment ptr = CrustNative.crust_getContainerSlotsPtr(worldId, pageId, outSlotCount);
             if (ptr.address() == 0) return null;
             int slotCount = Byte.toUnsignedInt(outSlotCount.get(ValueLayout.JAVA_BYTE, 0));
             // SlotData 是 16 字节

@@ -1,18 +1,39 @@
 /**
  * GlobalPools 实现
+ * 
+ * 注意：对象池（SectionPool, SectionDataPool, ChunkColumnPool）
+ * 现在由 WorldContext 管理，每个 World 有自己的池实例。
+ * GlobalPools 只管理真正的全局资源：
+ * - empty_air / uniform 缓存
+ * - IPC 服务
  */
 
 #include "memory/GlobalPools.h"
 #include "memory/Allocator.h"
-#include "memory/SectionDataPool.h"
-#include "memory/ChunkColumnPool.h"
-#include "memory/SectionPool.h"
-#include "memory/SharedMemoryArena.h"
 #include "world/World.h"
 #include <cstring>
 #include <new>
+#include <cstdio>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace crust {
+
+// ============================================================================
+// 辅助函数：生成带 PID 的 IPC 通道名称
+// ============================================================================
+static std::string makeIpcChannelName() {
+#ifdef _WIN32
+    DWORD pid = GetCurrentProcessId();
+#else
+    pid_t pid = getpid();
+#endif
+    char buffer[128];
+    snprintf(buffer, sizeof(buffer), "Local\\crust_ipc_%u", static_cast<unsigned>(pid));
+    return std::string(buffer);
+}
 
 void GlobalPools::initialize() {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -20,38 +41,6 @@ void GlobalPools::initialize() {
     if (initialized_) {
         return; // 已初始化
     }
-    
-    // ========================================================================
-    // 创建共享内存 Arena (512MB)
-    // ========================================================================
-    auto& sharedArena = memory::SharedMemoryArena::getInstance();
-    if (!sharedArena.isInitialized()) {
-        // 创建 512MB 共享内存用于所有池
-        if (!sharedArena.create("Local\\crust_world_memory", 512 * 1024 * 1024)) {
-            // 如果创建失败，回退到进程内存
-            // 日志输出（可选）
-        }
-    }
-    
-    // ========================================================================
-    // 启用所有池的共享内存模式
-    // ========================================================================
-    if (sharedArena.isInitialized()) {
-        SectionPool::getInstance().setSharedMemoryMode(true);
-        SectionDataPool::getInstance().setSharedMemoryMode(true);
-        ChunkColumnPool::getInstance().setSharedMemoryMode(
-            true, memory::SharedPoolId::CHUNK_COLUMN_POOL);
-        
-        // 初始化全局 RegionTable (共享内存中的 chunk 页表)
-        initializeGlobalRegionTable();
-    }
-    
-    // ========================================================================
-    // 初始化对象池
-    // ========================================================================
-    SectionPool::getInstance().initialize();
-    SectionDataPool::getInstance().initialize();
-    ChunkColumnPool::getInstance().initialize();
     
     // 分配空气 Section (8KB, 全 0)
     empty_air_ = static_cast<uint16_t*>(memory::allocate(SECTION_VOLUME * sizeof(uint16_t)));
@@ -61,10 +50,23 @@ void GlobalPools::initialize() {
     std::memset(empty_air_, 0, SECTION_VOLUME * sizeof(uint16_t));
     
     // ========================================================================
+    // 生成带 PID 的 IPC 通道名称（确保多进程隔离）
+    // ========================================================================
+    ipcChannelName_ = makeIpcChannelName();
+    
+    // ========================================================================
     // 初始化 IPC 服务（但不启动线程，等待世界加载后启动）
     // ========================================================================
     if (!ipcService_.isInitialized()) {
-        ipcService_.initialize("Local\\crust_ipc");
+        ipcService_.initialize(ipcChannelName_.c_str());
+    }
+    
+    // ========================================================================
+    // 注册进程到进程注册表
+    // ========================================================================
+    if (!processRegistry_.isInitialized()) {
+        // 使用带 PID 的 IPC 通道名注册
+        processRegistry_.registerProcess(ipcChannelName_.c_str());
     }
     
     initialized_ = true;
@@ -80,8 +82,8 @@ void GlobalPools::cleanup() {
     // 关闭 IPC 服务
     ipcService_.shutdown();
     
-    // 关闭全局 RegionTable
-    shutdownGlobalRegionTable();
+    // 注销进程
+    processRegistry_.unregisterProcess();
     
     // 释放固定池
     if (empty_air_) {
@@ -94,14 +96,6 @@ void GlobalPools::cleanup() {
         memory::deallocate(pair.second);
     }
     uniform_cache_.clear();
-    
-    // 清理对象池
-    SectionPool::getInstance().cleanup();
-    SectionDataPool::getInstance().cleanup();
-    ChunkColumnPool::getInstance().cleanup();
-    
-    // 关闭共享内存
-    memory::SharedMemoryArena::getInstance().close();
     
     initialized_ = false;
 }
@@ -162,6 +156,24 @@ void GlobalPools::stopIpcService() {
 
 void GlobalPools::setIpcActiveWorld(World* world) {
     ipcService_.setActiveWorld(world);
+}
+
+// ============================================================================
+// 进程注册表世界管理
+// ============================================================================
+
+bool GlobalPools::registerWorld(int32_t worldId, const char* worldName, 
+                                 const char* sharedMemoryName) {
+    return processRegistry_.registerWorld(worldId, worldName, sharedMemoryName);
+}
+
+void GlobalPools::unregisterWorld(int32_t worldId) {
+    processRegistry_.unregisterWorld(worldId);
+}
+
+void GlobalPools::updateWorldStats(int32_t worldId, uint64_t memoryUsage,
+                                    uint32_t sectionCount, uint32_t columnCount) {
+    processRegistry_.updateWorldStats(worldId, memoryUsage, sectionCount, columnCount);
 }
 
 } // namespace crust

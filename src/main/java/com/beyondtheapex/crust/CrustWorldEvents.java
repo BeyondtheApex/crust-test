@@ -9,6 +9,7 @@ import net.minecraft.world.level.Level;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.level.LevelEvent;
+import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -120,5 +121,22 @@ public class CrustWorldEvents {
                 LOGGER.warn("[Crust] Failed to stop IPC service: {}", e.getMessage());
             }
         }
+    }
+    
+    /**
+     * 服务器停止事件处理
+     * 清理所有 native 资源，注销进程注册表
+     */
+    @SubscribeEvent
+    public static void onServerStopped(ServerStoppedEvent event) {
+        LOGGER.info("[Crust] Server stopped, cleaning up native resources...");
+        
+        // 停止 IPC 服务
+        stopIpcService();
+        
+        // 清理所有 native 资源（包括注销 ProcessRegistry）
+        NativeLoader.shutdown();
+        
+        LOGGER.info("[Crust] Native cleanup complete");
     }
 }

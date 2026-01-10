@@ -1,7 +1,7 @@
 /**
- * Tick API 实现
+ * Tick API 实现 (Column-based)
  * 
- * 使用统一的 UnifiedComplexData 系统
+ * 所有 API 通过 ChunkColumn 指针访问
  */
 
 #include "crust_api.h"
@@ -9,30 +9,50 @@
 #include "world/ChunkColumn.h"
 #include "section/Section.h"
 #include "memory/SectionTickData.h"
+#include "memory/UnifiedComplexDataStore.h"
 #include <algorithm>
 
 using namespace crust;
 
-// 获取 Section 的 Tick 数据，如果不存在则创建
-static SectionTickData* getOrCreateTickData(int worldId, int sx, int sy, int sz) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
+// ============================================================================
+// 辅助函数
+// ============================================================================
+
+// 通过 Column 指针获取 World 的 ComplexDataStore
+static UnifiedComplexDataStore* getComplexDataStore(void* columnPtr) {
+    if (!columnPtr) return nullptr;
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    World* world = column->getWorld();
     if (!world) return nullptr;
-    
-    Section* section = world->getOrCreateSection(sx, sy, sz);
-    if (!section) return nullptr;
-    
-    return section->getOrCreateTickData();
+    return &world->getContext().getComplexDataStore();
 }
 
-// 获取 Section 的 Tick 数据（只读，不创建）
-static SectionTickData* getTickData(int worldId, int sx, int sy, int sz) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return nullptr;
+// 通过 Column 指针获取 Section 的 Tick 数据（只读）
+static SectionTickData* getTickData(void* columnPtr, int sectionY) {
+    if (!columnPtr) return nullptr;
     
-    Section* section = world->getSection(sx, sy, sz);
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    Section* section = column->getSection(sectionY);
     if (!section) return nullptr;
     
-    return section->getTickData();
+    UnifiedComplexDataStore* complexStore = getComplexDataStore(columnPtr);
+    if (!complexStore) return nullptr;
+    
+    return section->getTickData(*complexStore);
+}
+
+// 通过 Column 指针获取或创建 Section 的 Tick 数据
+static SectionTickData* getOrCreateTickData(void* columnPtr, int sectionY) {
+    if (!columnPtr) return nullptr;
+    
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    Section* section = column->getOrCreateSection(sectionY);
+    if (!section) return nullptr;
+    
+    UnifiedComplexDataStore* complexStore = getComplexDataStore(columnPtr);
+    if (!complexStore) return nullptr;
+    
+    return section->getOrCreateTickData(*complexStore);
 }
 
 // ============================================================================
@@ -41,19 +61,22 @@ static SectionTickData* getTickData(int worldId, int sx, int sy, int sz) {
 
 extern "C" {
 
-CRUST_API uint32_t crust_getOrCreateTickData(int worldId, int sx, int sy, int sz) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return INVALID_COMPLEX_ID;
+CRUST_API uint32_t crust_getOrCreateTickData(void* columnPtr, int sectionY) {
+    if (!columnPtr) return INVALID_COMPLEX_ID;
     
-    Section* section = world->getOrCreateSection(sx, sy, sz);
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    Section* section = column->getOrCreateSection(sectionY);
     if (!section) return INVALID_COMPLEX_ID;
     
-    section->getOrCreateTickData();
+    UnifiedComplexDataStore* complexStore = getComplexDataStore(columnPtr);
+    if (!complexStore) return INVALID_COMPLEX_ID;
+    
+    section->getOrCreateTickData(*complexStore);
     return section->getUnifiedComplexId();
 }
 
-CRUST_API int crust_getTickCount(int worldId, int sx, int sy, int sz, int tickType) {
-    auto* data = getTickData(worldId, sx, sy, sz);
+CRUST_API int crust_getTickCount(void* columnPtr, int sectionY, int tickType) {
+    auto* data = getTickData(columnPtr, sectionY);
     if (!data) return 0;
     
     if (tickType < 0) {
@@ -62,11 +85,11 @@ CRUST_API int crust_getTickCount(int worldId, int sx, int sy, int sz, int tickTy
     return data->getCount(static_cast<TickType>(tickType));
 }
 
-CRUST_API int crust_addTick(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_addTick(void* columnPtr, int sectionY,
                             int localX, int localY, int localZ,
                             uint16_t targetId, int32_t delay, int64_t gameTime,
                             int64_t subTickOrder, int8_t priority, int tickType) {
-    auto* data = getOrCreateTickData(worldId, sx, sy, sz);
+    auto* data = getOrCreateTickData(columnPtr, sectionY);
     if (!data) return 0;
     
     return data->addTick(localX, localY, localZ, targetId, delay, gameTime,
@@ -75,38 +98,38 @@ CRUST_API int crust_addTick(int worldId, int sx, int sy, int sz,
                          static_cast<TickType>(tickType)) ? 1 : 0;
 }
 
-CRUST_API int crust_removeTick(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_removeTick(void* columnPtr, int sectionY,
                                int localX, int localY, int localZ, int tickType) {
-    auto* data = getTickData(worldId, sx, sy, sz);
+    auto* data = getTickData(columnPtr, sectionY);
     if (!data) return 0;
     
     return data->removeTick(localX, localY, localZ,
                             static_cast<TickType>(tickType)) ? 1 : 0;
 }
 
-CRUST_API int crust_removeTickExact(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_removeTickExact(void* columnPtr, int sectionY,
                                      int localX, int localY, int localZ,
                                      uint16_t targetId, int tickType) {
-    auto* data = getTickData(worldId, sx, sy, sz);
+    auto* data = getTickData(columnPtr, sectionY);
     if (!data) return 0;
     
     return data->removeTickExact(localX, localY, localZ, targetId,
                                   static_cast<TickType>(tickType)) ? 1 : 0;
 }
 
-CRUST_API int crust_hasScheduledTick(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_hasScheduledTick(void* columnPtr, int sectionY,
                                       int localX, int localY, int localZ,
                                       uint16_t targetId, int tickType) {
-    auto* data = getTickData(worldId, sx, sy, sz);
+    auto* data = getTickData(columnPtr, sectionY);
     if (!data) return 0;
     
     return data->hasScheduledTick(localX, localY, localZ, targetId,
                                    static_cast<TickType>(tickType)) ? 1 : 0;
 }
 
-CRUST_API int crust_enumerateTicks(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_enumerateTicks(void* columnPtr, int sectionY,
                                     int tickType, CrustTickInfo* outEntries, int maxCount) {
-    auto* data = getTickData(worldId, sx, sy, sz);
+    auto* data = getTickData(columnPtr, sectionY);
     if (!data || !outEntries || maxCount <= 0) return 0;
     
     TickType type = static_cast<TickType>(tickType);
@@ -130,10 +153,10 @@ CRUST_API int crust_enumerateTicks(int worldId, int sx, int sy, int sz,
     return count;
 }
 
-CRUST_API int crust_getExpiredTicks(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_getExpiredTicks(void* columnPtr, int sectionY,
                                      int64_t gameTime, int tickType,
                                      CrustTickInfo* outEntries, int maxCount) {
-    auto* data = getTickData(worldId, sx, sy, sz);
+    auto* data = getTickData(columnPtr, sectionY);
     if (!data || !outEntries || maxCount <= 0) return 0;
     
     std::vector<TickEntry> entries(maxCount);
@@ -156,46 +179,49 @@ CRUST_API int crust_getExpiredTicks(int worldId, int sx, int sy, int sz,
     return count;
 }
 
-CRUST_API int crust_removeExpiredTicks(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_removeExpiredTicks(void* columnPtr, int sectionY,
                                         int64_t gameTime, int tickType) {
-    auto* data = getTickData(worldId, sx, sy, sz);
+    auto* data = getTickData(columnPtr, sectionY);
     if (!data) return 0;
     
     return data->removeExpiredTicks(gameTime, static_cast<TickType>(tickType));
 }
 
-CRUST_API void crust_clearTicks(int worldId, int sx, int sy, int sz, int tickType) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return;
+CRUST_API void crust_clearTicks(void* columnPtr, int sectionY, int tickType) {
+    if (!columnPtr) return;
     
-    Section* section = world->getSection(sx, sy, sz);
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    Section* section = column->getSection(sectionY);
     if (!section) return;
     
+    UnifiedComplexDataStore* complexStore = getComplexDataStore(columnPtr);
+    if (!complexStore) return;
+    
     // 清除统一复杂数据中的 Tick 部分
-    UnifiedComplexData* complex = section->getComplexData();
+    UnifiedComplexData* complex = section->getComplexData(*complexStore);
     if (complex) {
         complex->clearTickData();
     }
 }
 
 // ============================================================================
-// Chunk 级别聚合 API
+// Chunk 级别聚合 API (Column-based)
 // ============================================================================
 
-CRUST_API int crust_getChunkTickCount(int worldId, int cx, int cz, int tickType) {
+CRUST_API int crust_getChunkTickCount(void* columnPtr, int tickType) {
+    if (!columnPtr) return 0;
+    
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    UnifiedComplexDataStore* complexStore = getComplexDataStore(columnPtr);
+    if (!complexStore) return 0;
+    
     int total = 0;
-    
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return 0;
-    
-    ChunkColumn* column = world->getColumn(cx, cz);
-    if (!column) return 0;
     
     for (int sy = ChunkColumn::MIN_SECTION_Y; 
          sy <= ChunkColumn::MAX_SECTION_Y; ++sy) {
         Section* section = column->getSection(sy);
         if (section) {
-            SectionTickData* data = section->getTickData();
+            SectionTickData* data = section->getTickData(*complexStore);
             if (data) {
                 if (tickType < 0) {
                     total += data->getTotalCount();
@@ -209,15 +235,13 @@ CRUST_API int crust_getChunkTickCount(int worldId, int cx, int cz, int tickType)
     return total;
 }
 
-CRUST_API int crust_enumerateChunkTicks(int worldId, int cx, int cz,
+CRUST_API int crust_enumerateChunkTicks(void* columnPtr,
                                          int tickType, CrustTickInfo* outEntries, int maxCount) {
-    if (!outEntries || maxCount <= 0) return 0;
+    if (!columnPtr || !outEntries || maxCount <= 0) return 0;
     
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return 0;
-    
-    ChunkColumn* column = world->getColumn(cx, cz);
-    if (!column) return 0;
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    UnifiedComplexDataStore* complexStore = getComplexDataStore(columnPtr);
+    if (!complexStore) return 0;
     
     int total = 0;
     TickType type = static_cast<TickType>(tickType);
@@ -230,7 +254,7 @@ CRUST_API int crust_enumerateChunkTicks(int worldId, int cx, int cz,
         Section* section = column->getSection(sy);
         if (!section) continue;
         
-        SectionTickData* data = section->getTickData();
+        SectionTickData* data = section->getTickData(*complexStore);
         if (!data) continue;
         
         int remaining = maxCount - total;

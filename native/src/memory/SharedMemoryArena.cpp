@@ -4,7 +4,6 @@
 
 #include "memory/SharedMemoryArena.h"
 #include "sync/SharedDirtyTracker.h"
-#include "world/SharedRegionTable.h"
 #include <cstring>
 #include <stdexcept>
 #include <algorithm>
@@ -26,14 +25,8 @@ SharedMemoryArena::~SharedMemoryArena() {
     close();
 }
 
-// ============================================================================
-// 单例实现
-// ============================================================================
-
-SharedMemoryArena& SharedMemoryArena::getInstance() {
-    static SharedMemoryArena instance;
-    return instance;
-}
+// 注意：全局单例 getInstance() 已移除
+// SharedMemoryArena 现在是 Per-World 的，通过 WorldContext.getSharedMemory() 获取
 
 // ============================================================================
 // 辅助方法
@@ -201,16 +194,13 @@ void SharedMemoryArena::initializeMasterHeader() {
     header->dirtyTrackerOffset = dirtyTrackerOffset;
     header->dirtyTrackerSize = dirtyTrackerSize;
     
-    // 计算 RegionTable 位置 (紧跟在 DirtyTracker 后面)
-    size_t regionTableOffset = dirtyTrackerOffset + dirtyTrackerSize;
-    regionTableOffset = (regionTableOffset + 63) & ~63ULL;
-    size_t regionTableSize = world::SharedRegionTable::getRequiredSize();
+    // RegionTable 已迁移到 Per-World (WorldContext.regionTable_)
+    // 这里保留字段为 0 以维持头部兼容性
+    header->regionTableOffset = 0;
+    header->regionTableSize = 0;
     
-    header->regionTableOffset = regionTableOffset;
-    header->regionTableSize = regionTableSize;
-    
-    // 初始化 bump allocator (跳过 header、DirtyTracker 和 RegionTable)
-    size_t allocStart = regionTableOffset + regionTableSize;
+    // 初始化 bump allocator (跳过 header 和 DirtyTracker)
+    size_t allocStart = dirtyTrackerOffset + dirtyTrackerSize;
     allocStart = (allocStart + 63) & ~63ULL;
     header->base.allocatedOffset.store(allocStart, std::memory_order_release);
     header->arenaCount.store(0, std::memory_order_release);
@@ -219,11 +209,6 @@ void SharedMemoryArena::initializeMasterHeader() {
     void* dirtyTrackerAddr = static_cast<uint8_t*>(segments_[0].baseAddress) + dirtyTrackerOffset;
     sync::SharedDirtyTracker tracker;
     tracker.initialize(dirtyTrackerAddr);
-    
-    // 初始化 RegionTable
-    void* regionTableAddr = static_cast<uint8_t*>(segments_[0].baseAddress) + regionTableOffset;
-    world::SharedRegionTable regionTable;
-    regionTable.initialize(regionTableAddr);
 }
 
 void SharedMemoryArena::initializeSegmentHeader(size_t index) {

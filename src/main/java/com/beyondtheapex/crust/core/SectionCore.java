@@ -34,6 +34,9 @@ public class SectionCore {
     // 状态字段（简化）
     // ========================================================================
     
+    /** C++ ChunkColumn 指针 (用于 Column-based API) */
+    private MemorySegment columnPtr = null;
+    
     /** C++ Section 对象指针 (64 字节头部) */
     private MemorySegment sectionPtr = null;
     
@@ -67,15 +70,17 @@ public class SectionCore {
     }
     
     /**
-     * 直接绑定到 C++ Section 指针，同时存储坐标
+     * 直接绑定到 C++ Section 指针，同时存储坐标和 Column 指针
      * 
+     * @param columnPtr Column 指针（用于 Column-based API）
      * @param sectionPtr Section 指针
      * @param worldId 世界 ID
      * @param sx Section X
      * @param sy Section Y  
      * @param sz Section Z
      */
-    public void bindDirectWithCoords(MemorySegment sectionPtr, int worldId, int sx, int sy, int sz) {
+    public void bindDirectWithCoords(MemorySegment columnPtr, MemorySegment sectionPtr, int worldId, int sx, int sy, int sz) {
+        this.columnPtr = columnPtr;
         this.sectionPtr = sectionPtr;
         this.dataSegment = null;
         this.worldId = worldId;
@@ -85,10 +90,12 @@ public class SectionCore {
     }
     
     public boolean isBound() {
-        return sectionPtr != null && sectionPtr.address() != 0L;
+        return columnPtr != null && columnPtr.address() != 0L &&
+               sectionPtr != null && sectionPtr.address() != 0L;
     }
     
     public void release() {
+        this.columnPtr = null;
         this.sectionPtr = null;
         this.dataSegment = null;
         this.biomeIdMap = null;
@@ -132,8 +139,8 @@ public class SectionCore {
      * 确保 SectionData 已膨胀并返回
      */
     private MemorySegment ensureData() {
-        if (dataSegment == null && sectionPtr != null) {
-            dataSegment = CrustChunk.inflateSectionDirect(sectionPtr);
+        if (dataSegment == null && columnPtr != null) {
+            dataSegment = CrustChunk.inflateColumnSection(columnPtr, sectionY);
         }
         return dataSegment;
     }
@@ -149,8 +156,8 @@ public class SectionCore {
     public BlockState getBlockState(int x, int y, int z) {
         if (!isBound()) return null;
         
-        // 使用 Direct API 读取方块（支持快速路径）
-        int blockStateId = CrustChunk.getBlockDirect(sectionPtr, x, y, z);
+        // 使用 Column-based API 读取方块
+        int blockStateId = CrustChunk.getColumnBlock(columnPtr, sectionY, x, y, z);
         return Block.stateById(blockStateId);
     }
     
@@ -160,7 +167,7 @@ public class SectionCore {
     public FluidState getFluidState(int x, int y, int z) {
         if (!isBound()) return null;
         
-        int blockStateId = CrustChunk.getBlockDirect(sectionPtr, x, y, z);
+        int blockStateId = CrustChunk.getColumnBlock(columnPtr, sectionY, x, y, z);
         BlockState state = Block.stateById(blockStateId);
         return state.getFluidState();
     }
@@ -177,7 +184,7 @@ public class SectionCore {
         if (!isBound()) return null;
         
         // 读取旧状态
-        int oldBlockStateId = CrustChunk.getBlockDirect(sectionPtr, x, y, z);
+        int oldBlockStateId = CrustChunk.getColumnBlock(columnPtr, sectionY, x, y, z);
         BlockState oldState = Block.stateById(oldBlockStateId);
         
         int newBlockStateId = Block.getId(newState);
@@ -185,8 +192,8 @@ public class SectionCore {
             return oldState;
         }
         
-        // 使用 Direct API 写入方块（自动 inflate + 更新计数器）
-        CrustChunk.setBlockDirect(sectionPtr, x, y, z, newBlockStateId);
+        // 使用 Column-based API 写入方块
+        CrustChunk.setColumnBlock(columnPtr, sectionY, x, y, z, newBlockStateId);
         
         return oldState;
     }
@@ -253,36 +260,36 @@ public class SectionCore {
     }
     
     // ========================================================================
-    // 序列化（使用指针）
+    // 序列化（使用 Column 基础 API）
     // ========================================================================
     
     /**
-     * 获取序列化大小（使用指针）
+     * 获取序列化大小
      * @return 大小，null 表示走原版
      */
     public Integer getSerializedSize() {
-        if (!isBound()) return null;
+        if (!isBound() || columnPtr == null) return null;
         
-        int size = CrustNetworkCodec.calculateSectionEncodedSizeByPtr(sectionPtr);
+        int size = CrustNetworkCodec.calculateColumnSectionEncodedSize(columnPtr, sectionY);
         return size > 0 ? size : null;
     }
     
     /**
-     * 写入网络流（使用指针）
+     * 写入网络流
      * @return true 如果处理了
      */
     public boolean write(FriendlyByteBuf buffer) {
-        if (!isBound()) return false;
+        if (!isBound() || columnPtr == null) return false;
         
-        // 使用指针编码
+        // 使用 Column 基础编码
         io.netty.buffer.ByteBuf nettybuf = buffer;
         
-        int bytesWritten = CrustNetworkCodec.encodeSectionToNettyByPtr(nettybuf, sectionPtr);
+        int bytesWritten = CrustNetworkCodec.encodeColumnSectionToNetty(columnPtr, sectionY, nettybuf);
         if (bytesWritten > 0) {
             return true;
         }
         
-        Crust.LOGGER.error("[Crust] Section encode failed for ptr {}", sectionPtr);
+        Crust.LOGGER.error("[Crust] Section encode failed for column={}, sectionY={}", columnPtr, sectionY);
         return false;
     }
     

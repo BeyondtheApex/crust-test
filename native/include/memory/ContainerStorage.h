@@ -259,7 +259,7 @@ static_assert(sizeof(ContainerPage54) == 880, "ContainerPage54 size mismatch");
 // ============================================================================
 
 /**
- * 分层容器页池管理器
+ * 分层容器页池管理器 (Per-World)
  * 
  * 特性:
  * - 按槽位数分层存储 (5/9/27/54)
@@ -267,6 +267,7 @@ static_assert(sizeof(ContainerPage54) == 880, "ContainerPage54 size mismatch");
  * - 分块数组保证指针稳定性
  * - 高效的 O(1) 分配/释放
  * - ID 编码: [31:30]=页类型, [29:26]=分片, [25:0]=块内索引
+ * - Per-World 隔离，通过 WorldContext 管理
  */
 
 /** 分片和分块常量 */
@@ -277,7 +278,9 @@ constexpr size_t PAGE_BLOCK_SIZE = 256;  // 每块存储的页数
 
 class ContainerPagePool {
 public:
-    static ContainerPagePool& instance();
+    // 公共构造/析构 - 由 WorldContext 管理生命周期
+    ContainerPagePool();
+    ~ContainerPagePool();
     
     ContainerPagePool(const ContainerPagePool&) = delete;
     ContainerPagePool& operator=(const ContainerPagePool&) = delete;
@@ -407,9 +410,6 @@ public:
     void clear();
 
 private:
-    ContainerPagePool();
-    ~ContainerPagePool();
-    
     // 每种页类型 16 个分片
     std::array<ShardedPagePool<5>,  PAGE_POOL_SHARD_COUNT> pool5_shards_;
     std::array<ShardedPagePool<9>,  PAGE_POOL_SHARD_COUNT> pool9_shards_;
@@ -428,11 +428,11 @@ private:
 };
 
 // ============================================================================
-// BlobStore - 二进制大对象存储 (Content-Based Deduplication)
+// BlobStore - 二进制大对象存储 (Content-Based Deduplication, Per-World)
 // ============================================================================
 
 /**
- * 二进制大对象存储池
+ * 二进制大对象存储池 (Per-World)
  * 
  * 用于存储物品的额外数据（附魔、自定义NBT、组件等）
  * 
@@ -441,10 +441,13 @@ private:
  * - 引用计数: 相同数据共享存储，100把相同附魔剑只占一份内存
  * - 不可变 (Immutable): 一旦创建不修改
  * - 线程安全
+ * - Per-World 隔离，通过 WorldContext 管理
  */
 class BlobStore {
 public:
-    static BlobStore& instance();
+    // 公共构造/析构 - 由 WorldContext 管理生命周期
+    BlobStore();
+    ~BlobStore();
     
     BlobStore(const BlobStore&) = delete;
     BlobStore& operator=(const BlobStore&) = delete;
@@ -488,9 +491,6 @@ public:
     void clear();
 
 private:
-    BlobStore();
-    ~BlobStore();
-    
     /** 计算数据的哈希值 (FNV-1a 64-bit) */
     static uint64_t computeHash(const void* data, uint32_t size);
     
@@ -538,16 +538,18 @@ private:
  * @param maxDepth 最大递归深度
  */
 template <typename Callback>
-void traverseContainer(uint32_t pageId, Callback callback, uint8_t maxDepth = MAX_CONTAINER_NESTING_DEPTH);
+void traverseContainer(uint32_t pageId, Callback callback, ContainerPagePool& pool, 
+                       uint8_t maxDepth = MAX_CONTAINER_NESTING_DEPTH);
 
 /**
  * 检查容器是否存在环形引用
  * 
  * @param pageId 起始页 ID
+ * @param pool ContainerPagePool 引用（从 WorldContext 获取）
  * @param maxDepth 最大检测深度 (超过视为有环)
  * @return true = 存在环形引用或超过最大深度
  */
-bool hasCircularReference(uint32_t pageId, uint8_t maxDepth = 32);
+bool hasCircularReference(uint32_t pageId, ContainerPagePool& pool, uint8_t maxDepth = 32);
 
 // ============================================================================
 // ContainerSerializer - 容器序列化/反序列化辅助类
@@ -591,14 +593,21 @@ public:
      * 
      * @param pageIds 要序列化的根页 ID 列表
      * @param buffer 输出缓冲区
+     * @param pool ContainerPagePool 引用（从 WorldContext 获取）
+     * @param blobStore BlobStore 引用（从 WorldContext 获取）
      * @return 序列化后的数据大小，失败返回 0
      */
-    static size_t serialize(const std::vector<uint32_t>& pageIds, std::vector<uint8_t>& buffer);
+    static size_t serialize(const std::vector<uint32_t>& pageIds, std::vector<uint8_t>& buffer,
+                            ContainerPagePool& pool, BlobStore& blobStore);
     
     /**
      * 获取序列化所需的缓冲区大小
+     * 
+     * @param pool ContainerPagePool 引用（从 WorldContext 获取）
+     * @param blobStore BlobStore 引用（从 WorldContext 获取）
      */
-    static size_t getSerializedSize(const std::vector<uint32_t>& pageIds);
+    static size_t getSerializedSize(const std::vector<uint32_t>& pageIds,
+                                     ContainerPagePool& pool, BlobStore& blobStore);
     
     /**
      * 反序列化容器数据
@@ -606,10 +615,13 @@ public:
      * @param data 输入数据
      * @param size 数据大小
      * @param idMapping 输出: 旧页 ID → 新页 ID 的映射
+     * @param pool ContainerPagePool 引用（从 WorldContext 获取）
+     * @param blobStore BlobStore 引用（从 WorldContext 获取）
      * @return true = 成功
      */
     static bool deserialize(const void* data, size_t size,
-                            std::unordered_map<uint32_t, uint32_t>& idMapping);
+                            std::unordered_map<uint32_t, uint32_t>& idMapping,
+                            ContainerPagePool& pool, BlobStore& blobStore);
     
     /**
      * 从缓冲区获取头信息（无需完全解析）
@@ -640,6 +652,7 @@ private:
     static void collectPagesAndBlobs(uint32_t pageId,
                                       std::vector<uint32_t>& pageIds,
                                       std::vector<uint32_t>& blobIds,
+                                      ContainerPagePool& pool,
                                       uint8_t depth = 0);
 };
 

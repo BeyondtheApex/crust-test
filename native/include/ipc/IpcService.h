@@ -167,12 +167,6 @@ private:
     void handleSetActiveWorld(uint32_t requestId,
                               const uint8_t* payload, uint32_t payloadSize);
     
-    void handleQueryChunkHandles(World* world, uint32_t requestId,
-                                  const uint8_t* payload, uint32_t payloadSize);
-    
-    void handleListLoadedChunksRange(World* world, uint32_t requestId,
-                                      const uint8_t* payload, uint32_t payloadSize);
-    
     void handleGetWorldStats(World* world, uint32_t requestId);
     
     void handleGetPoolStats(uint32_t requestId);

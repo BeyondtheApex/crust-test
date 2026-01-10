@@ -5,7 +5,8 @@
 #include "crust_api.h"
 #include "generator/ChunkGenerator.h"
 #include "world/World.h"
-#include "sync/GlobalDirtyTracker.h"
+#include "world/WorldContext.h"
+#include "sync/DirtyTracker.h"
 
 using namespace crust;
 
@@ -61,11 +62,11 @@ int crust_generateSection(int worldId, int chunkX, int chunkZ,
     GenerationResult result = generator->generateSection(ctx, section);
     
     if (result.success) {
-        // 标记 Chunk 需要保存
-        GlobalDirtyTracker::getInstance().markDirty(
-    DirtyType::UNSAVED, 
-    GlobalDirtyTracker::packSectionPos(sectionX, sectionY, sectionZ)
-);
+        // 标记 Chunk 需要保存 (使用 per-world DirtyTracker)
+        auto& context = world->getContext();
+        context.getDirtyTracker().markDirty(
+            DirtyType::UNSAVED, sectionX, sectionY, sectionZ
+        );
         return result.blocksGenerated;
     }
     

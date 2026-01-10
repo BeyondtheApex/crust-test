@@ -1,5 +1,5 @@
 /**
- * BlockEntityRegistry - 全局方块实体注册表
+ * BlockEntityRegistry - 方块实体注册表 (Per-World)
  * 
  * 设计目标:
  * 1. Java BlockEntity ↔ C++ BlockEntityCore 的生命周期绑定
@@ -8,15 +8,19 @@
  * 4. Java 安全句柄 API
  * 
  * 使用方式:
+ *   // 通过 WorldContext 获取
+ *   BlockEntityRegistry& registry = world.getContext().getBlockEntityRegistry();
+ *   
  *   // Java 创建方块实体时
- *   uint32_t handle = BlockEntityRegistry::getInstance().allocate(worldId, x, y, z, typeId);
+ *   uint32_t handle = registry.allocate(worldId, x, y, z, typeId);
  *   
  *   // 访问数据
- *   BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+ *   BlockEntityCore* core = registry.get(handle);
  *   
  *   // Java 销毁方块实体时
- *   BlockEntityRegistry::getInstance().release(handle);
+ *   registry.release(handle);
  */
+ 
 
 #ifndef CRUST_BLOCK_ENTITY_REGISTRY_H
 #define CRUST_BLOCK_ENTITY_REGISTRY_H
@@ -146,20 +150,18 @@ namespace BlockEntityFlags {
 using BlockEntityPoolImpl = FixedObjectPool<BlockEntityCore, 32, 2 * 1024 * 1024, 64, false>;
 
 /**
- * 全局方块实体注册表
+ * 方块实体注册表 (Per-World)
  */
 class BlockEntityRegistry {
 public:
     static constexpr uint32_t INVALID_HANDLE = BlockEntityPoolImpl::INVALID_HANDLE;
     
     // ========================================================================
-    // 单例访问
+    // 构造函数
     // ========================================================================
     
-    static BlockEntityRegistry& getInstance() {
-        static BlockEntityRegistry instance;
-        return instance;
-    }
+    BlockEntityRegistry() : total_count_(0) {}
+    ~BlockEntityRegistry() = default;
     
     // 禁止拷贝
     BlockEntityRegistry(const BlockEntityRegistry&) = delete;
@@ -247,9 +249,6 @@ public:
     const BlockEntityPoolImpl& getPool() const { return pool_; }
     
 private:
-    BlockEntityRegistry() = default;
-    ~BlockEntityRegistry() = default;
-    
     BlockEntityPoolImpl pool_;
     std::atomic<size_t> total_count_{0};
 };

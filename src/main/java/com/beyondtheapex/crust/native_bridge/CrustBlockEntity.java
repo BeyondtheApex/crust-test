@@ -6,20 +6,28 @@ import com.beyondtheapex.crust.generated.CrustNative;
 import java.lang.foreign.*;
 
 /**
- * Crust Native Bridge - BlockEntity API
+ * Crust Native Bridge - BlockEntity API (Column-based)
  * 
- * 自动生成自 refactor_crust_native.py
- * 底层调用 com.beyondtheapex.crust.generated.CrustNative (jextract 生成)
+ * 所有 API 使用 columnPtr (MemorySegment) + sectionY 代替 worldId + sx,sy,sz
  */
 @SuppressWarnings("preview")
 public class CrustBlockEntity {
+    
+    /** 无效容器页 ID */
+    public static final int INVALID_CONTAINER = 0xFFFFFFFF;
+    
+    /** 无效 Handle */
+    public static final int INVALID_HANDLE = 0xFFFFFFFF;
+    
     /**
      * 获取 Section 内的 BlockEntity 数量
+     * @param columnPtr ChunkColumn 指针
+     * @param sectionY Section Y 坐标
      */
-    public static int getBlockEntityCount(int worldId, int sx, int sy, int sz) {
-        if (NativeLoader.isNotInitialized()) return 0;
+    public static int getBlockEntityCount(MemorySegment columnPtr, int sectionY) {
+        if (NativeLoader.isNotInitialized() || columnPtr == null || columnPtr.address() == 0) return 0;
         try {
-            return CrustNative.crust_getBlockEntityCount(worldId, sx, sy, sz);
+            return CrustNative.crust_getBlockEntityCount(columnPtr, sectionY);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] getBlockEntityCount failed: {}", e.getMessage());
             return 0;
@@ -28,12 +36,14 @@ public class CrustBlockEntity {
 
     /**
      * 分配暂存区供直接写入 NBT
+     * @param columnPtr ChunkColumn 指针
+     * @param sectionY Section Y 坐标
      * @return 可写的 MemorySegment，失败返回 null
      */
-    public static MemorySegment allocBlockEntityScratchpad(int worldId, int sx, int sy, int sz, int size) {
-        if (NativeLoader.isNotInitialized()) return null;
+    public static MemorySegment allocBlockEntityScratchpad(MemorySegment columnPtr, int sectionY, int size) {
+        if (NativeLoader.isNotInitialized() || columnPtr == null || columnPtr.address() == 0) return null;
         try {
-            MemorySegment ptr = CrustNative.crust_allocBlockEntityScratchpad(worldId, sx, sy, sz, size);
+            MemorySegment ptr = CrustNative.crust_allocBlockEntityScratchpad(columnPtr, sectionY, size);
             if (ptr.address() == 0) return null;
             return ptr.reinterpret(size);
         } catch (Throwable e) {
@@ -44,12 +54,14 @@ public class CrustBlockEntity {
 
     /**
      * 提交暂存区为 BlockEntity
+     * @param columnPtr ChunkColumn 指针
+     * @param sectionY Section Y 坐标
      */
-    public static boolean commitBlockEntity(int worldId, int sx, int sy, int sz,
+    public static boolean commitBlockEntity(MemorySegment columnPtr, int sectionY,
                                              int localX, int localY, int localZ, int actualSize) {
-        if (NativeLoader.isNotInitialized()) return false;
+        if (NativeLoader.isNotInitialized() || columnPtr == null || columnPtr.address() == 0) return false;
         try {
-            int result = CrustNative.crust_commitBlockEntity(worldId, sx, sy, sz, localX, localY, localZ, actualSize);
+            int result = CrustNative.crust_commitBlockEntity(columnPtr, sectionY, localX, localY, localZ, actualSize);
             return result != 0;
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] commitBlockEntity failed: {}", e.getMessage());
@@ -59,13 +71,15 @@ public class CrustBlockEntity {
 
     /**
      * 直接设置 BlockEntity NBT 数据
+     * @param columnPtr ChunkColumn 指针
+     * @param sectionY Section Y 坐标
      */
-    public static boolean setBlockEntityNbt(int worldId, int sx, int sy, int sz,
+    public static boolean setBlockEntityNbt(MemorySegment columnPtr, int sectionY,
                                              int localX, int localY, int localZ,
                                              MemorySegment nbtData, int nbtSize) {
-        if (NativeLoader.isNotInitialized()) return false;
+        if (NativeLoader.isNotInitialized() || columnPtr == null || columnPtr.address() == 0) return false;
         try {
-            int result = CrustNative.crust_setBlockEntityNbt(worldId, sx, sy, sz, 
+            int result = CrustNative.crust_setBlockEntityNbt(columnPtr, sectionY, 
                 localX, localY, localZ, nbtData, nbtSize);
             return result != 0;
         } catch (Throwable e) {
@@ -76,15 +90,17 @@ public class CrustBlockEntity {
 
     /**
      * 获取 BlockEntity NBT 数据
+     * @param columnPtr ChunkColumn 指针
+     * @param sectionY Section Y 坐标
      * @return NBT 数据的 MemorySegment，不存在返回 null
      */
-    public static MemorySegment getBlockEntityNbt(int worldId, int sx, int sy, int sz,
+    public static MemorySegment getBlockEntityNbt(MemorySegment columnPtr, int sectionY,
                                                    int localX, int localY, int localZ) {
-        if (NativeLoader.isNotInitialized()) return null;
+        if (NativeLoader.isNotInitialized() || columnPtr == null || columnPtr.address() == 0) return null;
         try (Arena tempArena = Arena.ofConfined()) {
             MemorySegment sizePtr = tempArena.allocate(ValueLayout.JAVA_INT);
             MemorySegment ptr = CrustNative.crust_getBlockEntityNbt(
-                worldId, sx, sy, sz, localX, localY, localZ, sizePtr);
+                columnPtr, sectionY, localX, localY, localZ, sizePtr);
             if (ptr.address() == 0) return null;
             int size = sizePtr.get(ValueLayout.JAVA_INT, 0);
             return ptr.reinterpret(size);
@@ -96,12 +112,14 @@ public class CrustBlockEntity {
 
     /**
      * 移除 BlockEntity
+     * @param columnPtr ChunkColumn 指针
+     * @param sectionY Section Y 坐标
      */
-    public static boolean removeBlockEntity(int worldId, int sx, int sy, int sz,
+    public static boolean removeBlockEntity(MemorySegment columnPtr, int sectionY,
                                              int localX, int localY, int localZ) {
-        if (NativeLoader.isNotInitialized()) return false;
+        if (NativeLoader.isNotInitialized() || columnPtr == null || columnPtr.address() == 0) return false;
         try {
-            int result = CrustNative.crust_removeBlockEntity(worldId, sx, sy, sz, localX, localY, localZ);
+            int result = CrustNative.crust_removeBlockEntity(columnPtr, sectionY, localX, localY, localZ);
             return result != 0;
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] removeBlockEntity failed: {}", e.getMessage());
@@ -111,12 +129,14 @@ public class CrustBlockEntity {
 
     /**
      * 检查是否存在 BlockEntity
+     * @param columnPtr ChunkColumn 指针
+     * @param sectionY Section Y 坐标
      */
-    public static boolean hasBlockEntity(int worldId, int sx, int sy, int sz,
+    public static boolean hasBlockEntity(MemorySegment columnPtr, int sectionY,
                                           int localX, int localY, int localZ) {
-        if (NativeLoader.isNotInitialized()) return false;
+        if (NativeLoader.isNotInitialized() || columnPtr == null || columnPtr.address() == 0) return false;
         try {
-            int result = CrustNative.crust_hasBlockEntity(worldId, sx, sy, sz, localX, localY, localZ);
+            int result = CrustNative.crust_hasBlockEntity(columnPtr, sectionY, localX, localY, localZ);
             return result != 0;
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] hasBlockEntity failed: {}", e.getMessage());
@@ -126,11 +146,13 @@ public class CrustBlockEntity {
 
     /**
      * 放弃暂存区
+     * @param columnPtr ChunkColumn 指针
+     * @param sectionY Section Y 坐标
      */
-    public static void discardBlockEntityScratchpad(int worldId, int sx, int sy, int sz) {
-        if (NativeLoader.isNotInitialized()) return;
+    public static void discardBlockEntityScratchpad(MemorySegment columnPtr, int sectionY) {
+        if (NativeLoader.isNotInitialized() || columnPtr == null || columnPtr.address() == 0) return;
         try {
-            CrustNative.crust_discardBlockEntityScratchpad(worldId, sx, sy, sz);
+            CrustNative.crust_discardBlockEntityScratchpad(columnPtr, sectionY);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] discardBlockEntityScratchpad failed: {}", e.getMessage());
         }
@@ -140,25 +162,21 @@ public class CrustBlockEntity {
     // 容器关联 API
     // ========================================================================
     
-    /** 无效容器页 ID */
-    public static final int INVALID_CONTAINER = 0xFFFFFFFF;
-    
     /**
      * 设置 BlockEntity 的容器
-     * 
-     * @param worldId 世界 ID
-     * @param sx, sy, sz Section 坐标
+     * @param columnPtr ChunkColumn 指针
+     * @param sectionY Section Y 坐标
      * @param localX, localY, localZ 本地坐标 (0-15)
      * @param containerPageId 容器页 ID
      * @return 成功返回 true
      */
-    public static boolean setContainer(int worldId, int sx, int sy, int sz,
+    public static boolean setContainer(MemorySegment columnPtr, int sectionY,
                                         int localX, int localY, int localZ,
                                         int containerPageId) {
-        if (NativeLoader.isNotInitialized()) return false;
+        if (NativeLoader.isNotInitialized() || columnPtr == null || columnPtr.address() == 0) return false;
         try {
             int result = CrustNative.crust_setBlockEntityContainer(
-                worldId, sx, sy, sz, localX, localY, localZ, containerPageId);
+                columnPtr, sectionY, localX, localY, localZ, containerPageId);
             return result != 0;
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] setBlockEntityContainer failed: {}", e.getMessage());
@@ -168,15 +186,16 @@ public class CrustBlockEntity {
     
     /**
      * 获取 BlockEntity 的容器
-     * 
+     * @param columnPtr ChunkColumn 指针
+     * @param sectionY Section Y 坐标
      * @return 容器页 ID，无容器返回 INVALID_CONTAINER
      */
-    public static int getContainer(int worldId, int sx, int sy, int sz,
+    public static int getContainer(MemorySegment columnPtr, int sectionY,
                                     int localX, int localY, int localZ) {
-        if (NativeLoader.isNotInitialized()) return INVALID_CONTAINER;
+        if (NativeLoader.isNotInitialized() || columnPtr == null || columnPtr.address() == 0) return INVALID_CONTAINER;
         try {
             return CrustNative.crust_getBlockEntityContainer(
-                worldId, sx, sy, sz, localX, localY, localZ);
+                columnPtr, sectionY, localX, localY, localZ);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] getBlockEntityContainer failed: {}", e.getMessage());
             return INVALID_CONTAINER;
@@ -184,29 +203,22 @@ public class CrustBlockEntity {
     }
     
     // ========================================================================
-    // Handle-based API (基于 Section)
+    // Handle-based API
     // ========================================================================
-    
-    /** 无效 Handle */
-    public static final int INVALID_HANDLE = 0xFFFFFFFF;
     
     /**
      * 设置 BlockEntity 并返回 handle（扩展版本）
-     * 
-     * @param worldId 世界 ID
-     * @param sx, sy, sz Section 坐标
-     * @param localX, localY, localZ 本地坐标 (0-15)
-     * @param nbtData NBT 二进制数据（可为 null）
-     * @param nbtSize NBT 数据大小
+     * @param columnPtr ChunkColumn 指针
+     * @param sectionY Section Y 坐标
      * @return 成功返回 handle，失败返回 INVALID_HANDLE
      */
-    public static int setBlockEntityEx(int worldId, int sx, int sy, int sz,
+    public static int setBlockEntityEx(MemorySegment columnPtr, int sectionY,
                                         int localX, int localY, int localZ,
                                         MemorySegment nbtData, int nbtSize) {
-        if (NativeLoader.isNotInitialized()) return INVALID_HANDLE;
+        if (NativeLoader.isNotInitialized() || columnPtr == null || columnPtr.address() == 0) return INVALID_HANDLE;
         try {
             return CrustNative.crust_setBlockEntityEx(
-                worldId, sx, sy, sz, localX, localY, localZ,
+                columnPtr, sectionY, localX, localY, localZ,
                 nbtData != null ? nbtData : MemorySegment.NULL, nbtSize);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] setBlockEntityEx failed: {}", e.getMessage());
@@ -216,17 +228,16 @@ public class CrustBlockEntity {
     
     /**
      * 通过 handle 移除 BlockEntity
-     * 
-     * @param worldId 世界 ID
-     * @param sx, sy, sz Section 坐标
+     * @param columnPtr ChunkColumn 指针
+     * @param sectionY Section Y 坐标
      * @param handle BlockEntity handle
      * @return 成功返回 true
      */
-    public static boolean removeBlockEntityByHandle(int worldId, int sx, int sy, int sz, int handle) {
-        if (NativeLoader.isNotInitialized()) return false;
+    public static boolean removeBlockEntityByHandle(MemorySegment columnPtr, int sectionY, int handle) {
+        if (NativeLoader.isNotInitialized() || columnPtr == null || columnPtr.address() == 0) return false;
         if (handle == INVALID_HANDLE) return false;
         try {
-            int result = CrustNative.crust_removeBlockEntityByHandle(worldId, sx, sy, sz, handle);
+            int result = CrustNative.crust_removeBlockEntityByHandle(columnPtr, sectionY, handle);
             return result != 0;
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] removeBlockEntityByHandle failed: {}", e.getMessage());
@@ -236,12 +247,13 @@ public class CrustBlockEntity {
     
     /**
      * 通过 handle 设置 BlockEntity 容器
+     * @param columnPtr ChunkColumn 指针
      */
-    public static boolean setContainerByHandle(int handle, int containerPageId) {
-        if (NativeLoader.isNotInitialized()) return false;
+    public static boolean setContainerByHandle(MemorySegment columnPtr, int handle, int containerPageId) {
+        if (NativeLoader.isNotInitialized() || columnPtr == null || columnPtr.address() == 0) return false;
         if (handle == INVALID_HANDLE) return false;
         try {
-            int result = CrustNative.crust_setBlockEntityContainerByHandle(handle, containerPageId);
+            int result = CrustNative.crust_setBlockEntityContainerByHandle(columnPtr, handle, containerPageId);
             return result != 0;
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] setContainerByHandle failed: {}", e.getMessage());
@@ -251,21 +263,16 @@ public class CrustBlockEntity {
     
     /**
      * 通过 handle 更新 BlockEntity NBT 数据
-     * 
-     * @param worldId 世界 ID
-     * @param sx, sy, sz Section 坐标
-     * @param handle BlockEntity handle
-     * @param nbtData NBT 二进制数据
-     * @param nbtSize NBT 数据大小
-     * @return 成功返回 true
+     * @param columnPtr ChunkColumn 指针
+     * @param sectionY Section Y 坐标
      */
-    public static boolean updateNbtByHandle(int worldId, int sx, int sy, int sz,
+    public static boolean updateNbtByHandle(MemorySegment columnPtr, int sectionY,
                                              int handle, MemorySegment nbtData, int nbtSize) {
-        if (NativeLoader.isNotInitialized()) return false;
+        if (NativeLoader.isNotInitialized() || columnPtr == null || columnPtr.address() == 0) return false;
         if (handle == INVALID_HANDLE) return false;
         try {
             int result = CrustNative.crust_updateBlockEntityByHandle(
-                worldId, sx, sy, sz, handle, nbtData, nbtSize);
+                columnPtr, sectionY, handle, nbtData, nbtSize);
             return result != 0;
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] updateNbtByHandle failed: {}", e.getMessage());
@@ -275,12 +282,13 @@ public class CrustBlockEntity {
     
     /**
      * 通过 handle 获取 BlockEntity 容器
+     * @param columnPtr ChunkColumn 指针
      */
-    public static int getContainerByHandle(int handle) {
-        if (NativeLoader.isNotInitialized()) return INVALID_CONTAINER;
+    public static int getContainerByHandle(MemorySegment columnPtr, int handle) {
+        if (NativeLoader.isNotInitialized() || columnPtr == null || columnPtr.address() == 0) return INVALID_CONTAINER;
         if (handle == INVALID_HANDLE) return INVALID_CONTAINER;
         try {
-            return CrustNative.crust_getBlockEntityContainerByHandle(handle);
+            return CrustNative.crust_getBlockEntityContainerByHandle(columnPtr, handle);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] getContainerByHandle failed: {}", e.getMessage());
             return INVALID_CONTAINER;

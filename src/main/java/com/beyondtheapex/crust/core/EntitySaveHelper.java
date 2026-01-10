@@ -1,6 +1,7 @@
 package com.beyondtheapex.crust.core;
 
 import com.beyondtheapex.crust.Crust;
+import com.beyondtheapex.crust.native_bridge.CrustChunk;
 import com.beyondtheapex.crust.native_bridge.CrustEntity;
 import com.beyondtheapex.crust.native_bridge.NativeLoader;
 import net.minecraft.nbt.CompoundTag;
@@ -14,7 +15,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 
 /**
- * EntitySaveHelper - Entity NBT 保存辅助类
+ * EntitySaveHelper - Entity NBT 保存辅助类 (Column-based)
  * 
  * 在 Entity 序列化时调用，将完整 NBT（除容器物品外）写入 C++ BlobStore
  * 
@@ -32,8 +33,10 @@ public class EntitySaveHelper {
      * 
      * @param entity Java Entity 对象
      * @param nbt 已序列化的完整 NBT（saveWithoutId 的结果）
-     * @param worldId 世界 ID
-     * @param sx, sy, sz Section 坐标
+     * @param worldId 世界 ID（用于获取 columnPtr）
+     * @param sx Section X 坐标（等于 chunkX）
+     * @param sy Section Y 坐标
+     * @param sz Section Z 坐标（等于 chunkZ）
      * @param handle C++ handle
      * @return 成功返回 true
      */
@@ -45,6 +48,10 @@ public class EntitySaveHelper {
         
         // 只在服务端操作
         if (entity.level() == null || entity.level().isClientSide()) return false;
+        
+        // 获取 columnPtr
+        MemorySegment columnPtr = CrustChunk.getColumnSegment(worldId, sx, sz);
+        if (columnPtr == null) return false;
         
         try {
             // 1. 复制 NBT（避免修改原始数据）
@@ -67,7 +74,7 @@ public class EntitySaveHelper {
                 MemorySegment.copy(nbtBytes, 0, nbtSegment, 
                     java.lang.foreign.ValueLayout.JAVA_BYTE, 0, nbtBytes.length);
                 
-                return CrustEntity.updateNbtByHandle(worldId, sx, sy, sz, 
+                return CrustEntity.updateNbtByHandle(columnPtr, sy, 
                     handle, nbtSegment, nbtBytes.length);
             }
         } catch (Throwable e) {

@@ -14,9 +14,12 @@
 #include "memory/UnifiedComplexData.h"
 #include "memory/LODHeader.h"
 #include "memory/SectionPool.h"
-#include "sync/GlobalDirtyTracker.h"
+#include "sync/DirtyTracker.h"
 #include "world/ChunkColumn.h"
 #include "world/World.h"
+#include "world/WorldContext.h"
+#include "entity/EntityRegistry.h"
+#include "entity/BlockEntityRegistry.h"
 #include <cstring>
 #include <cassert>
 #include <algorithm>
@@ -47,6 +50,17 @@ bool CrustRegionV4Writer::writeChunk(ChunkColumn* chunk) {
         return false;
     }
     
+    // 获取 SectionDataPool
+    World* world = chunk->getWorld();
+    if (!world) {
+        return false;
+    }
+    auto& pool = world->getContext().getSectionDataPool();
+    auto& complexStore = world->getContext().getComplexDataStore();
+    auto& blobStore = world->getContext().getBlobStore();
+    auto& entityRegistry = world->getContext().getEntityRegistry();
+    auto& blockEntityRegistry = world->getContext().getBlockEntityRegistry();
+    
     // V4.1: 使用 Section 级存储，每个 Section 独立存储
     int32_t cx = chunk->getChunkX();
     int32_t cz = chunk->getChunkZ();
@@ -59,7 +73,8 @@ bool CrustRegionV4Writer::writeChunk(ChunkColumn* chunk) {
         }
         
         // 写入 Section 压缩数据
-        if (!writeSectionAt(section, cx, sy, cz)) {
+        if (!writeSectionAt(section, cx, sy, cz, pool, complexStore, blobStore,
+                            entityRegistry, blockEntityRegistry)) {
             return false;
         }
         
@@ -114,12 +129,14 @@ int CrustRegionV4Writer::writeFromWorld(World* world,
 // Section 级别序列化
 // ============================================================================
 
-bool CrustRegionV4Writer::serializeSection(std::vector<uint8_t>& buffer, Section* section) {
+bool CrustRegionV4Writer::serializeSection(std::vector<uint8_t>& buffer, Section* section, SectionDataPool& pool,
+                                            UnifiedComplexDataStore& complexStore, BlobStore& blobStore,
+                                            EntityRegistry& entityRegistry, BlockEntityRegistry& blockEntityRegistry) {
     if (!section || !section->isInflated()) {
         return false;
     }
     
-    SectionData* data = section->getSectionData();
+    SectionData* data = section->getSectionData(pool);
     if (!data) return false;
     
     // ========================================================================
@@ -138,7 +155,7 @@ bool CrustRegionV4Writer::serializeSection(std::vector<uint8_t>& buffer, Section
     // dataFlags: 0x01=blocks, 0x02=light, 0x04=BlockEntities, 0x08=Entities,
     //            0x10=StructureData, 0x20=TickData
     uint32_t dataFlags = 0x03;  // has blocks + has light
-    UnifiedComplexData* unified = section->getComplexData();
+    UnifiedComplexData* unified = section->getComplexData(complexStore);
     
     bool hasBlockEntities = unified && unified->getBlockEntityData() && 
                             unified->getBlockEntityData()->getCount() > 0;
@@ -200,25 +217,25 @@ bool CrustRegionV4Writer::serializeSection(std::vector<uint8_t>& buffer, Section
     // BlockEntities (0x04)
     if (hasBlockEntities) {
         SectionComplexData* blockEntityData = unified->getBlockEntityData();
-        size_t serializedSize = blockEntityData->getSerializedSize();
+        size_t serializedSize = blockEntityData->getSerializedSize(blockEntityRegistry, blobStore);
         uint32_t size32 = static_cast<uint32_t>(serializedSize);
         buffer.insert(buffer.end(), reinterpret_cast<uint8_t*>(&size32),
                       reinterpret_cast<uint8_t*>(&size32) + 4);
         size_t offset = buffer.size();
         buffer.resize(offset + serializedSize);
-        blockEntityData->serialize(buffer.data() + offset, serializedSize);
+        blockEntityData->serialize(buffer.data() + offset, serializedSize, blockEntityRegistry, blobStore);
     }
     
     // Entities (0x08)
     if (hasEntities) {
         SectionEntityData* entityData = unified->getEntityData();
-        size_t serializedSize = entityData->getSerializedSize();
+        size_t serializedSize = entityData->getSerializedSize(entityRegistry, blobStore);
         uint32_t size32 = static_cast<uint32_t>(serializedSize);
         buffer.insert(buffer.end(), reinterpret_cast<uint8_t*>(&size32),
                       reinterpret_cast<uint8_t*>(&size32) + 4);
         size_t offset = buffer.size();
         buffer.resize(offset + serializedSize);
-        entityData->serialize(buffer.data() + offset, serializedSize);
+        entityData->serialize(buffer.data() + offset, serializedSize, entityRegistry, blobStore);
     }
     
     // StructureData (0x10)
@@ -248,7 +265,10 @@ bool CrustRegionV4Writer::serializeSection(std::vector<uint8_t>& buffer, Section
     return true;
 }
 
-bool CrustRegionV4Writer::writeSectionAt(Section* section, int32_t cx, int8_t sy, int32_t cz) {
+bool CrustRegionV4Writer::writeSectionAt(Section* section, int32_t cx, int8_t sy, int32_t cz, 
+                                          SectionDataPool& pool, UnifiedComplexDataStore& complexStore,
+                                          BlobStore& blobStore, EntityRegistry& entityRegistry,
+                                          BlockEntityRegistry& blockEntityRegistry) {
     if (!section || !db_ || !db_->isOpen()) {
         return false;
     }
@@ -257,7 +277,8 @@ bool CrustRegionV4Writer::writeSectionAt(Section* section, int32_t cx, int8_t sy
     tl_serializeBuffer.clear();
     tl_serializeBuffer.reserve(16 * 1024);  // ~13KB typical
     
-    if (!serializeSection(tl_serializeBuffer, section)) {
+    if (!serializeSection(tl_serializeBuffer, section, pool, complexStore, blobStore,
+                          entityRegistry, blockEntityRegistry)) {
         return false;
     }
     
@@ -302,6 +323,17 @@ int CrustRegionV4Writer::writeDirtySections(ChunkColumn* chunk, World* world) {
         return 0;
     }
     
+    // 获取 SectionDataPool (优先使用参数 world，否则从 chunk 获取)
+    World* effectiveWorld = world ? world : chunk->getWorld();
+    if (!effectiveWorld) {
+        return 0;
+    }
+    auto& pool = effectiveWorld->getContext().getSectionDataPool();
+    auto& complexStore = effectiveWorld->getContext().getComplexDataStore();
+    auto& blobStore = effectiveWorld->getContext().getBlobStore();
+    auto& entityRegistry = effectiveWorld->getContext().getEntityRegistry();
+    auto& blockEntityRegistry = effectiveWorld->getContext().getBlockEntityRegistry();
+    
     int32_t cx = chunk->getChunkX();
     int32_t cz = chunk->getChunkZ();
     
@@ -312,13 +344,13 @@ int CrustRegionV4Writer::writeDirtySections(ChunkColumn* chunk, World* world) {
         
         // 检查是否有 unsaved 标志
         if (section->isUnsaved()) {
-            if (writeSectionAt(section, cx, sy, cz)) {
+            if (writeSectionAt(section, cx, sy, cz, pool, complexStore, blobStore,
+                               entityRegistry, blockEntityRegistry)) {
                 // 保存成功后清除脏标记 (Section 的 FLAG_UNSAVED)
                 section->clearFlag(Section::FLAG_UNSAVED);
-                // 同时清除 GlobalDirtyTracker 中的标记
-                GlobalDirtyTracker::getInstance().markClean(
-                    DirtyType::UNSAVED, 
-                    GlobalDirtyTracker::packSectionPos(cx, sy, cz)
+                // 同时清除 per-world DirtyTracker 中的标记
+                effectiveWorld->getContext().getDirtyTracker().markClean(
+                    DirtyType::UNSAVED, cx, sy, cz
                 );
                 ++written;
             }
@@ -487,6 +519,13 @@ bool CrustRegionV4Reader::chunkExists(int32_t cx, int32_t cz) {
 bool CrustRegionV4Reader::loadChunkToWorld(World* world, int32_t cx, int32_t cz) {
     if (!world || !db_ || !db_->isOpen()) return false;
     
+    // 获取 SectionDataPool 和其他所需 store
+    auto& pool = world->getContext().getSectionDataPool();
+    auto& complexStore = world->getContext().getComplexDataStore();
+    auto& blobStore = world->getContext().getBlobStore();
+    auto& entityRegistry = world->getContext().getEntityRegistry();
+    auto& blockEntityRegistry = world->getContext().getBlockEntityRegistry();
+    
     // 读取 ChunkMeta 获取 sectionMask
     const uint8_t* metaData = nullptr;
     size_t metaSize = 0;
@@ -528,14 +567,15 @@ bool CrustRegionV4Reader::loadChunkToWorld(World* world, int32_t cx, int32_t cz)
         // 获取或创建 Section
         Section* section = chunk->getSection(sy);
         if (!section) {
-            auto [newSection, handle] = Section::createWithHandle();
+            auto [newSection, handle] = Section::createWithHandle(world->getContext().getSectionPool());
             chunk->setSectionByHandle(sy, newSection, handle);
             
             section = newSection;
         }
         if (!section) continue;
         
-        if (!loadSection(cx, sy, cz, section)) {
+        if (!loadSection(cx, sy, cz, section, pool, complexStore, blobStore,
+                         entityRegistry, blockEntityRegistry)) {
             // Section 加载失败，继续尝试其他
             continue;
         }
@@ -572,7 +612,9 @@ bool CrustRegionV4Reader::getChunkMetaPtr(int32_t cx, int32_t cz,
 }
 
 bool CrustRegionV4Reader::parseSectionData(const uint8_t* compressedData, size_t compressedSize,
-                                            Section* section) {
+                                            Section* section, SectionDataPool& pool,
+                                            UnifiedComplexDataStore& complexStore, BlobStore& blobStore,
+                                            EntityRegistry& entityRegistry, BlockEntityRegistry& blockEntityRegistry) {
     if (compressedSize < sizeof(SectionDataV4Header)) {
         return false;
     }
@@ -603,8 +645,8 @@ bool CrustRegionV4Reader::parseSectionData(const uint8_t* compressedData, size_t
     }
     
     // 解析数据到 Section
-    section->inflate();
-    SectionData* sectionData = section->getSectionData();
+    section->inflate(pool);
+    SectionData* sectionData = section->getSectionData(pool);
     if (!sectionData) return false;
     
     const uint8_t* data = tl_decompressBuffer.data();
@@ -676,11 +718,11 @@ bool CrustRegionV4Reader::parseSectionData(const uint8_t* compressedData, size_t
         
         if (pos + blockEntitySize > size) return false;
         
-        UnifiedComplexData* unified = section->getOrCreateComplexData();
+        UnifiedComplexData* unified = section->getOrCreateComplexData(complexStore);
         if (unified) {
             SectionComplexData* blockEntityData = unified->getOrCreateBlockEntityData();
             if (blockEntityData) {
-                blockEntityData->deserialize(data + pos, blockEntitySize);
+                blockEntityData->deserialize(data + pos, blockEntitySize, blockEntityRegistry, blobStore);
             }
         }
         pos += blockEntitySize;
@@ -695,11 +737,11 @@ bool CrustRegionV4Reader::parseSectionData(const uint8_t* compressedData, size_t
         
         if (pos + entitySize > size) return false;
         
-        UnifiedComplexData* unified = section->getOrCreateComplexData();
+        UnifiedComplexData* unified = section->getOrCreateComplexData(complexStore);
         if (unified) {
             SectionEntityData* entityData = unified->getOrCreateEntityData();
             if (entityData) {
-                entityData->deserialize(data + pos, entitySize);
+                entityData->deserialize(data + pos, entitySize, entityRegistry, blobStore);
             }
         }
         pos += entitySize;
@@ -714,7 +756,7 @@ bool CrustRegionV4Reader::parseSectionData(const uint8_t* compressedData, size_t
         
         if (pos + structureSize > size) return false;
         
-        UnifiedComplexData* unified = section->getOrCreateComplexData();
+        UnifiedComplexData* unified = section->getOrCreateComplexData(complexStore);
         if (unified) {
             SectionStructureData* structureData = unified->getOrCreateStructureData();
             if (structureData) {
@@ -733,7 +775,7 @@ bool CrustRegionV4Reader::parseSectionData(const uint8_t* compressedData, size_t
         
         if (pos + tickSize > size) return false;
         
-        UnifiedComplexData* unified = section->getOrCreateComplexData();
+        UnifiedComplexData* unified = section->getOrCreateComplexData(complexStore);
         if (unified) {
             SectionTickData* tickData = unified->getOrCreateTickData();
             if (tickData) {
@@ -746,7 +788,10 @@ bool CrustRegionV4Reader::parseSectionData(const uint8_t* compressedData, size_t
     return true;
 }
 
-bool CrustRegionV4Reader::loadSection(int32_t sx, int32_t sy, int32_t sz, Section* section) {
+bool CrustRegionV4Reader::loadSection(int32_t sx, int32_t sy, int32_t sz, Section* section, 
+                                       SectionDataPool& pool, UnifiedComplexDataStore& complexStore,
+                                       BlobStore& blobStore, EntityRegistry& entityRegistry,
+                                       BlockEntityRegistry& blockEntityRegistry) {
     if (!section || !db_ || !db_->isOpen()) {
         return false;
     }
@@ -758,7 +803,8 @@ bool CrustRegionV4Reader::loadSection(int32_t sx, int32_t sy, int32_t sz, Sectio
         return false;
     }
     
-    return parseSectionData(data, size, section);
+    return parseSectionData(data, size, section, pool, complexStore, blobStore,
+                            entityRegistry, blockEntityRegistry);
 }
 
 bool CrustRegionV4Reader::parseChunkMetaData(const uint8_t* compressedData, size_t compressedSize,

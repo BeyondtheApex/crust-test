@@ -1,39 +1,65 @@
 /**
  * api_container.cpp - Container Storage API 实现
+ * 
+ * Per-World 隔离版本 - 使用 WorldContext 的池
  */
 
 #include "crust_api.h"
 #include "memory/ContainerStorage.h"
+#include "world/World.h"
 
 using namespace crust;
+
+// 辅助函数：获取 World 的容器页池
+static ContainerPagePool* getContainerPool(int worldId) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return nullptr;
+    return &world->getContext().getContainerPagePool();
+}
+
+// 辅助函数：获取 World 的 BlobStore
+static BlobStore* getBlobStore(int worldId) {
+    World* world = WorldManager::getInstance().getWorld(worldId);
+    if (!world) return nullptr;
+    return &world->getContext().getBlobStore();
+}
 
 extern "C" {
 
 // ============================================================================
-// Container Page API
+// Container Page API (Per-World)
 // ============================================================================
 
-CRUST_API uint32_t crust_allocContainerPage(uint8_t slotCount, uint32_t ownerId) {
-    return ContainerPagePool::instance().allocPage(slotCount, ownerId);
+CRUST_API uint32_t crust_allocContainerPage(int worldId, uint8_t slotCount, uint32_t ownerId) {
+    ContainerPagePool* pool = getContainerPool(worldId);
+    if (!pool) return CONTAINER_NULL_REF;
+    return pool->allocPage(slotCount, ownerId);
 }
 
-CRUST_API void crust_freeContainerPage(uint32_t pageId) {
-    ContainerPagePool::instance().freePage(pageId);
+CRUST_API void crust_freeContainerPage(int worldId, uint32_t pageId) {
+    ContainerPagePool* pool = getContainerPool(worldId);
+    if (pool) pool->freePage(pageId);
 }
 
-CRUST_API int crust_getContainerSlotCount(uint32_t pageId) {
-    const PageHeader* header = ContainerPagePool::instance().getPageHeader(pageId);
+CRUST_API int crust_getContainerSlotCount(int worldId, uint32_t pageId) {
+    ContainerPagePool* pool = getContainerPool(worldId);
+    if (!pool) return 0;
+    const PageHeader* header = pool->getPageHeader(pageId);
     return header ? header->slot_count : 0;
 }
 
-CRUST_API void* crust_getContainerSlotsPtr(uint32_t pageId, uint8_t* outSlotCount) {
-    return ContainerPagePool::instance().getSlots(pageId, outSlotCount);
+CRUST_API void* crust_getContainerSlotsPtr(int worldId, uint32_t pageId, uint8_t* outSlotCount) {
+    ContainerPagePool* pool = getContainerPool(worldId);
+    if (!pool) return nullptr;
+    return pool->getSlots(pageId, outSlotCount);
 }
 
-CRUST_API int crust_setContainerSlot(uint32_t pageId, uint8_t slotIndex,
+CRUST_API int crust_setContainerSlot(int worldId, uint32_t pageId, uint8_t slotIndex,
                                       uint16_t itemId, uint8_t count, uint8_t flags,
                                       uint32_t auxValue, uint32_t extraRef) {
-    SlotData* slot = ContainerPagePool::instance().getSlot(pageId, slotIndex);
+    ContainerPagePool* pool = getContainerPool(worldId);
+    if (!pool) return 0;
+    SlotData* slot = pool->getSlot(pageId, slotIndex);
     if (!slot) return 0;
     
     slot->item_id = itemId;
@@ -46,10 +72,12 @@ CRUST_API int crust_setContainerSlot(uint32_t pageId, uint8_t slotIndex,
     return 1;
 }
 
-CRUST_API int crust_getContainerSlot(uint32_t pageId, uint8_t slotIndex,
+CRUST_API int crust_getContainerSlot(int worldId, uint32_t pageId, uint8_t slotIndex,
                                       uint16_t* outItemId, uint8_t* outCount, uint8_t* outFlags,
                                       uint32_t* outAuxValue, uint32_t* outExtraRef) {
-    const SlotData* slot = ContainerPagePool::instance().getSlot(pageId, slotIndex);
+    ContainerPagePool* pool = getContainerPool(worldId);
+    if (!pool) return 0;
+    const SlotData* slot = pool->getSlot(pageId, slotIndex);
     if (!slot) return 0;
     
     if (outItemId) *outItemId = slot->item_id;
@@ -61,16 +89,20 @@ CRUST_API int crust_getContainerSlot(uint32_t pageId, uint8_t slotIndex,
     return 1;
 }
 
-CRUST_API void crust_clearContainerSlot(uint32_t pageId, uint8_t slotIndex) {
-    SlotData* slot = ContainerPagePool::instance().getSlot(pageId, slotIndex);
+CRUST_API void crust_clearContainerSlot(int worldId, uint32_t pageId, uint8_t slotIndex) {
+    ContainerPagePool* pool = getContainerPool(worldId);
+    if (!pool) return;
+    SlotData* slot = pool->getSlot(pageId, slotIndex);
     if (slot) {
         slot->clear();
     }
 }
 
-CRUST_API void crust_clearContainer(uint32_t pageId) {
+CRUST_API void crust_clearContainer(int worldId, uint32_t pageId) {
+    ContainerPagePool* pool = getContainerPool(worldId);
+    if (!pool) return;
     uint8_t slotCount;
-    SlotData* slots = ContainerPagePool::instance().getSlots(pageId, &slotCount);
+    SlotData* slots = pool->getSlots(pageId, &slotCount);
     if (slots) {
         for (uint8_t i = 0; i < slotCount; ++i) {
             slots[i].clear();
@@ -79,24 +111,30 @@ CRUST_API void crust_clearContainer(uint32_t pageId) {
 }
 
 // ============================================================================
-// BlobStore API
+// BlobStore API (Per-World)
 // ============================================================================
 
-CRUST_API uint32_t crust_internBlob(const void* data, uint32_t size) {
+CRUST_API uint32_t crust_internBlob(int worldId, const void* data, uint32_t size) {
     if (!data || size == 0) return CONTAINER_NULL_REF;
-    return BlobStore::instance().intern(data, size);
+    BlobStore* store = getBlobStore(worldId);
+    if (!store) return CONTAINER_NULL_REF;
+    return store->intern(data, size);
 }
 
-CRUST_API const void* crust_getBlob(uint32_t blobId, uint32_t* outSize) {
-    return BlobStore::instance().get(blobId, outSize);
+CRUST_API const void* crust_getBlob(int worldId, uint32_t blobId, uint32_t* outSize) {
+    BlobStore* store = getBlobStore(worldId);
+    if (!store) return nullptr;
+    return store->get(blobId, outSize);
 }
 
-CRUST_API void crust_addBlobRef(uint32_t blobId) {
-    BlobStore::instance().addRef(blobId);
+CRUST_API void crust_addBlobRef(int worldId, uint32_t blobId) {
+    BlobStore* store = getBlobStore(worldId);
+    if (store) store->addRef(blobId);
 }
 
-CRUST_API void crust_releaseBlobRef(uint32_t blobId) {
-    BlobStore::instance().release(blobId);
+CRUST_API void crust_releaseBlobRef(int worldId, uint32_t blobId) {
+    BlobStore* store = getBlobStore(worldId);
+    if (store) store->release(blobId);
 }
 
 } // extern "C"

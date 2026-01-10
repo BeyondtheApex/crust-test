@@ -1,5 +1,7 @@
 /**
  * ContainerStorage.cpp - 容器页池实现
+ * 
+ * Per-World 存储，由 WorldContext 管理生命周期
  */
 
 #include "memory/ContainerStorage.h"
@@ -9,13 +11,11 @@
 namespace crust {
 
 // ============================================================================
-// ContainerPagePool 实现 (分片 + 分块)
+// ContainerPagePool 实现 (分片 + 分块, Per-World)
 // ============================================================================
 
-ContainerPagePool& ContainerPagePool::instance() {
-    static ContainerPagePool pool;
-    return pool;
-}
+// 移除全局单例 - 现在由 WorldContext 创建和管理
+// ContainerPagePool& ContainerPagePool::instance() { ... }
 
 ContainerPagePool::ContainerPagePool() {
     // 分片池由 std::array 自动初始化
@@ -350,13 +350,11 @@ void ContainerPagePool::clear() {
 }
 
 // ============================================================================
-// BlobStore 实现 (Content-Based Deduplication)
+// BlobStore 实现 (Content-Based Deduplication, Per-World)
 // ============================================================================
 
-BlobStore& BlobStore::instance() {
-    static BlobStore store;
-    return store;
-}
+// 移除全局单例 - 现在由 WorldContext 创建和管理
+// BlobStore& BlobStore::instance() { ... }
 
 BlobStore::BlobStore() {
     entries_.reserve(1024);
@@ -468,10 +466,9 @@ void BlobStore::clear() {
 // 辅助函数实现
 // ============================================================================
 
-bool hasCircularReference(uint32_t pageId, uint8_t maxDepth) {
+bool hasCircularReference(uint32_t pageId, ContainerPagePool& pool, uint8_t maxDepth) {
     if (pageId == CONTAINER_NULL_REF) return false;
     
-    ContainerPagePool& pool = ContainerPagePool::instance();
     std::vector<uint32_t> visited;
     visited.reserve(maxDepth);
     
@@ -529,6 +526,7 @@ bool hasCircularReference(uint32_t pageId, uint8_t maxDepth) {
 void ContainerSerializer::collectPagesAndBlobs(uint32_t pageId,
                                                 std::vector<uint32_t>& pageIds,
                                                 std::vector<uint32_t>& blobIds,
+                                                ContainerPagePool& pool,
                                                 uint8_t depth) {
     if (pageId == CONTAINER_NULL_REF || depth > MAX_CONTAINER_NESTING_DEPTH) return;
     
@@ -537,7 +535,6 @@ void ContainerSerializer::collectPagesAndBlobs(uint32_t pageId,
         if (id == pageId) return;
     }
     
-    auto& pool = ContainerPagePool::instance();
     const PageHeader* header = pool.getPageHeader(pageId);
     if (!header) return;
     
@@ -562,29 +559,27 @@ void ContainerSerializer::collectPagesAndBlobs(uint32_t pageId,
             
             if (slot.hasChildContainer() && slot.extra_ref != CONTAINER_NULL_REF) {
                 // 递归收集嵌套容器
-                collectPagesAndBlobs(slot.extra_ref, pageIds, blobIds, depth + 1);
+                collectPagesAndBlobs(slot.extra_ref, pageIds, blobIds, pool, depth + 1);
             }
         }
     }
     
     // 收集链接的页
     if (header->next_page != CONTAINER_NULL_REF) {
-        collectPagesAndBlobs(header->next_page, pageIds, blobIds, depth);
+        collectPagesAndBlobs(header->next_page, pageIds, blobIds, pool, depth);
     }
 }
 
-size_t ContainerSerializer::getSerializedSize(const std::vector<uint32_t>& rootPageIds) {
+size_t ContainerSerializer::getSerializedSize(const std::vector<uint32_t>& rootPageIds,
+                                               ContainerPagePool& pool, BlobStore& blobStore) {
     std::vector<uint32_t> allPages;
     std::vector<uint32_t> allBlobs;
     
     for (uint32_t pageId : rootPageIds) {
-        collectPagesAndBlobs(pageId, allPages, allBlobs, 0);
+        collectPagesAndBlobs(pageId, allPages, allBlobs, pool, 0);
     }
     
     if (allPages.empty()) return 0;
-    
-    auto& pool = ContainerPagePool::instance();
-    auto& blobStore = BlobStore::instance();
     
     // Header (8B) + Page Index (N×8B)
     size_t size = 8 + allPages.size() * sizeof(PageIndexEntry);
@@ -615,18 +610,16 @@ size_t ContainerSerializer::getSerializedSize(const std::vector<uint32_t>& rootP
 // ============================================================================
 
 size_t ContainerSerializer::serialize(const std::vector<uint32_t>& rootPageIds,
-                                       std::vector<uint8_t>& buffer) {
+                                       std::vector<uint8_t>& buffer,
+                                       ContainerPagePool& pool, BlobStore& blobStore) {
     std::vector<uint32_t> allPages;
     std::vector<uint32_t> allBlobs;
     
     for (uint32_t pageId : rootPageIds) {
-        collectPagesAndBlobs(pageId, allPages, allBlobs, 0);
+        collectPagesAndBlobs(pageId, allPages, allBlobs, pool, 0);
     }
     
     if (allPages.empty()) return 0;
-    
-    auto& pool = ContainerPagePool::instance();
-    auto& blobStore = BlobStore::instance();
     
     // 计算各区域大小
     size_t headerSize = 8;
@@ -735,16 +728,14 @@ bool ContainerSerializer::readHeader(const void* data, size_t size, Header& head
 // ============================================================================
 
 bool ContainerSerializer::deserialize(const void* data, size_t size,
-                                       std::unordered_map<uint32_t, uint32_t>& idMapping) {
+                                       std::unordered_map<uint32_t, uint32_t>& idMapping,
+                                       ContainerPagePool& pool, BlobStore& blobStore) {
     Header header;
     if (!readHeader(data, size, header)) return false;
     if (header.pageCount == 0) return true;  // 空数据
     
     const uint8_t* ptr = static_cast<const uint8_t*>(data) + 8;
     const uint8_t* end = static_cast<const uint8_t*>(data) + size;
-    
-    auto& pool = ContainerPagePool::instance();
-    auto& blobStore = BlobStore::instance();
     
     // 读取 Page Index
     std::vector<PageIndexEntry> pageIndex(header.pageCount);

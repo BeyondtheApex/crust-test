@@ -3,16 +3,27 @@
  * 
  * 直接访问主进程的共享内存区域 (只读)
  * 
- * 共享内存布局 (支持多段):
- * 1. "Local\\crust_world_memory" - Master段 (SharedMemoryArena 段0)
+ * 共享内存布局 (支持多段, 使用动态 PID 隔离名称):
+ * 1. "Local\\crust_world_{id}_{pid}_memory" - Master段 (Per-World 共享内存)
  *    - MasterHeader: 包含段表和 arenas 表
  *    - Data: Section, ChunkColumn, SectionData 对象池
- * 2. "Local\\crust_world_memory_N" - 扩展段
+ * 2. "Local\\crust_world_{id}_{pid}_memory_N" - 扩展段
  *    - SegmentHeader: 段信息
  *    - Data: 更多对象池数据
  * 
- * 3. "Local\\crust_block_registry" - SharedBlockRegistry
+ * 3. "Local\\crust_block_registry_{pid}" - Per-Process Block Registry
  *    - Header + states[65536] + colorPalette[64]
+ * 
+ * 4. "Local\\crust_ipc_{pid}" - Per-Process IPC 通道
+ * 
+ * 5. "Local\\crust_process_registry" - 全局进程注册表 (用于发现进程)
+ * 
+ * 使用流程:
+ * 1. 使用 ProcessRegistryClient 获取可用进程列表
+ * 2. 用户选择进程和世界
+ * 3. 调用 connectToInstance(worldShmName)
+ * 4. 调用 connectToIpcChannel(ipcChannelName)
+ * 5. 调用 connectToBlockRegistry(blockRegistryName)
  */
 
 #ifndef CRUST_GUI_SHARED_MEMORY_BACKEND_H
@@ -21,7 +32,7 @@
 #include <crust/gui/IVoxelSource.h>
 #include <ipc/IpcWatchdog.h>
 #include <sync/SharedDirtyTracker.h>
-#include <world/SharedRegionTable.h>
+// Note: SharedRegionTable 已废弃，RegionTable 现在是 Per-World 的
 #include <string>
 #include <vector>
 
@@ -78,10 +89,26 @@ public:
     /**
      * 连接到指定实例
      * 
-     * @param instanceName 实例的共享内存名称 (例如 "crust_world_xxx"，无 "Local\\" 前缀)
+     * @param instanceName 实例的共享内存名称 (例如 "Local\\crust_world_1_12345_memory")
      * @return true = 成功连接
      */
     bool connectToInstance(const char* instanceName) override;
+    
+    /**
+     * 连接到指定的 IPC 通道
+     * 
+     * @param ipcChannelName IPC 通道名称 (例如 "Local\\crust_ipc_12345")
+     * @return true = 成功连接
+     */
+    bool connectToIpcChannel(const char* ipcChannelName);
+    
+    /**
+     * 连接到指定的 Block Registry
+     * 
+     * @param blockRegistryName Block Registry 共享内存名称 (例如 "Local\\crust_block_registry_12345")
+     * @return true = 成功连接
+     */
+    bool connectToBlockRegistry(const char* blockRegistryName);
     
     /**
      * 获取当前连接的实例名称
@@ -195,6 +222,10 @@ private:
     // DirtyTracker (只读附加)
     sync::SharedDirtyTracker dirtyTracker_;
     
+    // RegionTable 只读访问 (指向共享内存中的 RegionTable)
+    void* regionTableBase_ = nullptr;
+    size_t regionTableSize_ = 0;
+    
 public:
     // ========================================================================
     // DirtyTracker 访问
@@ -208,27 +239,35 @@ public:
     const sync::SharedDirtyTracker& getDirtyTracker() const { return dirtyTracker_; }
     
     // ========================================================================
-    // RegionTable 访问
+    // RegionTable 访问 (Per-World 共享内存)
     // ========================================================================
     
     /**
-     * 获取 RegionTable 引用 (静态全局实例)
-     * 用于直接查询 Chunk 加载状态
+     * 获取 RegionTable 基地址
+     * 
+     * RegionTable 在 Per-World 共享内存中，通过 MasterHeader.regionTableOffset 定位
+     * 返回 nullptr 如果未连接或 RegionTable 不可用
      */
-    static const world::SharedRegionTable& getRegionTable();
+    const void* getRegionTableBase() const { return regionTableBase_; }
     
     /**
-     * 检查 Chunk 是否已加载
-     * @param worldId 世界 ID
-     * @param cx, cz Chunk 坐标
-     * @return handle，未加载返回 INVALID_CHUNK_HANDLE (0xFFFFFFFF)
+     * 检查 RegionTable 是否可用
      */
-    uint32_t getChunkHandle(int worldId, int cx, int cz) const;
+    bool hasRegionTable() const { return regionTableBase_ != nullptr && regionTableSize_ > 0; }
     
     /**
-     * 检查 Chunk 是否已加载 (使用当前活动世界)
+     * 获取 RegionTable 大小
      */
-    uint32_t getChunkHandle(int cx, int cz) const;
+    size_t getRegionTableSize() const { return regionTableSize_; }
+    
+    /**
+     * 查询 Chunk 句柄
+     * 
+     * @param cx Chunk X 坐标
+     * @param cz Chunk Z 坐标
+     * @return Chunk 句柄，如果未加载返回 0xFFFFFFFF
+     */
+    uint32_t getChunkHandle(int cx, int cz) const override;
     
     // ========================================================================
     // Watchdog 接口

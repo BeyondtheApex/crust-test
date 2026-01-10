@@ -4,10 +4,11 @@
 
 #include "lighting/LightEngine.h"
 #include "world/World.h"
+#include "world/WorldContext.h"
 #include "world/ChunkColumn.h"
 #include "section/Section.h"
 #include "memory/SectionData.h"
-#include "sync/GlobalDirtyTracker.h"
+#include "sync/DirtyTracker.h"
 #include "BlockStateRegistry.h"
 #include "Logger.h"
 #include <algorithm>
@@ -58,20 +59,23 @@ void LightEngine::updateSectionStatus(int sx, int sy, int sz, bool isEmpty) {
 }
 
 // ============================================================================
-// 光照更新通知 (使用 GlobalDirtyTracker 的临时状态追踪)
+// 光照更新通知 (使用 per-world DirtyTracker)
 // ============================================================================
 
 void LightEngine::markSectionAffected(World* world, int sx, int sy, int sz) {
-    (void)world;  // 不再需要查找 Section，直接用坐标
-    // 使用坐标直接标记
-    GlobalDirtyTracker::getInstance().markDirty(
+    if (!world) return;
+    
+    // 使用 per-world DirtyTracker
+    world->getContext().getDirtyTracker().markDirty(
         DirtyType::LIGHT_AFFECTED, 
-        GlobalDirtyTracker::packSectionPos(sx, sy, sz)
+        sx, sy, sz
     );
 }
 
 void LightEngine::markBlockAffected(World* world, int x, int y, int z) {
-    (void)world;  // 不再需要查找 Section，直接用坐标
+    if (!world) return;
+    
+    auto& dirtyTracker = world->getContext().getDirtyTracker();
     
     // 类似原版的 SectionPos.aroundAndAtBlockPos
     // 标记方块所在的 Section 及其相邻 Section（跨边界时）
@@ -84,11 +88,11 @@ void LightEngine::markBlockAffected(World* world, int x, int y, int z) {
     int ly = y & 15;
     int lz = z & 15;
     
-    // 辅助 lambda - 直接使用坐标
-    auto markSection = [](int sectionX, int sectionY, int sectionZ) {
-        GlobalDirtyTracker::getInstance().markDirty(
+    // 辅助 lambda - 使用 per-world DirtyTracker
+    auto markSection = [&dirtyTracker](int sectionX, int sectionY, int sectionZ) {
+        dirtyTracker.markDirty(
             DirtyType::LIGHT_AFFECTED, 
-            GlobalDirtyTracker::packSectionPos(sectionX, sectionY, sectionZ)
+            sectionX, sectionY, sectionZ
         );
     };
     
@@ -145,7 +149,8 @@ void LightEngine::checkBlock(World* world, int x, int y, int z,
     // - EMPTY/UNIFORM Section 使用 LOD 低精度处理（uniformSkyLight/uniformBlockLight）
     // - 只有 INFLATED Section 才有独立的光照数组
     // 如果 Section 是 EMPTY/UNIFORM，通过 LOD 更新整体亮度即可
-    SectionData* sectionData = section->getSectionData();
+    auto& pool = world->getContext().getSectionDataPool();
+    SectionData* sectionData = section->getSectionData(pool);
     if (!sectionData) {
         // EMPTY/UNIFORM Section：更新 LOD 的统一光照值
         uint8_t newEmission = getBlockEmission(newBlockId);
@@ -310,6 +315,9 @@ template<bool IsSkyLight, bool IsDecrease>
 int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex) {
     int updates = 0;
     
+    // 获取 SectionData 池
+    auto& pool = world->getContext().getSectionDataPool();
+    
     // 统计变量 - 用于调试光照传播问题
     int totalAttempts = 0;          // 总尝试传播次数
     int sectionNotFound = 0;        // Section不存在
@@ -472,7 +480,7 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
         }
         
         // 特殊处理 UNIFORM Section（未膨胀，没有逐方块数据）
-        if (!section->getSectionData()) {
+        if (!section->getSectionData(pool)) {
             uniformSectionSkip++;
             if constexpr (IsDecrease) {
                 // 减少队列：直接将整个 UNIFORM Section 光照清零
@@ -525,7 +533,7 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
                                 int belowSy = sy - 1;
                                 Section* belowSection = world->getSection(sx, belowSy, sz);
                                 
-                                if (belowSection && !belowSection->getSectionData()) {
+                                if (belowSection && !belowSection->getSectionData(pool)) {
                                     // 下方 Section 也是 UNIFORM：向下传播一个节点
                                     int worldX = (sx << 4) + 8;
                                     int worldY = (belowSy << 4) + 8;
@@ -536,7 +544,7 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
                                     size_t shard = getQueueShardIndex(worldX, worldZ);
                                     trackActiveShard(shard, true);
                                     pendingVec1[shard].emplace_back(pos, node.level, DIR_NEG_Y);
-                                } else if (belowSection && belowSection->getSectionData()) {
+                                } else if (belowSection && belowSection->getSectionData(pool)) {
                                     // 下方 Section 已膨胀：initializeSkyLight 已处理
                                     // 不需要再传播，因为天空光初始化时已经设置了
                                 }
@@ -559,7 +567,7 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
         // 更新缓存（包括裸指针优化）
         cachedSection = section;
         cachedSx = sx; cachedSy = sy; cachedSz = sz;
-        SectionData* sectionData = section->getSectionData();
+        SectionData* sectionData = section->getSectionData(pool);
         
         // 根据模板参数选择光照数组
         uint8_t* lightArray = IsSkyLight ? sectionData->sky_light : sectionData->block_light;
@@ -689,8 +697,8 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
                         continue;
                     }
                     
-                    if (nSection->getSectionData()) {
-                        SectionData* nSectionData = nSection->getSectionData();
+                    if (nSection->getSectionData(pool)) {
+                        SectionData* nSectionData = nSection->getSectionData(pool);
                         nBlocks = nSectionData->blocks;
                         nLightArray = IsSkyLight ? nSectionData->sky_light : nSectionData->block_light;
                     } else {
@@ -1009,12 +1017,14 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
         std::sort(dirtySectionsVec.begin(), dirtySectionsVec.end());
         dirtySectionsVec.erase(std::unique(dirtySectionsVec.begin(), dirtySectionsVec.end()), dirtySectionsVec.end());
         
-        // 直接批量标记坐标
-        GlobalDirtyTracker::getInstance().markDirtyBulk(
-            DirtyType::LIGHT_AFFECTED, 
-            dirtySectionsVec.data(), 
-            static_cast<int>(dirtySectionsVec.size())
-        );
+        // 使用 per-world DirtyTracker 批量标记坐标
+        if (world) {
+            world->getContext().getDirtyTracker().markDirtyBulk(
+                DirtyType::LIGHT_AFFECTED, 
+                dirtySectionsVec.data(), 
+                static_cast<int>(dirtySectionsVec.size())
+            );
+        }
     }
     
     return updates;
@@ -1034,6 +1044,9 @@ void LightEngine::recalculateSkyLightColumn(World* world, ChunkColumn* column) {
     int cx = column->getChunkX();
     int cz = column->getChunkZ();
     
+    // 获取 SectionData 池
+    auto& pool = world->getContext().getSectionDataPool();
+    
     // 对每个 XZ 位置
     for (int localZ = 0; localZ < 16; ++localZ) {
         for (int localX = 0; localX < 16; ++localX) {
@@ -1049,10 +1062,10 @@ void LightEngine::recalculateSkyLightColumn(World* world, ChunkColumn* column) {
             // 从世界顶部向下填充
             for (int y = ChunkColumn::MAX_WORLD_Y; y >= height; --y) {
                 Section* section = world->getSection(x >> 4, y >> 4, z >> 4);
-                if (section && section->getSectionData()) {
+                if (section && section->getSectionData(pool)) {
                     int localY = y & 15;
                     int index = (localY << 8) | (localZ << 4) | localX;
-                    setNibble(section->getSectionData()->sky_light, index, 15);
+                    setNibble(section->getSectionData(pool)->sky_light, index, 15);
                 }
             }
             
@@ -1080,18 +1093,19 @@ void LightEngine::recalculateSkyLightColumn(World* world, ChunkColumn* column) {
 // ============================================================================
 
 void LightEngine::recalculateBlockLightSection(World* world, int sx, int sy, int sz) {
+    auto& pool = world->getContext().getSectionDataPool();
     Section* section = world->getSection(sx, sy, sz);
-    if (!section || !section->getSectionData()) return;
+    if (!section || !section->getSectionData(pool)) return;
     
     // 清空当前光照
-    std::memset(section->getSectionData()->block_light, 0, SECTION_BLOCK_LIGHT_SIZE);
+    std::memset(section->getSectionData(pool)->block_light, 0, SECTION_BLOCK_LIGHT_SIZE);
     
     // 扫描所有发光方块
     for (int localY = 0; localY < 16; ++localY) {
         for (int localZ = 0; localZ < 16; ++localZ) {
             for (int localX = 0; localX < 16; ++localX) {
                 int index = (localY << 8) | (localZ << 4) | localX;
-                uint16_t blockId = section->getSectionData()->blocks[index];
+                uint16_t blockId = section->getSectionData(pool)->blocks[index];
                 
                 uint8_t emission = getBlockEmission(blockId);
                 if (emission > 0) {
@@ -1173,6 +1187,9 @@ void LightEngine::initializeSkyLight(World* world, int chunkX, int chunkZ) {
     ChunkColumn* column = world->getColumn(chunkX, chunkZ);
     if (!column) return;
     
+    // 获取 SectionData 池
+    auto& pool = world->getContext().getSectionDataPool();
+    
     int worldXBase = chunkX << 4;
     int worldZBase = chunkZ << 4;
     
@@ -1209,7 +1226,7 @@ void LightEngine::initializeSkyLight(World* world, int chunkX, int chunkZ) {
         Section* section = world->getSection(chunkX, sy, chunkZ);
         if (!section) continue;
         
-        SectionData* data = section->getSectionData();
+        SectionData* data = section->getSectionData(pool);
         
         if (sectionBottomY >= minSurfaceY) {
             // 情况1：整个 Section 都在最低高度图以上，全部是天空
@@ -1224,8 +1241,8 @@ void LightEngine::initializeSkyLight(World* world, int chunkX, int chunkZ) {
             // 情况2：Section 部分在高度图以上，需要逐方块处理
             // 如果没有 SectionData，需要先膨胀
             if (!data) {
-                section->inflate();
-                data = section->getSectionData();
+                section->inflate(pool);
+                data = section->getSectionData(pool);
             }
             
             if (data) {
@@ -1353,6 +1370,9 @@ void LightEngine::propagateSkyLightToNeighbourBoundary(World* world, int chunkX,
 void LightEngine::tryPropagateSkylight(World* world, int worldX, int startY, int worldZ) {
     constexpr int MIN_LIGHT_Y = -64;  // 世界最低Y
     
+    // 获取 SectionData 池
+    auto& pool = world->getContext().getSectionDataPool();
+    
     // 上方一格的光照必须是15才能继续
     // 对于空section上方，我们假设光照是15
     int aboveY = startY;
@@ -1361,7 +1381,7 @@ void LightEngine::tryPropagateSkylight(World* world, int worldX, int startY, int
     // 检查上方的实际光照
     Section* aboveSection = world->getSection(worldX >> 4, aboveY >> 4, worldZ >> 4);
     if (aboveSection) {
-        SectionData* data = aboveSection->getSectionData();
+        SectionData* data = aboveSection->getSectionData(pool);
         if (data) {
             int idx = ((aboveY & 15) << 8) | ((worldZ & 15) << 4) | (worldX & 15);
             aboveSkyLight = getNibble(data->sky_light, idx);
@@ -1391,7 +1411,7 @@ void LightEngine::tryPropagateSkylight(World* world, int worldX, int startY, int
         
         // 检查方块不透明度
         uint16_t blockId = 0;  // 默认空气
-        SectionData* data = section->getSectionData();
+        SectionData* data = section->getSectionData(pool);
         if (data) {
             int localX = worldX & 15;
             int localY = y & 15;
@@ -1435,6 +1455,9 @@ void LightEngine::tryPropagateSkylight(World* world, int worldX, int startY, int
 }
 
 void LightEngine::fillSkyLightColumn(World* world, int worldX, int worldZ, int fromY, int toY) {
+    // 获取 SectionData 池
+    auto& pool = world->getContext().getSectionDataPool();
+    
     int currentY = fromY;
     
     while (currentY >= toY) {
@@ -1483,7 +1506,7 @@ void LightEngine::fillSkyLightColumn(World* world, int worldX, int worldZ, int f
         int localX = worldX & 15;
         int localZ = worldZ & 15;
         
-        SectionData* data = section->getSectionData();
+        SectionData* data = section->getSectionData(pool);
         if (!data) {
             // 理论上不应该发生（INFLATED 必须有数据）
             currentY = sectionBottomY - 1;
@@ -1594,7 +1617,8 @@ void LightEngine::checkChunkEdges(World* world, int chunkX, int chunkZ, int from
                         int nWorldZ = worldZ + neighbourOffZ[dir];
                         
                         // 直接传递Section指针,避免二次查找
-                        checkEdgeBlock(section, neighbourSection,
+                        auto& pool = world->getContext().getSectionDataPool();
+                        checkEdgeBlock(pool, section, neighbourSection,
                                       worldX, worldY, worldZ, 
                                       nWorldX, worldY, nWorldZ, dir);
                     }
@@ -1604,7 +1628,7 @@ void LightEngine::checkChunkEdges(World* world, int chunkX, int chunkZ, int from
     }
 }
 
-void LightEngine::checkEdgeBlock(Section* section1, Section* section2,
+void LightEngine::checkEdgeBlock(SectionDataPool& pool, Section* section1, Section* section2,
                                   int x1, int y1, int z1, 
                                   int x2, int y2, int z2, int direction) {
     if (!section1 || !section2) return;
@@ -1614,8 +1638,8 @@ void LightEngine::checkEdgeBlock(Section* section1, Section* section2,
     int localX2 = x2 & 15, localY2 = y2 & 15, localZ2 = z2 & 15;
     
     // 获取方块 ID (共享)
-    uint16_t blockId1 = section1->getBlock(localX1, localY1, localZ1);
-    uint16_t blockId2 = section2->getBlock(localX2, localY2, localZ2);
+    uint16_t blockId1 = section1->getBlock(pool, localX1, localY1, localZ1);
+    uint16_t blockId2 = section2->getBlock(pool, localX2, localY2, localZ2);
     
     // 面遮挡方向索引映射
     static const int dirToFace[] = {4, 5, 2, 3};  // -X, +X, -Z, +Z
@@ -1626,7 +1650,7 @@ void LightEngine::checkEdgeBlock(Section* section1, Section* section2,
     uint8_t skyLight1 = 0, skyLight2 = 0;
     
     // Section 1 的光照
-    if (SectionData* data1 = section1->getSectionData()) {
+    if (SectionData* data1 = section1->getSectionData(pool)) {
         int index1 = (localY1 << 8) | (localZ1 << 4) | localX1;
         blockLight1 = getNibble(data1->block_light, index1);
         skyLight1 = getNibble(data1->sky_light, index1);
@@ -1637,7 +1661,7 @@ void LightEngine::checkEdgeBlock(Section* section1, Section* section2,
     }
     
     // Section 2 的光照
-    if (SectionData* data2 = section2->getSectionData()) {
+    if (SectionData* data2 = section2->getSectionData(pool)) {
         int index2 = (localY2 << 8) | (localZ2 << 4) | localX2;
         blockLight2 = getNibble(data2->block_light, index2);
         skyLight2 = getNibble(data2->sky_light, index2);
@@ -1722,6 +1746,9 @@ void LightEngine::checkEdgeLightConsistency(World* /*world*/,
 // ============================================================================
 
 void LightEngine::propagateNeighbourLevels(World* world, int chunkX, int chunkZ, int fromSection, int toSection) {
+    // 获取 SectionData 池
+    auto& pool = world->getContext().getSectionDataPool();
+    
     // 4个水平方向: -X, +X, -Z, +Z
     // 对应的传播方向: +X, -X, +Z, -Z (向当前区块传播)
     static const int neighbourOffX[] = {-1, 1, 0, 0};
@@ -1755,7 +1782,7 @@ void LightEngine::propagateNeighbourLevels(World* world, int chunkX, int chunkZ,
             }
             
             // 获取邻居的光照数据
-            SectionData* neighbourData = neighbourSection->getSectionData();
+            SectionData* neighbourData = neighbourSection->getSectionData(pool);
             
             // 确定邻居边界线位置 (邻居内部的坐标)
             // -X邻居: 它的 x=15 边界
@@ -1872,6 +1899,9 @@ void LightEngine::lightChunk(World* world, int chunkX, int chunkZ) {
     ChunkColumn* column = world->getColumn(chunkX, chunkZ);
     if (!column) return;
     
+    // 获取 SectionData 池
+    auto& pool = world->getContext().getSectionDataPool();
+    
     // Minecraft Section Y 范围
     static constexpr int MIN_SECTION_Y = -4;  // Minecraft 1.18+
     static constexpr int MAX_SECTION_Y = 19;
@@ -1886,7 +1916,7 @@ void LightEngine::lightChunk(World* world, int chunkX, int chunkZ) {
         // 清除光照初始化标记 (准备重新初始化)
         section->clearFlag(Section::FLAG_LIGHT_INITIALIZED);
 
-        SectionData* data = section->getSectionData();
+        SectionData* data = section->getSectionData(pool);
         if (data) {
             // 清零方块光
             std::memset(data->block_light, 0, SECTION_BLOCK_LIGHT_SIZE);
@@ -1938,6 +1968,9 @@ void LightEngine::initializeChunkLightSources(World* world, int chunkX, int chun
     ChunkColumn* column = world->getColumn(chunkX, chunkZ);
     if (!column) return;
     
+    // 获取 SectionData 池
+    auto& pool = world->getContext().getSectionDataPool();
+    
     // Minecraft Section Y 范围
     static constexpr int MIN_SECTION_Y = -4;  // Minecraft 1.18+
     static constexpr int MAX_SECTION_Y = 19;
@@ -1971,7 +2004,7 @@ void LightEngine::initializeChunkLightSources(World* world, int chunkX, int chun
         }
         
         // INFLATED: 逐方块扫描发光源
-        SectionData* data = section->getSectionData();
+        SectionData* data = section->getSectionData(pool);
         if (!data) continue;
         
         for (int localY = 0; localY < 16; ++localY) {

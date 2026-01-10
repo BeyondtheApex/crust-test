@@ -4,11 +4,12 @@
 
 #include "crust_api.h"
 #include "world/World.h"
+#include "world/WorldContext.h"
 #include "lighting/LightEngine.h"
 #include "section/Section.h"
 #include "memory/SectionData.h"
 #include "memory/SectionPool.h"
-#include "sync/GlobalDirtyTracker.h"
+#include "sync/DirtyTracker.h"
 #include <vector>
 
 using namespace crust;
@@ -51,13 +52,28 @@ CRUST_API int crust_hasLightWork(int worldId) {
 }
 
 CRUST_API int crust_getLightAffectedSections(int worldId, int64_t* outPositions, int maxCount) {
-    (void)worldId;  // worldId 现在不需要了，因为使用全局追踪器
-    
     if (!outPositions || maxCount <= 0) return 0;
     
-    // 直接获取并消费脏坐标
-    return GlobalDirtyTracker::getInstance().consumeDirtyPositions(
-        DirtyType::LIGHT_AFFECTED, outPositions, maxCount);
+    // 使用 per-world DirtyTracker
+    World* world = static_cast<World*>(WorldManager::getInstance().getWorld(worldId));
+    if (!world) return 0;
+    
+    // 使用 forEachDirty 遍历脏坐标，然后清除
+    auto& tracker = world->getContext().getDirtyTracker();
+    int count = 0;
+    
+    tracker.forEachDirty(DirtyType::LIGHT_AFFECTED, [&](int sx, int sy, int sz) -> bool {
+        if (count >= maxCount) return false;  // 停止迭代
+        outPositions[count++] = DirtyTracker::packSectionPos(sx, sy, sz);
+        return true;  // 继续迭代
+    });
+    
+    // 清除已消费的脏标记
+    if (count > 0) {
+        tracker.clearAll(DirtyType::LIGHT_AFFECTED);
+    }
+    
+    return count;
 }
 
 CRUST_API void crust_updateSectionStatus(int worldId, int sx, int sy, int sz, int isEmpty) {
@@ -87,7 +103,8 @@ CRUST_API uint8_t crust_getBlockLight(int worldId, int x, int y, int z) {
     Section* section = world->getSection(x >> 4, y >> 4, z >> 4);
     if (!section) return 0;
     
-    SectionData* data = section->getSectionData();
+    auto& pool = world->getContext().getSectionDataPool();
+    SectionData* data = section->getSectionData(pool);
     if (!data) {
         // LOD/Uniform 状态返回 uniform 光照
         return section->getLOD().getUniformBlockLight();
@@ -104,7 +121,8 @@ CRUST_API uint8_t crust_getSkyLight(int worldId, int x, int y, int z) {
     Section* section = world->getSection(x >> 4, y >> 4, z >> 4);
     if (!section) return 0;
     
-    SectionData* data = section->getSectionData();
+    auto& pool = world->getContext().getSectionDataPool();
+    SectionData* data = section->getSectionData(pool);
     if (!data) {
         // LOD/Uniform 状态返回 uniform 光照
         return section->getLOD().getUniformSkyLight();
@@ -165,7 +183,8 @@ CRUST_API void* crust_getSectionBlockLightPtr(int worldId, int sx, int sy, int s
     Section* section = world->getSection(sx, sy, sz);
     if (!section) return nullptr;
     
-    SectionData* data = section->getSectionData();
+    auto& pool = world->getContext().getSectionDataPool();
+    SectionData* data = section->getSectionData(pool);
     if (!data) return nullptr;  // Uniform Section 没有数据
     
     return data->block_light;
@@ -180,12 +199,14 @@ CRUST_API int crust_setSectionBlockLight(int worldId, int sx, int sy, int sz, co
     Section* section = world->getSection(sx, sy, sz);
     if (!section) return 0;
     
+    auto& pool = world->getContext().getSectionDataPool();
+    
     // 确保 Section 是膨胀状态（有 SectionData）
-    SectionData* sectionData = section->getSectionData();
+    SectionData* sectionData = section->getSectionData(pool);
     if (!sectionData) {
         // 尝试膨胀 Section
-        section->inflate();
-        sectionData = section->getSectionData();
+        section->inflate(pool);
+        sectionData = section->getSectionData(pool);
         if (!sectionData) return 0;
     }
     
@@ -203,12 +224,14 @@ CRUST_API int crust_setSectionSkyLight(int worldId, int sx, int sy, int sz, cons
     Section* section = world->getSection(sx, sy, sz);
     if (!section) return 0;
     
+    auto& pool = world->getContext().getSectionDataPool();
+    
     // 确保 Section 是膨胀状态（有 SectionData）
-    SectionData* sectionData = section->getSectionData();
+    SectionData* sectionData = section->getSectionData(pool);
     if (!sectionData) {
         // 尝试膨胀 Section
-        section->inflate();
-        sectionData = section->getSectionData();
+        section->inflate(pool);
+        sectionData = section->getSectionData(pool);
         if (!sectionData) return 0;
     }
     
@@ -224,7 +247,8 @@ CRUST_API void* crust_getSectionSkyLightPtr(int worldId, int sx, int sy, int sz)
     Section* section = world->getSection(sx, sy, sz);
     if (!section) return nullptr;
     
-    SectionData* data = section->getSectionData();
+    auto& pool = world->getContext().getSectionDataPool();
+    SectionData* data = section->getSectionData(pool);
     if (!data) return nullptr;  // Uniform Section 没有数据
     
     return data->sky_light;
@@ -237,7 +261,8 @@ CRUST_API void* crust_getSectionDataPtr(int worldId, int sx, int sy, int sz) {
     Section* section = world->getSection(sx, sy, sz);
     if (!section) return nullptr;
     
-    return section->getSectionData();  // 可能为 nullptr (Uniform)
+    auto& pool = world->getContext().getSectionDataPool();
+    return section->getSectionData(pool);  // 可能为 nullptr (Uniform)
 }
 
 CRUST_API int crust_isSectionUniform(int worldId, int sx, int sy, int sz) {
@@ -247,7 +272,8 @@ CRUST_API int crust_isSectionUniform(int worldId, int sx, int sy, int sz) {
     Section* section = world->getSection(sx, sy, sz);
     if (!section) return -1;
     
-    return section->getSectionData() == nullptr ? 1 : 0;
+    auto& pool = world->getContext().getSectionDataPool();
+    return section->getSectionData(pool) == nullptr ? 1 : 0;
 }
 
 CRUST_API int crust_getUniformLight(int worldId, int sx, int sy, int sz,
@@ -258,8 +284,10 @@ CRUST_API int crust_getUniformLight(int worldId, int sx, int sy, int sz,
     Section* section = world->getSection(sx, sy, sz);
     if (!section) return 0;
     
+    auto& pool = world->getContext().getSectionDataPool();
+    
     // 只对 Uniform Section 有效
-    if (section->getSectionData() != nullptr) return 0;
+    if (section->getSectionData(pool) != nullptr) return 0;
     
     const auto& lod = section->getLOD();
     if (outBlockLight) *outBlockLight = lod.getUniformBlockLight();
@@ -284,7 +312,8 @@ CRUST_API void crust_debugSectionLight(int worldId, int sx, int sy, int sz) {
         return;
     }
     
-    SectionData* data = section->getSectionData();
+    auto& pool = world->getContext().getSectionDataPool();
+    SectionData* data = section->getSectionData(pool);
     if (!data) {
         const auto& lod = section->getLOD();
         snprintf(msg, sizeof(msg), "Section (%d, %d, %d): UNIFORM block=%d sky=%d",

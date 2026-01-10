@@ -1,25 +1,19 @@
 /**
  * SectionData API 实现
+ * 
+ * 注意：独立的 Section 分配/释放 API (crust_allocSection/crust_freeSection) 已移除。
+ * Section 的管理现在通过 ChunkColumn 进行，以确保正确的 Per-World 池隔离。
  */
 
 #include "crust_api.h"
 #include "memory/SectionData.h"
-#include "memory/SectionDataPool.h"
 #include "memory/UnifiedComplexData.h"  // for INVALID_COMPLEX_ID
 
 extern "C" {
 
 // ============================================================================
-// SectionData 分配
+// SectionData 字段访问
 // ============================================================================
-
-CRUST_API void* crust_allocSection() {
-    return crust::SectionDataPool::getInstance().allocate();
-}
-
-CRUST_API void crust_freeSection(void* section) {
-    crust::SectionDataPool::getInstance().deallocate(static_cast<crust::SectionData*>(section));
-}
 
 CRUST_API uint16_t* crust_getSectionBlocks(void* section) {
     if (!section) return nullptr;

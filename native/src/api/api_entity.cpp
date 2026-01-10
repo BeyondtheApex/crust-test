@@ -1,7 +1,9 @@
 /**
- * Entity API 实现
+ * @file api_entity.cpp
+ * @brief Entity 数据存储 API 实现 (Column-based)
  * 
- * 使用池化 EntityRegistry 系统
+ * 所有 API 使用 void* columnPtr 作为 ChunkColumn* 指针。
+ * Entity 数据按 Section 存储，通过 Column 访问。
  */
 
 #include "crust_api.h"
@@ -9,40 +11,100 @@
 #include "world/ChunkColumn.h"
 #include "section/Section.h"
 #include "memory/SectionEntityData.h"
-#include "memory/ContainerStorage.h"
 #include "entity/EntityRegistry.h"
-#include <algorithm>
+#include "memory/ContainerStorage.h"  // BlobStore
+#include "memory/UnifiedComplexDataStore.h"
+#include <cstring>
+#include <vector>
 
 using namespace crust;
 
-// 获取 Section 的 Entity 数据，如果不存在则创建
-static SectionEntityData* getOrCreateEntityData(int worldId, int sx, int sy, int sz) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
+// ============================================================================
+// 辅助函数
+// ============================================================================
+
+/**
+ * 获取 UnifiedComplexDataStore（通过 Column 的 World）
+ */
+static UnifiedComplexDataStore* getComplexDataStore(void* columnPtr) {
+    if (!columnPtr) return nullptr;
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    World* world = column->getWorld();
     if (!world) return nullptr;
-    
-    Section* section = world->getOrCreateSection(sx, sy, sz);
-    if (!section) return nullptr;
-    
-    return section->getOrCreateEntityData();
+    return &world->getContext().getComplexDataStore();
 }
 
-// 获取 Section 的 Entity 数据（只读，不创建）
-static SectionEntityData* getEntityData(int worldId, int sx, int sy, int sz) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return nullptr;
-    
-    Section* section = world->getSection(sx, sy, sz);
+/**
+ * 获取 SectionEntityData（只读）
+ */
+static SectionEntityData* getEntityData(void* columnPtr, int sectionY) {
+    if (!columnPtr) return nullptr;
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    Section* section = column->getSection(sectionY);
     if (!section) return nullptr;
     
-    return section->getEntityData();
+    UnifiedComplexDataStore* complexStore = getComplexDataStore(columnPtr);
+    if (!complexStore) return nullptr;
+    
+    return section->getEntityData(*complexStore);
 }
 
-// 辅助函数：从 EntityCore 填充 CrustEntityInfo
-static void fillEntityInfo(CrustEntityInfo& info, const EntityCore* core) {
+/**
+ * 获取或创建 SectionEntityData
+ */
+static SectionEntityData* getOrCreateEntityData(void* columnPtr, int sectionY) {
+    if (!columnPtr) return nullptr;
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    Section* section = column->getOrCreateSection(sectionY);
+    if (!section) return nullptr;
+    
+    UnifiedComplexDataStore* complexStore = getComplexDataStore(columnPtr);
+    if (!complexStore) return nullptr;
+    
+    return section->getOrCreateEntityData(*complexStore);
+}
+
+/**
+ * 获取 BlobStore（通过 Column 的 World）
+ */
+static BlobStore* getBlobStore(void* columnPtr) {
+    if (!columnPtr) return nullptr;
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    World* world = column->getWorld();
+    if (!world) return nullptr;
+    return &world->getContext().getBlobStore();
+}
+
+/**
+ * 获取 ContainerPagePool（通过 Column 的 World）
+ */
+static ContainerPagePool* getContainerPagePool(void* columnPtr) {
+    if (!columnPtr) return nullptr;
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    World* world = column->getWorld();
+    if (!world) return nullptr;
+    return &world->getContext().getContainerPagePool();
+}
+
+/**
+ * 获取 EntityRegistry（通过 Column 的 World）
+ */
+static EntityRegistry* getEntityRegistry(void* columnPtr) {
+    if (!columnPtr) return nullptr;
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    World* world = column->getWorld();
+    if (!world) return nullptr;
+    return &world->getContext().getEntityRegistry();
+}
+
+/**
+ * 填充 EntityInfo 结构
+ */
+static void fillEntityInfo(CrustEntityInfo& info, const EntityCore* core, BlobStore* blobStore) {
     info.uuidHigh = core->uuid_high;
     info.uuidLow = core->uuid_low;
     info.typeId = core->type_id;
-    info.flags = 0;      // EntityCore 不再存储 flags
+    info.flags = 0;
     info.flags2 = 0;
     info.bbWidth = core->bb_width;
     info.bbHeight = core->bb_height;
@@ -61,9 +123,9 @@ static void fillEntityInfo(CrustEntityInfo& info, const EntityCore* core) {
     info.reserved2 = 0;
     
     // NBT 数据
-    if (core->nbt_blob_ref != 0xFFFFFFFF) {
+    if (core->nbt_blob_ref != 0xFFFFFFFF && blobStore) {
         uint32_t nbtSize = 0;
-        const void* nbtData = BlobStore::instance().get(core->nbt_blob_ref, &nbtSize);
+        const void* nbtData = blobStore->get(core->nbt_blob_ref, &nbtSize);
         info.nbtSize = static_cast<int32_t>(nbtSize);
         info.nbtData = nbtData;
     } else {
@@ -78,254 +140,337 @@ static void fillEntityInfo(CrustEntityInfo& info, const EntityCore* core) {
 
 extern "C" {
 
-CRUST_API uint32_t crust_getOrCreateEntityData(int worldId, int sx, int sy, int sz) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return INVALID_COMPLEX_ID;
-    
-    Section* section = world->getOrCreateSection(sx, sy, sz);
-    if (!section) return INVALID_COMPLEX_ID;
-    
-    section->getOrCreateEntityData();
-    return section->getUnifiedComplexId();
+// ============================================================================
+// 基础 Entity API
+// ============================================================================
+
+CRUST_API uint32_t crust_getOrCreateEntityData(void* columnPtr, int sectionY) {
+    auto* data = getOrCreateEntityData(columnPtr, sectionY);
+    return data ? 1 : 0xFFFFFFFF;
 }
 
-CRUST_API int crust_getEntityCount(int worldId, int sx, int sy, int sz) {
-    auto* data = getEntityData(worldId, sx, sy, sz);
-    if (!data) return 0;
-    return data->getCount();
+CRUST_API int crust_getEntityCount(void* columnPtr, int sectionY) {
+    auto* data = getEntityData(columnPtr, sectionY);
+    return data ? static_cast<int>(data->getCount()) : 0;
 }
 
-CRUST_API int crust_addEntity(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_addEntity(void* columnPtr, int sectionY,
                               uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId,
                               const void* nbtData, int nbtSize) {
-    auto* data = getOrCreateEntityData(worldId, sx, sy, sz);
+    auto* data = getOrCreateEntityData(columnPtr, sectionY);
     if (!data) return 0;
     
-    uint32_t handle = data->addEntity(uuidHigh, uuidLow, typeId, nbtData, 
-                                       static_cast<uint32_t>(nbtSize));
-    return (handle != INVALID_ENTITY_HANDLE) ? 1 : 0;
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    BlobStore* blobStore = getBlobStore(columnPtr);
+    if (!registry || !blobStore) return 0;
+    
+    return data->addEntity(uuidHigh, uuidLow, typeId, 
+                           nbtData, static_cast<uint32_t>(nbtSize), *registry, *blobStore) != INVALID_ENTITY_HANDLE ? 1 : 0;
 }
 
-CRUST_API uint32_t crust_addEntityEx(int worldId, int sx, int sy, int sz,
+CRUST_API uint32_t crust_addEntityEx(void* columnPtr, int sectionY,
                                       uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId,
                                       const void* nbtData, int nbtSize) {
-    auto* data = getOrCreateEntityData(worldId, sx, sy, sz);
+    auto* data = getOrCreateEntityData(columnPtr, sectionY);
     if (!data) return INVALID_ENTITY_HANDLE;
     
-    return data->addEntity(uuidHigh, uuidLow, typeId, nbtData, 
-                           static_cast<uint32_t>(nbtSize));
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    BlobStore* blobStore = getBlobStore(columnPtr);
+    if (!registry || !blobStore) return INVALID_ENTITY_HANDLE;
+    
+    return data->addEntity(uuidHigh, uuidLow, typeId, 
+                            nbtData, static_cast<uint32_t>(nbtSize), *registry, *blobStore);
 }
 
-CRUST_API int crust_updateEntity(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_updateEntity(void* columnPtr, int sectionY,
                                   uint64_t uuidHigh, uint64_t uuidLow,
                                   const void* nbtData, int nbtSize) {
-    auto* data = getEntityData(worldId, sx, sy, sz);
+    auto* data = getEntityData(columnPtr, sectionY);
     if (!data) return 0;
     
-    return data->updateEntity(uuidHigh, uuidLow, nbtData, 
-                               static_cast<uint32_t>(nbtSize)) ? 1 : 0;
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    BlobStore* blobStore = getBlobStore(columnPtr);
+    if (!registry || !blobStore) return 0;
+    
+    return data->updateEntity(uuidHigh, uuidLow, 
+                               nbtData, static_cast<uint32_t>(nbtSize), *registry, *blobStore) ? 1 : 0;
 }
 
-CRUST_API int crust_removeEntity(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_removeEntity(void* columnPtr, int sectionY,
                                   uint64_t uuidHigh, uint64_t uuidLow) {
-    auto* data = getEntityData(worldId, sx, sy, sz);
+    auto* data = getEntityData(columnPtr, sectionY);
     if (!data) return 0;
     
-    return data->removeEntity(uuidHigh, uuidLow) ? 1 : 0;
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    BlobStore* blobStore = getBlobStore(columnPtr);
+    ContainerPagePool* containerPool = getContainerPagePool(columnPtr);
+    if (!registry || !blobStore || !containerPool) return 0;
+    
+    return data->removeEntity(uuidHigh, uuidLow, *registry, *blobStore, *containerPool) ? 1 : 0;
 }
 
-CRUST_API int crust_moveEntity(int worldId,
-                                int fromSx, int fromSy, int fromSz,
-                                int toSx, int toSy, int toSz,
+CRUST_API int crust_moveEntity(void* fromColumnPtr, int fromSectionY,
+                                void* toColumnPtr, int toSectionY,
                                 uint64_t uuidHigh, uint64_t uuidLow) {
-    // 源 section 和目标 section 相同，无需移动
-    if (fromSx == toSx && fromSy == toSy && fromSz == toSz) {
-        return 1;  // 视为成功
+    // 相同位置无需移动
+    if (fromColumnPtr == toColumnPtr && fromSectionY == toSectionY) {
+        return 1;
     }
     
-    // 获取源 section 数据
-    auto* fromData = getEntityData(worldId, fromSx, fromSy, fromSz);
+    auto* fromData = getEntityData(fromColumnPtr, fromSectionY);
     if (!fromData) return 0;
     
-    // 从源 section 分离实体 (不释放资源)
-    uint32_t handle = fromData->detachByUUID(uuidHigh, uuidLow);
+    EntityRegistry* registry = getEntityRegistry(fromColumnPtr);
+    if (!registry) return 0;
+    
+    // 查找 handle
+    uint32_t handle = fromData->findByUUID(uuidHigh, uuidLow, *registry);
     if (handle == INVALID_ENTITY_HANDLE) return 0;
     
-    // 获取或创建目标 section 数据
-    auto* toData = getOrCreateEntityData(worldId, toSx, toSy, toSz);
+    // 从源移除（不释放资源）
+    if (!fromData->removeHandle(handle)) return 0;
+    
+    // 获取或创建目标
+    auto* toData = getOrCreateEntityData(toColumnPtr, toSectionY);
     if (!toData) {
-        // 回滚：重新添加回源 section
-        fromData->addHandle(handle);
+        fromData->addHandle(handle);  // 回滚
         return 0;
     }
     
-    // 添加到目标 section
+    // 添加到目标
     if (!toData->addHandle(handle)) {
-        // 目标已有该实体？这不应该发生，回滚
-        fromData->addHandle(handle);
+        fromData->addHandle(handle);  // 回滚
         return 0;
     }
     
     return 1;
 }
 
-CRUST_API int crust_hasEntity(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_hasEntity(void* columnPtr, int sectionY,
                               uint64_t uuidHigh, uint64_t uuidLow) {
-    auto* data = getEntityData(worldId, sx, sy, sz);
+    auto* data = getEntityData(columnPtr, sectionY);
     if (!data) return 0;
     
-    return data->hasEntity(uuidHigh, uuidLow) ? 1 : 0;
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    if (!registry) return 0;
+    
+    return data->hasEntity(uuidHigh, uuidLow, *registry) ? 1 : 0;
 }
 
-CRUST_API const void* crust_getEntityNbt(int worldId, int sx, int sy, int sz,
+CRUST_API const void* crust_getEntityNbt(void* columnPtr, int sectionY,
                                           uint64_t uuidHigh, uint64_t uuidLow, int* outSize) {
-    auto* data = getEntityData(worldId, sx, sy, sz);
+    auto* data = getEntityData(columnPtr, sectionY);
     if (!data) {
         if (outSize) *outSize = 0;
         return nullptr;
     }
     
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    if (!registry) {
+        if (outSize) *outSize = 0;
+        return nullptr;
+    }
+    
+    uint32_t handle = data->findByUUID(uuidHigh, uuidLow, *registry);
+    if (handle == INVALID_ENTITY_HANDLE) {
+        if (outSize) *outSize = 0;
+        return nullptr;
+    }
+    
+    const EntityCore* core = registry->get(handle);
+    if (!core || core->nbt_blob_ref == 0xFFFFFFFF) {
+        if (outSize) *outSize = 0;
+        return nullptr;
+    }
+    
+    BlobStore* blobStore = getBlobStore(columnPtr);
+    if (!blobStore) {
+        if (outSize) *outSize = 0;
+        return nullptr;
+    }
+    
     uint32_t size = 0;
-    const void* nbt = data->getEntityNbt(uuidHigh, uuidLow, &size);
+    const void* nbt = blobStore->get(core->nbt_blob_ref, &size);
     if (outSize) *outSize = static_cast<int>(size);
     return nbt;
 }
 
-CRUST_API int crust_setEntityContainer(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_setEntityContainer(void* columnPtr, int sectionY,
                                         uint64_t uuidHigh, uint64_t uuidLow,
                                         uint32_t containerPageId) {
-    auto* data = getEntityData(worldId, sx, sy, sz);
+    auto* data = getEntityData(columnPtr, sectionY);
     if (!data) return 0;
     
-    return data->setEntityContainer(uuidHigh, uuidLow, containerPageId) ? 1 : 0;
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    if (!registry) return 0;
+    
+    return data->setEntityContainer(uuidHigh, uuidLow, containerPageId, *registry) ? 1 : 0;
 }
 
-CRUST_API uint32_t crust_getEntityContainer(int worldId, int sx, int sy, int sz,
+CRUST_API uint32_t crust_getEntityContainer(void* columnPtr, int sectionY,
                                              uint64_t uuidHigh, uint64_t uuidLow) {
-    auto* data = getEntityData(worldId, sx, sy, sz);
+    auto* data = getEntityData(columnPtr, sectionY);
     if (!data) return 0xFFFFFFFF;
     
-    return data->getEntityContainer(uuidHigh, uuidLow);
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    if (!registry) return 0xFFFFFFFF;
+    
+    return data->getEntityContainer(uuidHigh, uuidLow, *registry);
 }
 
 // ============================================================================
 // Handle-based API (O(1) 操作)
 // ============================================================================
 
-CRUST_API uint32_t crust_findEntityHandle(int worldId, int sx, int sy, int sz,
+CRUST_API uint32_t crust_findEntityHandle(void* columnPtr, int sectionY,
                                            uint64_t uuidHigh, uint64_t uuidLow) {
-    auto* data = getEntityData(worldId, sx, sy, sz);
+    auto* data = getEntityData(columnPtr, sectionY);
     if (!data) return INVALID_ENTITY_HANDLE;
     
-    return data->findByUUID(uuidHigh, uuidLow);
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    if (!registry) return INVALID_ENTITY_HANDLE;
+    
+    return data->findByUUID(uuidHigh, uuidLow, *registry);
 }
 
-CRUST_API int crust_updateEntityByHandle(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_updateEntityByHandle(void* columnPtr, int sectionY,
                                           uint32_t handle,
                                           const void* nbtData, int nbtSize) {
-    auto* data = getEntityData(worldId, sx, sy, sz);
+    auto* data = getEntityData(columnPtr, sectionY);
     if (!data) return 0;
+    
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    BlobStore* blobStore = getBlobStore(columnPtr);
+    if (!registry || !blobStore) return 0;
     
     return data->updateEntityByHandle(handle, nbtData, 
-                                       static_cast<uint32_t>(nbtSize)) ? 1 : 0;
+                                       static_cast<uint32_t>(nbtSize), *registry, *blobStore) ? 1 : 0;
 }
 
-CRUST_API int crust_removeEntityByHandle(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_removeEntityByHandle(void* columnPtr, int sectionY,
                                           uint32_t handle) {
-    auto* data = getEntityData(worldId, sx, sy, sz);
+    auto* data = getEntityData(columnPtr, sectionY);
     if (!data) return 0;
     
-    return data->removeEntityByHandle(handle) ? 1 : 0;
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    BlobStore* blobStore = getBlobStore(columnPtr);
+    ContainerPagePool* containerPool = getContainerPagePool(columnPtr);
+    if (!registry || !blobStore || !containerPool) return 0;
+    
+    return data->removeEntityByHandle(handle, *registry, *blobStore, *containerPool) ? 1 : 0;
 }
 
-CRUST_API int crust_moveEntityByHandle(int worldId,
-                                        int fromSx, int fromSy, int fromSz,
-                                        int toSx, int toSy, int toSz,
+CRUST_API int crust_moveEntityByHandle(void* fromColumnPtr, int fromSectionY,
+                                        void* toColumnPtr, int toSectionY,
                                         uint32_t handle) {
-    // 源 section 和目标 section 相同，无需移动
-    if (fromSx == toSx && fromSy == toSy && fromSz == toSz) {
-        return 1;  // 视为成功
+    // 相同位置无需移动
+    if (fromColumnPtr == toColumnPtr && fromSectionY == toSectionY) {
+        return 1;
     }
     
-    // 获取源 section 数据
-    auto* fromData = getEntityData(worldId, fromSx, fromSy, fromSz);
+    auto* fromData = getEntityData(fromColumnPtr, fromSectionY);
     if (!fromData) return 0;
     
-    // 从源 section 移除 handle (不释放资源)
+    // 从源移除（不释放资源）
     if (!fromData->removeHandle(handle)) return 0;
     
-    // 获取或创建目标 section 数据
-    auto* toData = getOrCreateEntityData(worldId, toSx, toSy, toSz);
+    // 获取或创建目标
+    auto* toData = getOrCreateEntityData(toColumnPtr, toSectionY);
     if (!toData) {
-        // 回滚：重新添加回源 section
-        fromData->addHandle(handle);
+        fromData->addHandle(handle);  // 回滚
         return 0;
     }
     
-    // 添加到目标 section
+    // 添加到目标
     if (!toData->addHandle(handle)) {
-        // 回滚
-        fromData->addHandle(handle);
+        fromData->addHandle(handle);  // 回滚
         return 0;
     }
     
     return 1;
 }
 
-CRUST_API const void* crust_getEntityNbtByHandle(uint32_t handle, int* outSize) {
+CRUST_API const void* crust_getEntityNbtByHandle(void* columnPtr, uint32_t handle, int* outSize) {
     if (handle == INVALID_ENTITY_HANDLE) {
         if (outSize) *outSize = 0;
         return nullptr;
     }
     
-    const EntityCore* core = EntityRegistry::getInstance().get(handle);
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    if (!registry) {
+        if (outSize) *outSize = 0;
+        return nullptr;
+    }
+    
+    const EntityCore* core = registry->get(handle);
     if (!core || core->nbt_blob_ref == 0xFFFFFFFF) {
         if (outSize) *outSize = 0;
         return nullptr;
     }
     
+    BlobStore* blobStore = getBlobStore(columnPtr);
+    if (!blobStore) {
+        if (outSize) *outSize = 0;
+        return nullptr;
+    }
+    
     uint32_t size = 0;
-    const void* nbt = BlobStore::instance().get(core->nbt_blob_ref, &size);
+    const void* nbt = blobStore->get(core->nbt_blob_ref, &size);
     if (outSize) *outSize = static_cast<int>(size);
     return nbt;
 }
 
-CRUST_API int crust_setEntityContainerByHandle(uint32_t handle, uint32_t containerPageId) {
+CRUST_API int crust_setEntityContainerByHandle(void* columnPtr, uint32_t handle, uint32_t containerPageId) {
     if (handle == INVALID_ENTITY_HANDLE) return 0;
     
-    EntityCore* core = EntityRegistry::getInstance().get(handle);
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    if (!registry) return 0;
+    
+    EntityCore* core = registry->get(handle);
     if (!core) return 0;
     
     core->container_page_id = containerPageId;
     return 1;
 }
 
-CRUST_API uint32_t crust_getEntityContainerByHandle(uint32_t handle) {
+CRUST_API uint32_t crust_getEntityContainerByHandle(void* columnPtr, uint32_t handle) {
     if (handle == INVALID_ENTITY_HANDLE) return 0xFFFFFFFF;
     
-    const EntityCore* core = EntityRegistry::getInstance().get(handle);
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    if (!registry) return 0xFFFFFFFF;
+    
+    const EntityCore* core = registry->get(handle);
     return core ? core->container_page_id : 0xFFFFFFFF;
 }
 
-CRUST_API int crust_getEntityInfoByHandle(uint32_t handle, CrustEntityInfo* outInfo) {
+CRUST_API int crust_getEntityInfoByHandle(void* columnPtr, uint32_t handle, CrustEntityInfo* outInfo) {
     if (handle == INVALID_ENTITY_HANDLE || !outInfo) return 0;
     
-    const EntityCore* core = EntityRegistry::getInstance().get(handle);
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    if (!registry) return 0;
+    
+    const EntityCore* core = registry->get(handle);
     if (!core) return 0;
     
-    fillEntityInfo(*outInfo, core);
+    BlobStore* blobStore = getBlobStore(columnPtr);
+    fillEntityInfo(*outInfo, core, blobStore);
     return 1;
 }
 
-CRUST_API int crust_enumerateEntities(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_enumerateEntities(void* columnPtr, int sectionY,
                                        CrustEntityInfo* outEntries, int maxCount) {
-    auto* data = getEntityData(worldId, sx, sy, sz);
+    auto* data = getEntityData(columnPtr, sectionY);
     if (!data || !outEntries || maxCount <= 0) return 0;
     
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    if (!registry) return 0;
+    
+    BlobStore* blobStore = getBlobStore(columnPtr);
+    
     int index = 0;
-    data->forEach([&](uint32_t handle, const EntityCore* core) {
+    data->forEach(*registry, [&](uint32_t handle, const EntityCore* core) {
         if (index >= maxCount) return false;
-        fillEntityInfo(outEntries[index], core);
+        fillEntityInfo(outEntries[index], core, blobStore);
         index++;
         return true;
     });
@@ -333,17 +478,22 @@ CRUST_API int crust_enumerateEntities(int worldId, int sx, int sy, int sz,
     return index;
 }
 
-CRUST_API int crust_enumerateEntitiesByType(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_enumerateEntitiesByType(void* columnPtr, int sectionY,
                                              uint8_t typeId,
                                              CrustEntityInfo* outEntries, int maxCount) {
-    auto* data = getEntityData(worldId, sx, sy, sz);
+    auto* data = getEntityData(columnPtr, sectionY);
     if (!data || !outEntries || maxCount <= 0) return 0;
     
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    if (!registry) return 0;
+    
+    BlobStore* blobStore = getBlobStore(columnPtr);
+    
     int index = 0;
-    data->forEach([&](uint32_t handle, const EntityCore* core) {
+    data->forEach(*registry, [&](uint32_t handle, const EntityCore* core) {
         if (index >= maxCount) return false;
         if (core->type_id == typeId) {
-            fillEntityInfo(outEntries[index], core);
+            fillEntityInfo(outEntries[index], core, blobStore);
             index++;
         }
         return true;
@@ -352,13 +502,19 @@ CRUST_API int crust_enumerateEntitiesByType(int worldId, int sx, int sy, int sz,
     return index;
 }
 
+// ============================================================================
 // Scratchpad API
+// ============================================================================
+
 namespace {
     thread_local std::vector<uint8_t> t_entity_scratchpad;
     thread_local uint32_t t_entity_scratchpad_used = 0;
 }
 
-CRUST_API void* crust_allocEntityScratchpad(int worldId, int sx, int sy, int sz, int size) {
+CRUST_API void* crust_allocEntityScratchpad(void* columnPtr, int sectionY, int size) {
+    (void)columnPtr;  // 暂存区是线程本地的，不依赖 column
+    (void)sectionY;
+    
     if (size <= 0) return nullptr;
     
     if (static_cast<size_t>(size) > t_entity_scratchpad.size()) {
@@ -368,33 +524,44 @@ CRUST_API void* crust_allocEntityScratchpad(int worldId, int sx, int sy, int sz,
     return t_entity_scratchpad.data();
 }
 
-CRUST_API int crust_commitEntity(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_commitEntity(void* columnPtr, int sectionY,
                                   uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, int actualSize) {
-    auto* data = getOrCreateEntityData(worldId, sx, sy, sz);
+    auto* data = getOrCreateEntityData(columnPtr, sectionY);
     if (!data) return 0;
+    
+    BlobStore* blobStore = getBlobStore(columnPtr);
+    if (!blobStore) return 0;
+    
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    if (!registry) return 0;
     
     uint32_t useSize = static_cast<uint32_t>(actualSize);
     if (useSize > t_entity_scratchpad.size()) return 0;
     
-    bool result = data->addEntity(uuidHigh, uuidLow, typeId, 
-                                   t_entity_scratchpad.data(), useSize);
+    uint32_t handle = data->addEntity(uuidHigh, uuidLow, typeId, 
+                                       t_entity_scratchpad.data(), useSize, *registry, *blobStore);
     t_entity_scratchpad_used = 0;
-    return result ? 1 : 0;
+    return handle != INVALID_ENTITY_HANDLE ? 1 : 0;
 }
 
-CRUST_API void crust_discardEntityScratchpad(int worldId, int sx, int sy, int sz) {
+CRUST_API void crust_discardEntityScratchpad(void* columnPtr, int sectionY) {
+    (void)columnPtr;
+    (void)sectionY;
     t_entity_scratchpad_used = 0;
 }
 
-CRUST_API void crust_clearEntities(int worldId, int sx, int sy, int sz) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return;
+CRUST_API void crust_clearEntities(void* columnPtr, int sectionY) {
+    if (!columnPtr) return;
     
-    Section* section = world->getSection(sx, sy, sz);
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    Section* section = column->getSection(sectionY);
     if (!section) return;
     
-    // 清除统一复杂数据中的 Entity 部分
-    UnifiedComplexData* complex = section->getComplexData();
+    // 清除 Entity 数据
+    UnifiedComplexDataStore* complexStore = getComplexDataStore(columnPtr);
+    if (!complexStore) return;
+    
+    UnifiedComplexData* complex = section->getComplexData(*complexStore);
     if (complex) {
         complex->clearEntityData();
     }
@@ -404,34 +571,41 @@ CRUST_API void crust_clearEntities(int worldId, int sx, int sy, int sz) {
 // Entity 物理属性 API
 // ============================================================================
 
-CRUST_API int crust_getEntityInfo(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_getEntityInfo(void* columnPtr, int sectionY,
                                    uint64_t uuidHigh, uint64_t uuidLow,
                                    CrustEntityInfo* outInfo) {
     if (!outInfo) return 0;
     
-    auto* data = getEntityData(worldId, sx, sy, sz);
+    auto* data = getEntityData(columnPtr, sectionY);
     if (!data) return 0;
     
-    uint32_t handle = data->findByUUID(uuidHigh, uuidLow);
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    if (!registry) return 0;
+    
+    uint32_t handle = data->findByUUID(uuidHigh, uuidLow, *registry);
     if (handle == INVALID_ENTITY_HANDLE) return 0;
     
-    const EntityCore* core = EntityRegistry::getInstance().get(handle);
+    const EntityCore* core = registry->get(handle);
     if (!core) return 0;
     
-    fillEntityInfo(*outInfo, core);
+    BlobStore* blobStore = getBlobStore(columnPtr);
+    fillEntityInfo(*outInfo, core, blobStore);
     return 1;
 }
 
-CRUST_API int crust_setEntityPosition(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_setEntityPosition(void* columnPtr, int sectionY,
                                        uint64_t uuidHigh, uint64_t uuidLow,
                                        float posX, float posY, float posZ) {
-    auto* data = getEntityData(worldId, sx, sy, sz);
+    auto* data = getEntityData(columnPtr, sectionY);
     if (!data) return 0;
     
-    uint32_t handle = data->findByUUID(uuidHigh, uuidLow);
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    if (!registry) return 0;
+    
+    uint32_t handle = data->findByUUID(uuidHigh, uuidLow, *registry);
     if (handle == INVALID_ENTITY_HANDLE) return 0;
     
-    EntityCore* core = EntityRegistry::getInstance().get(handle);
+    EntityCore* core = registry->get(handle);
     if (!core) return 0;
     
     core->pos_x = posX;
@@ -440,16 +614,19 @@ CRUST_API int crust_setEntityPosition(int worldId, int sx, int sy, int sz,
     return 1;
 }
 
-CRUST_API int crust_setEntityMotion(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_setEntityMotion(void* columnPtr, int sectionY,
                                      uint64_t uuidHigh, uint64_t uuidLow,
                                      float motionX, float motionY, float motionZ) {
-    auto* data = getEntityData(worldId, sx, sy, sz);
+    auto* data = getEntityData(columnPtr, sectionY);
     if (!data) return 0;
     
-    uint32_t handle = data->findByUUID(uuidHigh, uuidLow);
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    if (!registry) return 0;
+    
+    uint32_t handle = data->findByUUID(uuidHigh, uuidLow, *registry);
     if (handle == INVALID_ENTITY_HANDLE) return 0;
     
-    EntityCore* core = EntityRegistry::getInstance().get(handle);
+    EntityCore* core = registry->get(handle);
     if (!core) return 0;
     
     core->motion_x = motionX;
@@ -458,35 +635,37 @@ CRUST_API int crust_setEntityMotion(int worldId, int sx, int sy, int sz,
     return 1;
 }
 
-CRUST_API int crust_setEntityHealth(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_setEntityHealth(void* columnPtr, int sectionY,
                                      uint64_t uuidHigh, uint64_t uuidLow,
                                      float health) {
-    // health 不再直接存储在 EntityCore 中
-    // 需要更新 NBT 数据
-    (void)worldId; (void)sx; (void)sy; (void)sz;
+    // health 不再直接存储在 EntityCore 中，需要更新 NBT
+    (void)columnPtr; (void)sectionY;
     (void)uuidHigh; (void)uuidLow; (void)health;
     return 0;  // 暂不支持
 }
 
-CRUST_API int crust_setEntityState(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_setEntityState(void* columnPtr, int sectionY,
                                     uint64_t uuidHigh, uint64_t uuidLow,
                                     uint8_t onGround, uint8_t fallFlying, int16_t fire) {
     // 状态不再直接存储在 EntityCore 中
-    (void)worldId; (void)sx; (void)sy; (void)sz;
+    (void)columnPtr; (void)sectionY;
     (void)uuidHigh; (void)uuidLow; (void)onGround; (void)fallFlying; (void)fire;
     return 0;  // 暂不支持
 }
 
-CRUST_API int crust_setEntityBoundingBox(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_setEntityBoundingBox(void* columnPtr, int sectionY,
                                           uint64_t uuidHigh, uint64_t uuidLow,
                                           uint8_t bbWidth, uint8_t bbHeight) {
-    auto* data = getEntityData(worldId, sx, sy, sz);
+    auto* data = getEntityData(columnPtr, sectionY);
     if (!data) return 0;
     
-    uint32_t handle = data->findByUUID(uuidHigh, uuidLow);
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    if (!registry) return 0;
+    
+    uint32_t handle = data->findByUUID(uuidHigh, uuidLow, *registry);
     if (handle == INVALID_ENTITY_HANDLE) return 0;
     
-    EntityCore* core = EntityRegistry::getInstance().get(handle);
+    EntityCore* core = registry->get(handle);
     if (!core) return 0;
     
     core->bb_width = bbWidth;
@@ -494,11 +673,11 @@ CRUST_API int crust_setEntityBoundingBox(int worldId, int sx, int sy, int sz,
     return 1;
 }
 
-CRUST_API int crust_setEntityFlags(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_setEntityFlags(void* columnPtr, int sectionY,
                                     uint64_t uuidHigh, uint64_t uuidLow,
                                     uint8_t flags, uint8_t flags2) {
     // flags 不再直接存储在 EntityCore 中
-    (void)worldId; (void)sx; (void)sy; (void)sz;
+    (void)columnPtr; (void)sectionY;
     (void)uuidHigh; (void)uuidLow; (void)flags; (void)flags2;
     return 0;  // 暂不支持
 }
@@ -507,20 +686,20 @@ CRUST_API int crust_setEntityFlags(int worldId, int sx, int sy, int sz,
 // Chunk 级别聚合 API
 // ============================================================================
 
-CRUST_API int crust_getChunkEntityCount(int worldId, int cx, int cz) {
+CRUST_API int crust_getChunkEntityCount(void* columnPtr) {
+    if (!columnPtr) return 0;
+    
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    UnifiedComplexDataStore* complexStore = getComplexDataStore(columnPtr);
+    if (!complexStore) return 0;
+    
     int total = 0;
-    
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return 0;
-    
-    ChunkColumn* column = world->getColumn(cx, cz);
-    if (!column) return 0;
     
     for (int sy = ChunkColumn::MIN_SECTION_Y; 
          sy <= ChunkColumn::MAX_SECTION_Y; ++sy) {
         Section* section = column->getSection(sy);
         if (section) {
-            SectionEntityData* data = section->getEntityData();
+            SectionEntityData* data = section->getEntityData(*complexStore);
             if (data) {
                 total += static_cast<int>(data->getCount());
             }
@@ -530,15 +709,15 @@ CRUST_API int crust_getChunkEntityCount(int worldId, int cx, int cz) {
     return total;
 }
 
-CRUST_API int crust_enumerateChunkEntities(int worldId, int cx, int cz,
+CRUST_API int crust_enumerateChunkEntities(void* columnPtr,
                                             CrustEntityInfo* outEntries, int maxCount) {
-    if (!outEntries || maxCount <= 0) return 0;
+    if (!columnPtr || !outEntries || maxCount <= 0) return 0;
     
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return 0;
-    
-    ChunkColumn* column = world->getColumn(cx, cz);
-    if (!column) return 0;
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    BlobStore* blobStore = getBlobStore(columnPtr);
+    UnifiedComplexDataStore* complexStore = getComplexDataStore(columnPtr);
+    EntityRegistry* registry = getEntityRegistry(columnPtr);
+    if (!complexStore || !registry) return 0;
     
     int total = 0;
     
@@ -547,12 +726,12 @@ CRUST_API int crust_enumerateChunkEntities(int worldId, int cx, int cz,
         Section* section = column->getSection(sy);
         if (!section) continue;
         
-        SectionEntityData* data = section->getEntityData();
+        SectionEntityData* data = section->getEntityData(*complexStore);
         if (!data) continue;
         
-        data->forEach([&](uint32_t handle, const EntityCore* core) {
+        data->forEach(*registry, [&](uint32_t handle, const EntityCore* core) {
             if (total >= maxCount) return false;
-            fillEntityInfo(outEntries[total], core);
+            fillEntityInfo(outEntries[total], core, blobStore);
             total++;
             return true;
         });

@@ -1,5 +1,5 @@
 /**
- * EntityRegistry - 全局实体注册表
+ * EntityRegistry - 实体注册表 (Per-World)
  * 
  * 设计目标:
  * 1. Java Entity ↔ C++ EntityCore 的生命周期绑定
@@ -8,15 +8,18 @@
  * 4. Java 安全句柄 API
  * 
  * 使用方式:
+ *   // 通过 WorldContext 获取
+ *   EntityRegistry& registry = world.getContext().getEntityRegistry();
+ *   
  *   // Java 创建实体时
- *   uint32_t handle = EntityRegistry::getInstance().allocate(uuidHigh, uuidLow);
+ *   uint32_t handle = registry.allocate(uuidHigh, uuidLow);
  *   
  *   // 访问实体数据
- *   EntityCore* core = EntityRegistry::getInstance().get(handle);
+ *   EntityCore* core = registry.get(handle);
  *   core->pos_x = 100.0f;
  *   
  *   // Java 销毁实体时
- *   EntityRegistry::getInstance().release(handle);
+ *   registry.release(handle);
  */
 
 #ifndef CRUST_ENTITY_REGISTRY_H
@@ -176,13 +179,11 @@ public:
     static constexpr uint32_t INVALID_HANDLE = EntityPoolImpl::INVALID_HANDLE;
     
     // ========================================================================
-    // 单例访问
+    // 构造函数
     // ========================================================================
     
-    static EntityRegistry& getInstance() {
-        static EntityRegistry instance;
-        return instance;
-    }
+    EntityRegistry() : allocatedCount_(0) {}
+    ~EntityRegistry() = default;
     
     // 禁止拷贝
     EntityRegistry(const EntityRegistry&) = delete;
@@ -293,9 +294,6 @@ public:
     size_t getPoolCapacity() const { return pool_.getStats().totalCapacity; }
     
 private:
-    EntityRegistry() : allocatedCount_(0) {}
-    ~EntityRegistry() = default;
-    
     EntityPoolImpl pool_;
     std::atomic<size_t> allocatedCount_;
 };

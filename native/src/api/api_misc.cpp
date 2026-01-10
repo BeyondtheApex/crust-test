@@ -7,7 +7,7 @@
 #include "world/ChunkColumn.h"
 #include "memory/GlobalStats.h"
 #include "memory/SectionPool.h"
-#include "sync/GlobalDirtyTracker.h"
+#include "memory/GlobalPools.h"
 #include "BlockStateRegistry.h"
 #include "Logger.h"
 #include <vector>
@@ -179,6 +179,12 @@ CRUST_API const char* crust_getVersionString() {
 
 CRUST_API void crust_initBlockStateRegistry(int maxStateId) {
     BlockStateRegistry::instance().initialize(maxStateId);
+    
+    // 更新 ProcessRegistry 中的 BlockRegistry 共享内存名称
+    const auto& shmName = BlockStateRegistry::instance().getSharedMemoryName();
+    if (!shmName.empty()) {
+        GlobalPools::getInstance().getProcessRegistry().setBlockRegistryName(shmName.c_str());
+    }
 }
 
 CRUST_API void crust_setBlockFlags(uint16_t stateId, uint8_t flags) {
@@ -225,3 +231,143 @@ CRUST_API void crust_setBlockMapColorBulk(uint16_t* stateIds, uint8_t* colorIds,
         registry.setMapColor(stateIds[i], colorIds[i]);
     }
 }
+
+// ============================================================================
+// 进程注册表 API (GUI 使用)
+// ============================================================================
+
+#include "memory/GlobalPools.h"
+#include "ipc/ProcessRegistry.h"
+
+/**
+ * 打开进程注册表 (只读模式)
+ * @param outHandle 输出句柄
+ * @return 是否成功
+ */
+CRUST_API int crust_openProcessRegistry(void** outHandle) {
+    if (!outHandle) return 0;
+    
+    auto* registry = new ipc::ProcessRegistry();
+    if (!registry->openReadOnly()) {
+        delete registry;
+        *outHandle = nullptr;
+        return 0;
+    }
+    
+    *outHandle = registry;
+    return 1;
+}
+
+/**
+ * 关闭进程注册表
+ */
+CRUST_API void crust_closeProcessRegistry(void* handle) {
+    if (!handle) return;
+    auto* registry = static_cast<ipc::ProcessRegistry*>(handle);
+    delete registry;
+}
+
+/**
+ * 获取活跃进程数量
+ */
+CRUST_API int crust_getActiveProcessCount(void* handle) {
+    if (!handle) return 0;
+    auto* registry = static_cast<ipc::ProcessRegistry*>(handle);
+    auto processes = registry->getActiveProcesses();
+    return static_cast<int>(processes.size());
+}
+
+/**
+ * 获取活跃进程信息
+ * @param handle 注册表句柄
+ * @param index 进程索引
+ * @param outPid 输出 PID
+ * @param outIpcChannelName 输出 IPC 通道名 (需分配至少 128 字节)
+ * @param outWorldCount 输出世界数量
+ * @return 是否成功
+ */
+CRUST_API int crust_getProcessInfo(void* handle, int index,
+                                   uint32_t* outPid,
+                                   char* outIpcChannelName,
+                                   int* outWorldCount) {
+    if (!handle) return 0;
+    auto* registry = static_cast<ipc::ProcessRegistry*>(handle);
+    auto processes = registry->getActiveProcesses();
+    
+    if (index < 0 || index >= static_cast<int>(processes.size())) {
+        return 0;
+    }
+    
+    const auto& entry = processes[index];
+    if (outPid) *outPid = entry.pid;
+    if (outIpcChannelName) {
+        std::strncpy(outIpcChannelName, entry.ipcChannelName, 
+                     ipc::IPC_CHANNEL_NAME_MAX_LEN);
+    }
+    if (outWorldCount) *outWorldCount = entry.worldCount;
+    
+    return 1;
+}
+
+/**
+ * 获取进程的世界信息
+ * @param handle 注册表句柄
+ * @param processIndex 进程索引
+ * @param worldIndex 世界索引
+ * @param outWorldId 输出世界 ID
+ * @param outWorldName 输出世界名称 (需分配至少 64 字节)
+ * @param outSharedMemoryName 输出共享内存名称 (需分配至少 128 字节)
+ * @return 是否成功
+ */
+CRUST_API int crust_getProcessWorldInfo(void* handle, int processIndex, int worldIndex,
+                                        int32_t* outWorldId,
+                                        char* outWorldName,
+                                        char* outSharedMemoryName) {
+    if (!handle) return 0;
+    auto* registry = static_cast<ipc::ProcessRegistry*>(handle);
+    auto processes = registry->getActiveProcesses();
+    
+    if (processIndex < 0 || processIndex >= static_cast<int>(processes.size())) {
+        return 0;
+    }
+    
+    const auto& entry = processes[processIndex];
+    if (worldIndex < 0 || worldIndex >= entry.worldCount) {
+        return 0;
+    }
+    
+    // 找到第 worldIndex 个活跃世界
+    int activeIndex = 0;
+    for (int i = 0; i < static_cast<int>(ipc::MAX_WORLDS_PER_PROCESS); ++i) {
+        if (entry.worlds[i].isActive) {
+            if (activeIndex == worldIndex) {
+                const auto& world = entry.worlds[i];
+                if (outWorldId) *outWorldId = world.worldId;
+                if (outWorldName) {
+                    std::strncpy(outWorldName, world.worldName, ipc::WORLD_NAME_MAX_LEN);
+                }
+                if (outSharedMemoryName) {
+                    std::strncpy(outSharedMemoryName, world.sharedMemoryName, 
+                                 ipc::SHM_NAME_MAX_LEN);
+                }
+                return 1;
+            }
+            ++activeIndex;
+        }
+    }
+    
+    return 0;
+}
+
+/**
+ * 清理死进程
+ * @param handle 注册表句柄 (需可写权限)
+ * @param timeoutMs 心跳超时毫秒
+ * @return 清理的进程数
+ */
+CRUST_API int crust_cleanupDeadProcesses(void* handle, int timeoutMs) {
+    if (!handle) return 0;
+    auto* registry = static_cast<ipc::ProcessRegistry*>(handle);
+    return static_cast<int>(registry->cleanupDeadProcesses(static_cast<uint32_t>(timeoutMs)));
+}
+

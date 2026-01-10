@@ -394,18 +394,21 @@ private:
 };
 
 // ============================================================================
-// SectionTickDataPool - Tick 数据对象池
+// SectionTickDataPool - Tick 数据对象池 (Per-World)
 // ============================================================================
 
 /**
- * Tick 数据对象池
+ * Tick 数据对象池 (Per-World)
  * 
  * 管理 SectionTickData 的分配和复用
  * 使用分片锁减少竞争
+ * Per-World 隔离，通过 WorldContext 管理
  */
 class SectionTickDataPool {
 public:
-    static SectionTickDataPool& instance();
+    // 公共构造/析构 - 由 WorldContext 管理生命周期
+    SectionTickDataPool();
+    ~SectionTickDataPool();
     
     // 禁止拷贝
     SectionTickDataPool(const SectionTickDataPool&) = delete;
@@ -439,9 +442,6 @@ public:
     void clear();
 
 private:
-    SectionTickDataPool();
-    ~SectionTickDataPool();
-    
     // 分片数量
     static constexpr size_t SHARD_COUNT = 16;
     static constexpr size_t SHARD_MASK = SHARD_COUNT - 1;

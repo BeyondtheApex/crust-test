@@ -266,38 +266,8 @@ CRUST_API void crust_getBlocksBulk(int worldId, int64_t* positions, int count, u
 CRUST_API void crust_setBlocksBulk(int worldId, int64_t* positions, uint16_t* blockIds, int count);
 
 // ============================================================================
-// Section 管理
+// Chunk 生命周期管理
 // ============================================================================
-
-/**
- * 获取 Section 对象指针（轻量句柄，64 字节）
- * 快速路径：先读 LODHeader，按需获取 SectionData
- * 
- * 内存布局:
- *   [0x00] LODHeader       (12 字节)
- *   [0x0C] state           (1 字节)
- *   [0x0D] flags           (1 字节)
- *   [0x0E] biome_palette_size (2 字节)
- *   [0x10] data_handle_    (4 字节) - 32位句柄，需通过 API 转换
- *   [0x14] version         (4 字节)
- *   [0x18] dominant_biome  (2 字节)
- *   [0x1A] reserved        (2 字节)
- *   [0x1C] unified_complex_id (4 字节)
- *   [0x20] reserved2       (32 字节)
- */
-CRUST_API void* crust_getSection(int worldId, int sx, int sy, int sz);
-
-/** @deprecated 使用 crust_inflateSectionDirect 替代 */
-CRUST_API void* crust_getSectionData(int worldId, int sx, int sy, int sz);
-
-/** @deprecated 使用 crust_inflateSectionDirect 替代 */
-CRUST_API void* crust_getSectionPtr(int worldId, int sx, int sy, int sz);
-
-/** @deprecated 使用 crust_ensureColumnAndGetSections 替代 */
-CRUST_API void crust_loadSection(int worldId, int sx, int sy, int sz);
-
-/** @deprecated Section 生命周期现在跟随 Chunk */
-CRUST_API void crust_unloadSection(int worldId, int sx, int sy, int sz);
 
 /**
  * 卸载整个 Chunk（释放 ChunkColumn 及其所有 Section）
@@ -320,17 +290,6 @@ CRUST_API void crust_unloadChunk(int worldId, int cx, int cz);
  */
 CRUST_API void crust_saveAndUnloadChunk(int managerId, int worldId, int cx, int cz);
 
-CRUST_API int crust_hasSection(int worldId, int sx, int sy, int sz);
-CRUST_API int crust_getSectionCount(int worldId);
-/** @deprecated 使用 Section 指针直接操作 */
-CRUST_API void crust_fillSection(int worldId, int sx, int sy, int sz, uint16_t blockId);
-
-// Section 计数器访问（FFM 直接内存访问优化）
-CRUST_API void* crust_getSectionObject(int worldId, int sx, int sy, int sz);
-CRUST_API uint16_t crust_getSectionNonEmptyCount(int worldId, int sx, int sy, int sz);
-CRUST_API uint16_t crust_getSectionTickingCount(int worldId, int sx, int sy, int sz);
-CRUST_API uint16_t crust_getSectionFluidCount(int worldId, int sx, int sy, int sz);
-
 // ChunkColumn 直接内存访问 API (FFM 优化，用于 Java 调度器)
 /** 
  * 获取 ChunkColumn 对象的内存地址
@@ -339,6 +298,112 @@ CRUST_API uint16_t crust_getSectionFluidCount(int worldId, int sx, int sy, int s
 CRUST_API uint64_t crust_getChunkColumnAddress(int worldId, int chunkX, int chunkZ);
 /** 获取或创建 ChunkColumn 对象的内存地址 */
 CRUST_API uint64_t crust_getOrCreateChunkColumnAddress(int worldId, int chunkX, int chunkZ);
+
+// ============================================================================
+// ChunkColumn 直接访问 API (Per-World 架构)
+// 
+// 以下 API 通过 Column 指针直接访问 Section，无需 worldId 查询。
+// Column 持有 World* 引用，可自动访问对应的 Per-World 池。
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// Section 访问
+// ----------------------------------------------------------------------------
+
+/** 通过 Column 获取 Section 指针 */
+CRUST_API void* crust_getColumnSection(void* columnPtr, int sectionY);
+
+/** 通过 Column 检查 Section 是否存在 */
+CRUST_API int crust_columnHasSection(void* columnPtr, int sectionY);
+
+/** 通过 Column 获取 Section 数量 */
+CRUST_API int crust_getColumnSectionCountDirect(void* columnPtr);
+
+// ----------------------------------------------------------------------------
+// Section 计数器
+// ----------------------------------------------------------------------------
+
+/** 通过 Column 获取 Section 非空方块计数 */
+CRUST_API uint16_t crust_getColumnSectionNonEmptyCount(void* columnPtr, int sectionY);
+
+/** 通过 Column 获取 Section 随机刻方块计数 */
+CRUST_API uint16_t crust_getColumnSectionTickingCount(void* columnPtr, int sectionY);
+
+/** 通过 Column 获取 Section 流体计数 */
+CRUST_API uint16_t crust_getColumnSectionFluidCount(void* columnPtr, int sectionY);
+
+// ----------------------------------------------------------------------------
+// Section 状态
+// ----------------------------------------------------------------------------
+
+/** 通过 Column 检查 Section 是否未保存 */
+CRUST_API int crust_isColumnSectionUnsaved(void* columnPtr, int sectionY);
+
+/** 通过 Column 检查 Section 是否已完成生成 */
+CRUST_API int crust_isColumnSectionCompleted(void* columnPtr, int sectionY);
+
+/** 通过 Column 标记 Section 生成完成 */
+CRUST_API void crust_markColumnSectionCompleted(void* columnPtr, int sectionY);
+
+/** 通过 Column 检查 Section 是否是单一方块填充 */
+CRUST_API int crust_isColumnSectionUniform(void* columnPtr, int sectionY);
+
+/** 通过 Column 更新 Section 非空状态 */
+CRUST_API void crust_updateColumnSectionStatus(void* columnPtr, int sectionY, int isEmpty);
+
+// ----------------------------------------------------------------------------
+// Section 数据访问
+// ----------------------------------------------------------------------------
+
+/** 通过 Column 获取 Section 数据指针（自动 inflate） */
+CRUST_API void* crust_inflateColumnSection(void* columnPtr, int sectionY);
+
+/** 通过 Column 获取 Section 数据指针（不 inflate） */
+CRUST_API void* crust_getColumnSectionData(void* columnPtr, int sectionY);
+
+/** 通过 Column 获取方块 */
+CRUST_API uint16_t crust_getColumnBlock(void* columnPtr, int sectionY, int x, int y, int z);
+
+/** 通过 Column 设置方块 */
+CRUST_API int crust_setColumnBlock(void* columnPtr, int sectionY, int x, int y, int z, uint16_t blockId);
+
+/** 通过 Column 填充 Section */
+CRUST_API int crust_fillColumnSection(void* columnPtr, int sectionY, uint16_t blockId);
+
+// ----------------------------------------------------------------------------
+// Section 光照数据
+// ----------------------------------------------------------------------------
+
+/** 通过 Column 获取 Section 方块光照指针 */
+CRUST_API void* crust_getColumnSectionBlockLightPtr(void* columnPtr, int sectionY);
+
+/** 通过 Column 获取 Section 天空光照指针 */
+CRUST_API void* crust_getColumnSectionSkyLightPtr(void* columnPtr, int sectionY);
+
+/** 通过 Column 设置 Section 方块光照数据 */
+CRUST_API int crust_setColumnSectionBlockLight(void* columnPtr, int sectionY, const void* data);
+
+/** 通过 Column 设置 Section 天空光照数据 */
+CRUST_API int crust_setColumnSectionSkyLight(void* columnPtr, int sectionY, const void* data);
+
+// ----------------------------------------------------------------------------
+// Phase A 元数据
+// ----------------------------------------------------------------------------
+
+/** 通过 Column 设置表面 Section Y */
+CRUST_API void crust_setColumnSurfaceSectionY(void* columnPtr, int localX, int localZ, int8_t sectionY);
+
+/** 通过 Column 获取表面 Section Y */
+CRUST_API int8_t crust_getColumnSurfaceSectionY(void* columnPtr, int localX, int localZ);
+
+/** 通过 Column 获取表面 Section Y 数组指针 */
+CRUST_API int8_t* crust_getColumnSurfaceSectionYArray(void* columnPtr);
+
+/** 通过 Column 设置 Section 需要生成 */
+CRUST_API void crust_setColumnSectionNeedsGeneration(void* columnPtr, int sectionY, int needsGeneration);
+
+/** 通过 Column 检查 Section 是否需要生成 */
+CRUST_API int crust_columnSectionNeedsGeneration(void* columnPtr, int sectionY);
 
 // ============================================================================
 // Chunk 批量操作 API (用于 Java LevelChunk 生命周期绑定)
@@ -366,53 +431,10 @@ CRUST_API int crust_ensureColumnAndGetSections(
     int minSectionY, int sectionCount,
     void** outSectionPtrs);
 
-/**
- * 膨胀 Section 并返回 SectionData 指针
- * 
- * 通过 Section 指针直接膨胀，不需要坐标查询。
- * 如果已经是 INFLATED 状态，直接返回 SectionData 指针。
- * 
- * @param section Section 指针（从 crust_ensureColumnAndGetSections 获取）
- * @return SectionData* (12KB)，失败返回 nullptr
- */
-CRUST_API void* crust_inflateSectionDirect(void* section);
-
-/**
- * 获取 Section 的 SectionData 指针（如果已膨胀）
- * 
- * 不会触发膨胀，只返回当前状态的数据指针。
- * 用于检查 Section 是否已膨胀。
- * 
- * @param section Section 指针
- * @return SectionData* 如果已膨胀，否则 nullptr
- */
-CRUST_API void* crust_getSectionDataDirect(void* section);
-
-/**
- * 通过 Section 指针写入方块
- * 
- * 自动处理 inflate（如果需要），并更新计数器/高度图。
- * 
- * @param section Section 指针
- * @param x 局部 X (0-15)
- * @param y 局部 Y (0-15)
- * @param z 局部 Z (0-15)
- * @param blockId BlockState ID
- */
-CRUST_API void crust_setBlockDirect(void* section, int x, int y, int z, uint16_t blockId);
-
-/**
- * 通过 Section 指针读取方块
- * 
- * 对于 EMPTY/UNIFORM 状态可以快速返回，不需要 inflate。
- * 
- * @param section Section 指针
- * @param x 局部 X (0-15)
- * @param y 局部 Y (0-15)
- * @param z 局部 Z (0-15)
- * @return BlockState ID
- */
-CRUST_API uint16_t crust_getBlockDirect(void* section, int x, int y, int z);
+// ============================================================================
+// Section 指针直接访问 API (无需 worldId)
+// 这些 API 只需要 Section 指针，用于读取计数器等元数据
+// ============================================================================
 
 /**
  * 通过 Section 指针获取非空方块计数
@@ -436,33 +458,7 @@ CRUST_API uint16_t crust_getTickingCountDirect(void* section);
 CRUST_API uint16_t crust_getFluidCountDirect(void* section);
 
 // ============================================================================
-// Section 网络编码 (使用指针，推荐新代码使用)
-// ============================================================================
-
-/**
- * 计算 Section 编码后的大小（使用指针）
- * 
- * @param section Section 指针
- * @return 编码后的字节数，失败返回-1
- */
-CRUST_API int32_t crust_calculateEncodedSizeByPtr(void* section);
-
-/**
- * 编码 Section 到网络格式（使用指针）
- * 
- * @param section Section 指针
- * @param outputBuffer 输出缓冲区
- * @param outputBufferSize 缓冲区大小
- * @return 写入的字节数，失败返回-1
- */
-CRUST_API int32_t crust_encodeSectionByPtr(
-    void* section,
-    uint8_t* outputBuffer,
-    int32_t outputBufferSize
-);
-
-// ============================================================================
-// Chunk/Section Unsaved 标志管理 (与 Java ChunkAccess.unsaved 同步)
+// Chunk Unsaved 标志管理 (与 Java ChunkAccess.unsaved 同步)
 // ============================================================================
 
 /**
@@ -475,14 +471,20 @@ CRUST_API int32_t crust_encodeSectionByPtr(
 CRUST_API int crust_chunkHasUnsavedSections(int worldId, int cx, int cz);
 
 /**
- * 检查单个 Section 是否需要保存
+ * 清除 Chunk 所有 Section 的 unsaved 标志
  * @param worldId 世界 ID
- * @param sx Section X 坐标
- * @param sy Section Y 坐标
- * @param sz Section Z 坐标
- * @return 1 = 需要保存，0 = 不需要
+ * @param cx Chunk X 坐标
+ * @param cz Chunk Z 坐标
  */
-CRUST_API int crust_isSectionUnsaved(int worldId, int sx, int sy, int sz);
+CRUST_API void crust_clearChunkUnsavedFlags(int worldId, int cx, int cz);
+
+/**
+ * 标记 Chunk 已修改
+ * @param worldId 世界 ID
+ * @param cx Chunk X 坐标
+ * @param cz Chunk Z 坐标
+ */
+CRUST_API void crust_markChunkUnsaved(int worldId, int cx, int cz);
 
 // ============================================================================
 // Section Handle 管理 (安全指针替代)
@@ -1335,20 +1337,11 @@ CRUST_API void crust_updateCountersAndMask(int worldId, int sx, int sy, int sz,
                                             uint16_t oldId, uint16_t newId);
 
 // ============================================================================
-// SectionData 分配 (对齐内存)
+// SectionData 访问
+// 注意：独立的 Section 分配/释放 API 已移除
+// crust_allocSection() 和 crust_freeSection() 已废弃。
+// Section 的管理现在通过 ChunkColumn 进行，以确保正确的 Per-World 池隔离。
 // ============================================================================
-
-/**
- * 分配一个 64 字节对齐的 SectionData
- * @return 指向 SectionData 的指针，失败返回 nullptr
- */
-CRUST_API void* crust_allocSection();
-
-/**
- * 释放 SectionData
- * @param section SectionData 指针
- */
-CRUST_API void crust_freeSection(void* section);
 
 /**
  * 获取 SectionData 中的方块数据指针
@@ -1492,96 +1485,103 @@ CRUST_API int crust_isSectionSingleBiome(void* section);
 CRUST_API int crust_getSectionBiomePaletteSize(void* section);
 
 // ============================================================================
-// BlockEntity 复杂数据存储
+// BlockEntity 复杂数据存储 (Column-based API)
+// 所有操作通过 ChunkColumn 指针进行，Column 内部持有 World 引用
 // ============================================================================
 
 /**
  * 获取或创建 Section 的复杂数据容器
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @return complex_id，失败返回 0xFFFFFFFF
  */
-CRUST_API uint32_t crust_getOrCreateComplexData(int worldId, int sx, int sy, int sz);
+CRUST_API uint32_t crust_getOrCreateComplexData(void* columnPtr, int sectionY);
 
 /**
  * 获取 Section 的 BlockEntity 数量
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @return BlockEntity 数量
  */
-CRUST_API int crust_getBlockEntityCount(int worldId, int sx, int sy, int sz);
+CRUST_API int crust_getBlockEntityCount(void* columnPtr, int sectionY);
 
 /**
  * 分配暂存区供 Java 直接写入 NBT
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param size 需要的字节数
  * @return 可写内存地址，失败返回 NULL
  */
-CRUST_API void* crust_allocBlockEntityScratchpad(int worldId, int sx, int sy, int sz, int size);
+CRUST_API void* crust_allocBlockEntityScratchpad(void* columnPtr, int sectionY, int size);
 
 /**
  * 提交暂存区数据为 BlockEntity
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param localX, localY, localZ Section 内坐标 (0-15)
  * @param actualSize 实际写入的 NBT 字节数
  * @return 1 = 成功，0 = 失败
  */
-CRUST_API int crust_commitBlockEntity(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_commitBlockEntity(void* columnPtr, int sectionY,
                                        int localX, int localY, int localZ,
                                        int actualSize);
 
 /**
  * 直接设置 BlockEntity NBT 数据
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param localX, localY, localZ Section 内坐标 (0-15)
  * @param nbtData NBT 二进制数据
  * @param nbtSize NBT 数据大小
  * @return 1 = 成功，0 = 失败
  */
-CRUST_API int crust_setBlockEntityNbt(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_setBlockEntityNbt(void* columnPtr, int sectionY,
                                        int localX, int localY, int localZ,
                                        const void* nbtData, int nbtSize);
 
 /**
  * 获取 BlockEntity NBT 数据
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param localX, localY, localZ Section 内坐标 (0-15)
  * @param outSize [out] 输出数据大小
  * @return NBT 数据指针，不存在返回 NULL
  * @warning 返回的指针可能在后续操作后失效，建议使用 crust_copyBlockEntityNbt
  */
-CRUST_API const void* crust_getBlockEntityNbt(int worldId, int sx, int sy, int sz,
+CRUST_API const void* crust_getBlockEntityNbt(void* columnPtr, int sectionY,
                                                int localX, int localY, int localZ,
                                                int* outSize);
 
 /**
  * 安全拷贝 BlockEntity NBT 数据到用户缓冲区
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param localX, localY, localZ Section 内坐标 (0-15)
  * @param outBuffer 用户提供的输出缓冲区
  * @param maxSize 缓冲区最大大小
  * @param outActualSize [out] 实际数据大小（即使缓冲区不够也会返回）
  * @return 1 = 成功拷贝，0 = 不存在或缓冲区太小
  */
-CRUST_API int crust_copyBlockEntityNbt(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_copyBlockEntityNbt(void* columnPtr, int sectionY,
                                         int localX, int localY, int localZ,
                                         void* outBuffer, int maxSize, int* outActualSize);
 
 /**
  * 移除 BlockEntity
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @return 1 = 成功，0 = 不存在
  */
-CRUST_API int crust_removeBlockEntity(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_removeBlockEntity(void* columnPtr, int sectionY,
                                        int localX, int localY, int localZ);
 
 /**
  * 检查是否存在 BlockEntity
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @return 1 = 存在，0 = 不存在
  */
-CRUST_API int crust_hasBlockEntity(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_hasBlockEntity(void* columnPtr, int sectionY,
                                     int localX, int localY, int localZ);
 
 /**
@@ -1598,20 +1598,22 @@ typedef struct {
 
 /**
  * 枚举 Section 内所有 BlockEntity
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param outEntries 输出数组
  * @param maxCount 数组最大容量
  * @return 实际数量
  */
-CRUST_API int crust_enumerateBlockEntities(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_enumerateBlockEntities(void* columnPtr, int sectionY,
                                             CrustBlockEntityInfo* outEntries,
                                             int maxCount);
 
 /**
  * 放弃暂存区
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API void crust_discardBlockEntityScratchpad(int worldId, int sx, int sy, int sz);
+CRUST_API void crust_discardBlockEntityScratchpad(void* columnPtr, int sectionY);
 
 // ============================================================================
 // Tick 数据存储 (block_ticks, fluid_ticks)
@@ -1657,19 +1659,25 @@ typedef struct {
 
 /**
  * 获取或创建 Section 的 Tick 数据容器
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @return tick_data_id，失败返回 0xFFFFFFFF
  */
-CRUST_API uint32_t crust_getOrCreateTickData(int worldId, int sx, int sy, int sz);
+CRUST_API uint32_t crust_getOrCreateTickData(void* columnPtr, int sectionY);
 
 /**
  * 获取 Section 的 Tick 数量
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param tickType 类型 (CRUST_TICK_BLOCK 或 CRUST_TICK_FLUID)，-1 表示所有
  */
-CRUST_API int crust_getTickCount(int worldId, int sx, int sy, int sz, int tickType);
+CRUST_API int crust_getTickCount(void* columnPtr, int sectionY, int tickType);
 
 /**
  * 添加 Tick
  * 
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param localX, localY, localZ Section 内坐标 (0-15)
  * @param targetId Block/Fluid ID
  * @param delay 延迟 tick 数
@@ -1679,74 +1687,89 @@ CRUST_API int crust_getTickCount(int worldId, int sx, int sy, int sz, int tickTy
  * @param tickType 类型 (0=block, 1=fluid)
  * @return 1=成功, 0=已存在相同 tick
  */
-CRUST_API int crust_addTick(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_addTick(void* columnPtr, int sectionY,
                             int localX, int localY, int localZ,
                             uint16_t targetId, int32_t delay, int64_t gameTime,
                             int64_t subTickOrder, int8_t priority, int tickType);
 
 /**
  * 移除 Tick (按位置和类型)
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_removeTick(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_removeTick(void* columnPtr, int sectionY,
                                int localX, int localY, int localZ, int tickType);
 
 /**
  * 移除 Tick (精确匹配位置+类型+ID)
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_removeTickExact(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_removeTickExact(void* columnPtr, int sectionY,
                                      int localX, int localY, int localZ,
                                      uint16_t targetId, int tickType);
 
 /**
  * 检查是否存在 Scheduled Tick
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_hasScheduledTick(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_hasScheduledTick(void* columnPtr, int sectionY,
                                       int localX, int localY, int localZ,
                                       uint16_t targetId, int tickType);
 
 /**
  * 枚举 Section 内所有 Tick
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param tickType 类型，-1 表示所有
  */
-CRUST_API int crust_enumerateTicks(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_enumerateTicks(void* columnPtr, int sectionY,
                                     int tickType, CrustTickInfo* outEntries, int maxCount);
 
 /**
  * 获取到期的 Tick
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param gameTime 当前游戏时间
  */
-CRUST_API int crust_getExpiredTicks(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_getExpiredTicks(void* columnPtr, int sectionY,
                                      int64_t gameTime, int tickType,
                                      CrustTickInfo* outEntries, int maxCount);
 
 /**
  * 移除到期的 Tick
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @return 移除的数量
  */
-CRUST_API int crust_removeExpiredTicks(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_removeExpiredTicks(void* columnPtr, int sectionY,
                                         int64_t gameTime, int tickType);
 
 /**
  * 清空 Section 的所有 Tick
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param tickType 类型，-1 表示所有
  */
-CRUST_API void crust_clearTicks(int worldId, int sx, int sy, int sz, int tickType);
+CRUST_API void crust_clearTicks(void* columnPtr, int sectionY, int tickType);
 
 // ============================================================================
-// Chunk 级别 Tick 聚合 API
+// Chunk 级别 Tick 聚合 API (Column-based)
 // ============================================================================
 
 /**
  * 获取 Chunk 的 Tick 总数 (聚合该 Chunk 下所有 Section)
+ * @param columnPtr ChunkColumn* 指针
  */
-CRUST_API int crust_getChunkTickCount(int worldId, int cx, int cz, int tickType);
+CRUST_API int crust_getChunkTickCount(void* columnPtr, int tickType);
 
 /**
  * 枚举 Chunk 内所有 Tick (聚合所有 Section)
- * 
+ * @param columnPtr ChunkColumn* 指针
  * @note 输出的 localY 是世界 Y 坐标，不是 Section 内坐标
  */
-CRUST_API int crust_enumerateChunkTicks(int worldId, int cx, int cz,
+CRUST_API int crust_enumerateChunkTicks(void* columnPtr,
                                          int tickType, CrustTickInfo* outEntries, int maxCount);
 
 // ============================================================================
@@ -1795,18 +1818,24 @@ typedef struct {
 
 /**
  * 获取或创建 Section 的 Entity 数据容器
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @return entity_data_id，失败返回 0xFFFFFFFF
  */
-CRUST_API uint32_t crust_getOrCreateEntityData(int worldId, int sx, int sy, int sz);
+CRUST_API uint32_t crust_getOrCreateEntityData(void* columnPtr, int sectionY);
 
 /**
  * 获取 Section 的 Entity 数量
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_getEntityCount(int worldId, int sx, int sy, int sz);
+CRUST_API int crust_getEntityCount(void* columnPtr, int sectionY);
 
 /**
  * 添加 Entity
  * 
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param uuidHigh UUID 高 64 位
  * @param uuidLow UUID 低 64 位
  * @param typeId EntityType 注册 ID
@@ -1814,240 +1843,296 @@ CRUST_API int crust_getEntityCount(int worldId, int sx, int sy, int sz);
  * @param nbtSize NBT 数据大小
  * @return 1=成功, 0=已存在
  */
-CRUST_API int crust_addEntity(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_addEntity(void* columnPtr, int sectionY,
                               uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId,
                               const void* nbtData, int nbtSize);
 
 /**
  * 更新 Entity NBT
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_updateEntity(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_updateEntity(void* columnPtr, int sectionY,
                                   uint64_t uuidHigh, uint64_t uuidLow,
                                   const void* nbtData, int nbtSize);
 
 /**
  * 移除 Entity
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_removeEntity(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_removeEntity(void* columnPtr, int sectionY,
                                   uint64_t uuidHigh, uint64_t uuidLow);
 
 /**
  * 移动 Entity 到另一个 Section
  * 用于实体跨 section 边界移动
  * 
- * @param worldId 世界 ID
- * @param fromSx, fromSy, fromSz 源 section 坐标
- * @param toSx, toSy, toSz 目标 section 坐标
+ * @param fromColumnPtr 源 ChunkColumn* 指针
+ * @param fromSectionY 源 Section Y 坐标
+ * @param toColumnPtr 目标 ChunkColumn* 指针
+ * @param toSectionY 目标 Section Y 坐标
  * @param uuidHigh, uuidLow 实体 UUID
  * @return 1=成功, 0=失败
  */
-CRUST_API int crust_moveEntity(int worldId,
-                                int fromSx, int fromSy, int fromSz,
-                                int toSx, int toSy, int toSz,
+CRUST_API int crust_moveEntity(void* fromColumnPtr, int fromSectionY,
+                                void* toColumnPtr, int toSectionY,
                                 uint64_t uuidHigh, uint64_t uuidLow);
 
 /**
  * 检查 Entity 是否存在
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_hasEntity(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_hasEntity(void* columnPtr, int sectionY,
                               uint64_t uuidHigh, uint64_t uuidLow);
 
 /**
  * 获取 Entity NBT 数据
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @return NBT 数据指针，不存在返回 NULL
  */
-CRUST_API const void* crust_getEntityNbt(int worldId, int sx, int sy, int sz,
+CRUST_API const void* crust_getEntityNbt(void* columnPtr, int sectionY,
                                           uint64_t uuidHigh, uint64_t uuidLow, int* outSize);
 
 /**
  * 设置 Entity 的容器页 ID
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_setEntityContainer(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_setEntityContainer(void* columnPtr, int sectionY,
                                         uint64_t uuidHigh, uint64_t uuidLow,
                                         uint32_t containerPageId);
 
 /**
  * 获取 Entity 的容器页 ID
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @return 容器页 ID，无容器返回 0xFFFFFFFF
  */
-CRUST_API uint32_t crust_getEntityContainer(int worldId, int sx, int sy, int sz,
+CRUST_API uint32_t crust_getEntityContainer(void* columnPtr, int sectionY,
                                              uint64_t uuidHigh, uint64_t uuidLow);
 
 // ============================================================================
-// Handle-based Entity API (O(1) 操作)
+// Handle-based Entity API (O(1) 操作, Column-based)
 // ============================================================================
 
 /**
  * 添加 Entity 并返回 handle (扩展版本)
  * 
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @return 成功返回 handle，失败返回 INVALID_ENTITY_HANDLE (0xFFFFFFFF)
  */
-CRUST_API uint32_t crust_addEntityEx(int worldId, int sx, int sy, int sz,
+CRUST_API uint32_t crust_addEntityEx(void* columnPtr, int sectionY,
                                       uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId,
                                       const void* nbtData, int nbtSize);
 
 /**
  * 通过 UUID 查找 Entity handle
  * 
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @return 成功返回 handle，失败返回 INVALID_ENTITY_HANDLE (0xFFFFFFFF)
  */
-CRUST_API uint32_t crust_findEntityHandle(int worldId, int sx, int sy, int sz,
+CRUST_API uint32_t crust_findEntityHandle(void* columnPtr, int sectionY,
                                            uint64_t uuidHigh, uint64_t uuidLow);
 
 /**
  * 通过 handle 更新 Entity NBT (O(1))
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_updateEntityByHandle(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_updateEntityByHandle(void* columnPtr, int sectionY,
                                           uint32_t handle,
                                           const void* nbtData, int nbtSize);
 
 /**
  * 通过 handle 移除 Entity (O(1))
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_removeEntityByHandle(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_removeEntityByHandle(void* columnPtr, int sectionY,
                                           uint32_t handle);
 
 /**
  * 通过 handle 移动 Entity 到另一个 Section (O(1))
+ * @param fromColumnPtr 源 ChunkColumn* 指针
+ * @param fromSectionY 源 Section Y 坐标
+ * @param toColumnPtr 目标 ChunkColumn* 指针
+ * @param toSectionY 目标 Section Y 坐标
  */
-CRUST_API int crust_moveEntityByHandle(int worldId,
-                                        int fromSx, int fromSy, int fromSz,
-                                        int toSx, int toSy, int toSz,
+CRUST_API int crust_moveEntityByHandle(void* fromColumnPtr, int fromSectionY,
+                                        void* toColumnPtr, int toSectionY,
                                         uint32_t handle);
 
 /**
  * 通过 handle 获取 Entity NBT (O(1))
- * 注意：此函数不需要 section 坐标，因为 handle 是全局唯一的
+ * @param columnPtr ChunkColumn* 指针，用于获取 World 上下文
+ * @param handle Entity 句柄
+ * @param outSize 输出 NBT 大小
  */
-CRUST_API const void* crust_getEntityNbtByHandle(uint32_t handle, int* outSize);
+CRUST_API const void* crust_getEntityNbtByHandle(void* columnPtr, uint32_t handle, int* outSize);
 
 /**
  * 通过 handle 设置 Entity 容器页 ID (O(1))
+ * @param columnPtr ChunkColumn* 指针，用于获取 World 上下文
  */
-CRUST_API int crust_setEntityContainerByHandle(uint32_t handle, uint32_t containerPageId);
+CRUST_API int crust_setEntityContainerByHandle(void* columnPtr, uint32_t handle, uint32_t containerPageId);
 
 /**
  * 通过 handle 获取 Entity 容器页 ID (O(1))
+ * @param columnPtr ChunkColumn* 指针，用于获取 World 上下文
  */
-CRUST_API uint32_t crust_getEntityContainerByHandle(uint32_t handle);
+CRUST_API uint32_t crust_getEntityContainerByHandle(void* columnPtr, uint32_t handle);
 
 /**
  * 通过 handle 获取 Entity 完整信息 (O(1))
+ * @param columnPtr ChunkColumn* 指针，用于获取 World 上下文
  */
-CRUST_API int crust_getEntityInfoByHandle(uint32_t handle, CrustEntityInfo* outInfo);
+CRUST_API int crust_getEntityInfoByHandle(void* columnPtr, uint32_t handle, CrustEntityInfo* outInfo);
 
 /**
  * 枚举 Section 内所有 Entity
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_enumerateEntities(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_enumerateEntities(void* columnPtr, int sectionY,
                                        CrustEntityInfo* outEntries, int maxCount);
 
 /**
  * 按类型枚举 Entity
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_enumerateEntitiesByType(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_enumerateEntitiesByType(void* columnPtr, int sectionY,
                                              uint8_t typeId,
                                              CrustEntityInfo* outEntries, int maxCount);
 
 /**
  * 分配 Entity 暂存区供 Java 直接写入
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API void* crust_allocEntityScratchpad(int worldId, int sx, int sy, int sz, int size);
+CRUST_API void* crust_allocEntityScratchpad(void* columnPtr, int sectionY, int size);
 
 /**
  * 提交暂存区数据为 Entity
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_commitEntity(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_commitEntity(void* columnPtr, int sectionY,
                                   uint64_t uuidHigh, uint64_t uuidLow, uint8_t typeId, int actualSize);
 
 /**
  * 放弃 Entity 暂存区
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API void crust_discardEntityScratchpad(int worldId, int sx, int sy, int sz);
+CRUST_API void crust_discardEntityScratchpad(void* columnPtr, int sectionY);
 
 /**
  * 清空 Section 的所有 Entity
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API void crust_clearEntities(int worldId, int sx, int sy, int sz);
+CRUST_API void crust_clearEntities(void* columnPtr, int sectionY);
 
 // ============================================================================
-// Entity 物理属性 API (内联属性，无需解析 NBT)
+// Entity 物理属性 API (内联属性，无需解析 NBT，Column-based)
 // ============================================================================
 
 /**
  * 获取 Entity 的完整信息 (按 UUID)
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @return 成功返回 1，不存在返回 0
  */
-CRUST_API int crust_getEntityInfo(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_getEntityInfo(void* columnPtr, int sectionY,
                                    uint64_t uuidHigh, uint64_t uuidLow,
                                    CrustEntityInfo* outInfo);
 
 /**
  * 设置 Entity 的位置 (相对于 Section 原点)
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_setEntityPosition(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_setEntityPosition(void* columnPtr, int sectionY,
                                        uint64_t uuidHigh, uint64_t uuidLow,
                                        float posX, float posY, float posZ);
 
 /**
  * 设置 Entity 的速度
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_setEntityMotion(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_setEntityMotion(void* columnPtr, int sectionY,
                                      uint64_t uuidHigh, uint64_t uuidLow,
                                      float motionX, float motionY, float motionZ);
 
 /**
  * 设置 Entity 的生命值
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_setEntityHealth(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_setEntityHealth(void* columnPtr, int sectionY,
                                      uint64_t uuidHigh, uint64_t uuidLow,
                                      float health);
 
 /**
  * 设置 Entity 的状态标志
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param onGround 是否在地面
  * @param fallFlying 鞘翅飞行状态
  * @param fire 燃烧时间 (tick)
  */
-CRUST_API int crust_setEntityState(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_setEntityState(void* columnPtr, int sectionY,
                                     uint64_t uuidHigh, uint64_t uuidLow,
                                     uint8_t onGround, uint8_t fallFlying, int16_t fire);
 
 /**
  * 设置 Entity 的碰撞箱尺寸
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param bbWidth 碰撞箱宽度 (×0.05m)
  * @param bbHeight 碰撞箱高度 (×0.05m)
  */
-CRUST_API int crust_setEntityBoundingBox(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_setEntityBoundingBox(void* columnPtr, int sectionY,
                                           uint64_t uuidHigh, uint64_t uuidLow,
                                           uint8_t bbWidth, uint8_t bbHeight);
 
 /**
  * 设置 Entity 的标志位
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param flags 基本标志位 (EntityFlags)
  * @param flags2 扩展标志位 (EntityFlags2)
  */
-CRUST_API int crust_setEntityFlags(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_setEntityFlags(void* columnPtr, int sectionY,
                                     uint64_t uuidHigh, uint64_t uuidLow,
                                     uint8_t flags, uint8_t flags2);
 
 // ============================================================================
-// Chunk 级别 Entity 聚合 API
+// Chunk 级别 Entity 聚合 API (Column-based)
 // ============================================================================
 
 /**
  * 获取 Chunk 的 Entity 总数 (聚合该 Chunk 下所有 Section)
+ * @param columnPtr ChunkColumn* 指针
  */
-CRUST_API int crust_getChunkEntityCount(int worldId, int cx, int cz);
+CRUST_API int crust_getChunkEntityCount(void* columnPtr);
 
 /**
  * 枚举 Chunk 内所有 Entity (聚合所有 Section)
+ * @param columnPtr ChunkColumn* 指针
  */
-CRUST_API int crust_enumerateChunkEntities(int worldId, int cx, int cz,
+CRUST_API int crust_enumerateChunkEntities(void* columnPtr,
                                             CrustEntityInfo* outEntries, int maxCount);
 
 // ============================================================================
-// Structure 数据存储 API (Section 级别)
+// Structure 数据存储 API (Section 级别, Column-based)
 // ============================================================================
 
 /**
@@ -2056,8 +2141,8 @@ CRUST_API int crust_enumerateChunkEntities(int worldId, int cx, int cz,
  * 对应原版 NBT: structures/starts/<structure_id>
  * 格式: {id, ChunkX, ChunkZ, references, Children[]}
  * 
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param structureTypeId 结构类型 ID (由注册表分配)
  * @param startChunkX 结构起始区块 X
  * @param startChunkZ 结构起始区块 Z
@@ -2066,7 +2151,7 @@ CRUST_API int crust_enumerateChunkEntities(int worldId, int cx, int cz,
  * @param childrenNbtSize NBT 数据大小
  * @return 1=成功, 0=失败
  */
-CRUST_API int crust_setStructureStart(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_setStructureStart(void* columnPtr, int sectionY,
                                        uint16_t structureTypeId,
                                        int32_t startChunkX, int32_t startChunkZ,
                                        int32_t references,
@@ -2075,8 +2160,8 @@ CRUST_API int crust_setStructureStart(int worldId, int sx, int sy, int sz,
 /**
  * 获取 Section 的 StructureStart
  * 
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param structureTypeId 结构类型 ID
  * @param outStartChunkX 输出起始区块 X
  * @param outStartChunkZ 输出起始区块 Z
@@ -2085,7 +2170,7 @@ CRUST_API int crust_setStructureStart(int worldId, int sx, int sy, int sz,
  * @param outChildrenNbtSize 输出 NBT 大小
  * @return 1=找到, 0=未找到
  */
-CRUST_API int crust_getStructureStart(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_getStructureStart(void* columnPtr, int sectionY,
                                        uint16_t structureTypeId,
                                        int32_t* outStartChunkX, int32_t* outStartChunkZ,
                                        int32_t* outReferences,
@@ -2094,18 +2179,20 @@ CRUST_API int crust_getStructureStart(int worldId, int sx, int sy, int sz,
 /**
  * 移除 Section 的 StructureStart
  * 
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param structureTypeId 结构类型 ID
  * @return 1=已移除, 0=未找到
  */
-CRUST_API int crust_removeStructureStart(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_removeStructureStart(void* columnPtr, int sectionY,
                                           uint16_t structureTypeId);
 
 /**
  * 获取 Section 的 StructureStart 数量
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_getStructureStartCount(int worldId, int sx, int sy, int sz);
+CRUST_API int crust_getStructureStartCount(void* columnPtr, int sectionY);
 
 /**
  * 添加 Structure 引用
@@ -2113,60 +2200,66 @@ CRUST_API int crust_getStructureStartCount(int worldId, int sx, int sy, int sz);
  * 对应原版 NBT: structures/References/<structure_id> (LongArray)
  * 每个 int64 是 ChunkPos.toLong() 格式
  * 
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param structureTypeId 结构类型 ID
  * @param chunkPos ChunkPos.toLong() 格式的区块位置
  * @return 1=成功, 0=失败
  */
-CRUST_API int crust_addStructureReference(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_addStructureReference(void* columnPtr, int sectionY,
                                            uint16_t structureTypeId, int64_t chunkPos);
 
 /**
  * 批量设置 Structure 引用 (覆盖现有)
  * 
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param structureTypeId 结构类型 ID
  * @param chunkPositions ChunkPos.toLong() 格式的区块位置数组
  * @param count 数组长度
  * @return 1=成功, 0=失败
  */
-CRUST_API int crust_setStructureReferences(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_setStructureReferences(void* columnPtr, int sectionY,
                                             uint16_t structureTypeId,
                                             const int64_t* chunkPositions, int count);
 
 /**
  * 获取 Structure 引用
  * 
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param structureTypeId 结构类型 ID
  * @param outPositions 输出缓冲区
  * @param maxCount 缓冲区最大容量
  * @param outActualCount 输出实际数量
  * @return 1=找到, 0=未找到
  */
-CRUST_API int crust_getStructureReferences(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_getStructureReferences(void* columnPtr, int sectionY,
                                             uint16_t structureTypeId,
                                             int64_t* outPositions, int maxCount,
                                             int* outActualCount);
 
 /**
  * 移除指定结构类型的所有引用
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_removeStructureReferences(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_removeStructureReferences(void* columnPtr, int sectionY,
                                                uint16_t structureTypeId);
 
 /**
  * 清空 Section 的所有 Structure 数据
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API void crust_clearStructureData(int worldId, int sx, int sy, int sz);
+CRUST_API void crust_clearStructureData(void* columnPtr, int sectionY);
 
 /**
  * 检查 Section 是否有 Structure 数据
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_hasStructureData(int worldId, int sx, int sy, int sz);
+CRUST_API int crust_hasStructureData(void* columnPtr, int sectionY);
 
 // ============================================================================
 // Region IO API - 区域转储
@@ -2376,44 +2469,56 @@ CRUST_API void crust_closeRegion(int managerId, int32_t regionX, int32_t regionZ
 // ============================================================================
 
 // ----------------------------------------------------------------------------
-// Section 直接编解码 (使用 C++ Section 数据)
+// ChunkColumn 直接编解码 (Per-World 架构)
+// 
+// 注意：以下 API 取代了旧的 handle-based API (crust_encodeSectionDirect 等)。
+// 旧的 API 未正确实现 Per-World 池隔离，已被移除。
+// 新 API 使用 Column 指针，Column 内部持有 World* 引用可直接访问对应池。
 // ----------------------------------------------------------------------------
 
 /**
- * 编码 Section 到网络格式
+ * 通过 Column 指针编码 Section 到网络格式
  * 
+ * @param columnPtr ChunkColumn 指针（通过 crust_getChunkColumnAddress 获取）
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @param outputBuffer 输出缓冲区
- * @param outputBufferSize 缓冲区大小
- * @param sectionHandle Section 句柄 (通过 crust_createSection 获取)
+ * @param bufferSize 缓冲区大小（建议 16KB）
  * @return 写入的字节数，失败返回-1
  */
-CRUST_API int32_t crust_encodeSectionDirect(
+CRUST_API int32_t crust_encodeColumnSection(
+    void* columnPtr,
+    int sectionY,
     uint8_t* outputBuffer,
-    int32_t outputBufferSize,
-    uint32_t sectionHandle
+    int32_t bufferSize
 );
 
 /**
- * 从网络格式解码到 Section
+ * 通过 Column 指针从网络格式解码到 Section
  * 
+ * @param columnPtr ChunkColumn 指针
+ * @param sectionY Section Y 坐标
  * @param inputBuffer 输入缓冲区
- * @param inputBufferSize 缓冲区大小
- * @param sectionHandle Section 句柄
+ * @param bufferSize 缓冲区大小
  * @return 读取的字节数，失败返回-1
  */
-CRUST_API int32_t crust_decodeSectionDirect(
+CRUST_API int32_t crust_decodeColumnSection(
+    void* columnPtr,
+    int sectionY,
     const uint8_t* inputBuffer,
-    int32_t inputBufferSize,
-    uint32_t sectionHandle
+    int32_t bufferSize
 );
 
 /**
- * 计算 Section 编码后的大小
+ * 通过 Column 指针计算 Section 编码后的大小
  * 
- * @param sectionHandle Section 句柄
+ * @param columnPtr ChunkColumn 指针
+ * @param sectionY Section Y 坐标
  * @return 编码后的字节数，失败返回-1
  */
-CRUST_API int32_t crust_calculateSectionEncodedSizeDirect(uint32_t sectionHandle);
+CRUST_API int32_t crust_calculateColumnSectionEncodedSize(
+    void* columnPtr,
+    int sectionY
+);
 
 // ----------------------------------------------------------------------------
 // 光照数据直接访问
@@ -2588,21 +2693,27 @@ CRUST_API int32_t crust_readVarInt(const uint8_t* buffer, int32_t bufferSize, in
 /**
  * 分配容器页
  * 
+ * @param worldId 世界 ID
  * @param slotCount 需要的槽位数 (5/9/27/54)
  * @param ownerId 所属实体 ID (可选, 0xFFFFFFFF = 无)
  * @return 页 ID，失败返回 0xFFFFFFFF
  */
-CRUST_API uint32_t crust_allocContainerPage(uint8_t slotCount, uint32_t ownerId);
+CRUST_API uint32_t crust_allocContainerPage(int worldId, uint8_t slotCount, uint32_t ownerId);
 
 /**
  * 释放容器页
+ * @param worldId 世界 ID
+ * @param pageId 容器页 ID
  */
-CRUST_API void crust_freeContainerPage(uint32_t pageId);
+CRUST_API void crust_freeContainerPage(int worldId, uint32_t pageId);
 
 /**
  * 获取容器槽位数量
+ * @param worldId 世界 ID
+ * @param pageId 容器页 ID
+ * @return 槽位数量
  */
-CRUST_API int crust_getContainerSlotCount(uint32_t pageId);
+CRUST_API int crust_getContainerSlotCount(int worldId, uint32_t pageId);
 
 /**
  * 获取容器槽位数据指针 (零拷贝直接访问)
@@ -2615,15 +2726,17 @@ CRUST_API int crust_getContainerSlotCount(uint32_t pageId);
  * [8-11] extra_ref : uint32 (BlobStore ID 或子容器页 ID)
  * [12-15] reserved : uint32
  * 
+ * @param worldId 世界 ID
  * @param pageId 容器页 ID
  * @param outSlotCount 输出: 槽位数量
  * @return 槽位数据指针，失败返回 NULL
  */
-CRUST_API void* crust_getContainerSlotsPtr(uint32_t pageId, uint8_t* outSlotCount);
+CRUST_API void* crust_getContainerSlotsPtr(int worldId, uint32_t pageId, uint8_t* outSlotCount);
 
 /**
  * 设置单个槽位
  * 
+ * @param worldId 世界 ID
  * @param pageId 容器页 ID
  * @param slotIndex 槽位索引
  * @param itemId 物品 ID (0 = 清空)
@@ -2633,13 +2746,14 @@ CRUST_API void* crust_getContainerSlotsPtr(uint32_t pageId, uint8_t* outSlotCoun
  * @param extraRef BlobStore ID 或子容器页 ID
  * @return 1=成功, 0=失败
  */
-CRUST_API int crust_setContainerSlot(uint32_t pageId, uint8_t slotIndex,
+CRUST_API int crust_setContainerSlot(int worldId, uint32_t pageId, uint8_t slotIndex,
                                       uint16_t itemId, uint8_t count, uint8_t flags,
                                       uint32_t auxValue, uint32_t extraRef);
 
 /**
  * 获取单个槽位数据
  * 
+ * @param worldId 世界 ID
  * @param pageId 容器页 ID
  * @param slotIndex 槽位索引
  * @param outItemId 输出: 物品 ID
@@ -2649,19 +2763,24 @@ CRUST_API int crust_setContainerSlot(uint32_t pageId, uint8_t slotIndex,
  * @param outExtraRef 输出: 额外引用
  * @return 1=成功, 0=失败
  */
-CRUST_API int crust_getContainerSlot(uint32_t pageId, uint8_t slotIndex,
+CRUST_API int crust_getContainerSlot(int worldId, uint32_t pageId, uint8_t slotIndex,
                                       uint16_t* outItemId, uint8_t* outCount, uint8_t* outFlags,
                                       uint32_t* outAuxValue, uint32_t* outExtraRef);
 
 /**
  * 清空槽位
+ * @param worldId 世界 ID
+ * @param pageId 容器页 ID
+ * @param slotIndex 槽位索引
  */
-CRUST_API void crust_clearContainerSlot(uint32_t pageId, uint8_t slotIndex);
+CRUST_API void crust_clearContainerSlot(int worldId, uint32_t pageId, uint8_t slotIndex);
 
 /**
  * 清空整个容器
+ * @param worldId 世界 ID
+ * @param pageId 容器页 ID
  */
-CRUST_API void crust_clearContainer(uint32_t pageId);
+CRUST_API void crust_clearContainer(int worldId, uint32_t pageId);
 
 // ============================================================================
 // BlobStore API - 二进制大对象存储 (附魔/组件等)
@@ -2672,106 +2791,123 @@ CRUST_API void crust_clearContainer(uint32_t pageId);
  * 
  * 相同内容返回相同 ID，自动增加引用计数
  * 
+ * @param worldId 世界 ID
  * @param data 二进制数据
  * @param size 数据大小
  * @return Blob ID，失败返回 0xFFFFFFFF
  */
-CRUST_API uint32_t crust_internBlob(const void* data, uint32_t size);
+CRUST_API uint32_t crust_internBlob(int worldId, const void* data, uint32_t size);
 
 /**
  * 获取 Blob 数据
  * 
+ * @param worldId 世界 ID
  * @param blobId Blob ID
  * @param outSize 输出: 数据大小
  * @return 数据指针，不存在返回 NULL
  */
-CRUST_API const void* crust_getBlob(uint32_t blobId, uint32_t* outSize);
+CRUST_API const void* crust_getBlob(int worldId, uint32_t blobId, uint32_t* outSize);
 
 /**
  * 增加 Blob 引用计数
+ * @param worldId 世界 ID
+ * @param blobId Blob ID
  */
-CRUST_API void crust_addBlobRef(uint32_t blobId);
+CRUST_API void crust_addBlobRef(int worldId, uint32_t blobId);
 
 /**
  * 减少 Blob 引用计数
+ * @param worldId 世界 ID
+ * @param blobId Blob ID
  */
-CRUST_API void crust_releaseBlobRef(uint32_t blobId);
+CRUST_API void crust_releaseBlobRef(int worldId, uint32_t blobId);
 
 // ============================================================================
-// BlockEntity Container API - 方块实体容器
+// BlockEntity Container API - 方块实体容器 (Column-based)
 // ============================================================================
 
 /**
  * 设置方块实体的容器引用
- * 
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @return 1=成功, 0=失败(方块实体不存在)
  */
-CRUST_API int crust_setBlockEntityContainer(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_setBlockEntityContainer(void* columnPtr, int sectionY,
                                              int localX, int localY, int localZ,
                                              uint32_t containerPageId);
 
 /**
  * 获取方块实体的容器引用
- * 
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @return 容器页 ID，无容器返回 0xFFFFFFFF
  */
-CRUST_API uint32_t crust_getBlockEntityContainer(int worldId, int sx, int sy, int sz,
+CRUST_API uint32_t crust_getBlockEntityContainer(void* columnPtr, int sectionY,
                                                   int localX, int localY, int localZ);
 
 // ============================================================================
-// Handle-based BlockEntity API (O(1) 操作)
+// Handle-based BlockEntity API (O(1) 操作, Column-based)
 // ============================================================================
 
 /**
  * 设置方块实体并返回 handle (扩展版本)
- * 
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @return 成功返回 handle，失败返回 INVALID_BLOCK_ENTITY_HANDLE (0xFFFFFFFF)
  */
-CRUST_API uint32_t crust_setBlockEntityEx(int worldId, int sx, int sy, int sz,
+CRUST_API uint32_t crust_setBlockEntityEx(void* columnPtr, int sectionY,
                                            int localX, int localY, int localZ,
                                            const void* nbtData, int nbtSize);
 
 /**
  * 通过坐标查找方块实体 handle
- * 
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  * @return 成功返回 handle，失败返回 INVALID_BLOCK_ENTITY_HANDLE (0xFFFFFFFF)
  */
-CRUST_API uint32_t crust_findBlockEntityHandle(int worldId, int sx, int sy, int sz,
+CRUST_API uint32_t crust_findBlockEntityHandle(void* columnPtr, int sectionY,
                                                 int localX, int localY, int localZ);
 
 /**
  * 通过 handle 更新方块实体 NBT (O(1))
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_updateBlockEntityByHandle(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_updateBlockEntityByHandle(void* columnPtr, int sectionY,
                                                uint32_t handle,
                                                const void* nbtData, int nbtSize);
 
 /**
  * 通过 handle 移除方块实体 (O(1))
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
  */
-CRUST_API int crust_removeBlockEntityByHandle(int worldId, int sx, int sy, int sz,
+CRUST_API int crust_removeBlockEntityByHandle(void* columnPtr, int sectionY,
                                                uint32_t handle);
 
 /**
  * 通过 handle 获取方块实体 NBT (O(1))
- * 注意：此函数不需要 section 坐标，因为 handle 是全局唯一的
+ * @param columnPtr 区块列指针，用于获取对应 World 的 BlockEntityRegistry
  */
-CRUST_API const void* crust_getBlockEntityNbtByHandle(uint32_t handle, int* outSize);
+CRUST_API const void* crust_getBlockEntityNbtByHandle(void* columnPtr, uint32_t handle, int* outSize);
 
 /**
  * 通过 handle 设置方块实体容器页 ID (O(1))
+ * @param columnPtr 区块列指针，用于获取对应 World 的 BlockEntityRegistry
  */
-CRUST_API int crust_setBlockEntityContainerByHandle(uint32_t handle, uint32_t containerPageId);
+CRUST_API int crust_setBlockEntityContainerByHandle(void* columnPtr, uint32_t handle, uint32_t containerPageId);
 
 /**
  * 通过 handle 获取方块实体容器页 ID (O(1))
+ * @param columnPtr 区块列指针，用于获取对应 World 的 BlockEntityRegistry
  */
-CRUST_API uint32_t crust_getBlockEntityContainerByHandle(uint32_t handle);
+CRUST_API uint32_t crust_getBlockEntityContainerByHandle(void* columnPtr, uint32_t handle);
 
 /**
  * 通过 handle 获取方块实体完整信息 (O(1))
+ * @param columnPtr 区块列指针，用于获取对应 World 的 BlockEntityRegistry
  */
-CRUST_API int crust_getBlockEntityInfoByHandle(uint32_t handle, CrustBlockEntityInfo* outInfo);
+CRUST_API int crust_getBlockEntityInfoByHandle(void* columnPtr, uint32_t handle, CrustBlockEntityInfo* outInfo);
 
 // ============================================================================
 // DensityIR API - 密度函数 IR 评估

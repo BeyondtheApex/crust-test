@@ -3,23 +3,21 @@
  */
 
 #include "world/World.h"
+#include "world/WorldContext.h"
 #include "world/ChunkColumn.h"
-#include "world/SharedRegionTable.h"
+#include "world/RegionTable.h"
 #include "io/CrustRegionManagerV4.h"
 #include "memory/ChunkColumnPool.h"
 #include "memory/SectionPool.h"
 #include "memory/SharedMemoryArena.h"
-#include "sync/GlobalDirtyTracker.h"
+#include "memory/GlobalPools.h"  // 替代 SharedRegistry
+#include "sync/DirtyTracker.h"
 #include "lighting/LightEngine.h"
 #include "memory/Allocator.h"
 #include "memory/GlobalStats.h"
-#include "ipc/SharedRegistry.h"
 #include "Logger.h"
 
 static const char* const LOG_CAT = "World";
-
-// 全局 RegionTable 实例 (游戏端)
-static crust::world::SharedRegionTable g_regionTable;
 
 namespace crust {
 
@@ -27,18 +25,27 @@ namespace crust {
 // World
 // ============================================================================
 
-World::World(int worldId, bool isClient)
+World::World(int worldId, bool isClient, const std::string& worldName)
     : worldId_(worldId)
     , isClient_(isClient)
+    , worldName_(worldName.empty() ? "world_" + std::to_string(worldId) : worldName)
     , regionManager_(nullptr)
 {
+    // 创建 Per-World 资源上下文
+    context_ = std::make_unique<WorldContext>(worldId_, worldName_);
+    if (!context_->initialize()) {
+        LOG_ERROR(LOG_CAT, "Failed to initialize WorldContext for world %d", worldId_);
+    }
+    
     // 创建光照引擎 (客户端和服务端都需要)
     lightEngine_ = std::make_unique<LightEngine>();
+    
+    LOG_INFO(LOG_CAT, "World %d (%s) created", worldId_, worldName_.c_str());
 }
 
 World::~World() {
-    // 清理所有 ChunkColumn（遍历所有分片）
-    auto& pool = ChunkColumnPool::getInstance();
+    // 清理所有 ChunkColumn（使用 Per-World 的池）
+    auto& pool = context_->getChunkColumnPool();
     for (size_t i = 0; i < SHARD_COUNT; ++i) {
         // 不需要加锁，因为析构时不应该有其他线程访问
         for (auto& [key, handle] : shards_[i].columns) {
@@ -53,6 +60,9 @@ World::~World() {
         }
         shards_[i].columns.clear();
     }
+    
+    // WorldContext 会在析构时自动清理
+    LOG_INFO(LOG_CAT, "World %d destroyed", worldId_);
 }
 
 // ============================================================================
@@ -87,8 +97,8 @@ Section* World::getOrCreateSection(int sx, int sy, int sz) {
         return section;
     }
     
-    // 使用 Handle-First API 创建新 Section (EMPTY 状态)
-    auto [newSection, handle] = Section::createWithHandle();
+    // 使用 Handle-First API 创建新 Section (使用 per-world 池)
+    auto [newSection, handle] = Section::createWithHandle(context_->getSectionPool());
     column->setSectionByHandle(sy, newSection, handle);
     GlobalStats::getInstance().onSectionAllocated();
     GlobalStats::getInstance().onSectionCreated(SectionState::EMPTY);
@@ -112,12 +122,12 @@ void World::unloadChunk(int cx, int cz) {
     }
     
     if (handle != INVALID_COLUMN_HANDLE) {
-        // 从共享 RegionTable 注销
-        if (g_regionTable.unregisterChunk(worldId_, cx, cz)) {
+        // 从 per-world RegionTable 注销
+        if (context_->getRegionTable().unregisterChunk(cx, cz)) {
             // Region 变空，可在后续 prune 中回收
         }
         
-        auto& pool = ChunkColumnPool::getInstance();
+        auto& pool = context_->getChunkColumnPool();
         ChunkColumn* column = pool.handleToTyped(handle);
         if (column) {
             // ChunkColumn 析构时会自动删除其所有 Section
@@ -246,12 +256,12 @@ bool World::getHeightmapData(int chunkX, int chunkZ, int type, int16_t* outData)
 
 size_t World::getSectionCount() const {
     size_t count = 0;
-    const auto& pool = ChunkColumnPool::getInstance();
+    const auto& pool = context_->getChunkColumnPool();
     // 遍历所有分片，使用读锁
     for (size_t i = 0; i < SHARD_COUNT; ++i) {
         std::shared_lock<std::shared_mutex> lock(shards_[i].mutex);
         for (const auto& [key, handle] : shards_[i].columns) {
-            ChunkColumn* column = pool.handleToTyped(handle);
+            const ChunkColumn* column = pool.handleToTyped(handle);
             if (column) {
                 count += column->getSectionCount();
             }
@@ -262,7 +272,7 @@ size_t World::getSectionCount() const {
 
 size_t World::getEstimatedMemoryUsage() const {
     size_t total = 0;
-    const auto& pool = ChunkColumnPool::getInstance();
+    const auto& pool = context_->getChunkColumnPool();
     
     // 遍历所有分片
     for (size_t i = 0; i < SHARD_COUNT; ++i) {
@@ -270,7 +280,7 @@ size_t World::getEstimatedMemoryUsage() const {
         
         // 计算所有 Column 和 Section 的内存
         for (const auto& [key, handle] : shards_[i].columns) {
-            ChunkColumn* column = pool.handleToTyped(handle);
+            const ChunkColumn* column = pool.handleToTyped(handle);
             if (!column) continue;
             
             total += sizeof(ChunkColumn);
@@ -339,7 +349,7 @@ int64_t World::packColumnPos(int cx, int cz) {
 ChunkColumn* World::getOrCreateColumn(int cx, int cz) {
     int64_t key = packColumnPos(cx, cz);
     size_t shardIdx = getShardIndex(cx, cz);
-    auto& pool = ChunkColumnPool::getInstance();
+    auto& pool = context_->getChunkColumnPool();
     
     // 先使用读锁检查
     {
@@ -365,13 +375,13 @@ ChunkColumn* World::getOrCreateColumn(int cx, int cz) {
         return nullptr;
     }
     
-    // 使用 ::new 绕过 ChunkColumn::operator new 重载
-    ::new (static_cast<void*>(column)) ChunkColumn(cx, cz);
+    // 使用 ::new 绕过 ChunkColumn::operator new 重载，传入 this 指针
+    ::new (static_cast<void*>(column)) ChunkColumn(this, cx, cz);
     
     shards_[shardIdx].columns[key] = handle;
     
-    // 注册到共享 RegionTable (供 GUI 直接查询)
-    g_regionTable.registerChunk(worldId_, cx, cz, handle);
+    // 注册到 per-world RegionTable
+    context_->getRegionTable().registerChunk(cx, cz, handle);
     
     return column;
 }
@@ -379,7 +389,7 @@ ChunkColumn* World::getOrCreateColumn(int cx, int cz) {
 ChunkColumn* World::getColumn(int cx, int cz) {
     int64_t key = packColumnPos(cx, cz);
     size_t shardIdx = getShardIndex(cx, cz);
-    auto& pool = ChunkColumnPool::getInstance();
+    auto& pool = context_->getChunkColumnPool();
     
     std::shared_lock<std::shared_mutex> lock(shards_[shardIdx].mutex);
     auto it = shards_[shardIdx].columns.find(key);
@@ -392,7 +402,7 @@ ChunkColumn* World::getColumn(int cx, int cz) {
 const ChunkColumn* World::getColumn(int cx, int cz) const {
     int64_t key = packColumnPos(cx, cz);
     size_t shardIdx = getShardIndex(cx, cz);
-    const auto& pool = ChunkColumnPool::getInstance();
+    const auto& pool = context_->getChunkColumnPool();
     
     std::shared_lock<std::shared_mutex> lock(shards_[shardIdx].mutex);
     auto it = shards_[shardIdx].columns.find(key);
@@ -416,7 +426,7 @@ WorldManager::~WorldManager() {
 }
 
 World* WorldManager::createWorld(int worldId, bool isClient) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::shared_mutex> lock(mutex_);  // 写锁
     
     // 检查是否已存在
     auto it = worlds_.find(worldId);
@@ -433,19 +443,19 @@ World* WorldManager::createWorld(int worldId, bool isClient) {
     LOG_INFO("WorldManager", "createWorld - created worldId=%d, isClient=%d, total worlds: %zu", 
              worldId, (int)isClient, worlds_.size());
     
-    // 注册到 SharedRegistry 供外部工具发现
-    // 注意：当前使用固定的共享内存名 "Local\\crust_world_memory"
-    // 所有世界共享同一个内存区域
-    static constexpr const char* SHARED_MEMORY_NAME = "Local\\crust_world_memory";
-    if (ipc::SharedRegistryManager::getInstance().registerWorld(worldId, SHARED_MEMORY_NAME, isClient)) {
-        LOG_INFO("WorldManager", "Registered world %d to SharedRegistry", worldId);
+    // 注册到 ProcessRegistry 供外部工具发现
+    // 使用 per-world 共享内存名称（包含 PID）
+    const std::string& sharedMemoryName = ptr->getContext().getSharedMemoryName();
+    std::string worldName = "World_" + std::to_string(worldId);
+    if (GlobalPools::getInstance().registerWorld(worldId, worldName.c_str(), sharedMemoryName.c_str())) {
+        LOG_INFO("WorldManager", "Registered world %d to ProcessRegistry, shm=%s", worldId, sharedMemoryName.c_str());
     }
     
     return ptr;
 }
 
 World* WorldManager::getWorld(int worldId) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::shared_lock<std::shared_mutex> lock(mutex_);  // 读锁
     
     auto it = worlds_.find(worldId);
     if (it != worlds_.end()) {
@@ -455,19 +465,20 @@ World* WorldManager::getWorld(int worldId) {
 }
 
 void WorldManager::destroyWorld(int worldId) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::shared_mutex> lock(mutex_);  // 写锁
     
     auto it = worlds_.find(worldId);
     if (it != worlds_.end()) {
         LOG_INFO("WorldManager", "destroyWorld - destroying worldId=%d", worldId);
         
-        // 从 SharedRegistry 取消注册
-        if (ipc::SharedRegistryManager::getInstance().unregisterWorld(worldId)) {
-            LOG_INFO("WorldManager", "Unregistered world %d from SharedRegistry", worldId);
-        }
+        // 从 ProcessRegistry 取消注册
+        GlobalPools::getInstance().unregisterWorld(worldId);
+        LOG_INFO("WorldManager", "Unregistered world %d from ProcessRegistry", worldId);
         
-        // 释放该世界关联的所有 Java 句柄
-        SectionPool::getInstance().releaseJavaHandlesForWorld(worldId);
+        // 释放该世界关联的所有 Java 句柄 (通过 context)
+        if (it->second) {
+            it->second->getContext().getSectionPool().releaseJavaHandlesForWorld(worldId);
+        }
         worlds_.erase(it);
         LOG_INFO("WorldManager", "destroyWorld - worldId=%d destroyed, remaining worlds: %zu", 
                  worldId, worlds_.size());
@@ -477,12 +488,14 @@ void WorldManager::destroyWorld(int worldId) {
 }
 
 void WorldManager::destroyAll() {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::shared_mutex> lock(mutex_);  // 写锁
     size_t count = worlds_.size();
     
-    // 释放所有世界的 Java 句柄
+    // 释放所有世界的 Java 句柄 (通过各自的 context)
     for (auto& [worldId, world] : worlds_) {
-        SectionPool::getInstance().releaseJavaHandlesForWorld(worldId);
+        if (world) {
+            world->getContext().getSectionPool().releaseJavaHandlesForWorld(worldId);
+        }
     }
     
     worlds_.clear();
@@ -490,37 +503,8 @@ void WorldManager::destroyAll() {
 }
 
 size_t WorldManager::getWorldCount() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::shared_lock<std::shared_mutex> lock(mutex_);  // 读锁
     return worlds_.size();
-}
-
-// ============================================================================
-// 全局 RegionTable 初始化/关闭
-// ============================================================================
-
-void initializeGlobalRegionTable() {
-    auto& arena = memory::SharedMemoryArena::getInstance();
-    if (!arena.isInitialized()) {
-        LOG_ERROR("RegionTable", "Cannot initialize RegionTable: SharedMemoryArena not initialized");
-        return;
-    }
-    
-    void* addr = arena.getRegionTableAddress();
-    if (!addr) {
-        LOG_ERROR("RegionTable", "RegionTable address not found in shared memory");
-        return;
-    }
-    
-    if (g_regionTable.attach(addr, false)) {
-        LOG_INFO("RegionTable", "Global RegionTable attached to shared memory");
-    } else {
-        LOG_ERROR("RegionTable", "Failed to attach to RegionTable");
-    }
-}
-
-void shutdownGlobalRegionTable() {
-    g_regionTable.detach();
-    LOG_INFO("RegionTable", "Global RegionTable detached");
 }
 
 } // namespace crust

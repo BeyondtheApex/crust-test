@@ -264,92 +264,8 @@ public class CrustChunk {
     }
     
     // ========================================================================
-    // Section Direct API (通过 Section 指针直接操作，无需坐标)
+    // Section 计数器 API (通过 Section 指针直接读取)
     // ========================================================================
-    
-    /**
-     * 膨胀 Section 并返回 SectionData 指针
-     * 
-     * 通过 Section 指针直接膨胀，不需要坐标查询。
-     * 如果已经是 INFLATED 状态，直接返回 SectionData 指针。
-     * 
-     * @param section Section 指针（从 ensureColumnAndGetSections 获取）
-     * @return SectionData 的 MemorySegment，失败返回 null
-     */
-    public static MemorySegment inflateSectionDirect(MemorySegment section) {
-        if (NativeLoader.isNotInitialized() || section == null) return null;
-        try {
-            MemorySegment ptr = CrustNative.crust_inflateSectionDirect(section);
-            if (ptr == null || ptr.address() == 0L) {
-                return null;
-            }
-            return ptr.reinterpret(SECTION_DATA_SIZE);
-        } catch (Throwable e) {
-            Crust.LOGGER.error("[Crust] inflateSectionDirect failed: {}", e.getMessage());
-            return null;
-        }
-    }
-    
-    /**
-     * 获取 Section 的 SectionData 指针（如果已膨胀）
-     * 
-     * 不会触发膨胀，只返回当前状态的数据指针。
-     * 
-     * @param section Section 指针
-     * @return SectionData 的 MemorySegment，未膨胀或失败返回 null
-     */
-    public static MemorySegment getSectionDataDirect(MemorySegment section) {
-        if (NativeLoader.isNotInitialized() || section == null) return null;
-        try {
-            MemorySegment ptr = CrustNative.crust_getSectionDataDirect(section);
-            if (ptr == null || ptr.address() == 0L) {
-                return null;
-            }
-            return ptr.reinterpret(SECTION_DATA_SIZE);
-        } catch (Throwable e) {
-            return null;
-        }
-    }
-    
-    /**
-     * 通过 Section 指针写入方块
-     * 
-     * 自动处理 inflate（如果需要），并更新计数器。
-     * 
-     * @param section Section 指针
-     * @param x 局部 X (0-15)
-     * @param y 局部 Y (0-15)
-     * @param z 局部 Z (0-15)
-     * @param blockId BlockState ID
-     */
-    public static void setBlockDirect(MemorySegment section, int x, int y, int z, int blockId) {
-        if (NativeLoader.isNotInitialized() || section == null) return;
-        try {
-            CrustNative.crust_setBlockDirect(section, x, y, z, (short) blockId);
-        } catch (Throwable e) {
-            Crust.LOGGER.error("[Crust] setBlockDirect failed: {}", e.getMessage());
-        }
-    }
-    
-    /**
-     * 通过 Section 指针读取方块
-     * 
-     * 对于 EMPTY/UNIFORM 状态可以快速返回，不需要 inflate。
-     * 
-     * @param section Section 指针
-     * @param x 局部 X (0-15)
-     * @param y 局部 Y (0-15)
-     * @param z 局部 Z (0-15)
-     * @return BlockState ID
-     */
-    public static int getBlockDirect(MemorySegment section, int x, int y, int z) {
-        if (NativeLoader.isNotInitialized() || section == null) return 0;
-        try {
-            return CrustNative.crust_getBlockDirect(section, x, y, z) & 0xFFFF;
-        } catch (Throwable e) {
-            return 0;
-        }
-    }
     
     /**
      * 通过 Section 指针获取非空方块计数
@@ -384,6 +300,111 @@ public class CrustChunk {
             return CrustNative.crust_getFluidCountDirect(section) & 0xFFFF;
         } catch (Throwable e) {
             return 0;
+        }
+    }
+    
+    // ========================================================================
+    // Column-based Section API (新的推荐方式)
+    // 
+    // 这些 API 通过 Column 指针 + sectionY 访问 Section 数据，
+    // 无需 worldId 查询，Column 持有 World* 引用。
+    // ========================================================================
+    
+    /**
+     * 通过 Column 指针膨胀 Section 并返回 SectionData 指针
+     * 
+     * @param column Column 指针
+     * @param sectionY Section Y 坐标 [-128, 127]
+     * @return SectionData 的 MemorySegment，失败返回 null
+     */
+    public static MemorySegment inflateColumnSection(MemorySegment column, int sectionY) {
+        if (NativeLoader.isNotInitialized() || column == null) return null;
+        try {
+            MemorySegment ptr = CrustNative.crust_inflateColumnSection(column, sectionY);
+            if (ptr == null || ptr.address() == 0L) {
+                return null;
+            }
+            return ptr.reinterpret(SECTION_DATA_SIZE);
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] inflateColumnSection failed: {}", e.getMessage());
+            return null;
+        }
+    }
+    
+    /**
+     * 通过 Column 指针获取 Section 数据指针（如果已膨胀）
+     * 
+     * @param column Column 指针
+     * @param sectionY Section Y 坐标
+     * @return SectionData 的 MemorySegment，未膨胀或失败返回 null
+     */
+    public static MemorySegment getColumnSectionData(MemorySegment column, int sectionY) {
+        if (NativeLoader.isNotInitialized() || column == null) return null;
+        try {
+            MemorySegment ptr = CrustNative.crust_getColumnSectionData(column, sectionY);
+            if (ptr == null || ptr.address() == 0L) {
+                return null;
+            }
+            return ptr.reinterpret(SECTION_DATA_SIZE);
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+    
+    /**
+     * 通过 Column 指针获取方块
+     * 
+     * @param column Column 指针
+     * @param sectionY Section Y 坐标
+     * @param x 局部 X (0-15)
+     * @param y 局部 Y (0-15)
+     * @param z 局部 Z (0-15)
+     * @return BlockState ID
+     */
+    public static int getColumnBlock(MemorySegment column, int sectionY, int x, int y, int z) {
+        if (NativeLoader.isNotInitialized() || column == null) return 0;
+        try {
+            return CrustNative.crust_getColumnBlock(column, sectionY, x, y, z) & 0xFFFF;
+        } catch (Throwable e) {
+            return 0;
+        }
+    }
+    
+    /**
+     * 通过 Column 指针设置方块
+     * 
+     * @param column Column 指针
+     * @param sectionY Section Y 坐标
+     * @param x 局部 X (0-15)
+     * @param y 局部 Y (0-15)
+     * @param z 局部 Z (0-15)
+     * @param blockId BlockState ID
+     * @return true 如果成功
+     */
+    public static boolean setColumnBlock(MemorySegment column, int sectionY, int x, int y, int z, int blockId) {
+        if (NativeLoader.isNotInitialized() || column == null) return false;
+        try {
+            return CrustNative.crust_setColumnBlock(column, sectionY, x, y, z, (short) blockId) != 0;
+        } catch (Throwable e) {
+            Crust.LOGGER.error("[Crust] setColumnBlock failed: {}", e.getMessage());
+            return false;
+        }
+    }
+    
+    /**
+     * 通过 Column 指针填充 Section
+     * 
+     * @param column Column 指针
+     * @param sectionY Section Y 坐标
+     * @param blockId BlockState ID
+     * @return true 如果成功
+     */
+    public static boolean fillColumnSection(MemorySegment column, int sectionY, int blockId) {
+        if (NativeLoader.isNotInitialized() || column == null) return false;
+        try {
+            return CrustNative.crust_fillColumnSection(column, sectionY, (short) blockId) != 0;
+        } catch (Throwable e) {
+            return false;
         }
     }
 }

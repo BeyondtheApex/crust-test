@@ -4,6 +4,7 @@
 
 #include "io/CrustRegionCompressedIO.h"
 #include "memory/SectionData.h"
+#include "memory/SectionDataPool.h"
 #include "memory/SectionComplexData.h"
 #include "memory/SectionStructureData.h"
 #include "memory/SectionEntityData.h"
@@ -14,6 +15,7 @@
 #include "entity/EntityRegistry.h"
 #include "entity/BlockEntityRegistry.h"
 #include "world/World.h"
+#include "world/WorldContext.h"
 #include "world/ChunkColumn.h"
 #include "section/Section.h"
 #include <cstdio>
@@ -117,10 +119,18 @@ bool CrustRegionCompressedWriter::writeChunk(ChunkColumn* chunk) {
     
     // 2. 收集复杂数据 (如果启用)
     if (options_.includeComplexData) {
-        for (int8_t sy = options_.minSectionY; sy <= options_.maxSectionY; sy++) {
-            Section* section = chunk->getSection(sy);
-            if (section && section->isInflated()) {
-                serializeSectionComplexData(section, chunkX, chunkZ, sy);
+        World* world = chunk->getWorld();
+        if (world) {
+            UnifiedComplexDataStore& complexStore = world->getComplexDataStore();
+            ContainerPagePool& containerPool = world->getContainerPagePool();
+            BlobStore& blobStore = world->getContext().getBlobStore();
+            EntityRegistry& entityRegistry = world->getContext().getEntityRegistry();
+            BlockEntityRegistry& blockEntityRegistry = world->getContext().getBlockEntityRegistry();
+            for (int8_t sy = options_.minSectionY; sy <= options_.maxSectionY; sy++) {
+                Section* section = chunk->getSection(sy);
+                if (section && section->isInflated()) {
+                    serializeSectionComplexData(section, chunkX, chunkZ, sy, complexStore, containerPool, blobStore, entityRegistry, blockEntityRegistry);
+                }
             }
         }
     }
@@ -171,6 +181,13 @@ std::vector<uint8_t> CrustRegionCompressedWriter::serializeChunk(ChunkColumn* ch
     std::vector<uint8_t> buffer;
     buffer.reserve(64 * 1024);  // 预分配 64KB
     
+    // 获取 SectionDataPool
+    World* world = chunk->getWorld();
+    if (!world) {
+        return buffer;  // 返回空 buffer
+    }
+    auto& pool = world->getContext().getSectionDataPool();
+    
     // 写入区块头部 (16 bytes)
     // [0-3]   chunkX
     // [4-7]   chunkZ
@@ -217,7 +234,7 @@ std::vector<uint8_t> CrustRegionCompressedWriter::serializeChunk(ChunkColumn* ch
     for (int8_t sy = options_.minSectionY; sy <= options_.maxSectionY; sy++) {
         Section* section = chunk->getSection(sy);
         if (section && section->isInflated()) {
-            serializeSection(buffer, section, sy);
+            serializeSection(buffer, section, sy, pool);
         }
     }
     
@@ -226,8 +243,9 @@ std::vector<uint8_t> CrustRegionCompressedWriter::serializeChunk(ChunkColumn* ch
 
 void CrustRegionCompressedWriter::serializeSection(std::vector<uint8_t>& buffer, 
                                                     Section* section, 
-                                                    int8_t sectionY) {
-    SectionData* data = section->getSectionData();
+                                                    int8_t sectionY,
+                                                    SectionDataPool& pool) {
+    SectionData* data = section->getSectionData(pool);
     if (!data) return;
     
     // Section 头部 (8 bytes)
@@ -263,9 +281,14 @@ void CrustRegionCompressedWriter::serializeSection(std::vector<uint8_t>& buffer,
 
 void CrustRegionCompressedWriter::serializeSectionComplexData(Section* section, 
                                                                int32_t chunkX, int32_t chunkZ, 
-                                                               int8_t sectionY) {
+                                                               int8_t sectionY, 
+                                                               UnifiedComplexDataStore& complexStore,
+                                                               ContainerPagePool& containerPool,
+                                                               BlobStore& blobStore,
+                                                               EntityRegistry& entityRegistry,
+                                                               BlockEntityRegistry& blockEntityRegistry) {
     // 使用新的 UnifiedComplexData API
-    UnifiedComplexData* unified = section->getComplexData();
+    UnifiedComplexData* unified = section->getComplexData(complexStore);
     if (!unified) return;  // 没有任何复杂数据
     
     // 辅助 lambda: 压缩并写入复杂数据块
@@ -316,10 +339,10 @@ void CrustRegionCompressedWriter::serializeSectionComplexData(Section* section,
     // 1. 序列化 BlockEntity 数据
     SectionComplexData* blockEntityData = unified->getBlockEntityData();
     if (blockEntityData && blockEntityData->getCount() > 0) {
-        size_t serializedSize = blockEntityData->getSerializedSize();
+        size_t serializedSize = blockEntityData->getSerializedSize(blockEntityRegistry, blobStore);
         if (serializedSize > 0) {
             std::vector<uint8_t> tempBuffer(serializedSize);
-            blockEntityData->serialize(tempBuffer.data(), serializedSize);
+            blockEntityData->serialize(tempBuffer.data(), serializedSize, blockEntityRegistry, blobStore);
             writeCompressedBlock(tempBuffer.data(), serializedSize,
                                  blockEntityData->getCount(),
                                  SectionDataType::BLOCK_ENTITY,
@@ -346,10 +369,10 @@ void CrustRegionCompressedWriter::serializeSectionComplexData(Section* section,
     // 3. 序列化 Entity 数据
     SectionEntityData* entityData = unified->getEntityData();
     if (entityData && !entityData->isEmpty()) {
-        size_t serializedSize = entityData->getSerializedSize();
+        size_t serializedSize = entityData->getSerializedSize(entityRegistry, blobStore);
         if (serializedSize > 0) {
             std::vector<uint8_t> tempBuffer(serializedSize);
-            entityData->serialize(tempBuffer.data(), serializedSize);
+            entityData->serialize(tempBuffer.data(), serializedSize, entityRegistry, blobStore);
             writeCompressedBlock(tempBuffer.data(), serializedSize,
                                  entityData->getCount(),
                                  SectionDataType::ENTITY,
@@ -379,7 +402,7 @@ void CrustRegionCompressedWriter::serializeSectionComplexData(Section* section,
     // 从 BlockEntity 收集容器页 ID
     SectionComplexData* beDataForContainer = unified->getBlockEntityData();
     if (beDataForContainer) {
-        beDataForContainer->forEach([&containerPageIds](uint32_t handle, const BlockEntityCore* core) {
+        beDataForContainer->forEach(blockEntityRegistry, [&containerPageIds](uint32_t handle, const BlockEntityCore* core) {
             if (core && core->hasContainer()) {
                 containerPageIds.push_back(core->container_page_id);
             }
@@ -390,7 +413,7 @@ void CrustRegionCompressedWriter::serializeSectionComplexData(Section* section,
     // 从 Entity 收集容器页 ID
     SectionEntityData* entityDataForContainer = unified->getEntityData();
     if (entityDataForContainer) {
-        entityDataForContainer->forEach([&containerPageIds](uint32_t handle, const EntityCore* core) {
+        entityDataForContainer->forEach(entityRegistry, [&containerPageIds](uint32_t handle, const EntityCore* core) {
             if (core && core->hasContainer()) {
                 containerPageIds.push_back(core->container_page_id);
             }
@@ -401,7 +424,7 @@ void CrustRegionCompressedWriter::serializeSectionComplexData(Section* section,
     // 序列化容器数据
     if (!containerPageIds.empty()) {
         std::vector<uint8_t> containerBuffer;
-        size_t serializedSize = ContainerSerializer::serialize(containerPageIds, containerBuffer);
+        size_t serializedSize = ContainerSerializer::serialize(containerPageIds, containerBuffer, containerPool, blobStore);
         if (serializedSize > 0) {
             writeCompressedBlock(containerBuffer.data(), serializedSize,
                                  static_cast<uint16_t>(containerPageIds.size()),
@@ -654,6 +677,9 @@ bool CrustRegionCompressedReader::deserializeChunk(World* world, const std::vect
                                                     int32_t targetCx, int32_t targetCz) const {
     if (data.size() < 16) return false;
     
+    // 获取 SectionDataPool
+    auto& pool = world->getContext().getSectionDataPool();
+    
     const uint8_t* ptr = data.data();
     const uint8_t* dataEnd = data.data() + data.size();
     
@@ -711,8 +737,8 @@ bool CrustRegionCompressedReader::deserializeChunk(World* world, const std::vect
         Section* section = world->getOrCreateSection(targetCx, sectionY, targetCz);
         if (!section) continue;
         
-        section->inflate();
-        SectionData* sectionData = section->getSectionData();
+        section->inflate(pool);
+        SectionData* sectionData = section->getSectionData(pool);
         if (!sectionData) continue;
         
         // 读取方块数据
@@ -740,7 +766,7 @@ bool CrustRegionCompressedReader::deserializeChunk(World* world, const std::vect
         
         // 加载该 Section 的复杂数据 (如果有)
         if (hasComplexData()) {
-            deserializeComplexDataToSection(section, targetCx, targetCz, sectionY);
+            deserializeComplexDataToSection(world, section, targetCx, targetCz, sectionY);
         }
     }
     
@@ -781,14 +807,21 @@ std::vector<uint8_t> CrustRegionCompressedReader::decompressComplexBlock(
 }
 
 bool CrustRegionCompressedReader::deserializeComplexDataToSection(
-    Section* section, int32_t chunkX, int32_t chunkZ, int8_t sectionY) const {
+    World* world, Section* section, int32_t chunkX, int32_t chunkZ, int8_t sectionY) const {
     
-    if (!section || !complexIndexTable_ || !complexPoolPtr_) return false;
+    if (!world || !section || !complexIndexTable_ || !complexPoolPtr_) return false;
+    
+    // 获取所需的存储引用
+    UnifiedComplexDataStore& complexStore = world->getComplexDataStore();
+    ContainerPagePool& containerPool = world->getContainerPagePool();
+    BlobStore& blobStore = world->getContext().getBlobStore();
+    EntityRegistry& entityRegistry = world->getContext().getEntityRegistry();
+    BlockEntityRegistry& blockEntityRegistry = world->getContext().getBlockEntityRegistry();
     
     bool anyLoaded = false;
     
     // 获取或创建 UnifiedComplexData
-    UnifiedComplexData* unified = section->getOrCreateComplexData();
+    UnifiedComplexData* unified = section->getOrCreateComplexData(complexStore);
     if (!unified) return false;
     
     // 容器 ID 映射 (反序列化容器时更新)
@@ -819,17 +852,18 @@ bool CrustRegionCompressedReader::deserializeComplexDataToSection(
             case SectionDataType::CONTAINER: {
                 // 反序列化容器数据，建立 ID 映射
                 ContainerSerializer::deserialize(
-                    decompressed.data(), decompressed.size(), containerIdMapping);
+                    decompressed.data(), decompressed.size(), containerIdMapping,
+                    containerPool, blobStore);
                 anyLoaded = true;
                 break;
             }
             case SectionDataType::BLOCK_ENTITY: {
                 SectionComplexData* blockEntityData = unified->getOrCreateBlockEntityData();
                 if (blockEntityData) {
-                    blockEntityData->deserialize(decompressed.data(), decompressed.size());
+                    blockEntityData->deserialize(decompressed.data(), decompressed.size(), blockEntityRegistry, blobStore);
                     // 重映射容器 ID
                     if (!containerIdMapping.empty()) {
-                        blockEntityData->remapContainerIds(containerIdMapping);
+                        blockEntityData->remapContainerIds(containerIdMapping, blockEntityRegistry);
                     }
                     anyLoaded = true;
                 }
@@ -846,10 +880,10 @@ bool CrustRegionCompressedReader::deserializeComplexDataToSection(
             case SectionDataType::ENTITY: {
                 SectionEntityData* entityData = unified->getOrCreateEntityData();
                 if (entityData) {
-                    entityData->deserialize(decompressed.data(), decompressed.size());
+                    entityData->deserialize(decompressed.data(), decompressed.size(), entityRegistry, blobStore);
                     // 重映射容器 ID
                     if (!containerIdMapping.empty()) {
-                        entityData->remapContainerIds(containerIdMapping);
+                        entityData->remapContainerIds(containerIdMapping, entityRegistry);
                     }
                     anyLoaded = true;
                 }
@@ -886,7 +920,7 @@ int CrustRegionCompressedReader::loadComplexDataToChunk(
     for (int8_t sy = header_->minSectionY; sy <= header_->maxSectionY; sy++) {
         Section* section = column->getSection(sy);
         if (section && section->isInflated()) {
-            if (deserializeComplexDataToSection(section, chunkX, chunkZ, sy)) {
+            if (deserializeComplexDataToSection(world, section, chunkX, chunkZ, sy)) {
                 loadedCount++;
             }
         }

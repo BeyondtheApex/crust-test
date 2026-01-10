@@ -25,6 +25,10 @@
 
 namespace crust {
 
+// 前向声明
+class BlobStore;
+class ContainerPagePool;
+
 // ============================================================================
 // 常量定义
 // ============================================================================
@@ -48,10 +52,13 @@ class SectionComplexData {
 public:
     SectionComplexData() : flags_(0) {}
     
-    ~SectionComplexData() {
-        // 释放所有方块实体及其 NBT blob
-        clearAndRelease();
-    }
+    /**
+     * 析构函数 - 注意：不自动释放资源
+     * 
+     * 调用者应在销毁前显式调用 clearAndRelease(blobStore, containerPool)
+     * 释放 BlobStore 和 ContainerPagePool 中的资源。
+     */
+    ~SectionComplexData() = default;
     
     // 禁止拷贝
     SectionComplexData(const SectionComplexData&) = delete;
@@ -130,12 +137,14 @@ public:
     
     /**
      * 通过位置查找句柄
+     * 
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
      */
-    uint32_t findByPosition(int32_t x, int32_t y, int32_t z) const {
+    uint32_t findByPosition(int32_t x, int32_t y, int32_t z, BlockEntityRegistry& registry) const {
         std::lock_guard<SpinLock> lock(mutex_);
         
         for (uint32_t handle : handles_) {
-            const BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+            const BlockEntityCore* core = registry.get(handle);
             if (core && core->world_x == x && core->world_y == y && core->world_z == z) {
                 return handle;
             }
@@ -145,12 +154,14 @@ public:
     
     /**
      * 通过本地坐标查找句柄 (Section 内 0-15)
+     * 
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
      */
-    uint32_t findByLocalPosition(uint8_t localX, uint8_t localY, uint8_t localZ) const {
+    uint32_t findByLocalPosition(uint8_t localX, uint8_t localY, uint8_t localZ, BlockEntityRegistry& registry) const {
         std::lock_guard<SpinLock> lock(mutex_);
         
         for (uint32_t handle : handles_) {
-            const BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+            const BlockEntityCore* core = registry.get(handle);
             if (core && 
                 core->getLocalX() == localX && 
                 core->getLocalY() == localY && 
@@ -175,12 +186,18 @@ public:
         return handles_.empty();
     }
     
+    /**
+     * 遍历所有方块实体 (回调方式)
+     * 
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
+     * @param callback 回调函数 (handle, BlockEntityCore*) → bool (返回 false 停止遍历)
+     */
     template<typename Func>
-    void forEach(Func&& callback) {
+    void forEach(BlockEntityRegistry& registry, Func&& callback) {
         std::lock_guard<SpinLock> lock(mutex_);
         
         for (uint32_t handle : handles_) {
-            BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+            BlockEntityCore* core = registry.get(handle);
             if (core) {
                 if (!callback(handle, core)) {
                     break;
@@ -189,12 +206,17 @@ public:
         }
     }
     
+    /**
+     * 遍历所有方块实体 (只读)
+     * 
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
+     */
     template<typename Func>
-    void forEach(Func&& callback) const {
+    void forEach(BlockEntityRegistry& registry, Func&& callback) const {
         std::lock_guard<SpinLock> lock(mutex_);
         
         for (uint32_t handle : handles_) {
-            const BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+            const BlockEntityCore* core = registry.get(handle);
             if (core) {
                 if (!callback(handle, core)) {
                     break;
@@ -229,8 +251,11 @@ public:
     
     /**
      * 提交暂存区数据为 BlockEntity
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore 用于存储 NBT 数据
      */
-    bool commitScratchpad(int localX, int localY, int localZ, uint32_t actualSize);
+    bool commitScratchpad(int localX, int localY, int localZ, uint32_t actualSize,
+                          BlockEntityRegistry& registry, BlobStore& blobStore);
     
     /**
      * 放弃暂存区
@@ -244,35 +269,48 @@ public:
     /**
      * 设置方块实体 NBT 数据
      * 
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore 用于存储 NBT 数据
      * @return 成功返回 handle，失败返回 INVALID_BLOCK_ENTITY_HANDLE
      */
     uint32_t setBlockEntity(int localX, int localY, int localZ, 
-                            const void* nbtData, uint32_t nbtSize);
+                            const void* nbtData, uint32_t nbtSize,
+                            BlockEntityRegistry& registry, BlobStore& blobStore);
     
     /**
      * 获取方块实体 NBT 数据
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore 用于读取 NBT 数据
      */
     const void* getBlockEntity(int localX, int localY, int localZ, 
-                               uint32_t* outSize) const;
+                               uint32_t* outSize, BlockEntityRegistry& registry, BlobStore& blobStore) const;
     
     /**
      * 移除方块实体
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore 释放 NBT 数据
+     * @param containerPool 释放容器页
      */
-    bool removeBlockEntity(int localX, int localY, int localZ);
+    bool removeBlockEntity(int localX, int localY, int localZ,
+                          BlockEntityRegistry& registry, BlobStore& blobStore, ContainerPagePool& containerPool);
     
     /**
      * 检查方块实体是否存在
+     * 
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
      */
-    bool hasBlockEntity(int localX, int localY, int localZ) const {
-        return findByLocalPosition(localX, localY, localZ) != INVALID_BLOCK_ENTITY_HANDLE;
+    bool hasBlockEntity(int localX, int localY, int localZ, BlockEntityRegistry& registry) const {
+        return findByLocalPosition(localX, localY, localZ, registry) != INVALID_BLOCK_ENTITY_HANDLE;
     }
     
     /**
      * 拷贝方块实体 NBT 数据到 buffer
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore 用于读取 NBT 数据
      */
     bool copyBlockEntityNbt(int localX, int localY, int localZ,
                             uint8_t* outBuffer, uint32_t maxSize, 
-                            uint32_t* outActualSize) const;
+                            uint32_t* outActualSize, BlockEntityRegistry& registry, BlobStore& blobStore) const;
     
     // ========================================================================
     // BlockEntity 操作 (通过 handle，O(1))
@@ -280,28 +318,40 @@ public:
     
     /**
      * 通过 handle 更新方块实体 NBT
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore 用于存储 NBT 数据
      */
-    bool updateBlockEntityByHandle(uint32_t handle, const void* nbtData, uint32_t nbtSize);
+    bool updateBlockEntityByHandle(uint32_t handle, const void* nbtData, uint32_t nbtSize,
+                                   BlockEntityRegistry& registry, BlobStore& blobStore);
     
     /**
      * 通过 handle 获取方块实体 NBT
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore 用于读取 NBT 数据
      */
-    const void* getBlockEntityNbtByHandle(uint32_t handle, uint32_t* outSize) const;
+    const void* getBlockEntityNbtByHandle(uint32_t handle, uint32_t* outSize,
+                                          BlockEntityRegistry& registry, BlobStore& blobStore) const;
     
     /**
      * 通过 handle 移除方块实体
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore 释放 NBT 数据
+     * @param containerPool 释放容器页
      */
-    bool removeBlockEntityByHandle(uint32_t handle);
+    bool removeBlockEntityByHandle(uint32_t handle, BlockEntityRegistry& registry,
+                                   BlobStore& blobStore, ContainerPagePool& containerPool);
     
     /**
      * 通过 handle 获取容器页 ID
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
      */
-    uint32_t getBlockEntityContainerByHandle(uint32_t handle) const;
+    uint32_t getBlockEntityContainerByHandle(uint32_t handle, BlockEntityRegistry& registry) const;
     
     /**
      * 通过 handle 设置容器页 ID
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
      */
-    bool setBlockEntityContainerByHandle(uint32_t handle, uint32_t pageId);
+    bool setBlockEntityContainerByHandle(uint32_t handle, uint32_t pageId, BlockEntityRegistry& registry);
     
     // ========================================================================
     // 清理
@@ -320,9 +370,13 @@ public:
      * 2. 释放每个方块实体的容器页 (ContainerStorage::freePage)
      * 3. 释放池中的 BlockEntityCore 对象
      * 
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore 释放 NBT 数据
+     * @param containerPool 释放容器页
+     * 
      * 注意：应在区块卸载、保存完成后调用
      */
-    void clearAndRelease();
+    void clearAndRelease(BlockEntityRegistry& registry, BlobStore& blobStore, ContainerPagePool& containerPool);
     
     // ========================================================================
     // 序列化 (完整数据: BlockEntityCore + NBT blob)
@@ -331,6 +385,9 @@ public:
     /**
      * 获取序列化大小
      * 
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore 用于获取 NBT 大小
+     * 
      * 格式:
      * [count:4]
      * 对于每个方块实体:
@@ -338,29 +395,34 @@ public:
      *   [nbt_size:4]          - NBT blob 大小 (0 表示无 NBT)
      *   [nbt_data:nbt_size]   - NBT 数据 (如果有)
      */
-    size_t getSerializedSize() const;
+    size_t getSerializedSize(BlockEntityRegistry& registry, BlobStore& blobStore) const;
     
     /**
      * 序列化到 buffer
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore 用于读取 NBT 数据
      */
-    size_t serialize(void* buffer, size_t bufferSize) const;
+    size_t serialize(void* buffer, size_t bufferSize, BlockEntityRegistry& registry, BlobStore& blobStore) const;
     
     /**
      * 从 buffer 反序列化
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
+     * @param blobStore 用于存储 NBT 数据
      * 注意：会分配新的池对象和 BlobStore 条目
      */
-    bool deserialize(const void* buffer, size_t bufferSize);
+    bool deserialize(const void* buffer, size_t bufferSize, BlockEntityRegistry& registry, BlobStore& blobStore);
     
     /**
      * 重映射容器 ID (反序列化后调用)
+     * @param registry BlockEntityRegistry 引用（从 WorldContext 获取）
      */
-    void remapContainerIds(const std::unordered_map<uint32_t, uint32_t>& idMapping) {
+    void remapContainerIds(const std::unordered_map<uint32_t, uint32_t>& idMapping, BlockEntityRegistry& registry) {
         if (idMapping.empty()) return;
         
         std::lock_guard<SpinLock> lock(mutex_);
         
         for (uint32_t handle : handles_) {
-            BlockEntityCore* core = BlockEntityRegistry::getInstance().get(handle);
+            BlockEntityCore* core = registry.get(handle);
             if (core && core->hasContainer()) {
                 auto it = idMapping.find(core->container_page_id);
                 if (it != idMapping.end()) {

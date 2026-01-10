@@ -13,42 +13,36 @@
 namespace crust {
 
 // ============================================================================
-// 内存管理辅助 (使用 SectionDataPool)
+// 内存管理辅助 (使用 per-world SectionDataPool)
 // ============================================================================
 
-SectionData* Section::allocateSectionDataWithHandle() {
+SectionData* Section::allocateSectionDataWithHandle(SectionDataPool& pool) {
     // 使用 Handle-First API，直接获取句柄和指针
-    auto [ptr, handle] = SectionDataPool::getInstance().allocateWithHandle();
+    auto [ptr, handle] = pool.allocateWithHandle();
     data_handle_ = handle;
     return ptr;
 }
 
-void Section::freeSectionData() {
+void Section::freeSectionData(SectionDataPool& pool) {
     if (data_handle_ != SectionDataPool::INVALID_HANDLE) {
-        SectionDataPool::getInstance().deallocateHandle(data_handle_);
+        pool.deallocateHandle(data_handle_);
         data_handle_ = SectionDataPool::INVALID_HANDLE;
     }
 }
 
-// ============================================================================
-// 自定义内存分配 (Section 本身使用 SectionPool)
-// ============================================================================
-
-void* Section::operator new(size_t size) {
-    (void)size;  // Section 大小固定为 64 字节
-    return SectionPool::getInstance().allocate();
-}
-
-void Section::operator delete(void* ptr) noexcept {
-    SectionPool::getInstance().deallocate(ptr);
+void Section::releaseComplexData(UnifiedComplexDataStore& store) {
+    if (unified_complex_id_ != INVALID_COMPLEX_ID) {
+        store.release(unified_complex_id_);
+        unified_complex_id_ = INVALID_COMPLEX_ID;
+    }
 }
 
 // ============================================================================
 // 静态工厂方法 (Handle-First)
 // ============================================================================
 
-std::pair<Section*, uint32_t> Section::createWithHandle() {
-    return SectionPool::getInstance().allocateWithHandle();
+std::pair<Section*, uint32_t> Section::createWithHandle(SectionPool& pool) {
+    return pool.allocateWithHandle();
 }
 
 // ============================================================================
@@ -110,16 +104,12 @@ Section::Section(const LODHeader& lod)
 }
 
 Section::~Section() {
-    // 只有 INFLATED 状态才拥有 data_ 的所有权
-    if (state_ == SectionState::INFLATED && data_handle_ != SectionDataPool::INVALID_HANDLE) {
-        freeSectionData();
-        GlobalStats::getInstance().onSectionDataReleased();
-    }
+    // 注意：SectionData 的释放由 ChunkColumn 负责
+    // ChunkColumn 在删除 Section 之前会调用 freeSectionData(pool)
     
-    // 释放统一复杂数据
-    if (unified_complex_id_ != INVALID_COMPLEX_ID) {
-        UnifiedComplexDataStore::instance().release(unified_complex_id_);
-    }
+    // 注意：unified_complex_id_ 的释放由调用者负责
+    // 调用者应在销毁 Section 之前调用 releaseComplexData(store)
+    // 析构函数不能访问 per-world 的 UnifiedComplexDataStore
 }
 
 // 移动构造
@@ -144,19 +134,15 @@ Section::Section(Section&& other) noexcept
 }
 
 // 移动赋值
+// 注意：调用者需要确保移动前旧 Section 的 SectionData 和 ComplexData 已被释放
 Section& Section::operator=(Section&& other) noexcept {
     if (this != &other) {
-        // 1. 释放旧资源
-        if (state_ == SectionState::INFLATED && data_handle_ != SectionDataPool::INVALID_HANDLE) {
-            freeSectionData();
-        }
+        // 注意：SectionData 和 unified_complex_id 的释放由调用者负责
+        // 调用者应在移动赋值之前调用:
+        // - freeSectionData(pool)
+        // - releaseComplexData(store)
         
-        // 释放旧的 unified_complex_id_
-        if (unified_complex_id_ != INVALID_COMPLEX_ID) {
-            UnifiedComplexDataStore::instance().release(unified_complex_id_);
-        }
-        
-        // 2. 移动数据
+        // 移动数据
         lod_ = other.lod_;
         state_ = other.state_;
         flags_ = other.flags_;
@@ -169,7 +155,7 @@ Section& Section::operator=(Section&& other) noexcept {
         // 版本号重置 (视为新对象)
         version_.store(0);
         
-        // 3. 置空源对象
+        // 置空源对象
         other.data_handle_ = SectionDataPool::INVALID_HANDLE;
         other.state_ = SectionState::EMPTY;
         other.unified_complex_id_ = INVALID_COMPLEX_ID;
@@ -181,7 +167,7 @@ Section& Section::operator=(Section&& other) noexcept {
 // 状态转换 (CoW 核心)
 // ============================================================================
 
-void Section::inflate() {
+void Section::inflate(SectionDataPool& pool) {
     if (state_ == SectionState::INFLATED) return;
 
     // 乐观锁：开始写入状态变更
@@ -190,7 +176,7 @@ void Section::inflate() {
     // 1. 分配完整的 SectionData (Handle-First: 直接设置 data_handle_)
     SectionData* newData = nullptr;
     try {
-        newData = allocateSectionDataWithHandle();
+        newData = allocateSectionDataWithHandle(pool);
     } catch (...) {
         endWrite();  // 异常时也要释放锁
         throw;
@@ -259,8 +245,8 @@ void Section::inflate() {
     endWrite();
 }
 
-void Section::deflate() {
-    SectionData* data = getDataPtr();
+void Section::deflate(SectionDataPool& pool) {
+    SectionData* data = getDataPtr(pool);
     if (state_ != SectionState::INFLATED || !data) return;
 
     // 乐观锁：开始写入
@@ -327,7 +313,7 @@ void Section::deflate() {
         }
         
         // 释放重型数据 (freeSectionData 会设置 data_handle_ 为 INVALID_HANDLE)
-        freeSectionData();
+        freeSectionData(pool);
         GlobalStats::getInstance().onSectionDataReleased();
         
         if (firstBlock == 0) {
@@ -359,13 +345,13 @@ void Section::deflate() {
     } else {
         // 如果数据不均匀但被强制 deflate (通常是卸载或内存压力)
         // 降级为 LOD_ONLY
-        computeLODFromBlocks(); // 确保 LOD 是最新的
+        computeLODFromBlocks(pool); // 确保 LOD 是最新的
         
         // 保存 biome 信息到句柄
         dominant_biome_id_ = data->recomputeDominantBiome();
         biome_palette_size_ = data->header.biome_palette_size;
         
-        freeSectionData();
+        freeSectionData(pool);
         GlobalStats::getInstance().onSectionDataReleased();
         GlobalStats::getInstance().onStateChange(SectionState::INFLATED, SectionState::LOD_ONLY);
         state_ = SectionState::LOD_ONLY;
@@ -380,13 +366,13 @@ void Section::deflate() {
 // 方块访问
 // ============================================================================
 
-uint16_t Section::getBlock(int x, int y, int z) const {
+uint16_t Section::getBlock(SectionDataPool& pool, int x, int y, int z) const {
     // 读操作不需要全锁，但可以使用版本号做无锁检测 (这里为了简单省略)
     
     switch (state_) {
         case SectionState::INFLATED: {
             // 只有 INFLATED 状态下，句柄才是有效的
-            const SectionData* data = getDataPtr();
+            const SectionData* data = getDataPtr(pool);
             return data ? data->getBlock(x, y, z) : 0;
         }
             
@@ -400,7 +386,7 @@ uint16_t Section::getBlock(int x, int y, int z) const {
     }
 }
 
-void Section::setBlock(int x, int y, int z, uint16_t blockId) {
+void Section::setBlock(SectionDataPool& pool, int x, int y, int z, uint16_t blockId) {
     // 1. 检查是否需要变更 (如果当前已经是 Uniform 且 ID 相同，跳过)
     if (state_ == SectionState::UNIFORM && lod_.dominant_block_id == blockId) {
         return;
@@ -412,14 +398,14 @@ void Section::setBlock(int x, int y, int z, uint16_t blockId) {
     // 2. 必须膨胀才能写入
     if (needsInflation()) {
         GlobalStats::getInstance().onCowTriggered(); // CoW 触发
-        inflate(); // inflate 内部会调用 beginWrite/endWrite
+        inflate(pool); // inflate 内部会调用 beginWrite/endWrite
     }
 
     // 3. 开始写入
     beginWrite();
 
     // 安全检查
-    SectionData* data = getDataPtr();
+    SectionData* data = getDataPtr(pool);
     if (state_ == SectionState::INFLATED && data) {
         uint16_t oldId = data->getBlock(x, y, z);
         
@@ -435,12 +421,12 @@ void Section::setBlock(int x, int y, int z, uint16_t blockId) {
     endWrite();
 }
 
-void Section::fill(uint16_t blockId) {
+void Section::fill(SectionDataPool& pool, uint16_t blockId) {
     beginWrite();
 
     if (state_ == SectionState::INFLATED && data_handle_ != SectionDataPool::INVALID_HANDLE) {
         // 如果已经是膨胀状态，释放数据
-        freeSectionData();
+        freeSectionData(pool);
     }
 
     if (blockId == 0) {
@@ -465,18 +451,18 @@ void Section::fill(uint16_t blockId) {
 // LOD 与 计数器
 // ============================================================================
 
-void Section::recomputeLOD() {
-    SectionData* data = getDataPtr();
+void Section::recomputeLOD(SectionDataPool& pool) {
+    SectionData* data = getDataPtr(pool);
     if (state_ != SectionState::INFLATED || !data) return;
 
     beginWrite();
-    computeLODFromBlocks();
+    computeLODFromBlocks(pool);
     // SectionData 不再持有 LOD 副本
     endWrite();
 }
 
-void Section::computeLODFromBlocks() {
-    SectionData* data = getDataPtr();
+void Section::computeLODFromBlocks(SectionDataPool& pool) {
+    SectionData* data = getDataPtr(pool);
     if (state_ != SectionState::INFLATED || !data) return;
 
     auto& registry = BlockStateRegistry::instance();
@@ -565,10 +551,10 @@ bool Section::isUniform(const uint16_t* data) const {
     return true;
 }
 
-void Section::upsampleFromLOD() {
+void Section::upsampleFromLOD(SectionDataPool& pool) {
     // 简化版本: 全部填充 dominant block
     // TODO: 实现真正的上采样算法 (噪声或从相邻 chunk 插值)
-    SectionData* data = getDataPtr();
+    SectionData* data = getDataPtr(pool);
     if (data) {
         data->fill(lod_.dominant_block_id);
     }
@@ -607,7 +593,7 @@ namespace {
 // 高度图辅助 (查找最高不透明方块)
 // ============================================================================
 
-int Section::findHighestOpaque(int localX, int localZ) const {
+int Section::findHighestOpaque(SectionDataPool& pool, int localX, int localZ) const {
     // 快速路径: 空 Section
     if (isEmpty()) {
         return -1;
@@ -628,7 +614,7 @@ int Section::findHighestOpaque(int localX, int localZ) const {
     }
     
     // 慢速路径: INFLATED Section - 从上到下线性扫描
-    SectionData* data = getDataPtr();
+    SectionData* data = getDataPtr(pool);
     if (state_ == SectionState::INFLATED && data) {
         // 块索引计算: index = y*256 + z*16 + x
         for (int y = 15; y >= 0; --y) {
@@ -655,76 +641,69 @@ int Section::findHighestOpaque(int localX, int localZ) const {
 }
 
 // ============================================================================
-// 统一复杂数据访问
+// 统一复杂数据访问 (Per-World Store)
 // ============================================================================
 
 bool Section::hasComplexData() const {
     return unified_complex_id_ != INVALID_COMPLEX_ID;
 }
 
-UnifiedComplexData* Section::getComplexData() {
+UnifiedComplexData* Section::getComplexData(UnifiedComplexDataStore& store) {
     if (unified_complex_id_ == INVALID_COMPLEX_ID) {
         return nullptr;
     }
-    return UnifiedComplexDataStore::instance().get(unified_complex_id_);
+    return store.get(unified_complex_id_);
 }
 
-const UnifiedComplexData* Section::getComplexData() const {
+const UnifiedComplexData* Section::getComplexData(const UnifiedComplexDataStore& store) const {
     if (unified_complex_id_ == INVALID_COMPLEX_ID) {
         return nullptr;
     }
-    return UnifiedComplexDataStore::instance().get(unified_complex_id_);
+    return store.get(unified_complex_id_);
 }
 
-UnifiedComplexData* Section::getOrCreateComplexData() {
-    return UnifiedComplexDataStore::instance().getOrCreate(unified_complex_id_);
-}
-
-void Section::releaseComplexData() {
-    if (unified_complex_id_ != INVALID_COMPLEX_ID) {
-        UnifiedComplexDataStore::instance().release(unified_complex_id_);
-        unified_complex_id_ = INVALID_COMPLEX_ID;
-    }
+UnifiedComplexData* Section::getOrCreateComplexData(UnifiedComplexDataStore& store) {
+    return store.getOrCreate(unified_complex_id_);
 }
 
 // BlockEntity 便捷方法
-SectionComplexData* Section::getBlockEntityData() {
-    UnifiedComplexData* complex = getComplexData();
+SectionComplexData* Section::getBlockEntityData(UnifiedComplexDataStore& store) {
+    UnifiedComplexData* complex = getComplexData(store);
     return complex ? complex->getBlockEntityData() : nullptr;
 }
 
-SectionComplexData* Section::getOrCreateBlockEntityData() {
-    return getOrCreateComplexData()->getOrCreateBlockEntityData();
+SectionComplexData* Section::getOrCreateBlockEntityData(UnifiedComplexDataStore& store) {
+    return getOrCreateComplexData(store)->getOrCreateBlockEntityData();
 }
 
 // Structure 便捷方法
-SectionStructureData* Section::getStructureData() {
-    UnifiedComplexData* complex = getComplexData();
+SectionStructureData* Section::getStructureData(UnifiedComplexDataStore& store) {
+    UnifiedComplexData* complex = getComplexData(store);
     return complex ? complex->getStructureData() : nullptr;
 }
 
-SectionStructureData* Section::getOrCreateStructureData() {
-    return getOrCreateComplexData()->getOrCreateStructureData();
+SectionStructureData* Section::getOrCreateStructureData(UnifiedComplexDataStore& store) {
+    return getOrCreateComplexData(store)->getOrCreateStructureData();
 }
 
 // Entity 便捷方法
-SectionEntityData* Section::getEntityData() {
-    UnifiedComplexData* complex = getComplexData();
+SectionEntityData* Section::getEntityData(UnifiedComplexDataStore& store) {
+    UnifiedComplexData* complex = getComplexData(store);
     return complex ? complex->getEntityData() : nullptr;
 }
 
-SectionEntityData* Section::getOrCreateEntityData() {
-    return getOrCreateComplexData()->getOrCreateEntityData();
+SectionEntityData* Section::getOrCreateEntityData(UnifiedComplexDataStore& store) {
+    return getOrCreateComplexData(store)->getOrCreateEntityData();
 }
 
 // Tick 便捷方法
-SectionTickData* Section::getTickData() {
-    UnifiedComplexData* complex = getComplexData();
+SectionTickData* Section::getTickData(UnifiedComplexDataStore& store) {
+    UnifiedComplexData* complex = getComplexData(store);
     return complex ? complex->getTickData() : nullptr;
 }
 
-SectionTickData* Section::getOrCreateTickData() {
-    return getOrCreateComplexData()->getOrCreateTickData();
+SectionTickData* Section::getOrCreateTickData(UnifiedComplexDataStore& store) {
+    return getOrCreateComplexData(store)->getOrCreateTickData();
 }
 
 } // namespace crust

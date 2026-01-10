@@ -3,11 +3,14 @@
  */
 
 #include "world/ChunkColumn.h"
+#include "world/World.h"
+#include "world/WorldContext.h"
 #include "section/Section.h"
 #include "BlockStateRegistry.h"
 #include "memory/ChunkColumnPool.h"
 #include "memory/Allocator.h"
 #include "memory/GlobalStats.h"
+#include "io/SectionDirectCodec.h"
 #include <new>
 #include <cstdlib>
 
@@ -22,42 +25,20 @@ namespace crust
 {
 
     // ============================================================================
-    // 对齐内存分配
+    // 对齐内存分配（已移除全局单例方式）
     // ============================================================================
-
-    void *ChunkColumn::operator new(size_t size)
-    {
-        // 使用 ChunkColumnPool 分配（64B 对齐，TLS Cache 优化）
-        return ChunkColumnPool::getInstance().allocate();
-    }
-
-    void ChunkColumn::operator delete(void *ptr) noexcept
-    {
-        if (ptr)
-        {
-            ChunkColumnPool::getInstance().deallocate(ptr);
-        }
-    }
-
-// 旧的 _aligned_free 代码已被移除
-#if 0 // 保留旧代码作为参考
-void ChunkColumn_operator_delete_old(void* ptr) {
-    if (ptr) {
-#ifdef _MSC_VER
-        _aligned_free(ptr);
-#else
-        free(ptr);
-#endif
-    }
-}
-#endif // 结束 #if 0 块
+    
+    // ChunkColumn 现在由 World::getOrCreateColumn 通过 Per-World 池分配
+    // 使用 pool.allocateWithHandle() 分配内存
+    // 使用 placement new 构造对象
+    // 不再需要 operator new/delete 重载
 
     // ============================================================================
     // 构造与析构
     // ============================================================================
 
-    ChunkColumn::ChunkColumn(int chunkX, int chunkZ)
-        : chunkX_(chunkX), chunkZ_(chunkZ), sectionCount_(0), cachedTopY_(MIN_SECTION_Y - 1), cachedBottomY_(MAX_SECTION_Y + 1), flags_(FLAG_TOP_DIRTY | FLAG_BOTTOM_DIRTY), phaseAComputed_(false)
+    ChunkColumn::ChunkColumn(World* world, int chunkX, int chunkZ)
+        : world_(world), chunkX_(chunkX), chunkZ_(chunkZ), sectionCount_(0), cachedTopY_(MIN_SECTION_Y - 1), cachedBottomY_(MAX_SECTION_Y + 1), flags_(FLAG_TOP_DIRTY | FLAG_BOTTOM_DIRTY), phaseAComputed_(false)
     {
         // 初始化 Bitmask 为全 0 (必须清零，用于 hasSection/isSectionNonEmpty 判断)
         std::memset(existsMask_, 0, sizeof(existsMask_));
@@ -83,7 +64,8 @@ void ChunkColumn_operator_delete_old(void* ptr) {
     {
         // 删除所有 Section 句柄（Section 的生命周期跟随 ChunkColumn）
         auto& stats = GlobalStats::getInstance();
-        auto& pool = SectionPool::getInstance();
+        auto& sectionPool = world_->getContext().getSectionPool();
+        auto& sectionDataPool = world_->getContext().getSectionDataPool();
         
         // 直接遍历内联句柄数组
         for (int i = 0; i < SECTION_COUNT; ++i)
@@ -91,7 +73,7 @@ void ChunkColumn_operator_delete_old(void* ptr) {
             uint32_t handle = sectionHandles_[i];
             if (handle != SectionPool::INVALID_HANDLE)
             {
-                Section* section = pool.handleToSection(handle);
+                Section* section = sectionPool.handleToSection(handle);
                 if (section)
                 {
                     // 记录统计信息
@@ -99,7 +81,10 @@ void ChunkColumn_operator_delete_old(void* ptr) {
                     stats.onSectionDestroyed(state);
                     stats.onSectionReleased();
                     
-                    delete section;  // 调用析构函数并归还到池
+                    // 释放 SectionData（必须在 delete section 之前）
+                    section->freeSectionData(sectionDataPool);
+                    
+                    // TODO : delete section;  // 调用析构函数并归还到池
                 }
                 sectionHandles_[i] = SectionPool::INVALID_HANDLE;
             }
@@ -128,75 +113,27 @@ void ChunkColumn_operator_delete_old(void* ptr) {
             return nullptr;
         }
         
-        return SectionPool::getInstance().handleToSection(handle);
+        return world_->getContext().getSectionPool().handleToSection(handle);
     }
 
-    void ChunkColumn::setSection(int sectionY, Section *section)
+    Section* ChunkColumn::getOrCreateSection(int sectionY)
     {
-        uint32_t idx = toIndex(sectionY);
-        if (!isValidIndex(idx))
-        {
-            return;
+        // 先检查是否已存在
+        Section* existing = getSection(sectionY);
+        if (existing) {
+            return existing;
         }
-
-        // 获取旧的句柄
-        uint32_t oldHandle = sectionHandles_[idx];
-        Section* oldSection = (oldHandle != SectionPool::INVALID_HANDLE) 
-            ? SectionPool::getInstance().handleToSection(oldHandle) 
-            : nullptr;
-
-        // 计算新句柄
-        uint32_t newHandle = (section != nullptr)
-            ? SectionPool::getInstance().ptrToHandle(section)
-            : SectionPool::INVALID_HANDLE;
         
-        // 设置新的句柄
-        sectionHandles_[idx] = newHandle;
-
-        // 更新统计
-        if (oldSection == nullptr && section != nullptr)
-        {
-            // 新增 Section
-            sectionCount_++;
-            setBit(existsMask_, idx);
-
-            // 更新 nonEmptyMask_ (如果 Section 非空)
-            if (!section->isEmpty())
-            {
-                setBit(nonEmptyMask_, idx);
-            }
-            
-            // 同步 sectionStatus_ 缓存
-            sectionStatus_[idx] = static_cast<uint8_t>(section->getGenerationStatus());
+        // 通过 World 创建新的 Section
+        if (!world_) {
+            return nullptr;
         }
-        else if (oldSection != nullptr && section == nullptr)
-        {
-            // 移除 Section
-            sectionCount_--;
-            clearBit(existsMask_, idx);
-            clearBit(nonEmptyMask_, idx);
-
-            // 标记缓存为脏
-            flags_ |= (FLAG_TOP_DIRTY | FLAG_BOTTOM_DIRTY);
-            
-            // 清空 sectionStatus_ 缓存
-            sectionStatus_[idx] = static_cast<uint8_t>(GenerationStatus::EMPTY);
-        }
-        else if (oldSection != nullptr && section != nullptr)
-        {
-            // 替换 Section - 更新 nonEmptyMask_
-            if (!section->isEmpty())
-            {
-                setBit(nonEmptyMask_, idx);
-            }
-            else
-            {
-                clearBit(nonEmptyMask_, idx);
-            }
-            
-            // 同步 sectionStatus_ 缓存
-            sectionStatus_[idx] = static_cast<uint8_t>(section->getGenerationStatus());
-        }
+        
+        // World::getOrCreateSection 使用 (sx, sy, sz) 格式
+        // 这里转换为 world coordinates
+        int sx = chunkX_;
+        int sz = chunkZ_;
+        return world_->getOrCreateSection(sx, sectionY, sz);
     }
 
     void ChunkColumn::setSectionByHandle(int sectionY, Section* section, uint32_t handle)
@@ -208,11 +145,12 @@ void ChunkColumn_operator_delete_old(void* ptr) {
         }
 
         const uint32_t idx = static_cast<uint32_t>(sectionY + Y_OFFSET);
+        auto& pool = world_->getContext().getSectionPool();
 
         // 获取旧的句柄
         uint32_t oldHandle = sectionHandles_[idx];
         Section* oldSection = (oldHandle != SectionPool::INVALID_HANDLE) 
-            ? SectionPool::getInstance().handleToSection(oldHandle) 
+            ? pool.handleToSection(oldHandle) 
             : nullptr;
 
         // 直接设置新的句柄（避免 ptrToHandle 转换！）
@@ -256,7 +194,32 @@ void ChunkColumn_operator_delete_old(void* ptr) {
 
     void ChunkColumn::removeSection(int sectionY)
     {
-        setSection(sectionY, nullptr);
+        uint32_t idx = toIndex(sectionY);
+        if (!isValidIndex(idx))
+        {
+            return;
+        }
+        
+        // 检查是否存在 section
+        uint32_t oldHandle = sectionHandles_[idx];
+        if (oldHandle == SectionPool::INVALID_HANDLE)
+        {
+            return;  // 没有 section，无需移除
+        }
+        
+        // 清除句柄
+        sectionHandles_[idx] = SectionPool::INVALID_HANDLE;
+        
+        // 更新统计
+        sectionCount_--;
+        clearBit(existsMask_, idx);
+        clearBit(nonEmptyMask_, idx);
+
+        // 标记缓存为脏
+        flags_ |= (FLAG_TOP_DIRTY | FLAG_BOTTOM_DIRTY);
+        
+        // 清空 sectionStatus_ 缓存
+        sectionStatus_[idx] = static_cast<uint8_t>(GenerationStatus::EMPTY);
     }
 
     bool ChunkColumn::hasSection(int sectionY) const
@@ -267,6 +230,83 @@ void ChunkColumn_operator_delete_old(void* ptr) {
             return false;
         }
         return testBit(existsMask_, idx);
+    }
+
+    // ============================================================================
+    // 方块访问便捷方法
+    // ============================================================================
+
+    uint16_t ChunkColumn::getBlock(int sectionY, int x, int y, int z) const
+    {
+        Section* section = getSection(sectionY);
+        if (!section) {
+            return 0;
+        }
+        auto& pool = world_->getContext().getSectionDataPool();
+        return section->getBlock(pool, x, y, z);
+    }
+
+    bool ChunkColumn::setBlock(int sectionY, int x, int y, int z, uint16_t blockId)
+    {
+        Section* section = getSection(sectionY);
+        if (!section) {
+            return false;
+        }
+        auto& pool = world_->getContext().getSectionDataPool();
+        section->setBlock(pool, x, y, z, blockId);
+        return true;
+    }
+
+    bool ChunkColumn::fillSection(int sectionY, uint16_t blockId)
+    {
+        Section* section = getSection(sectionY);
+        if (!section) {
+            return false;
+        }
+        auto& pool = world_->getContext().getSectionDataPool();
+        section->fill(pool, blockId);
+        return true;
+    }
+
+    SectionData* ChunkColumn::getSectionData(int sectionY)
+    {
+        Section* section = getSection(sectionY);
+        if (!section) {
+            return nullptr;
+        }
+        auto& pool = world_->getContext().getSectionDataPool();
+        return section->getSectionData(pool);
+    }
+
+    const SectionData* ChunkColumn::getSectionData(int sectionY) const
+    {
+        Section* section = getSection(sectionY);
+        if (!section) {
+            return nullptr;
+        }
+        auto& pool = world_->getContext().getSectionDataPool();
+        return section->getSectionData(pool);
+    }
+
+    SectionData* ChunkColumn::ensureSectionInflated(int sectionY)
+    {
+        Section* section = getSection(sectionY);
+        if (!section) {
+            return nullptr;
+        }
+        auto& pool = world_->getContext().getSectionDataPool();
+        return section->ensureInflated(pool);
+    }
+
+    bool ChunkColumn::recomputeSectionLOD(int sectionY)
+    {
+        Section* section = getSection(sectionY);
+        if (!section) {
+            return false;
+        }
+        auto& pool = world_->getContext().getSectionDataPool();
+        section->recomputeLOD(pool);
+        return true;
     }
 
     // ============================================================================
@@ -559,6 +599,9 @@ void ChunkColumn_operator_delete_old(void* ptr) {
     void ChunkColumn::updateHeight(int localX, int localZ, int worldY, uint16_t blockId)
     {
         int idx = (localZ << 4) | localX;
+        
+        // 获取 SectionDataPool
+        auto& pool = world_->getContext().getSectionDataPool();
 
         // 为每种高度图类型更新
         for (int typeIdx = 0; typeIdx < static_cast<int>(HeightmapType::COUNT); ++typeIdx)
@@ -599,7 +642,7 @@ void ChunkColumn_operator_delete_old(void* ptr) {
                     if (!section)
                         continue;
 
-                    int highestLocalY = section->findHighestOpaque(localX, localZ);
+                    int highestLocalY = section->findHighestOpaque(pool, localX, localZ);
                     if (highestLocalY != -1)
                     {
                         // 找到新的最高方块
@@ -631,6 +674,8 @@ void ChunkColumn_operator_delete_old(void* ptr) {
         //            在稀疏世界中远优于 O(256 * 2048)
 
         // 为每种高度图类型重新计算
+        auto& pool = world_->getContext().getSectionDataPool();
+
         for (int typeIdx = 0; typeIdx < static_cast<int>(HeightmapType::COUNT); ++typeIdx)
         {
             int16_t *heightmap = getHeightmapArray(static_cast<HeightmapType>(typeIdx));
@@ -654,7 +699,7 @@ void ChunkColumn_operator_delete_old(void* ptr) {
                         if (!section)
                             continue;
 
-                        int highestLocalY = section->findHighestOpaque(localX, localZ);
+                        int highestLocalY = section->findHighestOpaque(pool, localX, localZ);
                         if (highestLocalY != -1)
                         {
                             heightmap[idx] = static_cast<int16_t>((sectionY << 4) + highestLocalY + 1);
@@ -782,7 +827,7 @@ void ChunkColumn::resetGenerationState() {
     std::memset(completedMask_, 0, sizeof(completedMask_));
     
     // 重置所有 Section 的生成状态
-    auto& pool = SectionPool::getInstance();
+    auto& pool = world_->getContext().getSectionPool();
     for (int i = 0; i < SECTION_COUNT; ++i) {
         uint32_t handle = sectionHandles_[i];
         if (handle != SectionPool::INVALID_HANDLE) {
@@ -792,6 +837,43 @@ void ChunkColumn::resetGenerationState() {
             }
         }
     }
+}
+
+// ============================================================================
+// Section 网络编解码
+// ============================================================================
+
+int32_t ChunkColumn::encodeSection(int sectionY, uint8_t* outputBuffer, int32_t bufferSize) {
+    if (!outputBuffer || bufferSize <= 0) return -1;
+    
+    Section* section = getSection(sectionY);
+    if (!section) return -1;
+    
+    auto& sectionDataPool = world_->getContext().getSectionDataPool();
+    io::ByteBuffer buffer(outputBuffer, bufferSize);
+    
+    return io::SectionDirectCodec::encode(buffer, section, sectionDataPool);
+}
+
+int32_t ChunkColumn::decodeSection(int sectionY, const uint8_t* inputBuffer, int32_t bufferSize) {
+    if (!inputBuffer || bufferSize <= 0) return -1;
+    
+    Section* section = getSection(sectionY);
+    if (!section) return -1;
+    
+    auto& sectionDataPool = world_->getContext().getSectionDataPool();
+    io::ByteBuffer buffer(const_cast<uint8_t*>(inputBuffer), bufferSize);
+    
+    return io::SectionDirectCodec::decode(buffer, section, sectionDataPool);
+}
+
+int32_t ChunkColumn::calculateSectionEncodedSize(int sectionY) {
+    Section* section = getSection(sectionY);
+    if (!section) return -1;
+    
+    auto& sectionDataPool = world_->getContext().getSectionDataPool();
+    
+    return io::SectionDirectCodec::calculateEncodedSize(section, sectionDataPool);
 }
 
 // ============================================================================

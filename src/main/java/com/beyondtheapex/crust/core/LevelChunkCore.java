@@ -14,7 +14,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import java.lang.foreign.MemorySegment;
 
 /**
- * LevelChunkCore - 区块级别操作的核心业务逻辑
+ * LevelChunkCore - 区块级别操作的核心业务逻辑 (Column-based)
  * 
  * 重构后支持：
  * 1. BlockEntity NBT 存储（不含容器物品）
@@ -48,6 +48,15 @@ public class LevelChunkCore {
         return worldId;
     }
     
+    /**
+     * 获取指定位置的 ChunkColumn 指针
+     */
+    private MemorySegment getColumnPtr(BlockPos pos) {
+        int chunkX = pos.getX() >> 4;
+        int chunkZ = pos.getZ() >> 4;
+        return CrustChunk.getOrCreateColumnSegment(worldId, chunkX, chunkZ);
+    }
+    
     // ========================================================================
     // BlockEntity 存储
     // ========================================================================
@@ -65,9 +74,10 @@ public class LevelChunkCore {
         if (!shouldProcess()) return;
         
         BlockPos pos = blockEntity.getBlockPos();
-        int sx = pos.getX() >> 4;
-        int sy = pos.getY() >> 4;
-        int sz = pos.getZ() >> 4;
+        MemorySegment columnPtr = getColumnPtr(pos);
+        if (columnPtr == null) return;
+        
+        int sectionY = pos.getY() >> 4;
         int localX = pos.getX() & 0xF;
         int localY = pos.getY() & 0xF;
         int localZ = pos.getZ() & 0xF;
@@ -83,7 +93,7 @@ public class LevelChunkCore {
         int bufferSize = Math.max(estimatedSize * 2, 4096);
         
         MemorySegment scratchpad = CrustBlockEntity.allocBlockEntityScratchpad(
-            worldId, sx, sy, sz, bufferSize);
+            columnPtr, sectionY, bufferSize);
         
         if (scratchpad == null) {
             Crust.LOGGER.warn("[Crust] Failed to allocate scratchpad for BlockEntity at {}", pos);
@@ -95,7 +105,7 @@ public class LevelChunkCore {
             int actualSize = serializer.serialize(nbt);
             
             boolean success = CrustBlockEntity.commitBlockEntity(
-                worldId, sx, sy, sz, localX, localY, localZ, actualSize);
+                columnPtr, sectionY, localX, localY, localZ, actualSize);
             
             if (!success) {
                 Crust.LOGGER.warn("[Crust] Failed to commit BlockEntity at {}", pos);
@@ -104,12 +114,12 @@ public class LevelChunkCore {
             
             // 4. 如果是容器，同步物品数据
             if (blockEntity instanceof Container container) {
-                syncContainerToNative(container, worldId, sx, sy, sz, localX, localY, localZ);
+                syncContainerToNative(container, columnPtr, sectionY, localX, localY, localZ);
             }
             
         } catch (Exception e) {
             Crust.LOGGER.error("[Crust] Error serializing BlockEntity at {}: {}", pos, e.getMessage());
-            CrustBlockEntity.discardBlockEntityScratchpad(worldId, sx, sy, sz);
+            CrustBlockEntity.discardBlockEntityScratchpad(columnPtr, sectionY);
         }
     }
     
@@ -120,20 +130,21 @@ public class LevelChunkCore {
     public void removeBlockEntity(BlockPos pos) {
         if (!shouldProcess()) return;
         
-        int sx = pos.getX() >> 4;
-        int sy = pos.getY() >> 4;
-        int sz = pos.getZ() >> 4;
+        MemorySegment columnPtr = getColumnPtr(pos);
+        if (columnPtr == null) return;
+        
+        int sectionY = pos.getY() >> 4;
         int localX = pos.getX() & 0xF;
         int localY = pos.getY() & 0xF;
         int localZ = pos.getZ() & 0xF;
         
         // 先释放容器页
-        int pageId = CrustBlockEntity.getContainer(worldId, sx, sy, sz, localX, localY, localZ);
+        int pageId = CrustBlockEntity.getContainer(columnPtr, sectionY, localX, localY, localZ);
         if (pageId != CrustBlockEntity.INVALID_CONTAINER) {
-            CrustContainer.freePage(pageId);
+            CrustContainer.freePage(worldId, pageId);
         }
         
-        CrustBlockEntity.removeBlockEntity(worldId, sx, sy, sz, localX, localY, localZ);
+        CrustBlockEntity.removeBlockEntity(columnPtr, sectionY, localX, localY, localZ);
     }
     
     /**
@@ -143,15 +154,16 @@ public class LevelChunkCore {
     public BlockEntity loadBlockEntityFromNative(BlockPos pos, BlockState state) {
         if (worldId < 0) return null;
         
-        int sx = pos.getX() >> 4;
-        int sy = pos.getY() >> 4;
-        int sz = pos.getZ() >> 4;
+        MemorySegment columnPtr = getColumnPtr(pos);
+        if (columnPtr == null) return null;
+        
+        int sectionY = pos.getY() >> 4;
         int localX = pos.getX() & 0xF;
         int localY = pos.getY() & 0xF;
         int localZ = pos.getZ() & 0xF;
         
         MemorySegment nbtData = CrustBlockEntity.getBlockEntityNbt(
-            worldId, sx, sy, sz, localX, localY, localZ);
+            columnPtr, sectionY, localX, localY, localZ);
         
         if (nbtData == null) return null;
         
@@ -161,7 +173,7 @@ public class LevelChunkCore {
             
             // 恢复容器物品
             if (be instanceof Container container) {
-                int pageId = CrustBlockEntity.getContainer(worldId, sx, sy, sz, localX, localY, localZ);
+                int pageId = CrustBlockEntity.getContainer(columnPtr, sectionY, localX, localY, localZ);
                 if (pageId != CrustBlockEntity.INVALID_CONTAINER) {
                     syncContainerFromNative(pageId, container);
                 }
@@ -181,23 +193,22 @@ public class LevelChunkCore {
     /**
      * 同步 Minecraft Container → Native
      */
-    private void syncContainerToNative(Container container, int worldId, 
-                                        int sx, int sy, int sz,
-                                        int localX, int localY, int localZ) {
+    private void syncContainerToNative(Container container, MemorySegment columnPtr,
+                                        int sectionY, int localX, int localY, int localZ) {
         int size = container.getContainerSize();
         if (size <= 0) return;
         
         // 获取或分配容器页
-        int pageId = CrustBlockEntity.getContainer(worldId, sx, sy, sz, localX, localY, localZ);
+        int pageId = CrustBlockEntity.getContainer(columnPtr, sectionY, localX, localY, localZ);
         if (pageId == CrustBlockEntity.INVALID_CONTAINER) {
             // 计算合适的页大小
             int pageSize = getContainerPageSize(size);
-            pageId = CrustContainer.allocPage(pageSize, 0);
+            pageId = CrustContainer.allocPage(worldId, pageSize, 0);
             if (pageId == CrustContainer.INVALID_PAGE_ID) {
                 Crust.LOGGER.warn("[Crust] Failed to allocate container page for size {}", size);
                 return;
             }
-            CrustBlockEntity.setContainer(worldId, sx, sy, sz, localX, localY, localZ, pageId);
+            CrustBlockEntity.setContainer(columnPtr, sectionY, localX, localY, localZ, pageId);
         }
         
         // 同步每个槽位
@@ -213,7 +224,7 @@ public class LevelChunkCore {
     private void syncContainerFromNative(int pageId, Container container) {
         int size = container.getContainerSize();
         for (int i = 0; i < size; i++) {
-            CrustContainer.SlotData slot = CrustContainer.getSlot(pageId, i);
+            CrustContainer.SlotData slot = CrustContainer.getSlot(worldId, pageId, i);
             ItemStack stack = slotDataToItemStack(slot);
             container.setItem(i, stack);
         }
@@ -230,7 +241,7 @@ public class LevelChunkCore {
      */
     private void syncItemStackToSlot(ItemStack stack, int pageId, int slotIndex) {
         if (stack.isEmpty()) {
-            CrustContainer.clearSlot(pageId, slotIndex);
+            CrustContainer.clearSlot(worldId, pageId, slotIndex);
             return;
         }
         
@@ -250,7 +261,7 @@ public class LevelChunkCore {
         // TODO: 处理附魔等组件数据 → BlobStore
         // 暂时不处理，后续完善
         
-        CrustContainer.setSlot(pageId, slotIndex, itemId, count, flags, auxValue, extraRef);
+        CrustContainer.setSlot(worldId, pageId, slotIndex, itemId, count, flags, auxValue, extraRef);
     }
     
     /**

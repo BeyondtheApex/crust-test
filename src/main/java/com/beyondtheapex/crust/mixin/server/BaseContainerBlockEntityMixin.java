@@ -1,8 +1,10 @@
 package com.beyondtheapex.crust.mixin.server;
 
+import com.beyondtheapex.crust.CrustWorldManager;
 import com.beyondtheapex.crust.core.CrustContainerAccess;
 import com.beyondtheapex.crust.native_bridge.CrustContainerProxy;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Container;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
@@ -65,10 +67,16 @@ public abstract class BaseContainerBlockEntityMixin implements CrustContainerAcc
             
             if (size > 0) {
                 BlockEntity self = (BlockEntity)(Object)this;
-                BlockPos pos = self.getBlockPos();
-                int ownerId = pos != null ? pos.hashCode() : 0;
-                
-                ba_crust$containerProxy = CrustContainerProxy.create(size, ownerId);
+                Level level = self.getLevel();
+                if (level instanceof ServerLevel serverLevel) {
+                    int worldId = CrustWorldManager.getWorldId(serverLevel);
+                    if (worldId >= 0) {
+                        BlockPos pos = self.getBlockPos();
+                        int ownerId = pos != null ? pos.hashCode() : 0;
+                        
+                        ba_crust$containerProxy = CrustContainerProxy.create(worldId, size, ownerId);
+                    }
+                }
             }
         }
     }

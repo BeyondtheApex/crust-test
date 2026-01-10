@@ -5,8 +5,9 @@
 #include "generator/ChunkGenerator.h"
 #include "section/Section.h"
 #include "world/World.h"
+#include "world/WorldContext.h"
 #include "world/ChunkColumn.h"
-#include "sync/GlobalDirtyTracker.h"
+#include "sync/DirtyTracker.h"
 #include <algorithm>
 #include <cstring>  // for memset
 
@@ -45,11 +46,11 @@ GenerationResult ChunkGenerator::generateChunk(const GenerationContext& ctx,
             if (column) {
                 column->updateNonEmptyStatus(sy, true);
             }
-            // 标记 Chunk 需要保存
-            GlobalDirtyTracker::getInstance().markDirty(
-    DirtyType::UNSAVED, 
-    GlobalDirtyTracker::packSectionPos(ctx.chunkX, sy, ctx.chunkZ)
-);
+            // 标记 Chunk 需要保存 (使用 per-world DirtyTracker)
+            auto& context = ctx.world->getContext();
+            context.getDirtyTracker().markDirty(
+                DirtyType::UNSAVED, ctx.chunkX, sy, ctx.chunkZ
+            );
         }
     }
     
@@ -90,6 +91,7 @@ GenerationResult FlatChunkGenerator::generateSection(const GenerationContext& ct
     int layerStartY = settings_.baseY;
     
     // 遍历 Section 中的每个方块
+    auto& pool = ctx.world->getContext().getSectionDataPool();
     for (int localY = 0; localY < SECTION_SIZE; ++localY) {
         int worldY = sectionMinY + localY;
         int layerY = worldY - settings_.baseY;  // 相对于层起始的位置
@@ -99,7 +101,7 @@ GenerationResult FlatChunkGenerator::generateSection(const GenerationContext& ct
         if (blockId != 0) {  // 不是空气
             for (int localX = 0; localX < SECTION_SIZE; ++localX) {
                 for (int localZ = 0; localZ < SECTION_SIZE; ++localZ) {
-                    section->setBlock(localX, localY, localZ, blockId);
+                    section->setBlock(pool, localX, localY, localZ, blockId);
                     ++blocksGenerated;
                 }
             }

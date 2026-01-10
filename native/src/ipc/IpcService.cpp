@@ -5,11 +5,14 @@
  */
 
 #include "ipc/IpcService.h"
+#include "ipc/ProcessRegistry.h"
 #include "world/World.h"  // includes WorldManager
+#include "world/WorldContext.h"
 #include "memory/SectionPool.h"
 #include "memory/SectionDataPool.h"
 #include "memory/ChunkColumnPool.h"
 #include "memory/SharedMemoryArena.h"
+#include "memory/GlobalPools.h"
 #include <cstring>
 #include <vector>
 #include <chrono>
@@ -117,6 +120,9 @@ void IpcService::updateHeartbeat() {
     if (hdr) {
         hdr->serverHeartbeat.fetch_add(1, std::memory_order_release);
     }
+    
+    // 同时更新进程注册表的心跳
+    GlobalPools::getInstance().getProcessRegistry().updateHeartbeat();
 }
 
 // ============================================================================
@@ -168,14 +174,6 @@ uint32_t IpcService::processRequests(uint32_t maxRequests) {
                     
                     case IpcOpcode::SET_ACTIVE_WORLD:
                         handleSetActiveWorld(requestId, payload, payloadSize);
-                        break;
-                        
-                    case IpcOpcode::QUERY_CHUNK_HANDLES:
-                        handleQueryChunkHandles(world, requestId, payload, payloadSize);
-                        break;
-                        
-                    case IpcOpcode::LIST_LOADED_CHUNKS_RANGE:
-                        handleListLoadedChunksRange(world, requestId, payload, payloadSize);
                         break;
                         
                     case IpcOpcode::GET_WORLD_STATS:
@@ -240,87 +238,6 @@ void IpcService::handleSetActiveWorld(uint32_t requestId,
 }
 
 // ============================================================================
-// 批量查询区块句柄
-// ============================================================================
-
-void IpcService::handleQueryChunkHandles(World* world, uint32_t requestId,
-                                          const uint8_t* payload, uint32_t payloadSize) {
-    // 验证请求格式
-    if (payloadSize < 4) {
-        ringBuffer_.writeResponse(requestId, IpcStatus::INVALID_REQUEST, nullptr, 0);
-        return;
-    }
-    
-    uint32_t count;
-    std::memcpy(&count, payload, 4);
-    
-    // 验证负载大小
-    if (payloadSize < 4 + count * 8) {
-        ringBuffer_.writeResponse(requestId, IpcStatus::INVALID_REQUEST, nullptr, 0);
-        return;
-    }
-    
-    // 限制最大查询数量，避免响应缓冲区溢出
-    constexpr uint32_t MAX_QUERY = 4096;  // 64x64 区块
-    if (count > MAX_QUERY) count = MAX_QUERY;
-    
-    // 解析坐标
-    const int32_t* coords = reinterpret_cast<const int32_t*>(payload + 4);
-    
-    // 构造响应: [count:4][handle0:4][handle1:4]...
-    std::vector<uint8_t> response(4 + count * 4);
-    std::memcpy(response.data(), &count, 4);
-    uint32_t* outHandles = reinterpret_cast<uint32_t*>(response.data() + 4);
-    
-    // 查询每个区块
-    for (uint32_t i = 0; i < count; ++i) {
-        int32_t cx = coords[i * 2];
-        int32_t cz = coords[i * 2 + 1];
-        
-        const ChunkColumn* column = world ? world->getColumn(cx, cz) : nullptr;
-        if (column) {
-            // 获取句柄
-            outHandles[i] = ChunkColumnPool::getInstance().ptrToHandle(
-                const_cast<void*>(static_cast<const void*>(column)));
-        } else {
-            outHandles[i] = 0xFFFFFFFF;  // INVALID_HANDLE
-        }
-    }
-    
-    ringBuffer_.writeResponse(requestId, IpcStatus::OK, 
-                               response.data(), static_cast<uint32_t>(response.size()));
-}
-
-// ============================================================================
-// 列出范围内已加载区块
-// ============================================================================
-
-void IpcService::handleListLoadedChunksRange(World* world, uint32_t requestId,
-                                              const uint8_t* payload, uint32_t payloadSize) {
-    // 验证请求格式
-    if (payloadSize < sizeof(ListChunksRangeRequest)) {
-        ringBuffer_.writeResponse(requestId, IpcStatus::INVALID_REQUEST, nullptr, 0);
-        return;
-    }
-    
-    ListChunksRangeRequest req;
-    std::memcpy(&req, payload, sizeof(req));
-    
-    if (!world) {
-        // 返回空列表
-        uint32_t count = 0;
-        ringBuffer_.writeResponse(requestId, IpcStatus::OK, &count, sizeof(count));
-        return;
-    }
-    
-    // 注意: 此API已弃用，现在推荐使用 queryChunkHandles 批量查询
-    // 客户端计算视口内区块坐标，然后调用 queryChunkHandles 批量查询
-    // 返回空列表以保持向后兼容
-    uint32_t count = 0;
-    ringBuffer_.writeResponse(requestId, IpcStatus::OK, &count, sizeof(count));
-}
-
-// ============================================================================
 // 获取世界统计
 // ============================================================================
 
@@ -343,13 +260,13 @@ void IpcService::handleGetWorldStats(World* world, uint32_t requestId) {
         stats.loadedChunks = stats.loadedSections / 24;  // 估算
         stats.worldId = world->getWorldId();
         stats.isConnected = 1;
-    }
-    
-    // 从共享内存获取内存使用情况
-    auto& sharedArena = memory::SharedMemoryArena::getInstance();
-    if (sharedArena.isInitialized()) {
-        stats.usedMemory = sharedArena.getAllocatedSize();
-        stats.totalPoolMemory = sharedArena.getTotalSize();
+        
+        // 从 Per-World 共享内存获取内存使用情况
+        auto& sharedArena = world->getContext().getSharedMemory();
+        if (sharedArena.isInitialized()) {
+            stats.usedMemory = sharedArena.getAllocatedSize();
+            stats.totalPoolMemory = sharedArena.getTotalSize();
+        }
     }
     
     ringBuffer_.writeResponse(requestId, IpcStatus::OK, &stats, sizeof(stats));
@@ -372,43 +289,48 @@ void IpcService::handleGetPoolStats(uint32_t requestId) {
     
     std::vector<PoolStatsEntry> entries;
     
-    // Section Pool
-    {
-        auto stats = SectionPool::getInstance().getStats();
-        PoolStatsEntry entry{};
-        std::strncpy(entry.name, "SectionPool", sizeof(entry.name) - 1);
-        entry.allocatedBytes = stats.memoryUsed;
-        entry.usedBytes = stats.activeSlots * SectionPool::SLOT_SIZE;
-        entry.allocatedSlots = static_cast<uint32_t>(stats.totalCapacity);
-        entry.usedSlots = static_cast<uint32_t>(stats.activeSlots);
-        entry.slotSize = SectionPool::SLOT_SIZE;
-        entries.push_back(entry);
-    }
-    
-    // SectionData Pool
-    {
-        auto stats = SectionDataPool::getInstance().getStats();
-        PoolStatsEntry entry{};
-        std::strncpy(entry.name, "SectionDataPool", sizeof(entry.name) - 1);
-        entry.allocatedBytes = stats.memoryUsed;
-        entry.usedBytes = stats.activeSlots * SectionDataPool::SLOT_SIZE;
-        entry.allocatedSlots = static_cast<uint32_t>(stats.totalCapacity);
-        entry.usedSlots = static_cast<uint32_t>(stats.activeSlots);
-        entry.slotSize = SectionDataPool::SLOT_SIZE;
-        entries.push_back(entry);
-    }
-    
-    // ChunkColumn Pool
-    {
-        auto stats = ChunkColumnPool::getInstance().getStats();
-        PoolStatsEntry entry{};
-        std::strncpy(entry.name, "ChunkColumnPool", sizeof(entry.name) - 1);
-        entry.allocatedBytes = stats.memoryUsed;
-        entry.usedBytes = stats.activeSlots * ChunkColumnLayout::SLOT_SIZE;
-        entry.allocatedSlots = static_cast<uint32_t>(stats.totalCapacity);
-        entry.usedSlots = static_cast<uint32_t>(stats.activeSlots);
-        entry.slotSize = static_cast<uint32_t>(ChunkColumnLayout::SLOT_SIZE);
-        entries.push_back(entry);
+    // 从 activeWorld_ 获取 per-world 池统计
+    if (activeWorld_) {
+        auto& ctx = activeWorld_->getContext();
+        
+        // Section Pool
+        {
+            auto stats = ctx.getSectionPool().getStats();
+            PoolStatsEntry entry{};
+            std::strncpy(entry.name, "SectionPool", sizeof(entry.name) - 1);
+            entry.allocatedBytes = stats.memoryUsed;
+            entry.usedBytes = stats.activeSlots * SectionPool::SLOT_SIZE;
+            entry.allocatedSlots = static_cast<uint32_t>(stats.totalCapacity);
+            entry.usedSlots = static_cast<uint32_t>(stats.activeSlots);
+            entry.slotSize = SectionPool::SLOT_SIZE;
+            entries.push_back(entry);
+        }
+        
+        // SectionData Pool
+        {
+            auto stats = ctx.getSectionDataPool().getStats();
+            PoolStatsEntry entry{};
+            std::strncpy(entry.name, "SectionDataPool", sizeof(entry.name) - 1);
+            entry.allocatedBytes = stats.memoryUsed;
+            entry.usedBytes = stats.activeSlots * SectionDataPool::SLOT_SIZE;
+            entry.allocatedSlots = static_cast<uint32_t>(stats.totalCapacity);
+            entry.usedSlots = static_cast<uint32_t>(stats.activeSlots);
+            entry.slotSize = SectionDataPool::SLOT_SIZE;
+            entries.push_back(entry);
+        }
+        
+        // ChunkColumn Pool
+        {
+            auto stats = ctx.getChunkColumnPool().getStats();
+            PoolStatsEntry entry{};
+            std::strncpy(entry.name, "ChunkColumnPool", sizeof(entry.name) - 1);
+            entry.allocatedBytes = stats.memoryUsed;
+            entry.usedBytes = stats.activeSlots * ChunkColumnLayout::SLOT_SIZE;
+            entry.allocatedSlots = static_cast<uint32_t>(stats.totalCapacity);
+            entry.usedSlots = static_cast<uint32_t>(stats.activeSlots);
+            entry.slotSize = static_cast<uint32_t>(ChunkColumnLayout::SLOT_SIZE);
+            entries.push_back(entry);
+        }
     }
     
     // 构造响应: [count:4][PoolStatsEntry × count]

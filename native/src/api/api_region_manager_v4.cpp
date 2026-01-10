@@ -7,8 +7,9 @@
 #include "crust_api.h"
 #include "io/CrustRegionManagerV4.h"
 #include "world/World.h"
+#include "world/WorldContext.h"
 #include "world/ChunkColumn.h"
-#include "sync/GlobalDirtyTracker.h"
+#include "sync/DirtyTracker.h"
 #include "Logger.h"
 #include "ankerl/unordered_dense.h"
 #include <unordered_map>
@@ -22,7 +23,7 @@ static const char* const LOG_CAT = "RegionManagerV4";
 using crust::World;
 using crust::WorldManager;
 using crust::ChunkColumn;
-using crust::GlobalDirtyTracker;
+using crust::DirtyTracker;
 using crust::DirtyType;
 using crust::io::RegionManagerV4;
 using crust::io::CompressionConfig;
@@ -234,12 +235,14 @@ CRUST_API int crust_saveRegion(int managerId, int worldId,
 }
 
 // ============================================================================
-// 基于 GlobalDirtyTracker 的保存 API
+// 基于 Per-World DirtyTracker 的保存 API
 // ============================================================================
 
 CRUST_API int crust_hasDirtySections(int worldId) {
-    (void)worldId;  // 保留用于未来多世界支持
-    return GlobalDirtyTracker::getInstance().getDirtyCount(DirtyType::UNSAVED) > 0 ? 1 : 0;
+    World* world = static_cast<World*>(WorldManager::getInstance().getWorld(worldId));
+    if (!world) return 0;
+    
+    return world->getContext().getDirtyTracker().getDirtyCount(DirtyType::UNSAVED) > 0 ? 1 : 0;
 }
 
 CRUST_API int crust_saveDirtySections(int managerId, int worldId) {
@@ -252,9 +255,11 @@ CRUST_API int crust_saveDirtySections(int managerId, int worldId) {
         
         World* world = static_cast<World*>(WorldManager::getInstance().getWorld(worldId));
         if (!world) {
-            LOG_ERROR(LOG_CAT, "crust_saveDirtySections: world %d not found", worldId);
+            LOG_ERROR(LOG_CAT, "crust_saveDirtySections: world %d not found or no context", worldId);
             return -1;
         }
+        
+        auto& dirtyTracker = world->getContext().getDirtyTracker();
         
         // 循环处理所有脏 Section（每次最多 81920 个）
         constexpr int MAX_BATCH = 81920;
@@ -265,7 +270,7 @@ CRUST_API int crust_saveDirtySections(int managerId, int worldId) {
         
         // 循环直到消耗完所有脏位置
         while (true) {
-            int count = GlobalDirtyTracker::getInstance().consumeDirtyPositions(
+            int count = dirtyTracker.consumeDirtyPositions(
                 DirtyType::UNSAVED, dirtyPositions, MAX_BATCH
             );
             
@@ -278,7 +283,7 @@ CRUST_API int crust_saveDirtySections(int managerId, int worldId) {
             // 按 Chunk 坐标聚合
             for (int i = 0; i < count; ++i) {
                 int sx, sy, sz;
-                GlobalDirtyTracker::unpackSectionPos(dirtyPositions[i], sx, sy, sz);
+                DirtyTracker::unpackSectionPos(dirtyPositions[i], sx, sy, sz);
                 // Section 坐标的 X/Z 就是 Chunk 坐标
                 int64_t chunkKey = (static_cast<int64_t>(sx) & 0xFFFFFFFF) | 
                                    ((static_cast<int64_t>(sz) & 0xFFFFFFFF) << 32);

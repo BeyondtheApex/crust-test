@@ -17,18 +17,20 @@ import java.lang.foreign.MemorySegment;
 public interface ICrustSection {
     
     /**
-     * [新] 直接绑定到 C++ Section 指针（带坐标）
+     * [新] 直接绑定到 C++ Section 指针（带坐标和 Column 指针）
      * 
      * 这是推荐的绑定方式，由 Chunk 批量获取指针后调用。
+     * Column 指针用于 Column-based API 调用。
      * 坐标用于网络编码时获取 sectionHandle。
      * 
-     * @param sectionPtr C++ Section 指针（从 CrustChunk.ensureColumnAndGetSections 获取）
+     * @param columnPtr C++ Column 指针（从 CrustChunk.bindChunk 获取）
+     * @param sectionPtr C++ Section 指针
      * @param worldId 世界 ID
      * @param sx Section X
      * @param sy Section Y
      * @param sz Section Z
      */
-    void ba_crust$bindDirectWithCoords(MemorySegment sectionPtr, int worldId, int sx, int sy, int sz);
+    void ba_crust$bindDirectWithCoords(MemorySegment columnPtr, MemorySegment sectionPtr, int worldId, int sx, int sy, int sz);
     
     /**
      * [新] 直接绑定到 C++ Section 指针（无坐标）

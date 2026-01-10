@@ -275,6 +275,10 @@ set(CRUST_SOURCES
     # src/memory/SectionDataPool.cpp  # 已废弃，移至 deprecated/，使用 FixedObjectPool 模板实现
     # src/memory/SectionPool.cpp  # 已迁移到头文件，使用 FixedObjectPool 实现
     # src/memory/ChunkColumnPool.cpp  # 已迁移到头文件，使用 FixedObjectPool 实现
+    # Per-World Pool 实例构造函数实现 (新)
+    src/memory/SectionPool.cpp
+    src/memory/SectionDataPool.cpp
+    src/memory/ChunkColumnPool.cpp
     src/memory/SWMRNibbleArray.cpp
     src/memory/SectionTickData.cpp
     src/memory/SectionEntityData.cpp
@@ -289,6 +293,7 @@ set(CRUST_SOURCES
     src/ipc/IpcRingBuffer.cpp
     src/ipc/IpcService.cpp
     src/ipc/IpcWatchdog.cpp
+    src/ipc/ProcessRegistry.cpp
     
     # Scheduler 模块
     src/scheduler/TickScheduler.cpp
@@ -297,15 +302,18 @@ set(CRUST_SOURCES
     # src/spatial/SectionIndex.cpp  # 暂时不用,依赖旧 API
     
     # Sync 模块
-    # src/sync/DirtyTracker.cpp  # 已废弃
+    # src/sync/DirtyTracker.cpp  # 已废弃 (旧版本)
     # src/sync/TypedDirtyTracker.cpp  # 已废弃，使用 GlobalDirtyTracker
-    src/sync/GlobalDirtyTracker.cpp
+    # src/sync/GlobalDirtyTracker.cpp
     src/sync/SharedDirtyTracker.cpp
+    src/sync/DirtyTracker.cpp           # Per-World DirtyTracker (新)
     
     # World 模块
     src/world/World.cpp
+    src/world/WorldContext.cpp          # Per-World 资源管理 (新)
     src/world/ChunkColumn.cpp
-    src/world/SharedRegionTable.cpp
+    # src/world/SharedRegionTable.cpp  # 已废弃，使用 Per-World RegionTable
+    src/world/RegionTable.cpp           # Per-World RegionTable (新)
     
     # Generation 模块 (Section 粒度地形生成)
     # 注意：SectionDependency 已移至 Java 侧实现，C++ 端不再需要
@@ -343,6 +351,7 @@ set(CRUST_SOURCES
     src/api/api_world.cpp
     src/api/api_block.cpp
     src/api/api_section.cpp
+    src/api/api_column.cpp
     src/api/api_handle.cpp
     src/api/api_misc.cpp
     src/api/api_generator.cpp

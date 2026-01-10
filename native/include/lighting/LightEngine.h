@@ -36,6 +36,7 @@ namespace crust {
 class World;
 class ChunkColumn;
 class Section;
+class SectionDataPool;  // Per-World SectionData 对象池
 
 // ============================================================================
 // Nibble 访问辅助 (半字节存储)
@@ -494,8 +495,9 @@ private:
      * 检查边界单个方块的光照一致性
      * @param section1 第一个方块所在的Section
      * @param section2 第二个方块所在的Section
+     * @param pool SectionDataPool 引用
      */
-    void checkEdgeBlock(Section* section1, Section* section2,
+    void checkEdgeBlock(SectionDataPool& pool, Section* section1, Section* section2,
                         int x1, int y1, int z1, 
                         int x2, int y2, int z2, int direction);
     

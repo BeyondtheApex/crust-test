@@ -10,6 +10,10 @@
  * - TLS 缓存 + 分片粘性提高局部性
  * - 支持 32位句柄节省内存
  * - Java 安全句柄 API
+ * 
+ * Per-World 模式:
+ * - 每个 World 拥有独立的 SectionPool 实例
+ * - 通过 WorldContext.getSectionPool() 获取
  */
 
 #ifndef CRUST_SECTION_POOL_H
@@ -24,8 +28,9 @@
 
 namespace crust {
 
-// 前向声明 Section
+// 前向声明
 class Section;
+namespace memory { class SharedMemoryArena; }
 
 /**
  * Section 线程局部缓存 (兼容性别名)
@@ -36,7 +41,9 @@ using SectionThreadLocalCache = PoolThreadLocalCache<64>;
 /**
  * Section 对象池
  * 
- * 单例模式,全局共享
+ * Per-World 模式: 每个 World 拥有独立的 SectionPool
+ * 通过 WorldContext.getSectionPool() 获取
+ * 
  * 内部使用 FixedObjectPool<Section> 实现
  */
 class SectionPool {
@@ -48,11 +55,11 @@ public:
     /** 每个 slot 的大小 (Section 64B 对齐) */
     static constexpr size_t SLOT_SIZE = 64;
     
-    /** 每个 Arena 包含的 slot 数量 */
-    static constexpr size_t SLOTS_PER_ARENA = 4096;
+    /** Arena 总大小 - 4MB (最大 65536 slots/arena，64B * 65536 = 4MB) */
+    static constexpr size_t ARENA_SIZE = 4 * 1024 * 1024;  // 4MB
     
-    /** Arena 总大小 */
-    static constexpr size_t ARENA_SIZE = SLOTS_PER_ARENA * SLOT_SIZE;  // 256KB
+    /** 每个 Arena 包含的 slot 数量 */
+    static constexpr size_t SLOTS_PER_ARENA = ARENA_SIZE / SLOT_SIZE;
     
     /** 无效句柄常量 */
     static constexpr uint32_t INVALID_HANDLE = 0xFFFFFFFF;
@@ -62,15 +69,22 @@ public:
     // EnableGeneration = false（不启用 generation 验证，信任链由 ChunkColumn 验证）
     using InternalPool = FixedObjectPool<Section, SLOT_SIZE, ARENA_SIZE, 64, true>;
 
-    
     // ========================================================================
-    // 单例访问
+    // 构造函数 (实例模式)
     // ========================================================================
     
-    static SectionPool& getInstance() {
-        static SectionPool instance;
-        return instance;
-    }
+    /**
+     * 创建 Per-World SectionPool 实例
+     * @param sharedMemory 可选的共享内存 Arena (nullptr 使用 mimalloc)
+     * @param arenaSize 每个 Arena 的大小 (字节)
+     */
+    explicit SectionPool(memory::SharedMemoryArena* sharedMemory = nullptr,
+                         size_t arenaSize = ARENA_SIZE);
+    
+    /**
+     * 析构函数
+     */
+    ~SectionPool();
     
     // 禁止拷贝和赋值
     SectionPool(const SectionPool&) = delete;
@@ -115,10 +129,10 @@ public:
     // ========================================================================
     
     /**
-     * 设置是否使用共享内存 (必须在 initialize 之前调用)
+     * 设置共享内存 (Per-World 模式，在构造函数中调用)
      */
-    void setSharedMemoryMode(bool useShared) {
-        pool_.setSharedMemoryMode(useShared, memory::SharedPoolId::SECTION_POOL);
+    void setSharedMemory(memory::SharedMemoryArena* arena) {
+        pool_.setSharedMemory(arena, memory::SharedPoolId::SECTION_POOL);
     }
     
     /**
@@ -278,17 +292,12 @@ public:
     }
 
 private:
-    SectionPool() {
-        // 不自动初始化，与原始行为保持一致
-        // 由外部调用 initialize() 时初始化
-    }
-    
-    ~SectionPool() {
-        pool_.cleanup();
-    }
-    
     // 内部池实例
     InternalPool pool_;
+    
+    // Per-World 资源
+    memory::SharedMemoryArena* sharedMemory_;
+    size_t arenaSize_;
 };
 
 } // namespace crust

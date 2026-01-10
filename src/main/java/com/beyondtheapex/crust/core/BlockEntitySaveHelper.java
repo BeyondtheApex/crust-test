@@ -1,10 +1,14 @@
 package com.beyondtheapex.crust.core;
 
 import com.beyondtheapex.crust.Crust;
+import com.beyondtheapex.crust.CrustWorldManager;
 import com.beyondtheapex.crust.native_bridge.CrustBlockEntity;
+import com.beyondtheapex.crust.native_bridge.CrustChunk;
 import com.beyondtheapex.crust.native_bridge.NativeLoader;
+import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtIo;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 
@@ -14,7 +18,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 
 /**
- * BlockEntitySaveHelper - BlockEntity NBT 保存辅助类
+ * BlockEntitySaveHelper - BlockEntity NBT 保存辅助类 (Column-based)
  * 
  * 在 BlockEntity 序列化时调用，将完整 NBT（除容器物品外）写入 C++ BlobStore
  * 
@@ -32,8 +36,10 @@ public class BlockEntitySaveHelper {
      * 
      * @param blockEntity Java BlockEntity 对象
      * @param nbt 已序列化的完整 NBT（saveWithFullMetadata 的结果）
-     * @param worldId 世界 ID
-     * @param sx, sy, sz Section 坐标
+     * @param worldId 世界 ID（用于获取 columnPtr）
+     * @param sx Section X 坐标（等于 chunkX）
+     * @param sy Section Y 坐标
+     * @param sz Section Z 坐标（等于 chunkZ）
      * @param handle C++ handle
      * @return 成功返回 true
      */
@@ -45,6 +51,10 @@ public class BlockEntitySaveHelper {
         
         Level level = blockEntity.getLevel();
         if (level == null || level.isClientSide()) return false;
+        
+        // 获取 columnPtr
+        MemorySegment columnPtr = CrustChunk.getColumnSegment(worldId, sx, sz);
+        if (columnPtr == null) return false;
         
         try {
             // 1. 复制 NBT（避免修改原始数据）
@@ -66,7 +76,7 @@ public class BlockEntitySaveHelper {
                 MemorySegment.copy(nbtBytes, 0, nbtSegment, 
                     java.lang.foreign.ValueLayout.JAVA_BYTE, 0, nbtBytes.length);
                 
-                return CrustBlockEntity.updateNbtByHandle(worldId, sx, sy, sz, 
+                return CrustBlockEntity.updateNbtByHandle(columnPtr, sy, 
                     handle, nbtSegment, nbtBytes.length);
             }
         } catch (Throwable e) {

@@ -1,5 +1,7 @@
 /**
  * UnifiedComplexDataStore 实现
+ * 
+ * Per-World 存储，由 WorldContext 管理生命周期
  */
 
 #include "memory/UnifiedComplexDataStore.h"
@@ -7,10 +9,8 @@
 
 namespace crust {
 
-UnifiedComplexDataStore& UnifiedComplexDataStore::instance() {
-    static UnifiedComplexDataStore inst;
-    return inst;
-}
+// 移除全局单例 - 现在由 WorldContext 创建和管理
+// UnifiedComplexDataStore& UnifiedComplexDataStore::instance() { ... }
 
 UnifiedComplexDataStore::UnifiedComplexDataStore() = default;
 

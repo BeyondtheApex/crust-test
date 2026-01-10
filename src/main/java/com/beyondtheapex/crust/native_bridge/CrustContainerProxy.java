@@ -25,6 +25,9 @@ import java.util.Objects;
 @SuppressWarnings("preview")
 public class CrustContainerProxy extends NonNullList<ItemStack> {
     
+    /** 世界 ID */
+    private final int worldId;
+    
     /** C++ 容器页 ID */
     private final int pageId;
     
@@ -37,13 +40,15 @@ public class CrustContainerProxy extends NonNullList<ItemStack> {
     /**
      * 创建容器代理
      * 
+     * @param worldId 世界 ID
      * @param pageId C++ 容器页 ID
      * @param size 容器大小
      */
-    public CrustContainerProxy(int pageId, int size) {
+    public CrustContainerProxy(int worldId, int pageId, int size) {
         // 传入空列表和 EMPTY 作为默认值
         // 实际数据存储在 C++，这里的列表只是占位符
         super(Collections.emptyList(), ItemStack.EMPTY);
+        this.worldId = worldId;
         this.pageId = pageId;
         this.containerSize = size;
     }
@@ -51,16 +56,17 @@ public class CrustContainerProxy extends NonNullList<ItemStack> {
     /**
      * 创建容器代理并分配 C++ 内存
      * 
+     * @param worldId 世界 ID
      * @param size 容器大小 (5/9/27/54)
      * @param ownerId 所有者 ID (用于追踪)
      * @return 代理对象，分配失败返回 null
      */
-    public static CrustContainerProxy create(int size, int ownerId) {
-        int pageId = CrustContainer.allocPage(size, ownerId);
+    public static CrustContainerProxy create(int worldId, int size, int ownerId) {
+        int pageId = CrustContainer.allocPage(worldId, size, ownerId);
         if (pageId == CrustContainer.INVALID_PAGE_ID) {
             return null;
         }
-        return new CrustContainerProxy(pageId, size);
+        return new CrustContainerProxy(worldId, pageId, size);
     }
     
     /**
@@ -88,7 +94,7 @@ public class CrustContainerProxy extends NonNullList<ItemStack> {
     public ItemStack get(int index) {
         checkIndex(index);
         
-        CrustContainer.SlotData slot = CrustContainer.getSlot(pageId, index);
+        CrustContainer.SlotData slot = CrustContainer.getSlot(worldId, pageId, index);
         if (slot == null || slot.isEmpty()) {
             return ItemStack.EMPTY;
         }
@@ -106,7 +112,7 @@ public class CrustContainerProxy extends NonNullList<ItemStack> {
         
         // 设置新值
         if (stack.isEmpty()) {
-            CrustContainer.clearSlot(pageId, index);
+            CrustContainer.clearSlot(worldId, pageId, index);
         } else {
             itemStackToSlot(stack, index);
         }
@@ -116,13 +122,13 @@ public class CrustContainerProxy extends NonNullList<ItemStack> {
     
     @Override
     public void clear() {
-        CrustContainer.clearAll(pageId);
+        CrustContainer.clearAll(worldId, pageId);
     }
     
     @Override
     public boolean isEmpty() {
         for (int i = 0; i < containerSize; i++) {
-            CrustContainer.SlotData slot = CrustContainer.getSlot(pageId, i);
+            CrustContainer.SlotData slot = CrustContainer.getSlot(worldId, pageId, i);
             if (slot != null && !slot.isEmpty()) {
                 return false;
             }
@@ -161,7 +167,7 @@ public class CrustContainerProxy extends NonNullList<ItemStack> {
         
         // 从 BlobStore 恢复组件数据 (附魔, 自定义名称等)
         if ((slot.flags() & AuxValueStrategy.FLAG_HAS_DATA) != 0 && slot.extraRef() != 0 && registries != null) {
-            ItemComponentSerializer.deserializeFromBlob(stack, slot.extraRef(), registries);
+            ItemComponentSerializer.deserializeFromBlob(stack, worldId, slot.extraRef(), registries);
         }
         
         return stack;
@@ -172,7 +178,7 @@ public class CrustContainerProxy extends NonNullList<ItemStack> {
      */
     private void itemStackToSlot(ItemStack stack, int slotIndex) {
         if (stack.isEmpty()) {
-            CrustContainer.clearSlot(pageId, slotIndex);
+            CrustContainer.clearSlot(worldId, pageId, slotIndex);
             return;
         }
         
@@ -195,13 +201,13 @@ public class CrustContainerProxy extends NonNullList<ItemStack> {
         // 序列化其他组件到 BlobStore
         int extraRef = 0;
         if (registries != null) {
-            extraRef = ItemComponentSerializer.serializeToBlob(stack, registries);
+            extraRef = ItemComponentSerializer.serializeToBlob(worldId, stack, registries);
         }
         
         // 构建 flags（包含 aux_type 和 AUX_VALID）
         int flags = AuxValueStrategy.buildFlags(stack, auxType, extraRef != 0);
         
-        CrustContainer.setSlot(pageId, slotIndex, itemId, count, flags, auxValue, extraRef);
+        CrustContainer.setSlot(worldId, pageId, slotIndex, itemId, count, flags, auxValue, extraRef);
     }
     
     // ========================================================================
@@ -213,7 +219,7 @@ public class CrustContainerProxy extends NonNullList<ItemStack> {
      * 调用者需要确保在 BlockEntity 被移除时调用此方法
      */
     public void release() {
-        CrustContainer.freePage(pageId);
+        CrustContainer.freePage(worldId, pageId);
     }
     
     /**

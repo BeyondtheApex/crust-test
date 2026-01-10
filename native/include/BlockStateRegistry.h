@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <cstring>
 #include <atomic>
+#include <string>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -53,11 +54,9 @@ constexpr uint32_t BLOCK_REGISTRY_VERSION = 1;
 constexpr size_t MAX_BLOCK_STATES = 65536;
 constexpr size_t MAP_COLOR_PALETTE_SIZE = 64;  // Minecraft MapColor 有 64 种
 
-#ifdef _WIN32
-constexpr const char* BLOCK_REGISTRY_SHM_NAME = "Local\\crust_block_registry";
-#else
-constexpr const char* BLOCK_REGISTRY_SHM_NAME = "/crust_block_registry";
-#endif
+// 注意：共享内存名称现在动态生成，包含 PID
+// 格式: "Local\\crust_block_registry_{pid}" (Windows)
+// 格式: "/crust_block_registry_{pid}" (POSIX)
 
 // ============================================================================
 // 方块属性位标记
@@ -311,11 +310,17 @@ public:
      */
     const SharedBlockRegistry* getSharedData() const { return data_; }
     
+    /**
+     * 获取共享内存名称 (供 GUI/ProcessRegistry 使用)
+     */
+    const std::string& getSharedMemoryName() const { return shmName_; }
+    
 private:
     BlockStateRegistry();
     ~BlockStateRegistry();
     
     SharedBlockRegistry* data_ = nullptr;
+    std::string shmName_;  // 动态共享内存名称
     
 #ifdef _WIN32
     HANDLE hMapFile_ = nullptr;

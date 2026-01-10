@@ -2,7 +2,6 @@
 #include "io/VarInt.h"
 #include "io/NetworkPalette.h"
 #include "io/SectionDirectCodec.h"
-#include "memory/SectionPool.h"
 
 using namespace crust;
 using namespace crust::io;
@@ -11,122 +10,9 @@ using namespace crust::io;
 static constexpr int LIGHT_DATA_SIZE = 2048;
 
 // ============================================================================
-// Section 直接编解码 (使用 C++ Section 数据，通过 Java 安全句柄)
+// 注意：独立的 Section 编码 API (crust_encodeSectionByPtr/crust_calculateEncodedSizeByPtr) 已移除。
+// Section 的编码现在通过 ChunkColumn 进行，以确保正确的 Per-World 池隔离。
 // ============================================================================
-
-extern "C" int32_t crust_encodeSectionDirect(
-    uint8_t* outputBuffer,
-    int32_t outputBufferSize,
-    uint32_t sectionHandle
-) {
-        if (!outputBuffer) return -10;
-        
-        Section* section = SectionPool::getInstance().getByJavaHandle(static_cast<int>(sectionHandle));
-        if (!section) return -20;  // 句柄无效
-        
-        ByteBuffer buffer(outputBuffer, outputBufferSize);
-        int result = SectionDirectCodec::encode(buffer, section);
-        if (result < 0) return -30 + result;  // 编码失败，返回 -31 等
-        return result;
-}
-
-extern "C" int32_t crust_decodeSectionDirect(
-    const uint8_t* inputBuffer,
-    int32_t inputBufferSize,
-    uint32_t sectionHandle
-) {
-        if (!inputBuffer) {
-            return -1;
-        }
-        
-        Section* section = SectionPool::getInstance().getByJavaHandle(static_cast<int>(sectionHandle));
-        if (!section) {
-            return -2;
-        }
-        
-        // 确保 Section 已 inflate
-        SectionData* data = section->ensureInflated();
-        if (!data) {
-            return -6;
-        }
-        
-        ByteBuffer buffer(const_cast<uint8_t*>(inputBuffer), inputBufferSize);
-    return SectionDirectCodec::decode(buffer, section);
-}
-
-extern "C" int32_t crust_calculateSectionEncodedSizeDirect(uint32_t sectionHandle) {
-        Section* section = SectionPool::getInstance().getByJavaHandle(static_cast<int>(sectionHandle));
-        if (!section) {
-            return -1;
-        }
-        
-        return SectionDirectCodec::calculateEncodedSize(section);
-}
-
-// ============================================================================
-// Section 网络编码 (使用指针)
-// ============================================================================
-
-extern "C" int32_t crust_calculateEncodedSizeByPtr(void* sectionPtr) {
-    if (!sectionPtr) return -1;
-    
-    Section* section = static_cast<Section*>(sectionPtr);
-    return SectionDirectCodec::calculateEncodedSize(section);
-}
-
-extern "C" int32_t crust_encodeSectionByPtr(
-    void* sectionPtr,
-    uint8_t* outputBuffer,
-    int32_t outputBufferSize
-) {
-    if (!sectionPtr || !outputBuffer) return -10;
-    
-    Section* section = static_cast<Section*>(sectionPtr);
-    ByteBuffer buffer(outputBuffer, outputBufferSize);
-    int result = SectionDirectCodec::encode(buffer, section);
-    if (result < 0) return -30 + result;
-    return result;
-}
-
-// ============================================================================
-// 光照数据直接访问
-// ============================================================================
-
-extern "C" const uint8_t* crust_getBlockLightDataDirect(uint32_t sectionHandle) {
-    Section* section = SectionPool::getInstance().getByJavaHandle(static_cast<int>(sectionHandle));
-    if (!section) return nullptr;
-    
-    SectionData* data = section->getSectionData();
-    return LightDirectCodec::getBlockLightData(data);
-}
-
-extern "C" const uint8_t* crust_getSkyLightDataDirect(uint32_t sectionHandle) {
-    Section* section = SectionPool::getInstance().getByJavaHandle(static_cast<int>(sectionHandle));
-    if (!section) return nullptr;
-    
-    SectionData* data = section->getSectionData();
-    return LightDirectCodec::getSkyLightData(data);
-}
-
-extern "C" void crust_setBlockLightDataDirect(uint32_t sectionHandle, const uint8_t* lightData) {
-    if (!lightData) return;
-    
-    Section* section = SectionPool::getInstance().getByJavaHandle(static_cast<int>(sectionHandle));
-    if (!section) return;
-    
-    SectionData* data = section->ensureInflated();
-    LightDirectCodec::setBlockLightData(data, lightData);
-}
-
-extern "C" void crust_setSkyLightDataDirect(uint32_t sectionHandle, const uint8_t* lightData) {
-    if (!lightData) return;
-    
-    Section* section = SectionPool::getInstance().getByJavaHandle(static_cast<int>(sectionHandle));
-    if (!section) return;
-    
-    SectionData* data = section->ensureInflated();
-    LightDirectCodec::setSkyLightData(data, lightData);
-}
 
 // ============================================================================
 // Section 通用编解码 (使用外部数组，兼容旧接口)
@@ -278,4 +164,77 @@ extern "C" int32_t crust_readVarInt(const uint8_t* buffer, int32_t bufferSize, i
     ByteBuffer buf(const_cast<uint8_t*>(buffer), bufferSize);
     if (!buf.readVarInt(*value)) return -1;
     return static_cast<int32_t>(buf.getPosition());
+}
+
+// ============================================================================
+// Column Section 编解码 API (通过 ChunkColumn 指针访问)
+// ============================================================================
+
+#include "world/ChunkColumn.h"
+#include "world/World.h"
+
+extern "C" int32_t crust_encodeColumnSection(
+    void* columnPtr,
+    int sectionY,
+    uint8_t* outputBuffer,
+    int32_t bufferSize
+) {
+    if (!columnPtr || !outputBuffer || bufferSize <= 0) return -1;
+    
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    Section* section = column->getSection(sectionY);
+    if (!section) return -1;
+    
+    // 获取 SectionDataPool
+    World* world = column->getWorld();
+    if (!world) return -1;
+    SectionDataPool& pool = world->getContext().getSectionDataPool();
+    
+    // 使用 SectionDirectCodec 编码
+    ByteBuffer buffer(outputBuffer, bufferSize);
+    int bytesWritten = SectionDirectCodec::encode(buffer, section, pool);
+    
+    return bytesWritten;
+}
+
+extern "C" int32_t crust_decodeColumnSection(
+    void* columnPtr,
+    int sectionY,
+    const uint8_t* inputBuffer,
+    int32_t bufferSize
+) {
+    if (!columnPtr || !inputBuffer || bufferSize <= 0) return -1;
+    
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    Section* section = column->getSection(sectionY);
+    if (!section) return -1;
+    
+    // 获取 SectionDataPool
+    World* world = column->getWorld();
+    if (!world) return -1;
+    SectionDataPool& pool = world->getContext().getSectionDataPool();
+    
+    // 使用 SectionDirectCodec 解码
+    ByteBuffer buffer(const_cast<uint8_t*>(inputBuffer), bufferSize);
+    int bytesRead = SectionDirectCodec::decode(buffer, section, pool);
+    
+    return bytesRead;
+}
+
+extern "C" int32_t crust_calculateColumnSectionEncodedSize(
+    void* columnPtr,
+    int sectionY
+) {
+    if (!columnPtr) return -1;
+    
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    Section* section = column->getSection(sectionY);
+    if (!section) return -1;
+    
+    // 获取 SectionDataPool
+    World* world = column->getWorld();
+    if (!world) return -1;
+    SectionDataPool& pool = world->getContext().getSectionDataPool();
+    
+    return SectionDirectCodec::calculateEncodedSize(section, pool);
 }

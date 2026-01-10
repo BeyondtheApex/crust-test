@@ -3,6 +3,8 @@
  */
 
 #include "memory/UnifiedComplexData.h"
+#include "entity/EntityRegistry.h"
+#include "entity/BlockEntityRegistry.h"
 #include <cstring>
 
 namespace crust {
@@ -136,18 +138,18 @@ void UnifiedComplexData::clearTickData() {
 // 序列化
 // ============================================================================
 
-size_t UnifiedComplexData::getSerializedSize() const {
+size_t UnifiedComplexData::getSerializedSize(EntityRegistry& entityRegistry, BlockEntityRegistry& blockEntityRegistry, BlobStore& blobStore) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return getSerializedSizeUnlocked();
+    return getSerializedSizeUnlocked(entityRegistry, blockEntityRegistry, blobStore);
 }
 
-size_t UnifiedComplexData::getSerializedSizeUnlocked() const {
+size_t UnifiedComplexData::getSerializedSizeUnlocked(EntityRegistry& entityRegistry, BlockEntityRegistry& blockEntityRegistry, BlobStore& blobStore) const {
     // 注意: 调用者必须持有 mutex_
     size_t size = sizeof(UnifiedComplexDataHeader);
     
     if (blockEntityData_) {
         size += 4;  // size prefix
-        size += blockEntityData_->getSerializedSize();
+        size += blockEntityData_->getSerializedSize(blockEntityRegistry, blobStore);
     }
     
     if (structureData_) {
@@ -157,7 +159,7 @@ size_t UnifiedComplexData::getSerializedSizeUnlocked() const {
     
     if (entityData_) {
         size += 4;  // size prefix
-        size += entityData_->getSerializedSize();
+        size += entityData_->getSerializedSize(entityRegistry, blobStore);
     }
     
     if (tickData_) {
@@ -168,12 +170,12 @@ size_t UnifiedComplexData::getSerializedSizeUnlocked() const {
     return size;
 }
 
-size_t UnifiedComplexData::serialize(uint8_t* buffer, size_t maxSize) const {
+size_t UnifiedComplexData::serialize(uint8_t* buffer, size_t maxSize, EntityRegistry& entityRegistry, BlockEntityRegistry& blockEntityRegistry, BlobStore& blobStore) const {
     // 加锁保护整个序列化过程，避免 TOCTOU 问题
     // (getSerializedSize 和实际写入之间数据被修改)
     std::lock_guard<std::mutex> lock(mutex_);
     
-    size_t totalSize = getSerializedSizeUnlocked();
+    size_t totalSize = getSerializedSizeUnlocked(entityRegistry, blockEntityRegistry, blobStore);
     if (totalSize > maxSize) {
         return 0;
     }
@@ -189,11 +191,11 @@ size_t UnifiedComplexData::serialize(uint8_t* buffer, size_t maxSize) const {
     
     // 写入 BlockEntity 数据
     if (blockEntityData_) {
-        uint32_t dataSize = static_cast<uint32_t>(blockEntityData_->getSerializedSize());
+        uint32_t dataSize = static_cast<uint32_t>(blockEntityData_->getSerializedSize(blockEntityRegistry, blobStore));
         std::memcpy(ptr, &dataSize, 4);
         ptr += 4;
         
-        size_t written = blockEntityData_->serialize(static_cast<void*>(ptr), dataSize);
+        size_t written = blockEntityData_->serialize(static_cast<void*>(ptr), dataSize, blockEntityRegistry, blobStore);
         if (written != dataSize) {
             return 0;
         }
@@ -215,11 +217,11 @@ size_t UnifiedComplexData::serialize(uint8_t* buffer, size_t maxSize) const {
     
     // 写入 Entity 数据
     if (entityData_) {
-        uint32_t dataSize = static_cast<uint32_t>(entityData_->getSerializedSize());
+        uint32_t dataSize = static_cast<uint32_t>(entityData_->getSerializedSize(entityRegistry, blobStore));
         std::memcpy(ptr, &dataSize, 4);
         ptr += 4;
         
-        size_t written = entityData_->serialize(static_cast<void*>(ptr), dataSize);
+        size_t written = entityData_->serialize(static_cast<void*>(ptr), dataSize, entityRegistry, blobStore);
         if (written != dataSize) {
             return 0;
         }
@@ -242,7 +244,7 @@ size_t UnifiedComplexData::serialize(uint8_t* buffer, size_t maxSize) const {
     return static_cast<size_t>(ptr - buffer);
 }
 
-bool UnifiedComplexData::deserialize(const uint8_t* buffer, size_t size) {
+bool UnifiedComplexData::deserialize(const uint8_t* buffer, size_t size, EntityRegistry& entityRegistry, BlockEntityRegistry& blockEntityRegistry, BlobStore& blobStore) {
     if (size < sizeof(UnifiedComplexDataHeader)) {
         return false;
     }
@@ -275,7 +277,7 @@ bool UnifiedComplexData::deserialize(const uint8_t* buffer, size_t size) {
         
         if (ptr + dataSize > end) return false;
         blockEntityData_ = std::make_unique<SectionComplexData>();
-        if (!blockEntityData_->deserialize(static_cast<const void*>(ptr), dataSize)) {
+        if (!blockEntityData_->deserialize(static_cast<const void*>(ptr), dataSize, blockEntityRegistry, blobStore)) {
             return false;
         }
         ptr += dataSize;
@@ -305,7 +307,7 @@ bool UnifiedComplexData::deserialize(const uint8_t* buffer, size_t size) {
         
         if (ptr + dataSize > end) return false;
         entityData_ = std::make_unique<SectionEntityData>();
-        if (!entityData_->deserialize(static_cast<const void*>(ptr), dataSize)) {
+        if (!entityData_->deserialize(static_cast<const void*>(ptr), dataSize, entityRegistry, blobStore)) {
             return false;
         }
         ptr += dataSize;

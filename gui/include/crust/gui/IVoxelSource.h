@@ -147,6 +147,31 @@ public:
     // ========================================================================
 
     /**
+     * 查询单个 Chunk 的句柄 (通过 RegionTable)
+     * 
+     * 这是直接访问共享内存中的 RegionTable，比 IPC 查询更快
+     * 
+     * @param cx Chunk X 坐标
+     * @param cz Chunk Z 坐标
+     * @return Chunk 句柄，未加载返回 INVALID_HANDLE (0xFFFFFFFF)
+     */
+    virtual uint32_t getChunkHandle(int cx, int cz) const {
+        (void)cx; (void)cz;
+        return INVALID_HANDLE;  // 默认不支持
+    }
+    
+    /**
+     * 检查 Chunk 是否已加载
+     * 
+     * @param cx Chunk X 坐标
+     * @param cz Chunk Z 坐标
+     * @return true = 已加载
+     */
+    virtual bool isChunkLoaded(int cx, int cz) const {
+        return getChunkHandle(cx, cz) != INVALID_HANDLE;
+    }
+
+    /**
      * 获取 BlockStateRegistry (只读)
      *
      * @return 指向共享内存的指针, 后端未连接返回 nullptr

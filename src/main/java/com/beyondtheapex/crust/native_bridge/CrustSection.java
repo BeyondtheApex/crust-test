@@ -10,10 +10,10 @@ import java.lang.foreign.*;
  * 
  * 提供 Section 相关的辅助查询功能。
  * 
- * 注意：主要的 Section 操作应使用 CrustChunk 的 Direct API：
- * - CrustChunk.ensureColumnAndGetSections() - 批量获取 Section 指针
- * - CrustChunk.inflateSectionDirect() - 膨胀 Section
- * - CrustChunk.getBlockDirect() / setBlockDirect() - 方块读写
+ * 注意：主要的 Section 操作应使用 CrustChunk 的 Column 基础 API：
+ * - CrustChunk.bindChunk() - 绑定 Chunk 并获取 Column 和 Section 指针
+ * - CrustChunk.inflateColumnSection() - 膨胀指定 Section
+ * - CrustChunk.getColumnBlock() / setColumnBlock() - 方块读写
  */
 @SuppressWarnings("preview")
 public class CrustSection {
@@ -36,14 +36,12 @@ public class CrustSection {
     
     /**
      * 获取世界中的 Section 总数
+     * @deprecated 已迁移至 Column 基础 API，此方法暂时不可用
      */
+    @Deprecated
     public static int getSectionCount(int worldId) {
-        if (NativeLoader.isNotInitialized()) return 0;
-        try {
-            return CrustNative.crust_getSectionCount(worldId);
-        } catch (Throwable e) {
-            return 0;
-        }
+        // TODO: 实现 crust_getColumnSectionCount 或从 WorldContext 获取
+        return -1;
     }
     
     // ========================================================================
@@ -66,118 +64,85 @@ public class CrustSection {
     }
     
     // ========================================================================
-    // 调试/诊断 API（CrustCommand 使用）
+    // 调试/诊断 API（已迁移至 Column 基础）
+    // 注意：这些方法已被禁用，请使用 CrustChunk 的 Column 基础 API
     // ========================================================================
     
     /**
      * 【调试用】获取 SectionData 指针（通过坐标）
-     * 
-     * 注意：生产代码应使用 CrustChunk 的 Direct API。
+     * @deprecated 已迁移，请使用 CrustChunk.getColumnSectionData(columnPtr, sectionY)
      */
+    @Deprecated
     public static MemorySegment getSectionData(int worldId, int sx, int sy, int sz) {
-        if (NativeLoader.isNotInitialized()) return null;
-        try {
-            MemorySegment ptr = CrustNative.crust_getSectionData(worldId, sx, sy, sz);
-            if (ptr == null || ptr.address() == 0L) {
-                return null;
-            }
-            return ptr.reinterpret(CrustMemory.SECTION_TOTAL_SIZE);
-        } catch (Throwable e) {
-            Crust.LOGGER.error("[Crust] getSectionData failed: {}", e.getMessage());
-            return null;
-        }
+        Crust.LOGGER.warn("[Crust] getSectionData(worldId, ...) is deprecated, use Column-based API");
+        return null;
     }
     
     /**
      * 【调试用】获取非空方块计数
+     * @deprecated 已迁移，请使用 Column 基础 API
      */
+    @Deprecated
     public static short getSectionNonEmptyCount(int worldId, int sx, int sy, int sz) {
-        if (NativeLoader.isNotInitialized()) return 0;
-        try {
-            return CrustNative.crust_getSectionNonEmptyCount(worldId, sx, sy, sz);
-        } catch (Throwable e) {
-            return 0;
-        }
+        // TODO: 实现 crust_getColumnSectionNonEmptyCount
+        return -1;
     }
 
     /**
      * 【调试用】获取随机刻方块计数
+     * @deprecated 已迁移，请使用 Column 基础 API
      */
+    @Deprecated
     public static short getSectionTickingCount(int worldId, int sx, int sy, int sz) {
-        if (NativeLoader.isNotInitialized()) return 0;
-        try {
-            return CrustNative.crust_getSectionTickingCount(worldId, sx, sy, sz);
-        } catch (Throwable e) {
-            return 0;
-        }
+        // TODO: 实现 crust_getColumnSectionTickingCount
+        return -1;
     }
 
     /**
      * 【调试用】获取流体计数
+     * @deprecated 已迁移，请使用 Column 基础 API
      */
+    @Deprecated
     public static short getSectionFluidCount(int worldId, int sx, int sy, int sz) {
-        if (NativeLoader.isNotInitialized()) return 0;
-        try {
-            return CrustNative.crust_getSectionFluidCount(worldId, sx, sy, sz);
-        } catch (Throwable e) {
-            return 0;
-        }
+        // TODO: 实现 crust_getColumnSectionFluidCount
+        return -1;
     }
     
     /**
      * 【调试用】获取 Section 句柄
+     * @deprecated 句柄系统已移除，请使用 Column + sectionY 方式
      */
+    @Deprecated
     public static int getSectionHandle(int worldId, int sx, int sy, int sz) {
-        if (NativeLoader.isNotInitialized()) return -1;
-        try {
-            return CrustNative.crust_getSectionHandle(worldId, sx, sy, sz);
-        } catch (Throwable e) {
-            Crust.LOGGER.error("[Crust] getSectionHandle failed: {}", e.getMessage());
-            return -1;
-        }
+        return -1;
     }
 
     /**
      * 【调试用】检查句柄是否有效
+     * @deprecated 句柄系统已移除
      */
+    @Deprecated
     public static boolean isHandleValid(int handle) {
-        if (NativeLoader.isNotInitialized()) return false;
-        try {
-            return CrustNative.crust_isHandleValid(handle) != 0;
-        } catch (Throwable e) {
-            return false;
-        }
+        return false;
     }
     
     /**
      * 【调试用】获取 Section 方块光照数据指针
-     * @return MemorySegment 指向 uint8_t[2048]，失败返回 null
+     * @deprecated 请使用 CrustChunk.getColumnSectionBlockLight(columnPtr, sectionY)
      */
+    @Deprecated
     public static MemorySegment getSectionBlockLightPtr(int worldId, int sx, int sy, int sz) {
-        if (NativeLoader.isNotInitialized()) return null;
-        try {
-            MemorySegment ptr = CrustNative.crust_getSectionBlockLightPtr(worldId, sx, sy, sz);
-            if (ptr.address() == 0L) return null;
-            return ptr.reinterpret(2048);
-        } catch (Throwable e) {
-            Crust.LOGGER.error("[Crust] getSectionBlockLightPtr failed: {}", e.getMessage());
-            return null;
-        }
+        Crust.LOGGER.warn("[Crust] getSectionBlockLightPtr(worldId, ...) is deprecated, use Column-based API");
+        return null;
     }
 
     /**
      * 【调试用】获取 Section 天空光照数据指针
-     * @return MemorySegment 指向 uint8_t[2048]，失败返回 null
+     * @deprecated 请使用 CrustChunk.getColumnSectionSkyLight(columnPtr, sectionY)
      */
+    @Deprecated
     public static MemorySegment getSectionSkyLightPtr(int worldId, int sx, int sy, int sz) {
-        if (NativeLoader.isNotInitialized()) return null;
-        try {
-            MemorySegment ptr = CrustNative.crust_getSectionSkyLightPtr(worldId, sx, sy, sz);
-            if (ptr.address() == 0L) return null;
-            return ptr.reinterpret(2048);
-        } catch (Throwable e) {
-            Crust.LOGGER.error("[Crust] getSectionSkyLightPtr failed: {}", e.getMessage());
-            return null;
-        }
+        Crust.LOGGER.warn("[Crust] getSectionSkyLightPtr(worldId, ...) is deprecated, use Column-based API");
+        return null;
     }
 }
