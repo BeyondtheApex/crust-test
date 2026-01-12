@@ -1,0 +1,126 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "C++ Native Tests",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/native/build/tests/Release/crust_tests.exe",
+      "args": [],
+      "stopAtEntry": false,
+      "cwd": "${workspaceFolder}/native/build",
+      "environment": [],
+      "console": "integratedTerminal",
+      "preLaunchTask": "Build Native Tests"
+    },
+    {
+      "name": "C++ Native Tests (ASan)",
+      "type": "cppvsdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/native/build-asan/tests/Release/crust_tests.exe",
+      "args": [],
+      "stopAtEntry": false,
+      "cwd": "${workspaceFolder}/native/build-asan",
+      "environment": [
+        {
+          "name": "ASAN_OPTIONS",
+          "value": "print_stats\u003d1:atexit\u003d1:detect_leaks\u003d0:symbolize\u003d1"
+        },
+        {
+          "name": "PATH",
+          "value": "${env:PATH};D:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64"
+        }
+      ],
+      "console": "integratedTerminal",
+      "preLaunchTask": "Build Native Tests (ASan)"
+    },
+    {
+      "type": "java",
+      "request": "launch",
+      "name": "Client",
+      "presentation": {
+        "group": "Mod Development - crust",
+        "order": 0
+      },
+      "projectName": "crust",
+      "mainClass": "net.neoforged.devlaunch.Main",
+      "args": [
+        "@F:\\code\\mc\\crust\\build\\moddev\\clientRunProgramArgs.txt"
+      ],
+      "vmArgs": [
+        "@F:\\code\\mc\\crust\\build\\moddev\\clientRunVmArgs.txt",
+        "-Dfml.modFolders\u003dba_crust%%F:\\code\\mc\\crust\\bin\\main"
+      ],
+      "cwd": "${workspaceFolder}\\run",
+      "env": {},
+      "console": "internalConsole",
+      "shortenCommandLine": "none"
+    },
+    {
+      "type": "java",
+      "request": "launch",
+      "name": "Data",
+      "presentation": {
+        "group": "Mod Development - crust",
+        "order": 1
+      },
+      "projectName": "crust",
+      "mainClass": "net.neoforged.devlaunch.Main",
+      "args": [
+        "@F:\\code\\mc\\crust\\build\\moddev\\dataRunProgramArgs.txt"
+      ],
+      "vmArgs": [
+        "@F:\\code\\mc\\crust\\build\\moddev\\dataRunVmArgs.txt",
+        "-Dfml.modFolders\u003dba_crust%%F:\\code\\mc\\crust\\bin\\main"
+      ],
+      "cwd": "${workspaceFolder}\\run",
+      "env": {},
+      "console": "internalConsole",
+      "shortenCommandLine": "none"
+    },
+    {
+      "type": "java",
+      "request": "launch",
+      "name": "GameTestServer",
+      "presentation": {
+        "group": "Mod Development - crust",
+        "order": 2
+      },
+      "projectName": "crust",
+      "mainClass": "net.neoforged.devlaunch.Main",
+      "args": [
+        "@F:\\code\\mc\\crust\\build\\moddev\\gameTestServerRunProgramArgs.txt"
+      ],
+      "vmArgs": [
+        "@F:\\code\\mc\\crust\\build\\moddev\\gameTestServerRunVmArgs.txt",
+        "-Dfml.modFolders\u003dba_crust%%F:\\code\\mc\\crust\\bin\\main"
+      ],
+      "cwd": "${workspaceFolder}\\run",
+      "env": {},
+      "console": "internalConsole",
+      "shortenCommandLine": "none"
+    },
+    {
+      "type": "java",
+      "request": "launch",
+      "name": "Server",
+      "presentation": {
+        "group": "Mod Development - crust",
+        "order": 3
+      },
+      "projectName": "crust",
+      "mainClass": "net.neoforged.devlaunch.Main",
+      "args": [
+        "@F:\\code\\mc\\crust\\build\\moddev\\serverRunProgramArgs.txt"
+      ],
+      "vmArgs": [
+        "@F:\\code\\mc\\crust\\build\\moddev\\serverRunVmArgs.txt",
+        "-Dfml.modFolders\u003dba_crust%%F:\\code\\mc\\crust\\bin\\main"
+      ],
+      "cwd": "${workspaceFolder}\\run",
+      "env": {},
+      "console": "internalConsole",
+      "shortenCommandLine": "none"
+    }
+  ]
+}

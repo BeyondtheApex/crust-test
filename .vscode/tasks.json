@@ -1,0 +1,105 @@
+{
+  "version": "2.0.0",
+  "options": {
+    "shell": {
+      "executable": "cmd.exe",
+      "args": ["/C"]
+    }
+  },
+  "tasks": [
+    // ========== Native 项目任务 ==========
+    {
+      "label": "Configure Native",
+      "type": "shell",
+      "command": "cmake -B build -G \"Visual Studio 17 2022\" -A x64",
+      "options": {
+        "cwd": "${workspaceFolder}/native"
+      },
+      "group": "build",
+      "problemMatcher": [],
+      "detail": "Configure native CMake project"
+    },
+    {
+      "label": "Build Native",
+      "type": "shell",
+      "command": "cmake --build build --config Release --target crust_native",
+      "options": {
+        "cwd": "${workspaceFolder}/native"
+      },
+      "group": "build",
+      "problemMatcher": ["$msCompile"],
+      "detail": "Build crust_native.dll (Release)",
+      "dependsOn": ["Configure Native"],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      }
+    },
+    // ========== GUI 项目任务 ==========
+    {
+      "label": "Configure GUI",
+      "type": "shell",
+      "command": "cmake --preset vcpkg-x64-windows",
+      "options": {
+        "cwd": "${workspaceFolder}/gui"
+      },
+      "group": "build",
+      "problemMatcher": [],
+      "detail": "Configure GUI CMake project with vcpkg"
+    },
+    {
+      "label": "Build GUI",
+      "type": "shell",
+      "command": "cmake --build build --config Release --target crust_gui",
+      "options": {
+        "cwd": "${workspaceFolder}/gui"
+      },
+      "group": "build",
+      "problemMatcher": ["$msCompile"],
+      "detail": "Build crust_gui.exe (Release)",
+      "dependsOn": ["Configure GUI"],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      }
+    },
+    {
+      "label": "Build GUI (Debug)",
+      "type": "shell",
+      "command": "cmake --build build --config Debug --target crust_gui",
+      "options": {
+        "cwd": "${workspaceFolder}/gui"
+      },
+      "group": "build",
+      "problemMatcher": ["$msCompile"],
+      "detail": "Build crust_gui.exe (Debug)",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      }
+    },
+    // ========== 运行任务 ==========
+    {
+      "label": "Run GUI",
+      "type": "shell",
+      "command": "build\\bin\\Release\\crust_gui.exe",
+      "options": {
+        "cwd": "${workspaceFolder}/gui"
+      },
+      "group": "test",
+      "problemMatcher": [],
+      "detail": "Run crust_gui.exe"
+    },
+    // ========== 构建所有 ==========
+    {
+      "label": "Build All",
+      "dependsOn": ["Build Native", "Build GUI"],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": [],
+      "detail": "Build both native and GUI projects"
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "required": true,
+  "package": "com.beyondtheapex.crust.mixin.server",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "LevelMixin",
+    "LevelChunkMixin",
+    "ProtoChunkMixin",
+    "FlatLevelSourceMixin",
+    "LevelChunkSectionMixin",
+    "ChunkAccessMixin",
+    "LevelLightEngineMixin",
+    "ThreadedLevelLightEngineMixin",
+    "HeightmapMixin",
+    "BaseContainerBlockEntityMixin",
+    "EntityMixin",
+    "BlockEntityMixin",
+    "IOWorkerMixin",
+    "ChunkMapMixin",
+    "ServerChunkCacheMixin",
+    "MultiNoiseBiomeSourceAccessor"
+  ],
+  "client": [
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "overwrites": {
+    "requireAnnotations": true
+  }
+}

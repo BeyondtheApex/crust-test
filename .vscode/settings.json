@@ -1,0 +1,41 @@
+{
+    "java.compile.nullAnalysis.mode": "disabled",
+    "java.format.settings.url": ".vscode/java-formatter.xml",
+    "[java]": {
+        "editor.tabSize": 2,
+        "editor.insertSpaces": false,
+        "editor.detectIndentation": true
+    },
+    // CMake 配置 - 使用 cmake.sourceDirectory 数组支持多个项目
+    // 默认使用 native 项目，可以通过 CMake 侧边栏切换
+    "cmake.sourceDirectory": [
+        "${workspaceFolder}/native",
+        "${workspaceFolder}/gui"
+    ],
+    "cmake.configureOnOpen": true,
+    "java.configuration.updateBuildConfiguration": "interactive",
+    "terminal.integrated.defaultProfile.windows": "VS Dev Shell",
+    "terminal.integrated.profiles.windows": {
+        "VS Dev Shell": {
+            "source": "PowerShell",
+            "icon": "tools",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "-NoExit",
+                "-Command",
+                "& 'D:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\Common7\\Tools\\Launch-VsDevShell.ps1' -SkipAutomaticLocation"
+            ]
+        }
+    },
+    "logViewer.watch": [
+        {
+            "title": "debug Log",
+            "pattern": "run\\logs\\debug.log"
+        },
+        {
+            "title": "latest Log",
+            "pattern": "run\\logs\\latest.log"
+        }
+    ],
+    "C_Cpp.default.compilerPath": "C:/TDM-GCC-64/bin/gcc.exe"
+}

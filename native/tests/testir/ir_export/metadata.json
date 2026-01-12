@@ -1,0 +1,100 @@
+{
+  "seed": -2895969054756540731,
+  "version": 5,
+  "exportTime": "2026-01-11T06:43:21.290488400Z",
+  "samplesPerFunction": 1000,
+  "successCount": 15,
+  "totalFunctions": 15,
+  "functions": [
+    {
+      "name": "barrierNoise",
+      "irBytes": 880,
+      "testCases": 3594,
+      "success": true
+    },
+    {
+      "name": "fluidLevelFloodednessNoise",
+      "irBytes": 880,
+      "testCases": 3594,
+      "success": true
+    },
+    {
+      "name": "fluidLevelSpreadNoise",
+      "irBytes": 880,
+      "testCases": 3594,
+      "success": true
+    },
+    {
+      "name": "lavaNoise",
+      "irBytes": 880,
+      "testCases": 3594,
+      "success": true
+    },
+    {
+      "name": "temperature",
+      "irBytes": 5632,
+      "testCases": 3594,
+      "success": true
+    },
+    {
+      "name": "vegetation",
+      "irBytes": 5632,
+      "testCases": 3594,
+      "success": true
+    },
+    {
+      "name": "continents",
+      "irBytes": 9664,
+      "testCases": 3594,
+      "success": true
+    },
+    {
+      "name": "erosion",
+      "irBytes": 6784,
+      "testCases": 3594,
+      "success": true
+    },
+    {
+      "name": "depth",
+      "irBytes": 32056,
+      "testCases": 3594,
+      "success": true
+    },
+    {
+      "name": "ridges",
+      "irBytes": 6240,
+      "testCases": 3594,
+      "success": true
+    },
+    {
+      "name": "initialDensityWithoutJaggedness",
+      "irBytes": 42368,
+      "testCases": 3594,
+      "success": true
+    },
+    {
+      "name": "finalDensity",
+      "irBytes": 92276,
+      "testCases": 3594,
+      "success": true
+    },
+    {
+      "name": "veinToggle",
+      "irBytes": 1072,
+      "testCases": 3594,
+      "success": true
+    },
+    {
+      "name": "veinRidged",
+      "irBytes": 2176,
+      "testCases": 3594,
+      "success": true
+    },
+    {
+      "name": "veinGap",
+      "irBytes": 880,
+      "testCases": 3594,
+      "success": true
+    }
+  ]
+}
