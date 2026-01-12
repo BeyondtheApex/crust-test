@@ -18,6 +18,7 @@
 
 #include "gpu/GpuModule.h"
 #include "gpu/IRGpuExecutor.h"
+#include "gpu/PerlinSimplexGpuExecutor.h"
 #include "generator/density_ir.h"
 #include <fstream>
 #include <sstream>
@@ -113,11 +114,12 @@ std::vector<uint8_t> loadIRBinary(const std::string& binPath) {
  * @brief GPU IR Export 测试夹具
  */
 class GpuIRExportTest : public ::testing::Test {
-protected:
+public:
     std::string exportDir;
     bool gpuAvailable = false;
     bool printGlsl_ = false;  // 通过环境变量 PRINT_GLSL=1 启用
     
+protected:
     void SetUp() override {
         // 检查是否需要打印 GLSL
         const char* printEnv = std::getenv("PRINT_GLSL");
@@ -453,6 +455,216 @@ TEST_F(GpuIRExportTest, CpuGpuCompare_Depth) {
 
 TEST_F(GpuIRExportTest, CpuGpuCompare_Continents) {
     testFunctionCpuGpuComparison("continents", 50);
+}
+
+// ============================================================================
+// EndIsland 测试 (末地岛屿)
+// ============================================================================
+
+TEST_F(GpuIRExportTest, EndIsland) {
+    // EndIsland 使用标准 x,y,z 格式
+    testFunction("endIsland", 100);
+}
+
+TEST_F(GpuIRExportTest, CpuGpuCompare_EndIsland) {
+    testFunctionCpuGpuComparison("endIsland", 50);
+}
+
+// ============================================================================
+// PerlinSimplexNoise 测试 (装饰阶段噪声)
+// ============================================================================
+
+/**
+ * @brief PerlinSimplexNoise 测试用例结构
+ */
+struct PerlinSimplexTestCase {
+    double x, y;
+    int useNoiseOffsets;
+    double expected;
+};
+
+/**
+ * @brief 从 CSV 载入 PerlinSimplexNoise 测试用例
+ */
+std::vector<PerlinSimplexTestCase> loadPerlinSimplexTestCases(const std::string& csvPath) {
+    std::vector<PerlinSimplexTestCase> cases;
+    std::ifstream file(csvPath);
+    if (!file.is_open()) {
+        return cases;
+    }
+    
+    std::string line;
+    std::getline(file, line);  // 跳过首行标题
+    
+    while (std::getline(file, line)) {
+        if (line.empty()) continue;
+        
+        std::stringstream ss(line);
+        std::string token;
+        PerlinSimplexTestCase tc;
+        
+        std::getline(ss, token, ',');
+        tc.x = std::stod(token);
+        
+        std::getline(ss, token, ',');
+        tc.y = std::stod(token);
+        
+        std::getline(ss, token, ',');
+        tc.useNoiseOffsets = std::stoi(token);
+        
+        std::getline(ss, token, ',');
+        tc.expected = std::stod(token);
+        
+        cases.push_back(tc);
+    }
+    
+    return cases;
+}
+
+/**
+ * @brief 测试 PerlinSimplexNoise 的 GPU 实现
+ * 
+ * 使用独立的 PerlinSimplexGpuExecutor 执行 GPU 计算，
+ * 对比 GPU 结果与 CPU/Java 原版的一致性。
+ * 
+ * @param configName 配置名 (如 "perlinSimplex_oct1")
+ * @param maxSamples 最大测试样本数
+ */
+void testPerlinSimplexGpu(GpuIRExportTest* test, const std::string& configName, size_t maxSamples = 0) {
+    if (!test->gpuAvailable) {
+        GTEST_SKIP() << "GPU not available";
+        return;
+    }
+    
+    if (test->exportDir.empty()) {
+        GTEST_SKIP() << "IR export directory not found";
+        return;
+    }
+    
+    std::string binPath = test->exportDir + "/" + configName + ".bin";
+    std::string csvPath = test->exportDir + "/" + configName + ".csv";
+    
+    // 1. 载入 IR 二进制
+    auto irData = loadIRBinary(binPath);
+    ASSERT_FALSE(irData.empty()) << "Failed to load IR binary: " << binPath;
+    
+    // 2. 解析 IR
+    auto ir = DensityIR::fromBinary(irData.data(), irData.size());
+    ASSERT_NE(ir, nullptr) << "Failed to parse IR binary";
+    ASSERT_FALSE(ir->perlinSimplexData.empty()) << "No PerlinSimplexNoise data in IR";
+    
+    std::cout << "  IR loaded: " << ir->perlinSimplexData.size() << " PerlinSimplex instances, "
+              << ir->perlinSimplexData[0].octaveCount << " octaves" << std::endl;
+    
+    // 3. 载入测试用例
+    auto testCases = loadPerlinSimplexTestCases(csvPath);
+    ASSERT_FALSE(testCases.empty()) << "Failed to load test cases: " << csvPath;
+    
+    if (maxSamples > 0 && testCases.size() > maxSamples) {
+        testCases.resize(maxSamples);
+    }
+    
+    // 4. 初始化 PerlinSimplex GPU 执行器
+    PerlinSimplexGpuExecutor executor;
+    GpuResult result = executor.initialize(ir->perlinSimplexData[0]);
+    if (result != GpuResult::Success) {
+        std::cerr << "  PerlinSimplexGpuExecutor init failed: " << static_cast<int>(result) << std::endl;
+        std::cerr << "  Generated GLSL:\n" << executor.getGeneratedGLSL() << std::endl;
+        FAIL() << "Failed to initialize PerlinSimplexGpuExecutor";
+    }
+    
+    // 5. GPU/CPU 对比测试
+    int gpuPassed = 0, gpuFailed = 0;
+    int cpuPassed = 0, cpuFailed = 0;
+    double maxGpuError = 0.0, maxCpuError = 0.0;
+    
+    // 分离 useNoiseOffsets=true 和 false 的测试
+    for (int offsetMode = 0; offsetMode <= 1; offsetMode++) {
+        bool useOffsets = (offsetMode == 1);
+        
+        // 收集当前模式的测试用例
+        std::vector<PerlinSimplexTestCase> modeCases;
+        for (const auto& tc : testCases) {
+            if ((tc.useNoiseOffsets != 0) == useOffsets) {
+                modeCases.push_back(tc);
+            }
+        }
+        
+        if (modeCases.empty()) continue;
+        
+        // 准备批量坐标
+        std::vector<float> coords(modeCases.size() * 2);
+        for (size_t i = 0; i < modeCases.size(); i++) {
+            coords[i * 2 + 0] = static_cast<float>(modeCases[i].x);
+            coords[i * 2 + 1] = static_cast<float>(modeCases[i].y);
+        }
+        
+        // GPU 批量执行
+        std::vector<float> gpuResults(modeCases.size());
+        result = executor.executeBatch(coords.data(), useOffsets, modeCases.size(), gpuResults.data());
+        ASSERT_EQ(result, GpuResult::Success) << "GPU batch execution failed";
+        
+        // 对比结果
+        for (size_t i = 0; i < modeCases.size(); i++) {
+            const auto& tc = modeCases[i];
+            float gpuResult = gpuResults[i];
+            double cpuResult = ir->perlinSimplexData[0].getValue(tc.x, tc.y, useOffsets);
+            
+            // GPU vs Java
+            double gpuError = std::abs(tc.expected - static_cast<double>(gpuResult));
+            maxGpuError = std::max(maxGpuError, gpuError);
+            
+            // CPU vs Java
+            double cpuError = std::abs(tc.expected - cpuResult);
+            maxCpuError = std::max(maxCpuError, cpuError);
+            
+            // GPU 使用 float，精度较低，使用 2e-4 阈值
+            // SimplexNoise 涉及多层数学运算，GPU float32 vs CPU float64 差异会累积
+            if (gpuError <= 2e-4) {
+                gpuPassed++;
+            } else {
+                gpuFailed++;
+                if (gpuFailed <= 3) {
+                    std::cerr << "  GPU mismatch at (" << tc.x << "," << tc.y 
+                              << ") offsets=" << useOffsets << ": "
+                              << "expected=" << tc.expected << ", gpu=" << gpuResult 
+                              << ", error=" << gpuError << std::endl;
+                }
+            }
+            
+            // CPU 使用 double，精度较高
+            if (cpuError <= 1e-10) {
+                cpuPassed++;
+            } else {
+                cpuFailed++;
+            }
+        }
+    }
+    
+    std::cout << "  " << configName << ": GPU " << gpuPassed << "/" << (gpuPassed + gpuFailed)
+              << " passed (maxErr=" << maxGpuError << "), CPU " << cpuPassed << "/" << (cpuPassed + cpuFailed)
+              << " passed (maxErr=" << maxCpuError << ")" << std::endl;
+    
+    executor.shutdown();
+    
+    EXPECT_EQ(gpuFailed, 0) << "Failed " << gpuFailed << " GPU test cases for " << configName;
+    EXPECT_EQ(cpuFailed, 0) << "Failed " << cpuFailed << " CPU test cases for " << configName;
+}
+
+TEST_F(GpuIRExportTest, PerlinSimplexOct1) {
+    testPerlinSimplexGpu(this, "perlinSimplex_oct1");
+}
+
+TEST_F(GpuIRExportTest, PerlinSimplexOct2) {
+    testPerlinSimplexGpu(this, "perlinSimplex_oct2");
+}
+
+TEST_F(GpuIRExportTest, PerlinSimplexOct3) {
+    testPerlinSimplexGpu(this, "perlinSimplex_oct3");
+}
+
+TEST_F(GpuIRExportTest, PerlinSimplexOct6) {
+    testPerlinSimplexGpu(this, "perlinSimplex_oct6");
 }
 
 // ============================================================================

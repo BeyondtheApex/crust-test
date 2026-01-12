@@ -173,127 +173,16 @@ CRUST_API void crust_lightChunk(int worldId, int chunkX, int chunkZ) {
 }
 
 // ============================================================================
-// 光照数据零拷贝访问
+// 光照数据零拷贝访问 (Column-based API 位于 api_column.cpp)
+// 以下旧版 worldId API 已删除，请使用 Column-based API:
+//   crust_getSectionBlockLightPtr -> crust_getColumnSectionBlockLightPtr
+//   crust_getSectionSkyLightPtr   -> crust_getColumnSectionSkyLightPtr
+//   crust_setSectionBlockLight    -> crust_setColumnSectionBlockLight
+//   crust_setSectionSkyLight      -> crust_setColumnSectionSkyLight  
+//   crust_getSectionDataPtr       -> crust_getColumnSectionData
+//   crust_isSectionUniform        -> crust_isColumnSectionUniform
+//   crust_getUniformLight         -> crust_getColumnUniformLight
 // ============================================================================
-
-CRUST_API void* crust_getSectionBlockLightPtr(int worldId, int sx, int sy, int sz) {
-    World* world = static_cast<World*>(WorldManager::getInstance().getWorld(worldId));
-    if (!world) return nullptr;
-    
-    Section* section = world->getSection(sx, sy, sz);
-    if (!section) return nullptr;
-    
-    auto& pool = world->getContext().getSectionDataPool();
-    SectionData* data = section->getSectionData(pool);
-    if (!data) return nullptr;  // Uniform Section 没有数据
-    
-    return data->block_light;
-}
-
-CRUST_API int crust_setSectionBlockLight(int worldId, int sx, int sy, int sz, const void* data) {
-    if (!data) return 0;
-    
-    World* world = static_cast<World*>(WorldManager::getInstance().getWorld(worldId));
-    if (!world) return 0;
-    
-    Section* section = world->getSection(sx, sy, sz);
-    if (!section) return 0;
-    
-    auto& pool = world->getContext().getSectionDataPool();
-    
-    // 确保 Section 是膨胀状态（有 SectionData）
-    SectionData* sectionData = section->getSectionData(pool);
-    if (!sectionData) {
-        // 尝试膨胀 Section
-        section->inflate(pool);
-        sectionData = section->getSectionData(pool);
-        if (!sectionData) return 0;
-    }
-    
-    // 复制 2048 字节的光照数据
-    memcpy(sectionData->block_light, data, 2048);
-    return 1;
-}
-
-CRUST_API int crust_setSectionSkyLight(int worldId, int sx, int sy, int sz, const void* data) {
-    if (!data) return 0;
-    
-    World* world = static_cast<World*>(WorldManager::getInstance().getWorld(worldId));
-    if (!world) return 0;
-    
-    Section* section = world->getSection(sx, sy, sz);
-    if (!section) return 0;
-    
-    auto& pool = world->getContext().getSectionDataPool();
-    
-    // 确保 Section 是膨胀状态（有 SectionData）
-    SectionData* sectionData = section->getSectionData(pool);
-    if (!sectionData) {
-        // 尝试膨胀 Section
-        section->inflate(pool);
-        sectionData = section->getSectionData(pool);
-        if (!sectionData) return 0;
-    }
-    
-    // 复制 2048 字节的光照数据
-    memcpy(sectionData->sky_light, data, 2048);
-    return 1;
-}
-
-CRUST_API void* crust_getSectionSkyLightPtr(int worldId, int sx, int sy, int sz) {
-    World* world = static_cast<World*>(WorldManager::getInstance().getWorld(worldId));
-    if (!world) return nullptr;
-    
-    Section* section = world->getSection(sx, sy, sz);
-    if (!section) return nullptr;
-    
-    auto& pool = world->getContext().getSectionDataPool();
-    SectionData* data = section->getSectionData(pool);
-    if (!data) return nullptr;  // Uniform Section 没有数据
-    
-    return data->sky_light;
-}
-
-CRUST_API void* crust_getSectionDataPtr(int worldId, int sx, int sy, int sz) {
-    World* world = static_cast<World*>(WorldManager::getInstance().getWorld(worldId));
-    if (!world) return nullptr;
-    
-    Section* section = world->getSection(sx, sy, sz);
-    if (!section) return nullptr;
-    
-    auto& pool = world->getContext().getSectionDataPool();
-    return section->getSectionData(pool);  // 可能为 nullptr (Uniform)
-}
-
-CRUST_API int crust_isSectionUniform(int worldId, int sx, int sy, int sz) {
-    World* world = static_cast<World*>(WorldManager::getInstance().getWorld(worldId));
-    if (!world) return -1;
-    
-    Section* section = world->getSection(sx, sy, sz);
-    if (!section) return -1;
-    
-    auto& pool = world->getContext().getSectionDataPool();
-    return section->getSectionData(pool) == nullptr ? 1 : 0;
-}
-
-CRUST_API int crust_getUniformLight(int worldId, int sx, int sy, int sz,
-                                     uint8_t* outBlockLight, uint8_t* outSkyLight) {
-    World* world = static_cast<World*>(WorldManager::getInstance().getWorld(worldId));
-    if (!world) return 0;
-    
-    Section* section = world->getSection(sx, sy, sz);
-    if (!section) return 0;
-    
-    auto& pool = world->getContext().getSectionDataPool();
-    
-    // 只对 Uniform Section 有效
-    if (section->getSectionData(pool) != nullptr) return 0;
-    
-    const auto& lod = section->getLOD();
-    if (outBlockLight) *outBlockLight = lod.getUniformBlockLight();
-    if (outSkyLight) *outSkyLight = lod.getUniformSkyLight();
-    return 1;
-}
 
 CRUST_API void crust_debugSectionLight(int worldId, int sx, int sy, int sz) {
     char msg[256];

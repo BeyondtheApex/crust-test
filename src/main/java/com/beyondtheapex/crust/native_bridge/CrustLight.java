@@ -18,6 +18,23 @@ public class CrustLight {
     private static final int MAX_DIRTY_SECTIONS_BUFFER = 512;
     private static final Arena arena = Arena.ofShared();
     private static MemorySegment lightAffectedBuffer;
+    
+    /**
+     * 获取 Column 指针（内部辅助方法）
+     * @param worldId 世界 ID
+     * @param chunkX chunk X 坐标
+     * @param chunkZ chunk Z 坐标
+     * @return Column 指针，如果不存在返回 null
+     */
+    private static MemorySegment getColumnPtr(int worldId, int chunkX, int chunkZ) {
+        try {
+            long addr = CrustNative.crust_getChunkColumnAddress(worldId, chunkX, chunkZ);
+            if (addr == 0) return null;
+            return MemorySegment.ofAddress(addr);
+        } catch (Throwable e) {
+            return null;
+        }
+    }
 
     /**
      * 检查方块变化并加入光照更新队列
@@ -214,60 +231,91 @@ public class CrustLight {
     }
 
     /**
-     * 设置 Section 方块光照数据（用于客户端接收服务端数据）
+     * 设置 Section 方块光照数据（用于客户端接收服务端数据）- Column 指针版本
      */
-    public static boolean setSectionBlockLight(int worldId, int sx, int sy, int sz, byte[] data) {
-        if (NativeLoader.isNotInitialized() || data == null || data.length != 2048) return false;
+    public static boolean setSectionBlockLight(MemorySegment columnPtr, int sectionY, byte[] data) {
+        if (NativeLoader.isNotInitialized() || columnPtr == null || data == null || data.length != 2048) return false;
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment dataSegment = arena.allocate(2048);
             MemorySegment.copy(MemorySegment.ofArray(data), 0, dataSegment, 0, 2048);
-            int result = CrustNative.crust_setSectionBlockLight(worldId, sx, sy, sz, dataSegment);
+            int result = CrustNative.crust_setColumnSectionBlockLight(columnPtr, sectionY, dataSegment);
             return result != 0;
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] setSectionBlockLight failed: {}", e.getMessage());
             return false;
         }
     }
+    
+    /**
+     * 设置 Section 方块光照数据（用于客户端接收服务端数据）- WorldId 便利版本
+     */
+    public static boolean setSectionBlockLight(int worldId, int sx, int sy, int sz, byte[] data) {
+        if (NativeLoader.isNotInitialized() || data == null || data.length != 2048) return false;
+        MemorySegment columnPtr = getColumnPtr(worldId, sx, sz);
+        if (columnPtr == null) return false;
+        return setSectionBlockLight(columnPtr, sy, data);
+    }
 
     /**
-     * 设置 Section 天空光照数据（用于客户端接收服务端数据）
+     * 设置 Section 天空光照数据（用于客户端接收服务端数据）- Column 指针版本
      */
-    public static boolean setSectionSkyLight(int worldId, int sx, int sy, int sz, byte[] data) {
-        if (NativeLoader.isNotInitialized() || data == null || data.length != 2048) return false;
+    public static boolean setSectionSkyLight(MemorySegment columnPtr, int sectionY, byte[] data) {
+        if (NativeLoader.isNotInitialized() || columnPtr == null || data == null || data.length != 2048) return false;
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment dataSegment = arena.allocate(2048);
             MemorySegment.copy(MemorySegment.ofArray(data), 0, dataSegment, 0, 2048);
-            int result = CrustNative.crust_setSectionSkyLight(worldId, sx, sy, sz, dataSegment);
+            int result = CrustNative.crust_setColumnSectionSkyLight(columnPtr, sectionY, dataSegment);
             return result != 0;
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] setSectionSkyLight failed: {}", e.getMessage());
             return false;
         }
     }
+    
+    /**
+     * 设置 Section 天空光照数据（用于客户端接收服务端数据）- WorldId 便利版本
+     */
+    public static boolean setSectionSkyLight(int worldId, int sx, int sy, int sz, byte[] data) {
+        if (NativeLoader.isNotInitialized() || data == null || data.length != 2048) return false;
+        MemorySegment columnPtr = getColumnPtr(worldId, sx, sz);
+        if (columnPtr == null) return false;
+        return setSectionSkyLight(columnPtr, sy, data);
+    }
 
     /**
-     * 检查 Section 是否为 Uniform 状态
+     * 检查 Section 是否为 Uniform 状态 - Column 指针版本
      * @return 1 = Uniform, 0 = 有 SectionData, -1 = 不存在
      */
-    public static int isSectionUniform(int worldId, int sx, int sy, int sz) {
-        if (NativeLoader.isNotInitialized()) return -1;
+    public static int isSectionUniform(MemorySegment columnPtr, int sectionY) {
+        if (NativeLoader.isNotInitialized() || columnPtr == null) return -1;
         try {
-            return CrustNative.crust_isSectionUniform(worldId, sx, sy, sz);
+            return CrustNative.crust_isColumnSectionUniform(columnPtr, sectionY);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] isSectionUniform failed: {}", e.getMessage());
             return -1;
         }
     }
+    
+    /**
+     * 检查 Section 是否为 Uniform 状态 - WorldId 便利版本
+     * @return 1 = Uniform, 0 = 有 SectionData, -1 = 不存在
+     */
+    public static int isSectionUniform(int worldId, int sx, int sy, int sz) {
+        if (NativeLoader.isNotInitialized()) return -1;
+        MemorySegment columnPtr = getColumnPtr(worldId, sx, sz);
+        if (columnPtr == null) return -1;
+        return isSectionUniform(columnPtr, sy);
+    }
 
     /**
-     * 获取 Uniform Section 的方块光照值
+     * 获取 Uniform Section 的方块光照值 - Column 指针版本
      */
-    public static int getUniformBlockLight(int worldId, int sx, int sy, int sz) {
-        if (NativeLoader.isNotInitialized()) return 0;
+    public static int getUniformBlockLight(MemorySegment columnPtr, int sectionY) {
+        if (NativeLoader.isNotInitialized() || columnPtr == null) return 0;
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment outBlock = arena.allocate(ValueLayout.JAVA_BYTE);
             MemorySegment outSky = arena.allocate(ValueLayout.JAVA_BYTE);
-            int result = CrustNative.crust_getUniformLight(worldId, sx, sy, sz, outBlock, outSky);
+            int result = CrustNative.crust_getColumnUniformLight(columnPtr, sectionY, outBlock, outSky);
             if (result != 0) {
                 return outBlock.get(ValueLayout.JAVA_BYTE, 0) & 0xF;
             }
@@ -277,16 +325,26 @@ public class CrustLight {
             return 0;
         }
     }
+    
+    /**
+     * 获取 Uniform Section 的方块光照值 - WorldId 便利版本
+     */
+    public static int getUniformBlockLight(int worldId, int sx, int sy, int sz) {
+        if (NativeLoader.isNotInitialized()) return 0;
+        MemorySegment columnPtr = getColumnPtr(worldId, sx, sz);
+        if (columnPtr == null) return 0;
+        return getUniformBlockLight(columnPtr, sy);
+    }
 
     /**
-     * 获取 Uniform Section 的天空光照值
+     * 获取 Uniform Section 的天空光照值 - Column 指针版本
      */
-    public static int getUniformSkyLight(int worldId, int sx, int sy, int sz) {
-        if (NativeLoader.isNotInitialized()) return 15;
+    public static int getUniformSkyLight(MemorySegment columnPtr, int sectionY) {
+        if (NativeLoader.isNotInitialized() || columnPtr == null) return 15;
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment outBlock = arena.allocate(ValueLayout.JAVA_BYTE);
             MemorySegment outSky = arena.allocate(ValueLayout.JAVA_BYTE);
-            int result = CrustNative.crust_getUniformLight(worldId, sx, sy, sz, outBlock, outSky);
+            int result = CrustNative.crust_getColumnUniformLight(columnPtr, sectionY, outBlock, outSky);
             if (result != 0) {
                 return outSky.get(ValueLayout.JAVA_BYTE, 0) & 0xF;
             }
@@ -295,6 +353,16 @@ public class CrustLight {
             Crust.LOGGER.error("[Crust] getUniformSkyLight failed: {}", e.getMessage());
             return 15;
         }
+    }
+    
+    /**
+     * 获取 Uniform Section 的天空光照值 - WorldId 便利版本
+     */
+    public static int getUniformSkyLight(int worldId, int sx, int sy, int sz) {
+        if (NativeLoader.isNotInitialized()) return 15;
+        MemorySegment columnPtr = getColumnPtr(worldId, sx, sz);
+        if (columnPtr == null) return 15;
+        return getUniformSkyLight(columnPtr, sy);
     }
 
     /**
@@ -310,13 +378,13 @@ public class CrustLight {
     }
 
     /**
-     * 获取 Section 方块光照数据指针（用于零拷贝读取）
+     * 获取 Section 方块光照数据指针（用于零拷贝读取）- Column 指针版本
      * @return 2048 字节的光照数据指针，如果不存在返回 null
      */
-    public static MemorySegment getSectionBlockLightPtr(int worldId, int sx, int sy, int sz) {
-        if (NativeLoader.isNotInitialized()) return null;
+    public static MemorySegment getSectionBlockLightPtr(MemorySegment columnPtr, int sectionY) {
+        if (NativeLoader.isNotInitialized() || columnPtr == null) return null;
         try {
-            MemorySegment ptr = CrustNative.crust_getSectionBlockLightPtr(worldId, sx, sy, sz);
+            MemorySegment ptr = CrustNative.crust_getColumnSectionBlockLightPtr(columnPtr, sectionY);
             if (ptr.equals(MemorySegment.NULL)) return null;
             return ptr.reinterpret(2048);
         } catch (Throwable e) {
@@ -324,20 +392,42 @@ public class CrustLight {
             return null;
         }
     }
-
+    
     /**
-     * 获取 Section 天空光照数据指针（用于零拷贝读取）
+     * 获取 Section 方块光照数据指针（用于零拷贝读取）- WorldId 便利版本
      * @return 2048 字节的光照数据指针，如果不存在返回 null
      */
-    public static MemorySegment getSectionSkyLightPtr(int worldId, int sx, int sy, int sz) {
+    public static MemorySegment getSectionBlockLightPtr(int worldId, int sx, int sy, int sz) {
         if (NativeLoader.isNotInitialized()) return null;
+        MemorySegment columnPtr = getColumnPtr(worldId, sx, sz);
+        if (columnPtr == null) return null;
+        return getSectionBlockLightPtr(columnPtr, sy);
+    }
+
+    /**
+     * 获取 Section 天空光照数据指针（用于零拷贝读取）- Column 指针版本
+     * @return 2048 字节的光照数据指针，如果不存在返回 null
+     */
+    public static MemorySegment getSectionSkyLightPtr(MemorySegment columnPtr, int sectionY) {
+        if (NativeLoader.isNotInitialized() || columnPtr == null) return null;
         try {
-            MemorySegment ptr = CrustNative.crust_getSectionSkyLightPtr(worldId, sx, sy, sz);
+            MemorySegment ptr = CrustNative.crust_getColumnSectionSkyLightPtr(columnPtr, sectionY);
             if (ptr.equals(MemorySegment.NULL)) return null;
             return ptr.reinterpret(2048);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] getSectionSkyLightPtr failed: {}", e.getMessage());
             return null;
         }
+    }
+    
+    /**
+     * 获取 Section 天空光照数据指针（用于零拷贝读取）- WorldId 便利版本
+     * @return 2048 字节的光照数据指针，如果不存在返回 null
+     */
+    public static MemorySegment getSectionSkyLightPtr(int worldId, int sx, int sy, int sz) {
+        if (NativeLoader.isNotInitialized()) return null;
+        MemorySegment columnPtr = getColumnPtr(worldId, sx, sz);
+        if (columnPtr == null) return null;
+        return getSectionSkyLightPtr(columnPtr, sy);
     }
 }

@@ -321,3 +321,59 @@ CRUST_API int crust_columnSectionNeedsGeneration(void* columnPtr, int sectionY) 
     ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
     return column->needsGeneration(sectionY) ? 1 : 0;
 }
+
+// ============================================================================
+// Section 计数器与状态 API (Column-based)
+// ============================================================================
+
+/**
+ * 通过 Column 增量更新计数器并同步 nonEmptyMask
+ * 
+ * 一次调用完成：
+ * 1. 更新 Section 的 LODHeader 计数器
+ * 2. 同步 ChunkColumn 的 nonEmptyMask_
+ */
+CRUST_API void crust_updateColumnCountersAndMask(void* columnPtr, int sectionY,
+                                                  uint16_t oldId, uint16_t newId) {
+    if (!columnPtr) return;
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    
+    Section* section = column->getSection(sectionY);
+    if (!section) return;
+    
+    uint16_t oldCount = section->getNonEmptyCount();
+    section->updateCounters(oldId, newId);
+    uint16_t newCount = section->getNonEmptyCount();
+    
+    bool wasNonEmpty = (oldCount > 0);
+    bool isNonEmpty = (newCount > 0);
+    
+    if (wasNonEmpty != isNonEmpty) {
+        column->updateNonEmptyStatus(sectionY, isNonEmpty);
+    }
+}
+
+/**
+ * 通过 Column 获取 Uniform Section 的统一光照值
+ * 仅对 Uniform Section 有效
+ * 
+ * @return 1 = 成功, 0 = 失败 (非 Uniform 或不存在)
+ */
+CRUST_API int crust_getColumnUniformLight(void* columnPtr, int sectionY,
+                                           uint8_t* outBlockLight, uint8_t* outSkyLight) {
+    if (!columnPtr) return 0;
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    
+    Section* section = column->getSection(sectionY);
+    if (!section) return 0;
+    
+    auto& pool = column->getWorld()->getContext().getSectionDataPool();
+    
+    // 只对 Uniform Section 有效 (没有 SectionData)
+    if (section->getSectionData(pool) != nullptr) return 0;
+    
+    const auto& lod = section->getLOD();
+    if (outBlockLight) *outBlockLight = lod.getUniformBlockLight();
+    if (outSkyLight) *outSkyLight = lod.getUniformSkyLight();
+    return 1;
+}

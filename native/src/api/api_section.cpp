@@ -9,7 +9,6 @@
 #include "world/World.h"
 #include "world/ChunkColumn.h"
 #include "section/Section.h"
-#include "memory/GlobalStats.h"
 
 using namespace crust;
 
@@ -221,48 +220,13 @@ CRUST_API void crust_resetGenerationState(int worldId, int cx, int cz) {
 }
 
 // ============================================================================
-// Section 生成状态 API (通过 worldId)
+// Section 生成状态 API (worldId 版已废弃)
+// 请使用 Column-based API (在 api_column.cpp):
+//   crust_setNeedsGeneration    -> crust_setColumnSectionNeedsGeneration
+//   crust_needsGeneration       -> crust_columnSectionNeedsGeneration
+//   crust_markSectionCompleted  -> crust_markColumnSectionCompleted
+//   crust_isSectionCompleted    -> crust_isColumnSectionCompleted
 // ============================================================================
-
-CRUST_API void crust_setNeedsGeneration(int worldId, int sx, int sy, int sz, int needsGeneration) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return;
-    
-    ChunkColumn* column = world->getColumn(sx, sz);
-    if (!column) return;
-    
-    column->setNeedsGeneration(sy, needsGeneration != 0);
-}
-
-CRUST_API int crust_needsGeneration(int worldId, int sx, int sy, int sz) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return 0;
-    
-    ChunkColumn* column = world->getColumn(sx, sz);
-    if (!column) return 0;
-    
-    return column->needsGeneration(sy) ? 1 : 0;
-}
-
-CRUST_API void crust_markSectionCompleted(int worldId, int sx, int sy, int sz) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return;
-    
-    ChunkColumn* column = world->getColumn(sx, sz);
-    if (!column) return;
-    
-    column->markSectionCompleted(sy);
-}
-
-CRUST_API int crust_isSectionCompleted(int worldId, int sx, int sy, int sz) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return 0;
-    
-    ChunkColumn* column = world->getColumn(sx, sz);
-    if (!column) return 0;
-    
-    return column->isSectionCompleted(sy) ? 1 : 0;
-}
 
 CRUST_API int crust_isColumnFullyGenerated(int worldId, int cx, int cz) {
     World* world = WorldManager::getInstance().getWorld(worldId);
@@ -275,41 +239,11 @@ CRUST_API int crust_isColumnFullyGenerated(int worldId, int cx, int cz) {
 }
 
 // ============================================================================
-// nonEmptyMask 同步 API
+// nonEmptyMask 同步 API (worldId 版已废弃)
+// 请使用 Column-based API:
+//   crust_syncNonEmptyMask     -> crust_updateColumnSectionStatus
+//   crust_updateCountersAndMask -> crust_updateColumnCountersAndMask
 // ============================================================================
-
-CRUST_API void crust_syncNonEmptyMask(int worldId, int sx, int sy, int sz, int isNonEmpty) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return;
-    
-    ChunkColumn* column = world->getColumn(sx, sz);
-    if (!column) return;
-    
-    column->updateNonEmptyStatus(sy, isNonEmpty != 0);
-}
-
-CRUST_API void crust_updateCountersAndMask(int worldId, int sx, int sy, int sz, 
-                                            uint16_t oldId, uint16_t newId) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return;
-    
-    Section* section = world->getSection(sx, sy, sz);
-    if (!section) return;
-    
-    uint16_t oldCount = section->getNonEmptyCount();
-    section->updateCounters(oldId, newId);
-    uint16_t newCount = section->getNonEmptyCount();
-    
-    bool wasNonEmpty = (oldCount > 0);
-    bool isNonEmpty = (newCount > 0);
-    
-    if (wasNonEmpty != isNonEmpty) {
-        ChunkColumn* column = world->getColumn(sx, sz);
-        if (column) {
-            column->updateNonEmptyStatus(sy, isNonEmpty);
-        }
-    }
-}
 
 // ============================================================================
 // Section 指针直接访问 API (无需 worldId, 用于计数器)
@@ -332,4 +266,3 @@ CRUST_API uint16_t crust_getFluidCountDirect(void* sectionPtr) {
     Section* section = static_cast<Section*>(sectionPtr);
     return section->getFluidCount();
 }
-

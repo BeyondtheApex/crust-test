@@ -265,6 +265,38 @@ CRUST_API void crust_setColumnSectionNeedsGeneration(void* columnPtr, int sectio
 /** 通过 Column 检查 Section 是否需要生成 */
 CRUST_API int crust_columnSectionNeedsGeneration(void* columnPtr, int sectionY);
 
+// ----------------------------------------------------------------------------
+// Section 计数器与状态 (Column-based)
+// ----------------------------------------------------------------------------
+
+/**
+ * 通过 Column 增量更新计数器并同步 nonEmptyMask
+ * 
+ * 一次调用完成：
+ * 1. 更新 Section 的 LODHeader 计数器
+ * 2. 同步 ChunkColumn 的 nonEmptyMask_
+ * 
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
+ * @param oldId 旧方块状态 ID
+ * @param newId 新方块状态 ID
+ */
+CRUST_API void crust_updateColumnCountersAndMask(void* columnPtr, int sectionY,
+                                                  uint16_t oldId, uint16_t newId);
+
+/**
+ * 通过 Column 获取 Uniform Section 的统一光照值
+ * 仅对 Uniform Section 有效
+ * 
+ * @param columnPtr ChunkColumn* 指针
+ * @param sectionY Section Y 坐标 [-128, 127]
+ * @param outBlockLight 输出方块光 (0-15)
+ * @param outSkyLight 输出天空光 (0-15)
+ * @return 1 = 成功, 0 = 失败 (非 Uniform 或不存在)
+ */
+CRUST_API int crust_getColumnUniformLight(void* columnPtr, int sectionY,
+                                           uint8_t* outBlockLight, uint8_t* outSkyLight);
+
 // ============================================================================
 // Chunk 批量操作 API (用于 Java LevelChunk 生命周期绑定)
 // ============================================================================
@@ -348,17 +380,10 @@ CRUST_API void crust_markChunkUnsaved(int worldId, int cx, int cz);
 
 // ============================================================================
 // Section Handle 管理 (安全指针替代)
+// 
+// 注意: crust_getSectionHandle(worldId, ...) 已废弃
+// 请使用 crust_getColumnSection(columnPtr, sectionY) 替代
 // ============================================================================
-
-/**
- * 获取 Section 的句柄
- * @param worldId 世界 ID
- * @param sx Section X 坐标
- * @param sy Section Y 坐标
- * @param sz Section Z 坐标
- * @return Section 句柄，失败返回 -1
- */
-CRUST_API int crust_getSectionHandle(int worldId, int sx, int sy, int sz);
 
 /**
  * 检查句柄是否有效
@@ -573,84 +598,6 @@ CRUST_API int crust_getHeightmapData(int worldId, int chunkX, int chunkZ, int ty
 // ============================================================================
 
 CRUST_API int64_t crust_getMemoryUsage(int worldId);
-CRUST_API int64_t crust_getTotalSectionsAllocated();
-CRUST_API int64_t crust_getSectionsFree();
-
-// ============================================================================
-// 增强统计 API
-// ============================================================================
-
-/**
- * 统计信息结构（供 FFM 直接访问）
- * 布局与 C++ CrustStats 结构一致
- */
-#pragma pack(push, 8)
-typedef struct {
-    // Section 计数
-    int64_t sectionsTotal;          // 当前 Section 句柄总数
-    int64_t sectionsEmpty;          // EMPTY 状态数量
-    int64_t sectionsUniform;        // UNIFORM 状态数量
-    int64_t sectionsLodOnly;        // LOD_ONLY 状态数量
-    int64_t sectionsInflated;       // INFLATED 状态数量
-    
-    // SectionData 计数
-    int64_t sectionDataAllocated;   // 当前分配的 SectionData 数量
-    int64_t sectionDataCumulative;  // 累计分配次数
-    int64_t sectionDataReleased;    // 累计释放次数
-    
-    // 操作统计
-    int64_t totalInflates;          // inflate() 调用次数
-    int64_t totalDeflates;          // deflate() 调用次数
-    int64_t cowTriggers;            // CoW 触发次数
-    
-    // 内存统计（字节）
-    int64_t memoryHandles;          // Section 句柄占用
-    int64_t memorySectionData;      // SectionData 占用
-    int64_t memoryTotal;            // 总内存占用
-    
-    // World 统计
-    int32_t worldCount;             // 当前 World 数量
-    int32_t padding;                // 对齐填充
-} CrustStatsFFM;
-#pragma pack(pop)
-
-/**
- * 获取完整统计信息快照
- * @param outStats 输出统计结构指针
- */
-CRUST_API void crust_getStats(CrustStatsFFM* outStats);
-
-/**
- * 获取各状态的 Section 数量
- * @param state 状态 (0=EMPTY, 1=UNIFORM, 2=LOD_ONLY, 3=INFLATED)
- * @return 该状态的 Section 数量
- */
-CRUST_API int64_t crust_getSectionsByState(int state);
-
-/**
- * 获取当前 SectionData 分配数量
- */
-CRUST_API int64_t crust_getSectionDataCount();
-
-/**
- * 获取 inflate 次数
- */
-CRUST_API int64_t crust_getInflateCount();
-
-/**
- * 获取 deflate 次数
- */
-CRUST_API int64_t crust_getDeflateCount();
-
-/**
- * 获取 CoW 触发次数
- */
-CRUST_API int64_t crust_getCowCount();
-
-/**
- * 重置所有统计信息
- */
-CRUST_API void crust_resetStats();
 
 // ============================================================================
 // 版本信息
@@ -915,82 +862,16 @@ CRUST_API void crust_lightChunk(int worldId, int chunkX, int chunkZ);
 
 // ============================================================================
 // 光照数据零拷贝访问 (FFM 直接读取 C++ 内存)
+// 
+// 注意: 以下旧版 worldId API 已废弃，请使用 Column-based API 替代:
+//   crust_getSectionBlockLightPtr -> crust_getColumnSectionBlockLightPtr
+//   crust_getSectionSkyLightPtr   -> crust_getColumnSectionSkyLightPtr
+//   crust_setSectionBlockLight    -> crust_setColumnSectionBlockLight
+//   crust_setSectionSkyLight      -> crust_setColumnSectionSkyLight
+//   crust_getSectionDataPtr       -> crust_getColumnSectionData / crust_inflateColumnSection
+//   crust_isSectionUniform        -> crust_isColumnSectionUniform
+//   crust_getUniformLight         -> crust_getColumnUniformLight
 // ============================================================================
-
-/**
- * 获取 Section 方块光照数组的原始指针
- * 返回 uint8_t[2048] 半字节数组，可通过 FFM 直接读取
- * 
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
- * @return 指向 block_light[2048] 的指针，失败返回 NULL
- */
-CRUST_API void* crust_getSectionBlockLightPtr(int worldId, int sx, int sy, int sz);
-
-/**
- * 设置 Section 方块光照数组
- * 用于客户端接收服务端的光照数据
- * 
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
- * @param data 指向 2048 字节光照数据的指针
- * @return 1 = 成功, 0 = 失败
- */
-CRUST_API int crust_setSectionBlockLight(int worldId, int sx, int sy, int sz, const void* data);
-
-/**
- * 设置 Section 天空光照数组
- * 用于客户端接收服务端的光照数据
- * 
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
- * @param data 指向 2048 字节光照数据的指针
- * @return 1 = 成功, 0 = 失败
- */
-CRUST_API int crust_setSectionSkyLight(int worldId, int sx, int sy, int sz, const void* data);
-
-/**
- * 获取 Section 天空光照数组的原始指针
- * 返回 uint8_t[2048] 半字节数组，可通过 FFM 直接读取
- * 
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
- * @return 指向 sky_light[2048] 的指针，失败返回 NULL
- */
-CRUST_API void* crust_getSectionSkyLightPtr(int worldId, int sx, int sy, int sz);
-
-/**
- * 获取 SectionData 的完整原始指针
- * 可通过 FFM 直接访问整个结构 (blocks, biomes, light, etc.)
- * 
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
- * @return 指向 SectionData 的指针，失败返回 NULL (Uniform Section 也返回 NULL)
- */
-CRUST_API void* crust_getSectionDataPtr(int worldId, int sx, int sy, int sz);
-
-/**
- * 检查 Section 是否为 Uniform 状态
- * Uniform Section 没有 SectionData，使用 LOD 值
- * 
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
- * @return 1 = Uniform, 0 = 有 SectionData, -1 = 不存在
- */
-CRUST_API int crust_isSectionUniform(int worldId, int sx, int sy, int sz);
-
-/**
- * 获取 Uniform Section 的统一光照值
- * 仅对 Uniform Section 有效
- * 
- * @param worldId 世界 ID
- * @param sx, sy, sz Section 坐标
- * @param outBlockLight 输出方块光 (0-15)
- * @param outSkyLight 输出天空光 (0-15)
- * @return 1 = 成功, 0 = 失败 (非 Uniform 或不存在)
- */
-CRUST_API int crust_getUniformLight(int worldId, int sx, int sy, int sz,
-                                     uint8_t* outBlockLight, uint8_t* outSkyLight);
 
 /**
  * 调试用: 输出 Section 光照数据到日志
@@ -1002,6 +883,11 @@ CRUST_API void crust_debugSectionLight(int worldId, int sx, int sy, int sz);
 
 // ============================================================================
 // Section 计数器增量更新 (性能优化)
+// 
+// 注意: 以下旧版 worldId API 已废弃，请使用 Column-based API 替代:
+//   crust_updateCountersIncremental -> 直接在 Section 指针上操作
+//   crust_syncNonEmptyMask          -> crust_updateColumnSectionStatus
+//   crust_updateCountersAndMask     -> crust_updateColumnCountersAndMask
 // ============================================================================
 
 /**
@@ -1013,23 +899,9 @@ CRUST_API void crust_debugSectionLight(int worldId, int sx, int sy, int sz);
  * @param oldId 旧方块状态 ID
  * @param newId 新方块状态 ID
  * 
- * @deprecated 使用 crust_updateCountersAndMask 来同时更新计数器和 nonEmptyMask
+ * @deprecated 使用 crust_updateColumnCountersAndMask 来同时更新计数器和 nonEmptyMask
  */
 CRUST_API void crust_updateCountersIncremental(int handle, uint16_t oldId, uint16_t newId);
-
-/**
- * 同步 Section 的 nonEmptyMask 状态
- * 
- * 当 Java 通过直接内存写入修改计数器后，需要调用此函数来同步
- * ChunkColumn 的 nonEmptyMask_ 位图。
- * 
- * @param worldId 世界 ID
- * @param sx Section X 坐标
- * @param sy Section Y 坐标
- * @param sz Section Z 坐标
- * @param isNonEmpty 是否包含非空气方块 (0=空, 非0=非空)
- */
-CRUST_API void crust_syncNonEmptyMask(int worldId, int sx, int sy, int sz, int isNonEmpty);
 
 // ============================================================================
 // Section 生成状态管理 (已移至 Java 侧)
@@ -1101,48 +973,15 @@ CRUST_API int8_t crust_getSurfaceSectionY(int worldId, int cx, int cz,
  */
 CRUST_API int8_t* crust_getSurfaceSectionYArray(int worldId, int cx, int cz);
 
-/**
- * 设置 Section 是否需要生成
- * 
- * @param worldId 世界 ID
- * @param sx Section X 坐标
- * @param sy Section Y 坐标
- * @param sz Section Z 坐标
- * @param needsGeneration 是否需要生成 (0 = 不需要, 非0 = 需要)
- */
-CRUST_API void crust_setNeedsGeneration(int worldId, int sx, int sy, int sz, int needsGeneration);
-
-/**
- * 检查 Section 是否需要生成
- * 
- * @param worldId 世界 ID
- * @param sx Section X 坐标
- * @param sy Section Y 坐标
- * @param sz Section Z 坐标
- * @return 1 = 需要生成，0 = 不需要
- */
-CRUST_API int crust_needsGeneration(int worldId, int sx, int sy, int sz);
-
-/**
- * 标记 Section 生成完成 (达到 FULL 状态)
- * 
- * @param worldId 世界 ID
- * @param sx Section X 坐标
- * @param sy Section Y 坐标
- * @param sz Section Z 坐标
- */
-CRUST_API void crust_markSectionCompleted(int worldId, int sx, int sy, int sz);
-
-/**
- * 检查 Section 是否已完成生成
- * 
- * @param worldId 世界 ID
- * @param sx Section X 坐标
- * @param sy Section Y 坐标
- * @param sz Section Z 坐标
- * @return 1 = 已完成，0 = 未完成
- */
-CRUST_API int crust_isSectionCompleted(int worldId, int sx, int sy, int sz);
+// ============================================================================
+// Section 生成状态管理 (worldId 版 API 已废弃)
+// 
+// 请使用 Column-based API 替代:
+//   crust_setNeedsGeneration    -> crust_setColumnSectionNeedsGeneration
+//   crust_needsGeneration       -> crust_columnSectionNeedsGeneration  
+//   crust_markSectionCompleted  -> crust_markColumnSectionCompleted
+//   crust_isSectionCompleted    -> crust_isColumnSectionCompleted
+// ============================================================================
 
 /**
  * 检查整列是否所有需要生成的 Section 都已完成
@@ -1176,25 +1015,7 @@ CRUST_API void crust_resetGenerationState(int worldId, int cx, int cz);
 // Section 3D 依赖检查 (已移至 Java 侧 - SectionGenerationStatus.getDependencies)
 // ============================================================================
 // 以下 API 已废弃：crust_canAdvanceToStatus, crust_getDependencyRule, crust_getAdvanceableSections
-
-/**
- * 增量更新计数器并同步 nonEmptyMask
- * 
- * 一次调用完成：
- * 1. 更新 Section 的 LODHeader 计数器
- * 2. 同步 ChunkColumn 的 nonEmptyMask_
- * 
- * 推荐使用此 API 替代 crust_updateCountersIncremental
- * 
- * @param worldId 世界 ID
- * @param sx Section X 坐标  
- * @param sy Section Y 坐标
- * @param sz Section Z 坐标
- * @param oldId 旧方块状态 ID
- * @param newId 新方块状态 ID
- */
-CRUST_API void crust_updateCountersAndMask(int worldId, int sx, int sy, int sz, 
-                                            uint16_t oldId, uint16_t newId);
+// crust_updateCountersAndMask(worldId, ...) -> 请使用 crust_updateColumnCountersAndMask
 
 // ============================================================================
 // SectionData 访问

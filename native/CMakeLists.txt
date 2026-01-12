@@ -267,7 +267,7 @@ set(CRUST_SOURCES
     # Memory 模块
     # src/memory/MemoryPool.cpp  # 暂时不用,依赖旧 API
     src/memory/GlobalPools.cpp
-    src/memory/GlobalStats.cpp
+    # src/memory/GlobalStats.cpp  # 已删除，不再需要统计功能
     src/memory/SharedMemoryArena.cpp
     # src/memory/GlobalComplexDataStore.cpp  # 已废弃，移至 deprecated/
     # src/memory/SectionAllocator.cpp  # 已删除，直接使用 SectionDataPool
@@ -389,6 +389,10 @@ if(USE_VULKAN AND Vulkan_FOUND)
         src/gpu/block_generator.cpp
         src/gpu/gpu_data_packer.cpp
         src/gpu/IRGpuExecutor.cpp
+        src/gpu/biome_bvh.cpp
+        src/gpu/BiomeBVHGpuExecutor.cpp
+        src/gpu/VerticalExistenceGpuExecutor.cpp
+        src/gpu/AquiferGpuExecutor.cpp
     )
     list(APPEND CRUST_SOURCES ${GPU_SOURCES})
     message(STATUS "GPU compute sources added to build")

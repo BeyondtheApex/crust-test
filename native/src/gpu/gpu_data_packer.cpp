@@ -467,6 +467,53 @@ std::vector<uint8_t> GpuDataPacker::packPerlinSimplexNoiseData(const DensityIR& 
     return result;
 }
 
+// ============================================================================
+// Beardifier 数据打包 (per-chunk 动态数据)
+// ============================================================================
+
+std::vector<uint8_t> packBeardifierData(
+    const GpuBeardifierPiece* pieces, uint32_t pieceCount,
+    const GpuJigsawJunction* junctions, uint32_t junctionCount,
+    int32_t chunkMinBlockX, int32_t chunkMinBlockZ)
+{
+    // 计算布局偏移
+    const uint32_t headerSize = sizeof(GpuBeardifierHeader);  // 32 bytes
+    const uint32_t pieceArrayOffset = headerSize;
+    const uint32_t pieceArraySize = pieceCount * sizeof(GpuBeardifierPiece);
+    const uint32_t junctionArrayOffset = pieceArrayOffset + pieceArraySize;
+    const uint32_t junctionArraySize = junctionCount * sizeof(GpuJigsawJunction);
+    const uint32_t totalSize = junctionArrayOffset + junctionArraySize;
+    
+    // 分配缓冲区
+    std::vector<uint8_t> result(totalSize);
+    
+    // 写入头部
+    GpuBeardifierHeader* header = reinterpret_cast<GpuBeardifierHeader*>(result.data());
+    header->pieceCount = pieceCount;
+    header->junctionCount = junctionCount;
+    header->pieceArrayOffset = pieceArrayOffset;
+    header->junctionArrayOffset = junctionArrayOffset;
+    header->chunkMinBlockX = chunkMinBlockX;
+    header->chunkMinBlockZ = chunkMinBlockZ;
+    
+    // 写入结构件数据
+    if (pieceCount > 0 && pieces != nullptr) {
+        memcpy(result.data() + pieceArrayOffset, pieces, pieceArraySize);
+    }
+    
+    // 写入 Jigsaw 连接点数据
+    if (junctionCount > 0 && junctions != nullptr) {
+        memcpy(result.data() + junctionArrayOffset, junctions, junctionArraySize);
+    }
+    
+    return result;
+}
+
+std::vector<uint8_t> createEmptyBeardifierData() {
+    // 创建一个空的 Beardifier 数据 (无结构)
+    return packBeardifierData(nullptr, 0, nullptr, 0, 0, 0);
+}
+
 } // namespace gpu
 } // namespace crust
 

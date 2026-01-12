@@ -147,18 +147,16 @@ public class CrustBlockRegistry {
      * 1. 更新 Section 的 LODHeader 计数器
      * 2. 同步 ChunkColumn 的 nonEmptyMask_
      * 
-     * @param worldId 世界 ID
-     * @param sx Section X 坐标  
-     * @param sy Section Y 坐标
-     * @param sz Section Z 坐标
+     * @param columnPtr ChunkColumn 指针 (通过 CrustWorld.getColumnAddress 获取)
+     * @param sectionY Section Y 坐标 [-128, 127]
      * @param oldId 旧方块状态 ID
      * @param newId 新方块状态 ID
      */
-    public static void updateCountersAndMask(int worldId, int sx, int sy, int sz, 
+    public static void updateCountersAndMask(MemorySegment columnPtr, int sectionY, 
                                              short oldId, short newId) {
         if (NativeLoader.isNotInitialized()) return;
         try {
-            CrustNative.crust_updateCountersAndMask(worldId, sx, sy, sz, oldId, newId);
+            CrustNative.crust_updateColumnCountersAndMask(columnPtr, sectionY, oldId, newId);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] updateCountersAndMask failed: {}", e.getMessage());
         }
@@ -167,16 +165,17 @@ public class CrustBlockRegistry {
     /**
      * 同步 Section 的 nonEmptyMask 状态
      * 
-     * @param worldId 世界 ID
-     * @param sx Section X 坐标
-     * @param sy Section Y 坐标
-     * @param sz Section Z 坐标
+     * @param columnPtr ChunkColumn 指针
+     * @param sectionY Section Y 坐标 [-128, 127]
      * @param isNonEmpty 是否包含非空气方块
+     * 
+     * @deprecated 使用 updateCountersAndMask 来同时更新计数器和状态
      */
-    public static void syncNonEmptyMask(int worldId, int sx, int sy, int sz, boolean isNonEmpty) {
+    @Deprecated
+    public static void syncNonEmptyMask(MemorySegment columnPtr, int sectionY, boolean isNonEmpty) {
         if (NativeLoader.isNotInitialized()) return;
         try {
-            CrustNative.crust_syncNonEmptyMask(worldId, sx, sy, sz, isNonEmpty ? 1 : 0);
+            CrustNative.crust_updateColumnSectionStatus(columnPtr, sectionY, isNonEmpty ? 0 : 1);
         } catch (Throwable e) {
             Crust.LOGGER.error("[Crust] syncNonEmptyMask failed: {}", e.getMessage());
         }

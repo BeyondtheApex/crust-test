@@ -100,6 +100,11 @@ set(GPU_SOURCES
     ${NATIVE_ROOT}/src/gpu/sampling_config.cpp
     ${NATIVE_ROOT}/src/gpu/gpu_data_packer.cpp
     ${NATIVE_ROOT}/src/gpu/IRGpuExecutor.cpp
+    ${NATIVE_ROOT}/src/gpu/PerlinSimplexGpuExecutor.cpp
+    ${NATIVE_ROOT}/src/gpu/biome_bvh.cpp
+    ${NATIVE_ROOT}/src/gpu/BiomeBVHGpuExecutor.cpp
+    ${NATIVE_ROOT}/src/gpu/VerticalExistenceGpuExecutor.cpp
+    ${NATIVE_ROOT}/src/gpu/AquiferGpuExecutor.cpp
     ${NATIVE_ROOT}/src/Logger.cpp
     ${NATIVE_ROOT}/src/generator/density_ir.cpp
 )
@@ -112,6 +117,8 @@ set(TEST_SOURCES
     test_ir_compiler.cpp
     test_ir_gpu_executor.cpp
     test_gpu_ir_export.cpp
+    test_biome_bvh.cpp
+    test_vertical_existence.cpp
 )
 
 # ============================================================================

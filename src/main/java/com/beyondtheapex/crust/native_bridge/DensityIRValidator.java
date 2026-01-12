@@ -2110,8 +2110,8 @@ public class DensityIRValidator {
                     // 原版采样
                     Climate.TargetPoint vanillaTarget = vanillaSampler.sample(qx, qy, qz);
                     
-                    // C++ IR 采样
-                    double[] cppValues = {
+                    // C++ IR 采样（返回 double）
+                    double[] cppDoubleValues = {
                         CrustNative.crust_ir_evaluate(BASE_SLOT + 0, bx, by, bz),
                         CrustNative.crust_ir_evaluate(BASE_SLOT + 1, bx, by, bz),
                         CrustNative.crust_ir_evaluate(BASE_SLOT + 2, bx, by, bz),
@@ -2120,30 +2120,38 @@ public class DensityIRValidator {
                         CrustNative.crust_ir_evaluate(BASE_SLOT + 5, bx, by, bz)
                     };
                     
-                    // 对比气候参数 (注意：vanillaTarget 使用 quantized long 值)
-                    double[] vanillaValues = {
-                        Climate.unquantizeCoord(vanillaTarget.temperature()),
-                        Climate.unquantizeCoord(vanillaTarget.humidity()),
-                        Climate.unquantizeCoord(vanillaTarget.continentalness()),
-                        Climate.unquantizeCoord(vanillaTarget.erosion()),
-                        Climate.unquantizeCoord(vanillaTarget.depth()),
-                        Climate.unquantizeCoord(vanillaTarget.weirdness())
+                    // 将 C++ 结果转换为 float 并量化（模拟原版的精度损失）
+                    // 原版流程: double → (float) → quantizeCoord → long
+                    long[] cppQuantized = {
+                        Climate.quantizeCoord((float)cppDoubleValues[0]),
+                        Climate.quantizeCoord((float)cppDoubleValues[1]),
+                        Climate.quantizeCoord((float)cppDoubleValues[2]),
+                        Climate.quantizeCoord((float)cppDoubleValues[3]),
+                        Climate.quantizeCoord((float)cppDoubleValues[4]),
+                        Climate.quantizeCoord((float)cppDoubleValues[5])
                     };
                     
-                    // 计算每个函数的误差
+                    // 获取原版的量化值（已经是 long 类型）
+                    long[] vanillaQuantized = {
+                        vanillaTarget.temperature(),
+                        vanillaTarget.humidity(),
+                        vanillaTarget.continentalness(),
+                        vanillaTarget.erosion(),
+                        vanillaTarget.depth(),
+                        vanillaTarget.weirdness()
+                    };
+                    
+                    // 对比量化后的 long 值（这是实际影响 biome 选择的值）
                     for (int i = 0; i < funcNames.length; i++) {
-                        double err = Math.abs(cppValues[i] - vanillaValues[i]);
-                        maxErrors[i] = Math.max(maxErrors[i], err);
+                        // 使用量化后的 long 值差异作为误差度量
+                        long diff = Math.abs(cppQuantized[i] - vanillaQuantized[i]);
+                        maxErrors[i] = Math.max(maxErrors[i], diff);
                     }
                     
-                    // 使用 C++ 气候参数查找 biome 并与原版对比
-                    Climate.TargetPoint cppTarget = Climate.target(
-                        Climate.quantizeCoord((float)cppValues[0]),
-                        Climate.quantizeCoord((float)cppValues[1]),
-                        Climate.quantizeCoord((float)cppValues[2]),
-                        Climate.quantizeCoord((float)cppValues[3]),
-                        Climate.quantizeCoord((float)cppValues[4]),
-                        Climate.quantizeCoord((float)cppValues[5])
+                    // 使用 C++ 量化后的值构建 TargetPoint
+                    Climate.TargetPoint cppTarget = new Climate.TargetPoint(
+                        cppQuantized[0], cppQuantized[1], cppQuantized[2],
+                        cppQuantized[3], cppQuantized[4], cppQuantized[5]
                     );
                     
                     Holder<Biome> vanillaBiome = parameterList.findValue(vanillaTarget);
@@ -2165,11 +2173,15 @@ public class DensityIRValidator {
                 }
                 
                 // 构建结果
+                // maxErrors 现在是量化后的 long 差值（0 = 完全匹配，1 = 差 0.0001）
                 Map<String, ClimateFunctionResult> functionResults = new HashMap<>();
                 boolean allFuncsPassed = true;
                 for (int i = 0; i < funcNames.length; i++) {
-                    boolean passed = maxErrors[i] < 1e-9;
-                    functionResults.put(funcNames[i], new ClimateFunctionResult(funcNames[i], maxErrors[i], passed));
+                    // 量化值差为 0 表示完全匹配
+                    boolean passed = maxErrors[i] == 0;
+                    // 将 long 差值转换为等效的 float 误差用于显示
+                    double displayError = maxErrors[i] / 10000.0;
+                    functionResults.put(funcNames[i], new ClimateFunctionResult(funcNames[i], displayError, passed));
                     if (!passed) allFuncsPassed = false;
                 }
                 
@@ -2178,7 +2190,9 @@ public class DensityIRValidator {
                 // 输出结果
                 LOGGER.info("========== Biome Climate Validation Results ==========");
                 for (int i = 0; i < funcNames.length; i++) {
-                    LOGGER.info("  {}: max error = {}", funcNames[i], maxErrors[i]);
+                    // 显示量化差值和等效误差
+                    LOGGER.info("  {}: quantized diff = {} (equiv. {})", 
+                        funcNames[i], (long)maxErrors[i], maxErrors[i] / 10000.0);
                 }
                 LOGGER.info("  Biome matches: {}/{} ({:.2f}%)", 
                     biomeMatches, numSamples, (biomeMatches * 100.0 / numSamples));

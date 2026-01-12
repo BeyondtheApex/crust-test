@@ -835,6 +835,13 @@ double ImprovedNoiseOctave::sampleWithYScale(double x, double y, double z, doubl
             perlinLerp(u, d12, d13)));
 }
 
+// PerlinNoise.wrap() - prevents precision issues at large coordinates
+// Same as Java's PerlinNoise.wrap()
+inline double perlinWrap(double value) {
+    constexpr double ROUND_OFF = 3.3554432E7;
+    return value - std::floor(value / ROUND_OFF + 0.5) * ROUND_OFF;
+}
+
 double PerlinNoiseData::getValue(double x, double y, double z) const {
     if (octaveCount == 0) return 0.0;
     
@@ -845,7 +852,13 @@ double PerlinNoiseData::getValue(double x, double y, double z) const {
     for (int32_t i = 0; i < octaveCount; i++) {
         if (i < static_cast<int32_t>(amplitudes.size()) && amplitudes[i] != 0.0 &&
             i < static_cast<int32_t>(octaves.size())) {
-            double noise = octaves[i].sample(x * inputF, y * inputF, z * inputF);
+            // Apply wrap() to prevent precision issues at large coordinates
+            // This matches Java's PerlinNoise.getValue()
+            double noise = octaves[i].sample(
+                perlinWrap(x * inputF), 
+                perlinWrap(y * inputF), 
+                perlinWrap(z * inputF)
+            );
             value += amplitudes[i] * valueF * noise;
         }
         inputF *= 2.0;
@@ -887,13 +900,7 @@ double DensityIR::sampleNoise(uint32_t noiseIdx, double x, double y, double z) c
 // BlendedNoise Evaluation
 // =============================================================================
 
-namespace {
-    // PerlinNoise.wrap() - prevents precision issues at large coordinates
-    inline double perlinWrap(double value) {
-        constexpr double ROUND_OFF = 3.3554432E7;
-        return value - std::floor(value / ROUND_OFF + 0.5) * ROUND_OFF;
-    }
-}
+// Note: perlinWrap() is defined above PerlinNoiseData::getValue()
 
 double BlendedNoiseData::compute(int blockX, int blockY, int blockZ) const {
     // Compute scaled coordinates - matches Minecraft BlendedNoise.compute()

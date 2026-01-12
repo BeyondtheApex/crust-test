@@ -13,9 +13,11 @@ import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
 import com.beyondtheapex.crust.mixin.server.MultiNoiseBiomeSourceAccessor;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.DensityFunction;
+import net.minecraft.world.level.levelgen.DensityFunctions;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.synth.PerlinSimplexNoise;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -581,5 +583,254 @@ public class DensityIRExporter {
             this.expectedBiomeId = expectedBiomeId;
             this.biomeName = biomeName;
         }
+    }
+    
+    // ========================================================================
+    // PerlinSimplexNoise 导出 (装饰阶段噪声)
+    // ========================================================================
+    
+    /**
+     * 导出 PerlinSimplexNoise 数据和测试用例
+     * 用于装饰阶段的植被/温度噪声
+     */
+    public boolean exportPerlinSimplexNoise(MinecraftServer server, BiConsumer<String, String> progressCallback) {
+        LOGGER.info("========== Exporting PerlinSimplexNoise ==========");
+        
+        if (progressCallback != null) {
+            progressCallback.accept("perlin_simplex", "正在导出 PerlinSimplexNoise...");
+        }
+        
+        try {
+            Path exportDir = Path.of(EXPORT_DIR);
+            Files.createDirectories(exportDir);
+            
+            // 使用固定种子创建测试用的 PerlinSimplexNoise
+            net.minecraft.util.RandomSource rng = 
+                new net.minecraft.world.level.levelgen.XoroshiroRandomSource(12345L);
+            
+            // 测试不同八度配置
+            int[][] octaveConfigs = {
+                {0},                       // 单八度
+                {0, 1},                    // 两个连续八度
+                {-2, -1, 0},               // 三个负八度
+                {-4, -3, -2, -1, 0, 1}     // 六个八度 (典型植被噪声)
+            };
+            
+            int successCount = 0;
+            for (int[] octaves : octaveConfigs) {
+                if (exportPerlinSimplexNoiseConfig(rng.fork(), octaves, exportDir)) {
+                    successCount++;
+                }
+            }
+            
+            LOGGER.info("Exported {}/{} PerlinSimplexNoise configs", successCount, octaveConfigs.length);
+            results.add(new ExportResult("PerlinSimplexNoise", 0, successCount * 100, 
+                successCount == octaveConfigs.length, null));
+            
+            if (progressCallback != null) {
+                progressCallback.accept("perlin_simplex_done", 
+                    String.format("PerlinSimplexNoise 导出完成: %d/%d", successCount, octaveConfigs.length));
+            }
+            
+            return successCount == octaveConfigs.length;
+            
+        } catch (Exception e) {
+            LOGGER.error("Failed to export PerlinSimplexNoise: {}", e.getMessage(), e);
+            results.add(new ExportResult("PerlinSimplexNoise", 0, 0, false, e.getMessage()));
+            return false;
+        }
+    }
+    
+    private boolean exportPerlinSimplexNoiseConfig(net.minecraft.util.RandomSource rng, 
+                                                    int[] octaves, Path exportDir) {
+        String configName = "perlinSimplex_oct" + octaves.length;
+        try {
+            // 创建 PerlinSimplexNoise
+            PerlinSimplexNoise noise = new PerlinSimplexNoise(rng, 
+                it.unimi.dsi.fastutil.ints.IntArrayList.wrap(octaves));
+            
+            // 序列化到 IR
+            DensityFunctionSerializer testSerializer = new DensityFunctionSerializer();
+            testSerializer.addPerlinSimplexNoise(noise);
+            byte[] irData = testSerializer.serializePreservingPerlinSimplex(DensityFunctions.constant(0.0));
+            
+            // 写入 .bin 文件
+            Path binPath = exportDir.resolve(configName + ".bin");
+            Files.write(binPath, irData, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+            
+            // 生成测试用例
+            List<PerlinSimplexTestCase> testCases = new ArrayList<>();
+            double[] testCoords = {0, 0, 1, 1, -1, -1, 100, 100, -100, 200, 0.5, 0.5, 
+                                   -0.5, 0.25, 1000, -1000, 0.001, 0.001, 123.456, 789.012};
+            
+            for (int i = 0; i < testCoords.length; i += 2) {
+                double x = testCoords[i], y = testCoords[i + 1];
+                // 测试两种模式
+                testCases.add(new PerlinSimplexTestCase(x, y, false, noise.getValue(x, y, false)));
+                testCases.add(new PerlinSimplexTestCase(x, y, true, noise.getValue(x, y, true)));
+            }
+            
+            // 写入 .csv 文件
+            StringBuilder sb = new StringBuilder();
+            sb.append("x,y,useNoiseOffsets,expected\n");
+            for (PerlinSimplexTestCase tc : testCases) {
+                sb.append(String.format("%.17g,%.17g,%d,%.17g\n", 
+                    tc.x, tc.y, tc.useOffsets ? 1 : 0, tc.expected));
+            }
+            Path csvPath = exportDir.resolve(configName + ".csv");
+            Files.writeString(csvPath, sb.toString(), StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+            
+            LOGGER.info("  Exported {}: {} bytes, {} test cases", configName, irData.length, testCases.size());
+            return true;
+            
+        } catch (Exception e) {
+            LOGGER.error("  Failed to export {}: {}", configName, e.getMessage());
+            return false;
+        }
+    }
+    
+    private static class PerlinSimplexTestCase {
+        double x, y;
+        boolean useOffsets;
+        double expected;
+        
+        PerlinSimplexTestCase(double x, double y, boolean useOffsets, double expected) {
+            this.x = x; this.y = y; this.useOffsets = useOffsets; this.expected = expected;
+        }
+    }
+    
+    // ========================================================================
+    // EndIslandDensityFunction 导出 (末地岛屿噪声)
+    // ========================================================================
+    
+    /**
+     * 导出 EndIslandDensityFunction 数据和测试用例
+     * 用于末地维度的岛屿生成
+     */
+    public boolean exportEndIslandNoise(MinecraftServer server, BiConsumer<String, String> progressCallback) {
+        LOGGER.info("========== Exporting EndIslandDensityFunction ==========");
+        
+        if (progressCallback != null) {
+            progressCallback.accept("end_island", "正在导出 EndIslandDensityFunction...");
+        }
+        
+        try {
+            Path exportDir = Path.of(EXPORT_DIR);
+            Files.createDirectories(exportDir);
+            
+            // 使用服务器种子创建 EndIslandDensityFunction
+            long seed = server.getLevel(Level.OVERWORLD) != null 
+                ? server.getLevel(Level.OVERWORLD).getSeed() : 12345L;
+            
+            DensityFunction func = DensityFunctions.endIslands(seed);
+            
+            // 序列化到 IR
+            byte[] irData = serializer.serialize(func);
+            Path binPath = exportDir.resolve("endIsland.bin");
+            Files.write(binPath, irData, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+            
+            // 生成测试用例 (EndIsland 只使用 X 和 Z 坐标)
+            List<EndIslandTestCase> testCases = new ArrayList<>();
+            int[][] testCoords = {
+                {0, 64, 0}, {100, 64, 100}, {-200, 64, -200},
+                {1000, 64, 1000}, {500, 64, 600}, {0, 64, 1024},
+                {1024, 64, 0}, {2000, 64, 2000}, {-3000, 64, 1500},
+                {5000, 64, 5000}, {-10000, 64, -10000}
+            };
+            
+            for (int[] coord : testCoords) {
+                double value = func.compute(new DensityFunction.SinglePointContext(coord[0], coord[1], coord[2]));
+                testCases.add(new EndIslandTestCase(coord[0], coord[1], coord[2], value));
+            }
+            
+            // 额外随机采样
+            Random rand = new Random(42);
+            for (int i = 0; i < 100; i++) {
+                int x = rand.nextInt(20000) - 10000;
+                int z = rand.nextInt(20000) - 10000;
+                double value = func.compute(new DensityFunction.SinglePointContext(x, 64, z));
+                testCases.add(new EndIslandTestCase(x, 64, z, value));
+            }
+            
+            // 写入 .csv 文件
+            StringBuilder sb = new StringBuilder();
+            sb.append("x,y,z,expected\n");
+            for (EndIslandTestCase tc : testCases) {
+                sb.append(String.format("%d,%d,%d,%.17g\n", tc.x, tc.y, tc.z, tc.expected));
+            }
+            Path csvPath = exportDir.resolve("endIsland.csv");
+            Files.writeString(csvPath, sb.toString(), StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+            
+            LOGGER.info("Exported endIsland: {} bytes, {} test cases", irData.length, testCases.size());
+            results.add(new ExportResult("endIsland", irData.length, testCases.size(), true, null));
+            
+            if (progressCallback != null) {
+                progressCallback.accept("end_island_done", "EndIslandDensityFunction 导出完成");
+            }
+            
+            return true;
+            
+        } catch (Exception e) {
+            LOGGER.error("Failed to export EndIslandDensityFunction: {}", e.getMessage(), e);
+            results.add(new ExportResult("endIsland", 0, 0, false, e.getMessage()));
+            return false;
+        }
+    }
+    
+    private static class EndIslandTestCase {
+        int x, y, z;
+        double expected;
+        
+        EndIslandTestCase(int x, int y, int z, double expected) {
+            this.x = x; this.y = y; this.z = z; this.expected = expected;
+        }
+    }
+    
+    // ========================================================================
+    // 统一导出方法
+    // ========================================================================
+    
+    /**
+     * 导出所有内容：NoiseRouter、BiomeSearchTree、PerlinSimplexNoise、EndIsland
+     * 
+     * @param server MinecraftServer 实例
+     * @param progressCallback 进度回调
+     * @return 总成功数
+     */
+    public int exportEverything(MinecraftServer server, BiConsumer<String, String> progressCallback) {
+        results.clear();
+        int totalSuccess = 0;
+        
+        LOGGER.info("========== Exporting Everything ==========");
+        
+        if (progressCallback != null) {
+            progressCallback.accept("start", "开始导出所有 IR 数据...");
+        }
+        
+        // 1. NoiseRouter 函数 (15个)
+        totalSuccess += exportAll(server, progressCallback);
+        
+        // 2. BiomeSearchTree
+        if (exportBiomeSearchTree(server, progressCallback)) {
+            totalSuccess++;
+        }
+        
+        // 3. PerlinSimplexNoise
+        if (exportPerlinSimplexNoise(server, progressCallback)) {
+            totalSuccess++;
+        }
+        
+        // 4. EndIslandDensityFunction
+        if (exportEndIslandNoise(server, progressCallback)) {
+            totalSuccess++;
+        }
+        
+        LOGGER.info("========== Export Everything Complete: {} items ==========", totalSuccess);
+        
+        if (progressCallback != null) {
+            progressCallback.accept("complete", String.format("全部导出完成: %d 项", totalSuccess));
+        }
+        
+        return totalSuccess;
     }
 }

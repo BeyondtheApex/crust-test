@@ -1,7 +1,6 @@
 #include "section/Section.h"
 #include "memory/GlobalPools.h"
 #include "memory/Allocator.h"
-#include "memory/GlobalStats.h"
 #include "memory/SectionPool.h"
 #include "memory/UnifiedComplexDataStore.h"
 #include "BlockStateRegistry.h"
@@ -236,11 +235,6 @@ void Section::inflate(SectionDataPool& pool) {
     // 4. 切换状态 (data_handle_ 已在 allocateSectionDataWithHandle 中设置)
     SectionState oldState = state_;
     state_ = SectionState::INFLATED;
-    
-    // 5. 更新统计
-    GlobalStats::getInstance().onSectionInflated();
-    GlobalStats::getInstance().onStateChange(oldState, SectionState::INFLATED);
-    GlobalStats::getInstance().onSectionDataAllocated();
 
     endWrite();
 }
@@ -314,11 +308,9 @@ void Section::deflate(SectionDataPool& pool) {
         
         // 释放重型数据 (freeSectionData 会设置 data_handle_ 为 INVALID_HANDLE)
         freeSectionData(pool);
-        GlobalStats::getInstance().onSectionDataReleased();
         
         if (firstBlock == 0) {
             // 归零为空
-            GlobalStats::getInstance().onStateChange(SectionState::INFLATED, SectionState::EMPTY);
             state_ = SectionState::EMPTY;
             lod_ = LODHeader(); // Reset LOD to empty
             
@@ -327,7 +319,6 @@ void Section::deflate(SectionDataPool& pool) {
             lod_.setUniformBlockLight(uniformBlock);
         } else {
             // 归约为 UNIFORM (不再需要存储指针)
-            GlobalStats::getInstance().onStateChange(SectionState::INFLATED, SectionState::UNIFORM);
             state_ = SectionState::UNIFORM;
             
             // 重建 Uniform LOD
@@ -341,7 +332,6 @@ void Section::deflate(SectionDataPool& pool) {
             lod_.setUniformSkyLight(uniformSky);
             lod_.setUniformBlockLight(uniformBlock);
         }
-        GlobalStats::getInstance().onSectionDeflated();
     } else {
         // 如果数据不均匀但被强制 deflate (通常是卸载或内存压力)
         // 降级为 LOD_ONLY
@@ -352,11 +342,7 @@ void Section::deflate(SectionDataPool& pool) {
         biome_palette_size_ = data->header.biome_palette_size;
         
         freeSectionData(pool);
-        GlobalStats::getInstance().onSectionDataReleased();
-        GlobalStats::getInstance().onStateChange(SectionState::INFLATED, SectionState::LOD_ONLY);
         state_ = SectionState::LOD_ONLY;
-        
-        GlobalStats::getInstance().onSectionDeflated();
     }
 
     endWrite();
@@ -397,7 +383,6 @@ void Section::setBlock(SectionDataPool& pool, int x, int y, int z, uint16_t bloc
 
     // 2. 必须膨胀才能写入
     if (needsInflation()) {
-        GlobalStats::getInstance().onCowTriggered(); // CoW 触发
         inflate(pool); // inflate 内部会调用 beginWrite/endWrite
     }
 

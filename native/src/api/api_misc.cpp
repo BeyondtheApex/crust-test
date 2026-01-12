@@ -5,7 +5,6 @@
 #include "crust_api.h"
 #include "world/World.h"
 #include "world/ChunkColumn.h"
-#include "memory/GlobalStats.h"
 #include "memory/SectionPool.h"
 #include "memory/GlobalPools.h"
 #include "BlockStateRegistry.h"
@@ -91,71 +90,6 @@ CRUST_API int64_t crust_getMemoryUsage(int worldId) {
     World* world = WorldManager::getInstance().getWorld(worldId);
     if (!world) return 0;
     return static_cast<int64_t>(world->getEstimatedMemoryUsage());
-}
-
-CRUST_API int64_t crust_getTotalSectionsAllocated() {
-    return GlobalStats::getInstance().getTotalSectionsAllocated();
-}
-
-CRUST_API int64_t crust_getSectionsFree() {
-    // 简化版无池管理,始终为0
-    return 0;
-}
-
-// ============================================================================
-// 增强统计 API
-// ============================================================================
-
-CRUST_API void crust_getStats(CrustStatsFFM* outStats) {
-    if (!outStats) return;
-    
-    CrustStats stats = GlobalStats::getInstance().getSnapshot();
-    
-    outStats->sectionsTotal = stats.sectionsTotal;
-    outStats->sectionsEmpty = stats.sectionsEmpty;
-    outStats->sectionsUniform = stats.sectionsUniform;
-    outStats->sectionsLodOnly = stats.sectionsLodOnly;
-    outStats->sectionsInflated = stats.sectionsInflated;
-    
-    outStats->sectionDataAllocated = stats.sectionDataAllocated;
-    outStats->sectionDataCumulative = stats.sectionDataCumulative;
-    outStats->sectionDataReleased = stats.sectionDataReleased;
-    
-    outStats->totalInflates = stats.totalInflates;
-    outStats->totalDeflates = stats.totalDeflates;
-    outStats->cowTriggers = stats.cowTriggers;
-    
-    outStats->memoryHandles = stats.memoryHandles;
-    outStats->memorySectionData = stats.memorySectionData;
-    outStats->memoryTotal = stats.memoryTotal;
-    
-    outStats->worldCount = stats.worldCount;
-    outStats->padding = 0;
-}
-
-CRUST_API int64_t crust_getSectionsByState(int state) {
-    if (state < 0 || state > 3) return 0;
-    return GlobalStats::getInstance().getSectionsByState(static_cast<SectionState>(state));
-}
-
-CRUST_API int64_t crust_getSectionDataCount() {
-    return GlobalStats::getInstance().getCurrentSectionDataCount();
-}
-
-CRUST_API int64_t crust_getInflateCount() {
-    return GlobalStats::getInstance().getTotalInflates();
-}
-
-CRUST_API int64_t crust_getDeflateCount() {
-    return GlobalStats::getInstance().getTotalDeflates();
-}
-
-CRUST_API int64_t crust_getCowCount() {
-    return GlobalStats::getInstance().getTotalCowTriggers();
-}
-
-CRUST_API void crust_resetStats() {
-    GlobalStats::getInstance().reset();
 }
 
 // ============================================================================

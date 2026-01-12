@@ -195,6 +195,9 @@ private:
     std::vector<Cache2DNodeInfo> m_cache2dNodes;  // 所有 FlatCache/Cache2D 节点
     bool m_inPhase2 = false;  // 当前是否在 Phase 2 (3D 计算阶段)
     
+    // Beardifier 状态
+    bool m_hasBeardifier = false;  // IR 中是否包含 Beardifier 节点
+    
     // 代码生成
     void emitHeader();
     void emitBindings();
@@ -234,6 +237,7 @@ private:
     std::string visitEndIsland(const generator::IRNode& node);
     std::string visitReference(const generator::IRNode& node);
     std::string visitBlendDensity(const generator::IRNode& node);
+    std::string visitBeardifier(const generator::IRNode& node);  // Beardifier 支持
     
     // 辅助方法
     std::string newTempVar();
@@ -271,6 +275,13 @@ std::string getEndIslandLibraryGLSL();
  * 依赖于 uPerlinSimplex SSBO，只在有 PerlinSimplexNoise 节点时添加
  */
 std::string getPerlinSimplexNoiseLibraryGLSL();
+
+/**
+ * @brief 获取 Beardifier 专用函数 GLSL 代码
+ * 实现结构地形平滑算法 (Gaussian 衰减)
+ * 依赖于 uBeardifier SSBO，只在有 Beardifier 节点时添加
+ */
+std::string getBeardifierLibraryGLSL();
 
 /**
  * @brief 生成 Perlin 噪声查找的 GLSL 代码

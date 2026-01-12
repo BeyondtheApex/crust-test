@@ -14,7 +14,6 @@
 #include "sync/DirtyTracker.h"
 #include "lighting/LightEngine.h"
 #include "memory/Allocator.h"
-#include "memory/GlobalStats.h"
 #include "Logger.h"
 
 static const char* const LOG_CAT = "World";
@@ -100,8 +99,6 @@ Section* World::getOrCreateSection(int sx, int sy, int sz) {
     // 使用 Handle-First API 创建新 Section (使用 per-world 池)
     auto [newSection, handle] = Section::createWithHandle(context_->getSectionPool());
     column->setSectionByHandle(sy, newSection, handle);
-    GlobalStats::getInstance().onSectionAllocated();
-    GlobalStats::getInstance().onSectionCreated(SectionState::EMPTY);
     
     return newSection;
 }

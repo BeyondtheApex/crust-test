@@ -9,7 +9,6 @@
 #include "BlockStateRegistry.h"
 #include "memory/ChunkColumnPool.h"
 #include "memory/Allocator.h"
-#include "memory/GlobalStats.h"
 #include "io/SectionDirectCodec.h"
 #include <new>
 #include <cstdlib>
@@ -62,10 +61,10 @@ namespace crust
 
     ChunkColumn::~ChunkColumn()
     {
-        // 删除所有 Section 句柄（Section 的生命周期跟随 ChunkColumn）
-        auto& stats = GlobalStats::getInstance();
+        // 删除所有 Section（Section 的生命周期跟随 ChunkColumn）
         auto& sectionPool = world_->getContext().getSectionPool();
         auto& sectionDataPool = world_->getContext().getSectionDataPool();
+        auto& complexDataStore = world_->getContext().getComplexDataStore();
         
         // 直接遍历内联句柄数组
         for (int i = 0; i < SECTION_COUNT; ++i)
@@ -76,16 +75,15 @@ namespace crust
                 Section* section = sectionPool.handleToSection(handle);
                 if (section)
                 {
-                    // 记录统计信息
-                    SectionState state = section->getState();
-                    stats.onSectionDestroyed(state);
-                    stats.onSectionReleased();
-                    
-                    // 释放 SectionData（必须在 delete section 之前）
+                    // 释放 SectionData
                     section->freeSectionData(sectionDataPool);
                     
-                    // TODO : delete section;  // 调用析构函数并归还到池
+                    // 释放 UnifiedComplexData (tick, entity, structure, block entity data)
+                    section->releaseComplexData(complexDataStore);
                 }
+                
+                // 归还 Section 到池（会调用析构函数）
+                sectionPool.deallocateHandle(handle);
                 sectionHandles_[i] = SectionPool::INVALID_HANDLE;
             }
         }

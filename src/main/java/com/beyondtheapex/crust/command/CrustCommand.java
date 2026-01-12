@@ -87,10 +87,8 @@ public class CrustCommand {
                     .executes(CrustCommand::validateBeardifier))
                 .then(Commands.literal("validatebiome")
                     .executes(CrustCommand::validateBiome))
-                .then(Commands.literal("exportir")
-                    .executes(CrustCommand::exportIR))
-                .then(Commands.literal("exportbiome")
-                    .executes(CrustCommand::exportBiome))
+                .then(Commands.literal("export")
+                    .executes(CrustCommand::exportEverything))
         );
         
         Crust.LOGGER.info("[Crust] Commands registered");
@@ -106,18 +104,16 @@ public class CrustCommand {
         if (watchingPlayers.isEmpty()) return;
         if (!NativeLoader.isInitialized()) return;
         
-        // 获取统计快照
-        CrustStats.Snapshot stats = CrustStats.getStats();
+        // 获取当前世界的内存使用
+        int worldId = CrustWorldManager.getRegisteredWorldCount() > 0 ? 0 : -1;
+        long memoryUsage = CrustStats.getMemoryUsage(worldId);
         
-        // 格式化统计信息
+        // 格式化统计信息 (简化版)
         String message = String.format(
-            "§6Crust §7| §fMem: %.1fMB §7| §fSec: %d §7(I:%d) §7| §fCoW: %d §7| §fInf: %d Def: %d",
-            stats.memoryTotal / (1024.0 * 1024.0),
-            stats.sectionsTotal,
-            stats.sectionsInflated,
-            stats.cowTriggers,
-            stats.totalInflates,
-            stats.totalDeflates
+            "§6Crust §7| §fMem: %.1fMB §7| §fWorlds: %d §7| §fVer: %s",
+            memoryUsage / (1024.0 * 1024.0),
+            CrustWorldManager.getRegisteredWorldCount(),
+            CrustStats.getVersionString()
         );
         
         // 发送给所有监控中的玩家
@@ -189,7 +185,7 @@ public class CrustCommand {
     }
     
     /**
-     * /crust stats - 内存统计
+     * /crust stats - 内存统计 (简化版)
      */
     private static int memStats(CommandContext<CommandSourceStack> context) {
         CommandSourceStack source = context.getSource();
@@ -199,43 +195,33 @@ public class CrustCommand {
             return 0;
         }
         
-        // 获取完整统计快照
-        CrustStats.Snapshot stats = CrustStats.getStats();
+        source.sendSystemMessage(Component.literal("§6===== Crust 状态 ====="));
         
-        source.sendSystemMessage(Component.literal("§6===== Crust 内存统计 ====="));
-        
-        // 内存使用
+        // 版本信息
         source.sendSystemMessage(Component.literal(
-            String.format("§7总内存: §f%.2f MB §7(句柄: %.2f KB, 数据: %.2f MB)",
-                stats.memoryTotal / (1024.0 * 1024.0),
-                stats.memoryHandles / 1024.0,
-                stats.memorySectionData / (1024.0 * 1024.0))
+            String.format("§7版本: §f%s", CrustStats.getVersionString())
         ));
         
-        // Section 状态分布
+        // 注册世界数
+        int worldCount = CrustWorldManager.getRegisteredWorldCount();
         source.sendSystemMessage(Component.literal(
-            String.format("§7Section 总数: §f%d §7(EMPTY=%d, UNIFORM=%d, LOD=%d, INFLATED=%d)",
-                stats.sectionsTotal, stats.sectionsEmpty, stats.sectionsUniform,
-                stats.sectionsLodOnly, stats.sectionsInflated)
+            String.format("§7活动世界: §f%d 个", worldCount)
         ));
         
-        // SectionData 分配
-        source.sendSystemMessage(Component.literal(
-            String.format("§7SectionData: §f%d §7个 (累计分配=%d, 释放=%d)",
-                stats.sectionDataAllocated, stats.sectionDataCumulative, stats.sectionDataReleased)
-        ));
-        
-        // 操作统计
-        source.sendSystemMessage(Component.literal(
-            String.format("§7操作统计: §fInflate=%d, Deflate=%d, CoW=%d",
-                stats.totalInflates, stats.totalDeflates, stats.cowTriggers)
-        ));
-        
-        // 当前世界
-        if (stats.worldCount > 0) {
-            source.sendSystemMessage(Component.literal(
-                String.format("§7活动世界: §f%d 个", stats.worldCount)
-            ));
+        // 当前世界的内存使用
+        if (source.getLevel() != null) {
+            int worldId = CrustWorldManager.getWorldId(source.getLevel());
+            if (worldId >= 0) {
+                long memoryUsage = CrustStats.getMemoryUsage(worldId);
+                source.sendSystemMessage(Component.literal(
+                    String.format("§7当前世界内存: §f%.2f MB", memoryUsage / (1024.0 * 1024.0))
+                ));
+                
+                int sectionCount = CrustSection.getSectionCount(worldId);
+                source.sendSystemMessage(Component.literal(
+                    String.format("§7当前世界 Section 数: §f%d", sectionCount)
+                ));
+            }
         }
         
         return 1;
@@ -744,31 +730,33 @@ public class CrustCommand {
     }
     
     /**
-     * /crust exportir - 导出 NoiseRouter IR 和测试用例到磁盘
+     * /crust export - 导出所有 IR 数据和测试用例到磁盘
+     * 
+     * 导出内容:
+     *   - NoiseRouter 函数 (15个)
+     *   - BiomeSearchTree 数据
+     *   - PerlinSimplexNoise (装饰阶段噪声)
+     *   - EndIslandDensityFunction (末地岛屿噪声)
      * 
      * 导出目录: run/crust_dumps/ir_export/
-     *   - {function_name}.bin  : IR 二进制文件
-     *   - {function_name}.csv  : 测试用例 (x,y,z,expected)
-     *   - metadata.json        : 元数据
      */
-    private static int exportIR(CommandContext<CommandSourceStack> context) {
+    private static int exportEverything(CommandContext<CommandSourceStack> context) {
         CommandSourceStack source = context.getSource();
         
         if (source.getServer() == null) {
-            source.sendSystemMessage(Component.literal("§c[Crust] 需要服务器实例才能导出 IR"));
+            source.sendSystemMessage(Component.literal("§c[Crust] 需要服务器实例才能导出"));
             return 0;
         }
         
-        source.sendSystemMessage(Component.literal("§e[Crust] 开始导出 NoiseRouter IR..."));
+        source.sendSystemMessage(Component.literal("§e[Crust] 开始导出所有 IR 数据..."));
+        source.sendSystemMessage(Component.literal("§7[Crust] 包括: NoiseRouter, BiomeSearchTree, PerlinSimplexNoise, EndIsland"));
         source.sendSystemMessage(Component.literal("§7[Crust] 这可能需要一些时间，请稍候..."));
         
         try {
             com.beyondtheapex.crust.native_bridge.DensityIRExporter exporter = 
                 new com.beyondtheapex.crust.native_bridge.DensityIRExporter();
             
-            // 导出所有 NoiseRouter 函数
-            int successCount = exporter.exportAll(source.getServer(), (name, message) -> {
-                // 进度回调 - 可以发送消息给玩家
+            int totalSuccess = exporter.exportEverything(source.getServer(), (name, message) -> {
                 source.sendSystemMessage(Component.literal("§7[Crust] " + message));
             });
             
@@ -780,7 +768,7 @@ public class CrustCommand {
             source.sendSystemMessage(Component.literal(""));
             source.sendSystemMessage(Component.literal("§6===== 导出完成 ====="));
             source.sendSystemMessage(Component.literal(
-                String.format("§a成功: %d/15 个函数", successCount)));
+                String.format("§a成功导出: %d 项", totalSuccess)));
             source.sendSystemMessage(Component.literal(
                 String.format("§7IR 总大小: %.2f KB", totalIrBytes / 1024.0)));
             source.sendSystemMessage(Component.literal(
@@ -788,20 +776,20 @@ public class CrustCommand {
             source.sendSystemMessage(Component.literal(
                 "§7导出目录: §fcrust_dumps/ir_export/"));
             
-            // 列出失败的函数
+            // 列出失败的项
             var failed = results.stream().filter(r -> !r.success).toList();
             if (!failed.isEmpty()) {
-                source.sendSystemMessage(Component.literal("§c失败的函数:"));
+                source.sendSystemMessage(Component.literal("§c失败项:"));
                 for (var r : failed) {
                     source.sendSystemMessage(Component.literal("§c  - " + r.name + ": " + r.error));
                 }
             }
             
-            return successCount > 0 ? 1 : 0;
+            return totalSuccess > 0 ? 1 : 0;
             
         } catch (Exception e) {
-            source.sendSystemMessage(Component.literal("§c[Crust] 导出 IR 出错: " + e.getMessage()));
-            Crust.LOGGER.error("IR export error", e);
+            source.sendSystemMessage(Component.literal("§c[Crust] 导出出错: " + e.getMessage()));
+            Crust.LOGGER.error("Export error", e);
             return 0;
         }
     }
@@ -859,51 +847,6 @@ public class CrustCommand {
         } catch (Exception e) {
             source.sendSystemMessage(Component.literal("§c[Crust] Biome 验证出错: " + e.getMessage()));
             Crust.LOGGER.error("Biome climate validation error", e);
-            return 0;
-        }
-    }
-    
-    /**
-     * /crust exportbiome - 导出 BiomeSearchTree 数据和测试用例
-     * 
-     * 导出目录: run/crust_dumps/ir_export/
-     *   - biomeSearchTree.bin : BiomeEntry 二进制数据
-     *   - biomeSearchTree.csv : 测试用例 (气候参数 -> biome ID)
-     *   - biomeRegistry.csv   : biome ID -> 名称映射
-     */
-    private static int exportBiome(CommandContext<CommandSourceStack> context) {
-        CommandSourceStack source = context.getSource();
-        
-        if (source.getServer() == null) {
-            source.sendSystemMessage(Component.literal("§c[Crust] 需要服务器实例才能导出 BiomeSearchTree"));
-            return 0;
-        }
-        
-        source.sendSystemMessage(Component.literal("§e[Crust] 开始导出 BiomeSearchTree..."));
-        
-        try {
-            com.beyondtheapex.crust.native_bridge.DensityIRExporter exporter = 
-                new com.beyondtheapex.crust.native_bridge.DensityIRExporter();
-            
-            boolean success = exporter.exportBiomeSearchTree(source.getServer(), (name, message) -> {
-                source.sendSystemMessage(Component.literal("§7[Crust] " + message));
-            });
-            
-            if (success) {
-                source.sendSystemMessage(Component.literal("§a[Crust] BiomeSearchTree 导出完成！"));
-                source.sendSystemMessage(Component.literal("§7导出目录: §fcrust_dumps/ir_export/"));
-                source.sendSystemMessage(Component.literal("§7  - biomeSearchTree.bin"));
-                source.sendSystemMessage(Component.literal("§7  - biomeSearchTree.csv"));
-                source.sendSystemMessage(Component.literal("§7  - biomeRegistry.csv"));
-            } else {
-                source.sendSystemMessage(Component.literal("§c[Crust] BiomeSearchTree 导出失败，请查看日志"));
-            }
-            
-            return success ? 1 : 0;
-            
-        } catch (Exception e) {
-            source.sendSystemMessage(Component.literal("§c[Crust] 导出 BiomeSearchTree 出错: " + e.getMessage()));
-            Crust.LOGGER.error("BiomeSearchTree export error", e);
             return 0;
         }
     }

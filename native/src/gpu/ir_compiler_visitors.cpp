@@ -812,13 +812,23 @@ std::string DensityIRCompiler::visitWeirdScaled(const IRNode& node) {
 std::string DensityIRCompiler::visitEndIsland(const IRNode& node) {
     // 末地岛屿: 使用 SimplexNoise 生成岛屿分布
     // 算法: (getHeightValue(noise, blockX/8, blockZ/8) - 8.0) / 128.0
+    // 
+    // Java 原版使用整数 blockX/blockZ，所以我们也用整数计算
+    // 使用 absInt (整数部分) + localPos * cellWidth 计算精确 block 坐标
+    // 注意: absFrac 在这里被忽略，因为我们需要的是整数 block 坐标
     
     std::string var = newTempVar();
     uint32_t endIslandIdx = node.data.endIsland.endIslandIndex;
     
     emitComment("EndIsland - End dimension island density");
+    emitComment("使用 absInt (整数部分) 计算精确的整数 block 坐标");
+    
+    // 使用 absInt (ivec4) + localPos * cellWidth 计算精确的整数 block 坐标
+    // absInt.x/y/z 已经是精确的整数世界坐标 (来自 CPU 双精度)
+    emit("    int blockX_" + var + " = uCoord.absInt.x + int(localPos.x) * int(uDensityConfig.cellWidth);");
+    emit("    int blockZ_" + var + " = uCoord.absInt.z + int(localPos.z) * int(uDensityConfig.cellWidth);");
     emit("    float " + var + " = computeEndIsland(" + std::to_string(endIslandIdx) + 
-         "u, int(x), int(z));");
+         "u, blockX_" + var + ", blockZ_" + var + ");");
     
     return var;
 }
