@@ -19,3 +19,6 @@
 [submodule "native/third_party/jemalloc"]
 	path = native/third_party/jemalloc
 	url = https://github.com/jemalloc/jemalloc.git
+[submodule "native/third_party/Cubic-11"]
+	path = native/third_party/Cubic-11
+	url = https://github.com/ACh-K/Cubic-11.git
