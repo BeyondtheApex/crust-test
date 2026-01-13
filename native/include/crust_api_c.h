@@ -89,58 +89,69 @@
 /* ============================================================================ */
 /* ChunkColumn 内存布局常量 (用于 FFM 直接内存访问)                             */
 /* ============================================================================ */
+/*
+ * 注意: 第一个成员是 World* world_ 指针 (8 bytes)
+ * 所有偏移量相对于 ChunkColumn 对象起始地址
+ * alignas(64) 的 heightmapData_ 使其从固定偏移量 1152 开始
+ */
+
+/* World 指针 (FFM 不应访问) */
+#define CRUST_COLUMN_OFFSET_WORLD                0   /* World* (8 bytes, FFM skip) */
 
 /* Bitmask 区域 (每个 Section 1 bit, 256 bits = 4 x uint64_t) */
-#define CRUST_COLUMN_OFFSET_EXISTS_MASK           0   /* uint64_t[4], 32 bytes */
-#define CRUST_COLUMN_OFFSET_NONEMPTY_MASK        32   /* uint64_t[4], 32 bytes */
-#define CRUST_COLUMN_SIZE_BITMASK                32
+#define CRUST_COLUMN_OFFSET_EXISTS_MASK          8   /* uint64_t[4], 32 bytes */
+#define CRUST_COLUMN_OFFSET_NONEMPTY_MASK       40   /* uint64_t[4], 32 bytes */
+#define CRUST_COLUMN_OFFSET_COARSE_EXIST_MASK   72   /* uint64_t[4], 32 bytes, VE 预计算结果 */
+#define CRUST_COLUMN_SIZE_BITMASK               32
 
 /* Section 句柄数组 (内联，支持跨进程共享内存访问) */
-#define CRUST_COLUMN_OFFSET_SECTION_HANDLES      64   /* uint32_t[256], 1024 bytes */
-#define CRUST_COLUMN_SECTION_HANDLES_COUNT      256   /* 每个 Section 一个句柄 */
-#define CRUST_COLUMN_SECTION_HANDLES_SIZE      1024   /* 256 × 4 bytes */
+#define CRUST_COLUMN_OFFSET_SECTION_HANDLES    104   /* uint32_t[256], 1024 bytes */
+#define CRUST_COLUMN_SECTION_HANDLES_COUNT     256   /* 每个 Section 一个句柄 */
+#define CRUST_COLUMN_SECTION_HANDLES_SIZE     1024   /* 256 × 4 bytes */
 
 /* 坐标区域 */
-#define CRUST_COLUMN_OFFSET_CHUNK_X            1088   /* int32_t */
-#define CRUST_COLUMN_OFFSET_CHUNK_Z            1092   /* int32_t */
+#define CRUST_COLUMN_OFFSET_CHUNK_X           1128   /* int32_t */
+#define CRUST_COLUMN_OFFSET_CHUNK_Z           1132   /* int32_t */
 
 /* 统计缓存区域 */
-#define CRUST_COLUMN_OFFSET_SECTION_COUNT      1096   /* int16_t */
-#define CRUST_COLUMN_OFFSET_CACHED_TOP_Y       1098   /* int16_t */
-#define CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y    1100   /* int16_t */
-#define CRUST_COLUMN_OFFSET_FLAGS_COL          1102   /* uint16_t */
+#define CRUST_COLUMN_OFFSET_SECTION_COUNT     1136   /* int16_t */
+#define CRUST_COLUMN_OFFSET_CACHED_TOP_Y      1138   /* int16_t */
+#define CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y   1140   /* int16_t */
+#define CRUST_COLUMN_OFFSET_FLAGS_COL         1142   /* uint16_t */
 
 /* 高度图区域 (4种类型，每种 256 x int16_t = 512 bytes) */
-#define CRUST_COLUMN_OFFSET_HEIGHTMAP          1152   /* alignas(64), 2048 bytes total */
-#define CRUST_COLUMN_HEIGHTMAP_STRIDE           512
-#define CRUST_COLUMN_HEIGHTMAP_WORLD_SURFACE   1152   /* offset for WORLD_SURFACE */
-#define CRUST_COLUMN_HEIGHTMAP_MOTION_BLOCKING 1664   /* offset for MOTION_BLOCKING */
-#define CRUST_COLUMN_HEIGHTMAP_OCEAN_FLOOR     2176   /* offset for OCEAN_FLOOR */
-#define CRUST_COLUMN_HEIGHTMAP_MOTION_NO_LEAF  2688   /* offset for MOTION_BLOCKING_NO_LEAVES */
+/* 注: alignas(64) 使高度图从 1152 开始，恰好在 64 字节边界 */
+#define CRUST_COLUMN_OFFSET_HEIGHTMAP         1152   /* alignas(64), 2048 bytes total */
+#define CRUST_COLUMN_HEIGHTMAP_STRIDE          512
+#define CRUST_COLUMN_HEIGHTMAP_WORLD_SURFACE  1152   /* offset for WORLD_SURFACE */
+#define CRUST_COLUMN_HEIGHTMAP_MOTION_BLOCKING 1664  /* offset for MOTION_BLOCKING */
+#define CRUST_COLUMN_HEIGHTMAP_OCEAN_FLOOR    2176   /* offset for OCEAN_FLOOR */
+#define CRUST_COLUMN_HEIGHTMAP_MOTION_NO_LEAF 2688   /* offset for MOTION_BLOCKING_NO_LEAVES */
 
 /* Phase A 生成元数据区域 */
-#define CRUST_COLUMN_OFFSET_SURFACE_SECTION_Y  3200   /* int8_t[16][16], 256 bytes */
-#define CRUST_COLUMN_OFFSET_NEEDS_GEN_MASK     3456   /* uint64_t[4], 32 bytes */
-#define CRUST_COLUMN_OFFSET_COMPLETED_MASK     3488   /* uint64_t[4], 32 bytes */
-#define CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED   3520   /* bool (1 byte) */
+#define CRUST_COLUMN_OFFSET_SURFACE_SECTION_Y 3200   /* int8_t[16][16], 256 bytes */
+#define CRUST_COLUMN_OFFSET_NEEDS_GEN_MASK    3456   /* uint64_t[4], 32 bytes */
+#define CRUST_COLUMN_OFFSET_COMPLETED_MASK    3488   /* uint64_t[4], 32 bytes */
+#define CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED  3520   /* bool (1 byte) */
+#define CRUST_COLUMN_OFFSET_VE_COMPUTED       3521   /* bool (1 byte), VE 预计算完成标记 */
 
 /* Section 状态缓存区域 (调度器专用) */
 /* Java 调度器可通过 FFM 直接读取此连续数组，避免指针追逐 */
-#define CRUST_COLUMN_OFFSET_SECTION_STATUS     3584   /* uint8_t[256], 256 bytes, alignas(64) */
-#define CRUST_COLUMN_SECTION_STATUS_COUNT       256   /* 每个 Section 一个字节 */
+#define CRUST_COLUMN_OFFSET_SECTION_STATUS    3584   /* uint8_t[256], 256 bytes, alignas(64) */
+#define CRUST_COLUMN_SECTION_STATUS_COUNT      256   /* 每个 Section 一个字节 */
 
 /* ChunkColumn 总大小 (64字节对齐) */
-#define CRUST_COLUMN_SIZE                      3840   /* 包含 sectionHandles_ 和 sectionStatus_ */
+#define CRUST_COLUMN_SIZE                     3840   /* 包含 sectionHandles_ 和 sectionStatus_ */
 
 /* Bitmask 操作辅助常量 */
-#define CRUST_BITMASK_LONGS                       4
-#define CRUST_BITMASK_BITS_PER_LONG              64
+#define CRUST_BITMASK_LONGS                      4
+#define CRUST_BITMASK_BITS_PER_LONG             64
 
 /* Section Y 范围与转换 */
-#define CRUST_SECTION_Y_OFFSET                  128
-#define CRUST_SECTION_Y_MIN                    -128
-#define CRUST_SECTION_Y_MAX                     127
-#define CRUST_SECTION_COUNT                     256
+#define CRUST_SECTION_Y_OFFSET                 128
+#define CRUST_SECTION_Y_MIN                   -128
+#define CRUST_SECTION_Y_MAX                    127
+#define CRUST_SECTION_COUNT                    256
 
 /* 句柄常量 */
 #define CRUST_INVALID_SECTION_HANDLE       0xFFFFFFFF

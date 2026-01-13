@@ -265,6 +265,57 @@ public:
     bool isSectionNonEmpty(int sectionY) const;
     
     // ========================================================================
+    // VE 预计算数据管理 (GPU Section 生成系统)
+    // ========================================================================
+    
+    /**
+     * 设置 VE 预计算的粗粒度存在性
+     * @param sectionY Section Y 坐标 [-128, 127]
+     * @param exists 该 Section 是否检测到有方块
+     */
+    void setCoarseExistence(int sectionY, bool exists);
+    
+    /**
+     * 批量设置 VE 预计算结果 (从 GPU 输出直接写入)
+     * @param mask 4 个 uint64_t 的数组，256 位 Bitmask
+     */
+    void setCoarseExistenceMask(const uint64_t* mask);
+    
+    /**
+     * 检查 Section 是否在 VE 阶段检测到有方块
+     * @param sectionY Section Y 坐标
+     * @return true = 有方块，false = 空
+     */
+    bool hasCoarseExistence(int sectionY) const;
+    
+    /**
+     * 获取粗粒度存在性 Bitmask 指针 (用于快速访问)
+     */
+    const uint64_t* getCoarseExistMask() const { return coarseExistMask_; }
+    
+    /**
+     * 从粗粒度存在性 Bitmask 计算表面 Section Y
+     * @return 最高有方块的 Section Y，无方块返回 MIN_SECTION_Y - 1
+     */
+    int findCoarseSurfaceSectionY() const;
+    
+    /**
+     * 从粗粒度存在性 Bitmask 计算底部 Section Y
+     * @return 最低有方块的 Section Y，无方块返回 MAX_SECTION_Y + 1
+     */
+    int findCoarseBottomSectionY() const;
+    
+    /**
+     * 检查 VE 数据是否已计算
+     */
+    bool isVEComputed() const { return veComputed_; }
+    
+    /**
+     * 标记 VE 数据已计算
+     */
+    void markVEComputed() { veComputed_ = true; }
+    
+    // ========================================================================
     // Section 生成状态管理 (Section 粒度地形生成系统)
     // ========================================================================
     
@@ -553,19 +604,25 @@ public:
     
 private:
     // ========================================================================
-    // 数据成员 (~540 字节固定开销)
+    // 数据成员 (~572 字节固定开销，不含 Section 句柄和高度图)
     // ========================================================================
     
     // 0. 所属 World (用于获取 SectionPool 等资源)
     World* world_;
     
-    // 1. 存在性 Bitmask (256 字节)
+    // 1. 存在性 Bitmask (32 字节)
     //    每 bit 表示对应 Section 是否存在
     uint64_t existsMask_[BITMASK_LONGS];
     
-    // 2. 非空 Bitmask (256 字节)
+    // 2. 非空 Bitmask (32 字节)
     //    每 bit 表示对应 Section 是否有非空气方块
     uint64_t nonEmptyMask_[BITMASK_LONGS];
+    
+    // 2.5 粗粒度存在性 Bitmask (32 字节) - VE 预计算结果
+    //    每 bit 表示该 Section 在 VE 阶段检测到有方块 (density > threshold)
+    //    用于任务分类 (SKY/SURFACE/UNDERGROUND)
+    //    由 GPU VerticalExistence 阶段计算并写入
+    uint64_t coarseExistMask_[BITMASK_LONGS];
     
     // 3. Section 句柄数组 (1024 字节 = 256 × 4 字节)
     //    内联数组替代原来的两级分页，支持跨进程共享内存访问
@@ -617,6 +674,10 @@ private:
     
     // 7.4 Phase A 元数据是否已计算
     bool phaseAComputed_;  // 1 byte (padding will make it larger)
+    
+    // 7.5 VE (VerticalExistence) 预计算是否完成
+    //     当 GPU VE 阶段完成并写入 coarseExistMask_ 后置为 true
+    bool veComputed_;  // 1 byte
     
     // ========================================================================
     // 8. Section 生成状态缓存 (调度器专用)
@@ -704,6 +765,68 @@ private:
      * @return true=不透明（记入高度图），false=透明（忽略）
      */
     static bool isOpaqueForHeightmap(uint16_t blockId, HeightmapType type);
+    
+    // ========================================================================
+    // 编译时偏移量验证辅助
+    // ========================================================================
+    // 允许 ChunkColumnLayoutValidator 访问 private 成员进行偏移量验证
+    friend struct ChunkColumnLayoutValidator;
+};
+
+// ============================================================================
+// 编译时偏移量验证 (确保 FFM 常量与实际布局一致)
+// ============================================================================
+// 验证 crust_memory_layout.h 中的偏移量定义是否与实际布局一致
+// 如果编译失败，说明 ChunkColumn 成员顺序或对齐发生了变化
+// 使用 friend struct 绕过 private 成员访问限制
+
+#include "crust_memory_layout.h"
+
+struct ChunkColumnLayoutValidator {
+    static_assert(offsetof(ChunkColumn, world_) == CRUST_COLUMN_OFFSET_WORLD,
+        "world_ offset mismatch! Expected 0");
+
+    static_assert(offsetof(ChunkColumn, existsMask_) == CRUST_COLUMN_OFFSET_EXISTS_MASK,
+        "existsMask_ offset mismatch! Update crust_memory_layout.h");
+
+    static_assert(offsetof(ChunkColumn, nonEmptyMask_) == CRUST_COLUMN_OFFSET_NONEMPTY_MASK,
+        "nonEmptyMask_ offset mismatch! Update crust_memory_layout.h");
+
+    static_assert(offsetof(ChunkColumn, coarseExistMask_) == CRUST_COLUMN_OFFSET_COARSE_EXIST_MASK,
+        "coarseExistMask_ offset mismatch! Update crust_memory_layout.h");
+
+    static_assert(offsetof(ChunkColumn, sectionHandles_) == CRUST_COLUMN_OFFSET_SECTION_HANDLES,
+        "sectionHandles_ offset mismatch! Update crust_memory_layout.h");
+
+    static_assert(offsetof(ChunkColumn, chunkX_) == CRUST_COLUMN_OFFSET_CHUNK_X,
+        "chunkX_ offset mismatch! Update crust_memory_layout.h");
+
+    static_assert(offsetof(ChunkColumn, chunkZ_) == CRUST_COLUMN_OFFSET_CHUNK_Z,
+        "chunkZ_ offset mismatch! Update crust_memory_layout.h");
+
+    static_assert(offsetof(ChunkColumn, sectionCount_) == CRUST_COLUMN_OFFSET_SECTION_COUNT,
+        "sectionCount_ offset mismatch! Update crust_memory_layout.h");
+
+    static_assert(offsetof(ChunkColumn, heightmapData_) == CRUST_COLUMN_OFFSET_HEIGHTMAP,
+        "heightmapData_ offset mismatch! Update crust_memory_layout.h");
+
+    static_assert(offsetof(ChunkColumn, surfaceSectionY_) == CRUST_COLUMN_OFFSET_SURFACE_SECTION_Y,
+        "surfaceSectionY_ offset mismatch! Update crust_memory_layout.h");
+
+    static_assert(offsetof(ChunkColumn, needsGenerationMask_) == CRUST_COLUMN_OFFSET_NEEDS_GEN_MASK,
+        "needsGenerationMask_ offset mismatch! Update crust_memory_layout.h");
+
+    static_assert(offsetof(ChunkColumn, completedMask_) == CRUST_COLUMN_OFFSET_COMPLETED_MASK,
+        "completedMask_ offset mismatch! Update crust_memory_layout.h");
+
+    static_assert(offsetof(ChunkColumn, phaseAComputed_) == CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED,
+        "phaseAComputed_ offset mismatch! Update crust_memory_layout.h");
+
+    static_assert(offsetof(ChunkColumn, veComputed_) == CRUST_COLUMN_OFFSET_VE_COMPUTED,
+        "veComputed_ offset mismatch! Update crust_memory_layout.h");
+
+    static_assert(offsetof(ChunkColumn, sectionStatus_) == CRUST_COLUMN_OFFSET_SECTION_STATUS,
+        "sectionStatus_ offset mismatch! Update crust_memory_layout.h");
 };
 
 } // namespace crust

@@ -650,23 +650,41 @@ public class CrustNative {
     public static int CRUST_STATE_INFLATED() {
         return CRUST_STATE_INFLATED;
     }
-    private static final int CRUST_COLUMN_OFFSET_EXISTS_MASK = (int)0L;
+    private static final int CRUST_COLUMN_OFFSET_WORLD = (int)0L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_EXISTS_MASK 0
+     * #define CRUST_COLUMN_OFFSET_WORLD 0
+     * }
+     */
+    public static int CRUST_COLUMN_OFFSET_WORLD() {
+        return CRUST_COLUMN_OFFSET_WORLD;
+    }
+    private static final int CRUST_COLUMN_OFFSET_EXISTS_MASK = (int)8L;
+    /**
+     * {@snippet lang=c :
+     * #define CRUST_COLUMN_OFFSET_EXISTS_MASK 8
      * }
      */
     public static int CRUST_COLUMN_OFFSET_EXISTS_MASK() {
         return CRUST_COLUMN_OFFSET_EXISTS_MASK;
     }
-    private static final int CRUST_COLUMN_OFFSET_NONEMPTY_MASK = (int)32L;
+    private static final int CRUST_COLUMN_OFFSET_NONEMPTY_MASK = (int)40L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_NONEMPTY_MASK 32
+     * #define CRUST_COLUMN_OFFSET_NONEMPTY_MASK 40
      * }
      */
     public static int CRUST_COLUMN_OFFSET_NONEMPTY_MASK() {
         return CRUST_COLUMN_OFFSET_NONEMPTY_MASK;
+    }
+    private static final int CRUST_COLUMN_OFFSET_COARSE_EXIST_MASK = (int)72L;
+    /**
+     * {@snippet lang=c :
+     * #define CRUST_COLUMN_OFFSET_COARSE_EXIST_MASK 72
+     * }
+     */
+    public static int CRUST_COLUMN_OFFSET_COARSE_EXIST_MASK() {
+        return CRUST_COLUMN_OFFSET_COARSE_EXIST_MASK;
     }
     private static final int CRUST_COLUMN_SIZE_BITMASK = (int)32L;
     /**
@@ -677,10 +695,10 @@ public class CrustNative {
     public static int CRUST_COLUMN_SIZE_BITMASK() {
         return CRUST_COLUMN_SIZE_BITMASK;
     }
-    private static final int CRUST_COLUMN_OFFSET_SECTION_HANDLES = (int)64L;
+    private static final int CRUST_COLUMN_OFFSET_SECTION_HANDLES = (int)104L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_SECTION_HANDLES 64
+     * #define CRUST_COLUMN_OFFSET_SECTION_HANDLES 104
      * }
      */
     public static int CRUST_COLUMN_OFFSET_SECTION_HANDLES() {
@@ -704,55 +722,55 @@ public class CrustNative {
     public static int CRUST_COLUMN_SECTION_HANDLES_SIZE() {
         return CRUST_COLUMN_SECTION_HANDLES_SIZE;
     }
-    private static final int CRUST_COLUMN_OFFSET_CHUNK_X = (int)1088L;
+    private static final int CRUST_COLUMN_OFFSET_CHUNK_X = (int)1128L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_CHUNK_X 1088
+     * #define CRUST_COLUMN_OFFSET_CHUNK_X 1128
      * }
      */
     public static int CRUST_COLUMN_OFFSET_CHUNK_X() {
         return CRUST_COLUMN_OFFSET_CHUNK_X;
     }
-    private static final int CRUST_COLUMN_OFFSET_CHUNK_Z = (int)1092L;
+    private static final int CRUST_COLUMN_OFFSET_CHUNK_Z = (int)1132L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_CHUNK_Z 1092
+     * #define CRUST_COLUMN_OFFSET_CHUNK_Z 1132
      * }
      */
     public static int CRUST_COLUMN_OFFSET_CHUNK_Z() {
         return CRUST_COLUMN_OFFSET_CHUNK_Z;
     }
-    private static final int CRUST_COLUMN_OFFSET_SECTION_COUNT = (int)1096L;
+    private static final int CRUST_COLUMN_OFFSET_SECTION_COUNT = (int)1136L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_SECTION_COUNT 1096
+     * #define CRUST_COLUMN_OFFSET_SECTION_COUNT 1136
      * }
      */
     public static int CRUST_COLUMN_OFFSET_SECTION_COUNT() {
         return CRUST_COLUMN_OFFSET_SECTION_COUNT;
     }
-    private static final int CRUST_COLUMN_OFFSET_CACHED_TOP_Y = (int)1098L;
+    private static final int CRUST_COLUMN_OFFSET_CACHED_TOP_Y = (int)1138L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_CACHED_TOP_Y 1098
+     * #define CRUST_COLUMN_OFFSET_CACHED_TOP_Y 1138
      * }
      */
     public static int CRUST_COLUMN_OFFSET_CACHED_TOP_Y() {
         return CRUST_COLUMN_OFFSET_CACHED_TOP_Y;
     }
-    private static final int CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y = (int)1100L;
+    private static final int CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y = (int)1140L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y 1100
+     * #define CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y 1140
      * }
      */
     public static int CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y() {
         return CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y;
     }
-    private static final int CRUST_COLUMN_OFFSET_FLAGS_COL = (int)1102L;
+    private static final int CRUST_COLUMN_OFFSET_FLAGS_COL = (int)1142L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_FLAGS_COL 1102
+     * #define CRUST_COLUMN_OFFSET_FLAGS_COL 1142
      * }
      */
     public static int CRUST_COLUMN_OFFSET_FLAGS_COL() {
@@ -847,6 +865,15 @@ public class CrustNative {
      */
     public static int CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED() {
         return CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED;
+    }
+    private static final int CRUST_COLUMN_OFFSET_VE_COMPUTED = (int)3521L;
+    /**
+     * {@snippet lang=c :
+     * #define CRUST_COLUMN_OFFSET_VE_COMPUTED 3521
+     * }
+     */
+    public static int CRUST_COLUMN_OFFSET_VE_COMPUTED() {
+        return CRUST_COLUMN_OFFSET_VE_COMPUTED;
     }
     private static final int CRUST_COLUMN_OFFSET_SECTION_STATUS = (int)3584L;
     /**
@@ -19369,7 +19396,7 @@ public class CrustNative {
             C_POINTER.withName("packedData"),
             C_INT.withName("packedDataLength"),
             MemoryLayout.paddingLayout(4)
-        ).withName("$anon$569:9");
+        ).withName("$anon$580:9");
     
         /**
          * The layout of this struct
@@ -19660,7 +19687,7 @@ public class CrustNative {
             C_INT.withName("padding"),
             C_LONG_LONG.withName("triggerTick"),
             C_LONG_LONG.withName("subTickOrder")
-        ).withName("$anon$1468:9");
+        ).withName("$anon$1479:9");
     
         /**
          * The layout of this struct
@@ -20167,7 +20194,7 @@ public class CrustNative {
             C_CHAR.withName("flags"),
             C_INT.withName("nbtSize"),
             C_POINTER.withName("nbtData")
-        ).withName("$anon$1411:9");
+        ).withName("$anon$1422:9");
     
         /**
          * The layout of this struct
@@ -20514,7 +20541,7 @@ public class CrustNative {
             C_SHORT.withName("reserved2"),
             C_INT.withName("nbtSize"),
             C_POINTER.withName("nbtData")
-        ).withName("$anon$1606:9");
+        ).withName("$anon$1617:9");
     
         /**
          * The layout of this struct

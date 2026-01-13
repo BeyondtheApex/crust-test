@@ -37,11 +37,12 @@ namespace crust
     // ============================================================================
 
     ChunkColumn::ChunkColumn(World* world, int chunkX, int chunkZ)
-        : world_(world), chunkX_(chunkX), chunkZ_(chunkZ), sectionCount_(0), cachedTopY_(MIN_SECTION_Y - 1), cachedBottomY_(MAX_SECTION_Y + 1), flags_(FLAG_TOP_DIRTY | FLAG_BOTTOM_DIRTY), phaseAComputed_(false)
+        : world_(world), chunkX_(chunkX), chunkZ_(chunkZ), sectionCount_(0), cachedTopY_(MIN_SECTION_Y - 1), cachedBottomY_(MAX_SECTION_Y + 1), flags_(FLAG_TOP_DIRTY | FLAG_BOTTOM_DIRTY), phaseAComputed_(false), veComputed_(false)
     {
         // 初始化 Bitmask 为全 0 (必须清零，用于 hasSection/isSectionNonEmpty 判断)
         std::memset(existsMask_, 0, sizeof(existsMask_));
         std::memset(nonEmptyMask_, 0, sizeof(nonEmptyMask_));
+        std::memset(coarseExistMask_, 0, sizeof(coarseExistMask_));
 
         // 初始化 Section 句柄数组为全 INVALID_HANDLE
         // 使用 0xFFFFFFFF 填充所有 256 个句柄
@@ -369,6 +370,55 @@ namespace crust
             return false;
         }
         return testBit(nonEmptyMask_, idx);
+    }
+
+    // ============================================================================
+    // VE 预计算数据管理
+    // ============================================================================
+
+    void ChunkColumn::setCoarseExistence(int sectionY, bool exists)
+    {
+        uint32_t idx = toIndex(sectionY);
+        if (!isValidIndex(idx)) {
+            return;
+        }
+        
+        if (exists) {
+            setBit(coarseExistMask_, idx);
+        } else {
+            clearBit(coarseExistMask_, idx);
+        }
+    }
+
+    void ChunkColumn::setCoarseExistenceMask(const uint64_t* mask)
+    {
+        std::memcpy(coarseExistMask_, mask, sizeof(coarseExistMask_));
+        veComputed_ = true;
+    }
+
+    bool ChunkColumn::hasCoarseExistence(int sectionY) const
+    {
+        uint32_t idx = toIndex(sectionY);
+        if (!isValidIndex(idx)) {
+            return false;
+        }
+        return testBit(coarseExistMask_, idx);
+    }
+
+    int ChunkColumn::findCoarseSurfaceSectionY() const
+    {
+        // 从高到低找最高有方块的 Section
+        return findHighestBit(coarseExistMask_) - Y_OFFSET;
+    }
+
+    int ChunkColumn::findCoarseBottomSectionY() const
+    {
+        // 从低到高找最低有方块的 Section
+        int bit = findLowestBit(coarseExistMask_);
+        if (bit < 0) {
+            return MAX_SECTION_Y + 1;  // 无方块
+        }
+        return bit - Y_OFFSET;
     }
 
     // ============================================================================

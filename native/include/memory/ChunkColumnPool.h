@@ -10,29 +10,36 @@
  * 
  * 每个 World 拥有独立的 ChunkColumnPool，通过 WorldContext.getChunkColumnPool() 获取
  * 
- * ChunkColumn 内存布局 (编译时计算):
+ * ChunkColumn 内存布局 (x64, 编译时计算):
  * ┌─────────────────────────────────────────────────────────────┐
- * │ existsMask_[4]       :   32 bytes (4 × uint64_t)            │
- * │ nonEmptyMask_[4]     :   32 bytes (4 × uint64_t)            │
- * │ sectionHandles_[256] : 1024 bytes (256 × uint32_t 句柄)     │
- * │ chunkX_, chunkZ_     :    8 bytes (2 × int)                 │
- * │ sectionCount_        :    2 bytes (int16_t)                 │
- * │ cachedTopY_          :    2 bytes (int16_t)                 │
- * │ cachedBottomY_       :    2 bytes (int16_t)                 │
- * │ flags_               :    2 bytes (uint16_t)                │
- * │ [padding]            :   48 bytes (对齐到 64B, heightmap)   │
+ * │ world_                :    8 bytes (World* 指针)            │
+ * │ existsMask_[4]        :   32 bytes (4 × uint64_t)           │
+ * │ nonEmptyMask_[4]      :   32 bytes (4 × uint64_t)           │
+ * │ coarseExistMask_[4]   :   32 bytes (4 × uint64_t) [VE数据]  │
+ * │ sectionHandles_[256]  : 1024 bytes (256 × uint32_t 句柄)    │
+ * │ chunkX_, chunkZ_      :    8 bytes (2 × int)                │
+ * │ sectionCount_         :    2 bytes (int16_t)                │
+ * │ cachedTopY_           :    2 bytes (int16_t)                │
+ * │ cachedBottomY_        :    2 bytes (int16_t)                │
+ * │ flags_                :    2 bytes (uint16_t)               │
+ * │ [padding]             :    8 bytes (对齐到 64B, heightmap)  │
  * ├─────────────────────────────────────────────────────────────┤
- * │ heightmapData_[1024] : 2048 bytes (4类型 × 256 × int16_t)   │
- * │                        alignas(64), 64B 对齐                │
+ * │ heightmapData_[1024]  : 2048 bytes (4类型 × 256 × int16_t)  │
+ * │                         alignas(64), 从 offset 1152 开始    │
  * ├─────────────────────────────────────────────────────────────┤
- * │ surfaceSectionY_     :  256 bytes                           │
- * │ needsGenerationMask_ :   32 bytes                           │
- * │ completedMask_       :   32 bytes                           │
- * │ phaseAComputed_      :    1 byte + padding                  │
+ * │ surfaceSectionY_      :  256 bytes (alignas(16))            │
+ * │ needsGenerationMask_  :   32 bytes                          │
+ * │ completedMask_        :   32 bytes                          │
+ * │ phaseAComputed_       :    1 byte                           │
+ * │ veComputed_           :    1 byte                           │
+ * │ [padding]             :   62 bytes (对齐到 64B)             │
  * ├─────────────────────────────────────────────────────────────┤
- * │ sectionStatus_[256]  :  256 bytes (调度器状态缓存)          │
+ * │ sectionStatus_[256]   :  256 bytes (调度器状态缓存)         │
+ * │                         alignas(64), 从 offset 3584 开始    │
  * └─────────────────────────────────────────────────────────────┘
  * 总大小: 3840 bytes (64B 对齐)
+ * 
+ * 注: FFM 偏移量见 crust_memory_layout.h，所有偏移量相对于对象起始地址
  * 
  * 使用示例 (Per-World):
  *   auto& pool = world->getContext().getChunkColumnPool();
@@ -76,8 +83,10 @@ namespace ChunkColumnLayout {
     constexpr size_t HEIGHTMAP_TYPE_COUNT = 4;    // HeightmapType::COUNT
     
     // 成员大小
+    constexpr size_t WORLD_PTR_SIZE = sizeof(void*);                          // 8 (x64)
     constexpr size_t EXIST_MASK_SIZE = BITMASK_LONGS * sizeof(uint64_t);      // 32
     constexpr size_t NONEMPTY_MASK_SIZE = BITMASK_LONGS * sizeof(uint64_t);   // 32
+    constexpr size_t COARSE_EXIST_MASK_SIZE = BITMASK_LONGS * sizeof(uint64_t); // 32 (VE 预计算)
     constexpr size_t SECTION_HANDLES_SIZE = SECTION_COUNT * sizeof(uint32_t); // 1024 (内联数组替代指针)
     constexpr size_t COORDS_SIZE = 2 * sizeof(int);                           // 8
     constexpr size_t STATS_SIZE = 3 * sizeof(int16_t) + sizeof(uint16_t);     // 8
@@ -87,9 +96,10 @@ namespace ChunkColumnLayout {
     constexpr size_t SURFACE_SECTION_Y_SIZE = 16 * 16 * sizeof(int8_t);       // 256
     constexpr size_t NEEDS_GENERATION_MASK_SIZE = BITMASK_LONGS * sizeof(uint64_t);  // 32
     constexpr size_t COMPLETED_MASK_SIZE = BITMASK_LONGS * sizeof(uint64_t);  // 32
-    constexpr size_t PHASE_A_FLAG_SIZE = sizeof(bool);                         // 1 (+ padding)
+    constexpr size_t PHASE_A_FLAG_SIZE = sizeof(bool);                         // 1 (phaseAComputed_)
+    constexpr size_t VE_FLAG_SIZE = sizeof(bool);                              // 1 (veComputed_)
     constexpr size_t PHASE_A_TOTAL_SIZE = SURFACE_SECTION_Y_SIZE + NEEDS_GENERATION_MASK_SIZE +
-                                          COMPLETED_MASK_SIZE + 8;  // 256 + 32 + 32 + 8(padding) = 328
+                                          COMPLETED_MASK_SIZE + 8;  // 256 + 32 + 32 + 8(flags+padding) = 328
     
     // Section 状态缓存 (调度器专用)
     constexpr size_t SECTION_STATUS_SIZE = 256 * sizeof(uint8_t);             // 256
@@ -97,9 +107,10 @@ namespace ChunkColumnLayout {
     // 对齐边界
     constexpr size_t ALIGNMENT = 64;
     
-    // 头部大小 (对齐前): bitmasks + sectionHandles + coords + stats
-    constexpr size_t HEADER_SIZE_RAW = EXIST_MASK_SIZE + NONEMPTY_MASK_SIZE + 
-                                        SECTION_HANDLES_SIZE + COORDS_SIZE + STATS_SIZE;  // 32 + 32 + 1024 + 8 + 8 = 1104
+    // 头部大小 (对齐前): world_ + bitmasks + sectionHandles + coords + stats
+    constexpr size_t HEADER_SIZE_RAW = WORLD_PTR_SIZE + EXIST_MASK_SIZE + NONEMPTY_MASK_SIZE + 
+                                        COARSE_EXIST_MASK_SIZE + SECTION_HANDLES_SIZE + 
+                                        COORDS_SIZE + STATS_SIZE;  // 8 + 32 + 32 + 32 + 1024 + 8 + 8 = 1144
     
     // 头部对齐到 64B (heightmapData_ 需要 alignas(64))
     constexpr size_t HEADER_SIZE_ALIGNED = ((HEADER_SIZE_RAW + ALIGNMENT - 1) / ALIGNMENT) * ALIGNMENT;  // 1152

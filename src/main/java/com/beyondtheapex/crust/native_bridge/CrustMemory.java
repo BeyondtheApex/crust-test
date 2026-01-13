@@ -172,17 +172,21 @@ public class CrustMemory {
     public static final int COLUMN_SIZE = 3840;
     
     /** ChunkColumn 内偏移量 (备注用，实际读取使用 CrustNative.CRUST_COLUMN_OFFSET_*) */
-    // existsMask_[4]         : 偏移 0,    32 bytes (uint64_t[4])
-    // nonEmptyMask_[4]       : 偏移 32,   32 bytes (uint64_t[4])
-    // sectionHandles_[256]   : 偏移 64,   1024 bytes (uint32_t 内联句柄数组，支持跨进程共享)
-    // chunkX_, chunkZ_       : 偏移 1088, 8 bytes
-    // sectionCount_          : 偏移 1096, 2 bytes
-    // heightmapData_         : 偏移 1152, 2048 bytes
+    // 注意: 第一个成员是 World* world_ 指针 (8 bytes)，FFM 不应访问
+    // world_                 : 偏移 0,    8 bytes (World* 指针)
+    // existsMask_[4]         : 偏移 8,    32 bytes (uint64_t[4])
+    // nonEmptyMask_[4]       : 偏移 40,   32 bytes (uint64_t[4])
+    // coarseExistMask_[4]    : 偏移 72,   32 bytes (uint64_t[4]) [VE 预计算结果]
+    // sectionHandles_[256]   : 偏移 104,  1024 bytes (uint32_t 内联句柄数组，支持跨进程共享)
+    // chunkX_, chunkZ_       : 偏移 1128, 8 bytes
+    // sectionCount_          : 偏移 1136, 2 bytes
+    // heightmapData_         : 偏移 1152, 2048 bytes (alignas(64))
     // surfaceSectionY_       : 偏移 3200, 256 bytes
     // needsGenerationMask_   : 偏移 3456, 32 bytes
     // completedMask_         : 偏移 3488, 32 bytes
     // phaseAComputed_        : 偏移 3520, 1 byte
-    // sectionStatus_[256]    : 偏移 3584, 256 bytes
+    // veComputed_            : 偏移 3521, 1 byte
+    // sectionStatus_[256]    : 偏移 3584, 256 bytes (alignas(64))
     
     // ========================================================================
     // Section 生成状态常量 (对应 C++ GenerationStatus 枚举)
