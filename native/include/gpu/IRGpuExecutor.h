@@ -146,17 +146,30 @@ private:
     VkPipeline m_pipeline = VK_NULL_HANDLE;
     VkShaderModule m_shaderModule = VK_NULL_HANDLE;
     
-    // === Buffers ===
-    GpuBuffer m_coordParamsUBO;     // Set 0, Binding 0 (UBO, 48 bytes)
-    GpuBuffer m_outputSSBO;         // Set 0, Binding 1 (SSBO, 动态大小)
-    GpuBuffer m_densityConfigUBO;   // Set 0, Binding 2 (UBO, 48 bytes) - 采样配置
-    GpuBuffer m_coordLUTSSBO;       // Set 0, Binding 3 (SSBO) - 坐标查找表
+    // === Buffers (匹配 emitBindingsPhase2 布局) ===
+    // Set 0 bindings:
+    GpuBuffer m_densityConfigUBO;   // Set 0, Binding 0 (UBO) - 采样配置
+    GpuBuffer m_interpLayoutUBO;    // Set 0, Binding 1 (UBO) - InterpLayout (预留)
+    GpuBuffer m_outputSSBO;         // Set 0, Binding 2 (SSBO) - 密度输出
+    GpuBuffer m_cache2DSSBO;        // Set 0, Binding 3 (SSBO) - Cache2D 数据 (空占位)
+    GpuBuffer m_cache2DLayoutUBO;   // Set 0, Binding 4 (UBO) - Cache2D 布局
+    GpuBuffer m_coordLUTUBO;        // Set 0, Binding 5 (UBO) - 坐标查找表
     GpuBuffer m_stagingBuffer;      // 用于结果回读
+    // Set 1 bindings:
     GpuBuffer m_noiseDataSSBO;      // Set 1, Binding 0
     GpuBuffer m_splineDataSSBO;     // Set 1, Binding 1
     GpuBuffer m_blendedNoiseSSBO;   // Set 1, Binding 2
     GpuBuffer m_endIslandSSBO;      // Set 1, Binding 3
     GpuBuffer m_perlinSimplexSSBO;  // Set 1, Binding 4
+    
+    // === Push Constants 数据 (48 bytes) ===
+    // 结构: ivec4 sectionWorldPos + ivec4 absInt + vec4 absFrac
+    struct PushConstantsData {
+        int32_t sectionWorldPosX, sectionWorldPosY, sectionWorldPosZ, sectionIndex;
+        int32_t absIntX, absIntY, absIntZ, columnSlotIndex;
+        float absFracX, absFracY, absFracZ, pad;
+    };
+    PushConstantsData m_pushConstants;
     
     // === 采样配置 ===
     DensitySamplingConfig m_samplingConfig;

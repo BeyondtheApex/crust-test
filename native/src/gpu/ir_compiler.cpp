@@ -8,6 +8,7 @@
 #include "gpu/ir_compiler.h"
 #include "gpu/ir_plugin.h"
 #include "gpu/GpuCommon.h"
+#include "gpu/biome_bvh_glsl.h"
 #include <iomanip>
 #include <algorithm>
 
@@ -29,9 +30,17 @@ IRCompileResult DensityIRCompiler::compile(const DensityIR& ir) {
     m_tempVarCounter = 0;
     m_nodeVarMap.clear();
     m_cache2dNodes.clear();
+    m_interpNodes.clear();
+    m_cacheAllNodes.clear();
+    m_cache2dLayout = Cache2DExtendedLayout{};
+    m_interpLayout = InterpolatedCacheLayout{};
+    m_cacheAllLayout = CacheAllInCellLayout{};
     m_inPhase2 = false;
-    m_hasBeardifier = false;  // 重置 Beardifier 状态
+    m_hasBeardifier = false;
+    m_phase1Code.clear();
+    m_phase1InterpCode.clear();
     m_currentIR = &ir;
+    m_mainIR = &ir;  // 保存主 IR 引用
     
     // 验证 IR
     if (ir.nodes.empty()) {
@@ -41,25 +50,49 @@ IRCompileResult DensityIRCompiler::compile(const DensityIR& ir) {
     }
     
     try {
-        // 分析 Y-invariant 节点
-        analyzeCache2DNodes();
+        // 分析所有缓存节点 (2D + 3D)
+        analyzeCacheNodes();
         
-        // 生成代码各部分
-        emitHeader();
-        emitSharedMemoryDecls();  // 新增：共享内存声明
-        emitBindings();
-        emitNoiseLibrary();
-        emitMainFunction();
-        emitFooter();
+        // 复制布局信息到结果
+        result.cache2dLayout = m_cache2dLayout;
+        result.hasCustomCache2d = (m_cache2dLayout.customNoiseCount > 0);
+        result.interpLayout = m_interpLayout;
+        result.hasInterpolatedCache = !m_interpNodes.empty();
+        result.cacheAllLayout = m_cacheAllLayout;
+        result.hasCacheAllInCell = !m_cacheAllNodes.empty();
+        
+        // 两阶段模式: 生成多个 Shader
+        bool hasCacheNodes = !m_cache2dNodes.empty() || !m_interpNodes.empty() || !m_cacheAllNodes.empty();
+        
+        // Phase 1: 2D 缓存预计算 (如果有 Cache2D 节点)
+        if (!m_cache2dNodes.empty()) {
+            compilePhase1Shader();
+            result.phase1GlslCode = m_phase1Code;
+        }
+        
+        // Phase 1 Interp: 3D Interpolated 角点预计算 (如果有 Interpolated 节点)
+        if (!m_interpNodes.empty()) {
+            compilePhase1InterpShader();
+            result.phase1InterpGlslCode = m_phase1InterpCode;
+        }
+        
+        // Phase 2: 密度计算
+        m_code.str("");
+        m_code.clear();
+        m_tempVarCounter = 0;
+        m_nodeVarMap.clear();
+        
+        compilePhase2Shader();
+        result.glslCode = m_code.str();
         
         // 填充结果
         result.success = true;
-        result.glslCode = m_code.str();
         result.nodeCount = static_cast<uint32_t>(ir.nodes.size());
         result.tempVarCount = m_tempVarCounter;
         
-        GPU_LOG_INFO("[IRCompiler] Successfully compiled {} nodes → {} temp vars, {} cache2d nodes",
-                     result.nodeCount, result.tempVarCount, m_cache2dNodes.size());
+        GPU_LOG_INFO("[IRCompiler] Compiled {} nodes: 2D={} (custom={}), Interp={}, CacheAll={}",
+                     result.nodeCount, m_cache2dNodes.size(), m_cache2dLayout.customNoiseCount,
+                     m_interpNodes.size(), m_cacheAllNodes.size());
                      
     } catch (const std::exception& e) {
         result.success = false;
@@ -68,6 +101,7 @@ IRCompileResult DensityIRCompiler::compile(const DensityIR& ir) {
     }
     
     m_currentIR = nullptr;
+    m_mainIR = nullptr;
     return result;
 }
 
@@ -98,13 +132,14 @@ void DensityIRCompiler::emitBindings() {
     // =========================================================================
     // Set 0: 每帧变化的数据
     // =========================================================================
-    emitComment("--- Set 0, Binding 0: 坐标参数 (UBO, 48 bytes) ---");
-    emit("layout(set = 0, binding = 0) uniform CoordParams {");
-    emit("    ivec3 sectionWorldPos;");
-    emit("    uint  pad0;");
-    emit("    ivec4 absInt;");
-    emit("    vec4  absFrac;");
-    emit("} uCoord;");
+    
+    // Push Constants (高精度坐标)
+    emitComment("--- Push Constants: 每 Section 更新的高精度坐标 (48 bytes) ---");
+    emit("layout(push_constant) uniform PushConstants {");
+    emit("    ivec4 sectionWorldPos;    // .xyz = world pos (整数), .w = sectionIndex");
+    emit("    ivec4 absInt;             // .xyz = 高精度整数部分, .w = columnSlotIndex");
+    emit("    vec4  absFrac;            // .xyz = 高精度小数部分, .w = padding");
+    emit("} uPush;");
     emit("");
     
     emitComment("--- Set 0, Binding 1: 密度输出 (SSBO) ---");
@@ -141,6 +176,24 @@ void DensityIRCompiler::emitBindings() {
     emit("layout(set = 0, binding = 3) buffer CoordLUT {");
     emit("    uvec4 coords[];  // (lx, ly, lz, 0)");
     emit("} uCoordLUT;");
+    emit("");
+    
+    emitComment("--- Set 0, Binding 4: Section 生成参数 (UBO) ---");
+    emit("layout(set = 0, binding = 4) uniform SectionParams {");
+    emit("    int sectionWorldX;    // Section 世界坐标 X");
+    emit("    int sectionWorldY;    // Section 世界坐标 Y");
+    emit("    int sectionWorldZ;    // Section 世界坐标 Z");
+    emit("    uint cache2dSlot;     // Cache2D 池中的槽位索引");
+    emit("    uint _pad[12];        // 填充到 64 bytes");
+    emit("} uParams;");
+    emit("");
+    
+    emitComment("--- Set 0, Binding 5: Cache2D 预计算数据 (SSBO) ---");
+    emitComment("VE 阶段预计算的 (8 + customCount) 种 2D 噪声");
+    emitComment("布局: [slot][noiseType][pointIndex], 每 slot (8+N)*25 floats");
+    emit("layout(set = 0, binding = 5) readonly buffer Cache2DPool {");
+    emit("    float data[];  // slotBase + noiseType * 25 + idx2d");
+    emit("} uCache2D;");
     emit("");
     
     // =========================================================================
@@ -374,7 +427,51 @@ void DensityIRCompiler::emitBindings() {
     }
 }
 
+// 检查 IR 是否需要基础噪声函数库 (Perlin noise 采样等)
+bool DensityIRCompiler::needsNoiseLibrary() const {
+    if (!m_currentIR) return false;
+    
+    // 检查是否启用了 Aquifer/OreVein 噪声输出 (这些需要 Perlin noise)
+    if (m_config.enableAquiferNoiseOutput || m_config.enableOreVeinNoiseOutput) {
+        return true;
+    }
+    
+    // 检查 IR 中是否有噪声相关数据
+    if (!m_currentIR->blendedNoiseData.empty() ||
+        !m_currentIR->endIslandData.empty() ||
+        !m_currentIR->perlinSimplexData.empty() ||
+        !m_currentIR->noiseData.empty()) {
+        return true;
+    }
+    
+    // 检查 IR 节点是否有噪声类型
+    for (const auto& node : m_currentIR->nodes) {
+        switch (node.type) {
+            case IRNodeType::Noise:
+            case IRNodeType::ShiftedNoise:
+            case IRNodeType::Shift:
+            case IRNodeType::ShiftA:
+            case IRNodeType::ShiftB:
+            case IRNodeType::BlendedNoise:
+            case IRNodeType::WeirdScaled:
+            case IRNodeType::EndIsland:
+                return true;
+            default:
+                break;
+        }
+    }
+    
+    return false;
+}
+
 void DensityIRCompiler::emitNoiseLibrary() {
+    // 只有当 IR 需要噪声函数时才生成噪声库
+    if (!needsNoiseLibrary()) {
+        emitComment("--- 噪声函数库 (跳过: IR 无噪声节点) ---");
+        emit("");
+        return;
+    }
+    
     emitComment("--- 噪声函数库 ---");
     emit("");
     emit(getNoiseLibraryGLSL());
@@ -452,17 +549,27 @@ void DensityIRCompiler::emitMainFunction() {
     emit("    uvec3 localPos = coordData.xyz;");
     emit("    ");
     
-    emitComment("=== 基础坐标 ===");
-    emit("    float x = float(uCoord.sectionWorldPos.x) + float(localPos.x * uDensityConfig.cellWidth);");
-    emit("    float y = float(uCoord.sectionWorldPos.y) + float(localPos.y * uDensityConfig.cellHeight);");
-    emit("    float z = float(uCoord.sectionWorldPos.z) + float(localPos.z * uDensityConfig.cellWidth);");
+    emitComment("=== 高精度坐标计算 ===");
+    emit("    // 本地偏移 (方块单位)");
+    emit("    float localOffsetX = float(localPos.x * uDensityConfig.cellWidth);");
+    emit("    float localOffsetY = float(localPos.y * uDensityConfig.cellHeight);");
+    emit("    float localOffsetZ = float(localPos.z * uDensityConfig.cellWidth);");
     emit("    ");
-    
-    emitComment("=== 噪声坐标计算说明 ===");
-    emit("    // 使用统一的模拟双精度策略");
-    emit("    // coord = absInt * scale + absFrac * scale + localPos * scale");
-    emit("    // 然后: int = floor(coord) & 255, frac = coord - floor(coord)");
-    emit("    // 这样无论 scale 大小都能正确处理");
+    emit("    // 世界坐标 (用于非噪声计算)");
+    emit("    float x = float(uPush.sectionWorldPos.x) + localOffsetX;");
+    emit("    float y = float(uPush.sectionWorldPos.y) + localOffsetY;");
+    emit("    float z = float(uPush.sectionWorldPos.z) + localOffsetZ;");
+    emit("    ");
+    emit("    // 高精度坐标结构 (供噪声采样使用)");
+    emit("    struct { ivec4 absInt; vec4 absFrac; } uCoord;");
+    emit("    uCoord.absInt = uPush.absInt;");
+    emit("    uCoord.absFrac = uPush.absFrac;");
+    emit("    ");
+    emit("    // 创建方块单位的 localPos (用于 visitor)");
+    emit("    uvec3 localPosBlocks = uvec3(localPos.x * uDensityConfig.cellWidth,");
+    emit("                                  localPos.y * uDensityConfig.cellHeight,");
+    emit("                                  localPos.z * uDensityConfig.cellWidth);");
+    emit("    #define localPos localPosBlocks");
     emit("    ");
     
     // 检查是否有 Cache2D 节点需要两阶段生成
@@ -488,8 +595,24 @@ void DensityIRCompiler::emitMainFunction() {
 }
 
 void DensityIRCompiler::emitPhase1Code() {
+    // 检查是否有需要共享内存的节点 (UNKNOWN 类型)
+    bool hasUnknownNodes = false;
+    for (const auto& info : m_cache2dNodes) {
+        if (info.noiseTypeHint == generator::NoiseTypeHint::UNKNOWN) {
+            hasUnknownNodes = true;
+            break;
+        }
+    }
+    
+    if (!hasUnknownNodes) {
+        emitComment("所有 Cache2D 节点都从 SSBO 读取,无需 Phase 1");
+        emit("    ");
+        return;
+    }
+    
     emitComment("===========================================");
     emitComment("Phase 1: Y-Invariant 2D 预计算 (仅 y=0 线程)");
+    emitComment("仅处理未知类型的 Cache2D 节点");
     emitComment("===========================================");
     emit("    ");
     
@@ -501,15 +624,20 @@ void DensityIRCompiler::emitPhase1Code() {
     emit("        // 只有 y=0 的线程执行 2D 预计算");
     emit("        ");
     
-    // 为每个 Cache2D 节点生成计算代码
+    // 只为 UNKNOWN 类型的 Cache2D 节点生成计算代码
     m_inPhase2 = false;  // 标记当前在 Phase 1
     
     for (const auto& cacheInfo : m_cache2dNodes) {
+        // 跳过已知类型 (从 SSBO 读取)
+        if (cacheInfo.noiseTypeHint != generator::NoiseTypeHint::UNKNOWN) {
+            continue;
+        }
+        
         const DensityIR& ir = *m_currentIR;
         const IRNode& cacheNode = ir.nodes[cacheInfo.nodeIndex];
         
         emitComment("Cache2D slot " + std::to_string(cacheInfo.sharedMemSlot) + 
-                   " (node " + std::to_string(cacheInfo.nodeIndex) + ")");
+                   " (node " + std::to_string(cacheInfo.nodeIndex) + ", UNKNOWN type)");
         
         // 递归计算子节点
         std::string childVar = visitNode(cacheNode.child1);
@@ -628,16 +756,24 @@ std::string DensityIRCompiler::visitNode(uint32_t nodeIdx) {
         // === Y-Invariant 缓存节点 (FlatCache/Cache2D) ===
         case IRNodeType::FlatCache:
         case IRNodeType::Cache2D:
-            // Phase 2: 从共享内存读取预计算的值
-            if (m_inPhase2 && !m_cache2dNodes.empty()) {
-                // 查找对应的共享内存槽位
+            // 两阶段模式处理
+            if (!m_cache2dNodes.empty()) {
                 for (const auto& cacheInfo : m_cache2dNodes) {
                     if (cacheInfo.nodeIndex == nodeIdx) {
-                        std::string var = newTempVar();
-                        emit("    uint idx2d_" + var + " = localPos.x + localPos.z * uDensityConfig.pointsX;");
-                        emit("    float " + var + " = s_cache2d[" + 
-                             std::to_string(cacheInfo.sharedMemSlot) + "][idx2d_" + var + "];");
-                        resultVar = var;
+                        if (m_inPhase2) {
+                            // Phase 2: 从 SSBO 读取已计算的 Cache2D 值
+                            std::string var = newTempVar();
+                            emit("    uint idx2d_" + var + " = localPos.x + localPos.z * 5u;  // 5x5 grid");
+                            uint32_t ssboNoiseIndex = cacheInfo.getSSBONoiseIndex();
+                            emitComment("从 Phase 1 SSBO 读取 Cache2D (noiseIdx=" + 
+                                       std::to_string(ssboNoiseIndex) + ")");
+                            emit("    float " + var + " = uCache2D.cache2dData[slotBase + " +
+                                 std::to_string(ssboNoiseIndex) + "u * 25u + idx2d_" + var + "];");
+                            resultVar = var;
+                        } else {
+                            // Phase 1: 直接计算子节点
+                            resultVar = visitNode(node.child1);
+                        }
                         break;
                     }
                 }
@@ -646,16 +782,54 @@ std::string DensityIRCompiler::visitNode(uint32_t nodeIdx) {
                     resultVar = visitNode(node.child1);
                 }
             } else {
-                // Phase 1 或无优化: 直接透传子节点
+                // 无 Cache2D 节点: 直接透传子节点
                 resultVar = visitNode(node.child1);
             }
             break;
             
-        // === 其他缓存节点 (透传) ===
+        // === Interpolated 缓存 (3D 三线性插值) ===
         case IRNodeType::Interpolated:
-        case IRNodeType::CacheOnce:
+            if (m_inPhase2 && !m_interpNodes.empty()) {
+                // Phase 2: 从 SSBO 读取角点并进行三线性插值
+                // 需要同时匹配 nodeIndex 和 IR 来源，因为不同 IR 可能有相同的 nodeIndex
+                IRSource currentSource = getCurrentIRSource();
+                for (const auto& interpInfo : m_interpNodes) {
+                    if (interpInfo.nodeIndex == nodeIdx && interpInfo.irSource == currentSource) {
+                        resultVar = emitInterpTrilinearLookup(interpInfo);
+                        break;
+                    }
+                }
+                if (resultVar.empty()) {
+                    resultVar = visitNode(node.child1);  // 回退到透传
+                }
+            } else {
+                // Phase 1 或无 Interp 节点: 直接透传
+                resultVar = visitNode(node.child1);
+            }
+            break;
+            
+        // === CacheAllInCell 缓存 (3D 查表) ===
         case IRNodeType::CacheAllInCell:
-            resultVar = visitCache(node);
+            if (m_inPhase2 && !m_cacheAllNodes.empty()) {
+                // Phase 2: 从 SSBO 直接读取预计算值
+                for (const auto& cacheAllInfo : m_cacheAllNodes) {
+                    if (cacheAllInfo.nodeIndex == nodeIdx) {
+                        resultVar = emitCacheAllLookup(cacheAllInfo);
+                        break;
+                    }
+                }
+                if (resultVar.empty()) {
+                    resultVar = visitNode(node.child1);
+                }
+            } else {
+                // Phase 1: 直接透传
+                resultVar = visitNode(node.child1);
+            }
+            break;
+            
+        // === CacheOnce (在 GPU 上直接透传) ===
+        case IRNodeType::CacheOnce:
+            resultVar = visitNode(node.child1);
             break;
             
         // === 条件 ===
@@ -780,45 +954,234 @@ void DensityIRCompiler::analyzeCache2DNodes() {
     // 这些节点标记其子树只依赖 (x,z)，可以在 y=0 时预计算
     
     const DensityIR& ir = *m_currentIR;
-    uint32_t slotIndex = 0;
+    uint32_t sharedMemSlotIndex = 0;
+    uint32_t customSlotIndex = 0;
+    uint32_t knownNoiseCount = 0;
+    uint32_t unknownNoiseCount = 0;
     
     for (uint32_t i = 0; i < ir.nodes.size(); ++i) {
         const IRNode& node = ir.nodes[i];
         if (node.type == IRNodeType::FlatCache || node.type == IRNodeType::Cache2D) {
             Cache2DNodeInfo info;
             info.nodeIndex = i;
-            info.sharedMemSlot = slotIndex++;
             info.cacheType = node.type;
+            info.noiseTypeHint = static_cast<generator::NoiseTypeHint>(node.noiseTypeHint);
+            
+            if (info.noiseTypeHint == generator::NoiseTypeHint::UNKNOWN) {
+                // 未知类型: 需要 customSlotIndex (两阶段) 或 sharedMemSlot (传统)
+                info.customSlotIndex = customSlotIndex++;
+                info.sharedMemSlot = sharedMemSlotIndex++;
+                unknownNoiseCount++;
+            } else {
+                // 已知类型: 使用固定槽位
+                info.customSlotIndex = 0xFFFFFFFF;
+                info.sharedMemSlot = 0xFFFFFFFF;
+                knownNoiseCount++;
+            }
+            
             m_cache2dNodes.push_back(info);
         }
     }
     
+    // 更新扩展布局
+    m_cache2dLayout.customNoiseCount = unknownNoiseCount;
+    
     if (!m_cache2dNodes.empty()) {
-        GPU_LOG_INFO("[IRCompiler] Found {} Y-invariant cache nodes for shared memory optimization",
-                     m_cache2dNodes.size());
+        GPU_LOG_INFO("[IRCompiler] Found {} Y-invariant cache nodes: {} known, {} custom",
+                     m_cache2dNodes.size(), knownNoiseCount, unknownNoiseCount);
+    }
+}
+
+void DensityIRCompiler::analyzeCacheNodes() {
+    // 分析并收集所有缓存节点 (2D + 3D)
+    // 这个函数会同时处理:
+    // - FlatCache/Cache2D (2D 缓存) - 仅主 IR
+    // - Interpolated (3D 角点插值缓存) - 主 IR + Aquifer/OreVein IR
+    // - CacheAllInCell (3D 全 cell 缓存) - 主 IR + Aquifer/OreVein IR
+    // - CacheOnce (单点缓存,在 GPU 上透传)
+    
+    // 清空之前的状态
+    m_cache2dNodes.clear();
+    m_interpNodes.clear();
+    m_cacheAllNodes.clear();
+    
+    uint32_t customCache2dIndex = 0;
+    uint32_t sharedMemSlotIndex = 0;
+    uint32_t knownNoiseCount = 0;
+    uint32_t unknownNoiseCount = 0;
+    
+    uint32_t interpSlotIndex = 0;
+    uint32_t cacheAllSlotIndex = 0;
+    
+    // ========================================================================
+    // Step 1: 分析主 IR (Cache2D + Interpolated + CacheAllInCell)
+    // ========================================================================
+    const DensityIR& mainIR = *m_currentIR;
+    
+    for (uint32_t i = 0; i < mainIR.nodes.size(); ++i) {
+        const IRNode& node = mainIR.nodes[i];
+        
+        switch (node.type) {
+            case IRNodeType::FlatCache:
+            case IRNodeType::Cache2D: {
+                // 2D 缓存节点 (仅主 IR 支持)
+                Cache2DNodeInfo info;
+                info.nodeIndex = i;
+                info.cacheType = node.type;
+                info.noiseTypeHint = static_cast<generator::NoiseTypeHint>(node.noiseTypeHint);
+                
+                if (info.noiseTypeHint == generator::NoiseTypeHint::UNKNOWN) {
+                    info.customSlotIndex = customCache2dIndex++;
+                    info.sharedMemSlot = sharedMemSlotIndex++;
+                    unknownNoiseCount++;
+                } else {
+                    info.customSlotIndex = 0xFFFFFFFF;
+                    info.sharedMemSlot = 0xFFFFFFFF;
+                    knownNoiseCount++;
+                }
+                m_cache2dNodes.push_back(info);
+                break;
+            }
+            
+            case IRNodeType::Interpolated: {
+                // 3D Interpolated 缓存节点
+                InterpolatedNodeInfo info;
+                info.nodeIndex = i;
+                info.slotIndex = interpSlotIndex++;
+                info.irSource = IRSource::Main;
+                m_interpNodes.push_back(info);
+                break;
+            }
+            
+            case IRNodeType::CacheAllInCell: {
+                // 3D CacheAllInCell 缓存节点
+                CacheAllInCellNodeInfo info;
+                info.nodeIndex = i;
+                info.slotIndex = cacheAllSlotIndex++;
+                m_cacheAllNodes.push_back(info);
+                break;
+            }
+            
+            case IRNodeType::CacheOnce:
+                // CacheOnce 在 GPU 上直接透传,不需要特殊处理
+                break;
+                
+            default:
+                break;
+        }
+    }
+    
+    // ========================================================================
+    // Step 2: 分析 Aquifer IR (仅 Interpolated/CacheAllInCell)
+    // ========================================================================
+    for (int aquiferIdx = 0; aquiferIdx < 4; aquiferIdx++) {
+        if (m_aquiferNoiseIRs[aquiferIdx]) {
+            IRSource source = static_cast<IRSource>(static_cast<uint8_t>(IRSource::Aquifer0) + aquiferIdx);
+            analyzeIRCacheNodes(*m_aquiferNoiseIRs[aquiferIdx], source, 
+                               interpSlotIndex, cacheAllSlotIndex);
+        }
+    }
+    
+    // ========================================================================
+    // Step 3: 分析 OreVein IR (仅 Interpolated/CacheAllInCell)
+    // ========================================================================
+    for (int oreVeinIdx = 0; oreVeinIdx < 3; oreVeinIdx++) {
+        if (m_oreVeinNoiseIRs[oreVeinIdx]) {
+            IRSource source = static_cast<IRSource>(static_cast<uint8_t>(IRSource::OreVein0) + oreVeinIdx);
+            analyzeIRCacheNodes(*m_oreVeinNoiseIRs[oreVeinIdx], source, 
+                               interpSlotIndex, cacheAllSlotIndex);
+        }
+    }
+    
+    // 更新 2D 缓存布局
+    m_cache2dLayout.customNoiseCount = unknownNoiseCount;
+    m_cache2dLayout.recalculate();
+    
+    // 更新 3D 缓存布局
+    m_interpLayout.recalculate(m_config.noiseSettings);
+    m_interpLayout.interpNodeCount = static_cast<uint32_t>(m_interpNodes.size());
+    
+    m_cacheAllLayout.recalculate(m_config.noiseSettings);
+    m_cacheAllLayout.cacheAllNodeCount = static_cast<uint32_t>(m_cacheAllNodes.size());
+    
+    // 日志输出
+    uint32_t mainInterpCount = 0;
+    uint32_t aquiferInterpCount = 0;
+    uint32_t oreVeinInterpCount = 0;
+    for (const auto& info : m_interpNodes) {
+        if (info.irSource == IRSource::Main) mainInterpCount++;
+        else if (info.irSource >= IRSource::Aquifer0 && info.irSource <= IRSource::Aquifer3) aquiferInterpCount++;
+        else if (info.irSource >= IRSource::OreVein0 && info.irSource <= IRSource::OreVein2) oreVeinInterpCount++;
+    }
+    
+    if (!m_cache2dNodes.empty() || !m_interpNodes.empty() || !m_cacheAllNodes.empty()) {
+        GPU_LOG_INFO("[IRCompiler] Cache analysis: 2D={} (known={}, custom={}), "
+                     "Interp={} (main={}, aquifer={}, orevein={}), CacheAll={}",
+                     m_cache2dNodes.size(), knownNoiseCount, unknownNoiseCount,
+                     m_interpNodes.size(), mainInterpCount, aquiferInterpCount, oreVeinInterpCount,
+                     m_cacheAllNodes.size());
+    }
+}
+
+void DensityIRCompiler::analyzeIRCacheNodes(const DensityIR& ir, IRSource source,
+                                            uint32_t& interpSlotIndex, uint32_t& cacheAllSlotIndex) {
+    // 分析单个 IR 的缓存节点 (仅 Interpolated 和 CacheAllInCell)
+    // Cache2D 仅在主 IR 中支持
+    
+    for (uint32_t i = 0; i < ir.nodes.size(); ++i) {
+        const IRNode& node = ir.nodes[i];
+        
+        switch (node.type) {
+            case IRNodeType::Interpolated: {
+                InterpolatedNodeInfo info;
+                info.nodeIndex = i;
+                info.slotIndex = interpSlotIndex++;
+                info.irSource = source;
+                m_interpNodes.push_back(info);
+                break;
+            }
+            
+            case IRNodeType::CacheAllInCell: {
+                CacheAllInCellNodeInfo info;
+                info.nodeIndex = i;
+                info.slotIndex = cacheAllSlotIndex++;
+                m_cacheAllNodes.push_back(info);
+                break;
+            }
+            
+            default:
+                break;
+        }
     }
 }
 
 void DensityIRCompiler::emitSharedMemoryDecls() {
-    if (m_cache2dNodes.empty()) {
-        return;  // 没有 Cache2D 节点，无需共享内存
+    // 计算需要共享内存的节点数 (只有 UNKNOWN 类型需要)
+    uint32_t unknownCount = 0;
+    for (const auto& info : m_cache2dNodes) {
+        if (info.noiseTypeHint == generator::NoiseTypeHint::UNKNOWN) {
+            unknownCount++;
+        }
+    }
+    
+    if (unknownCount == 0) {
+        emitComment("所有 Cache2D 节点都有已知类型,从 SSBO 读取");
+        emit("");
+        return;
     }
     
     emitComment("===========================================");
     emitComment("Y-Invariant 共享内存缓存");
-    emitComment("每个 Cache2D/FlatCache 节点在 y=0 时预计算");
+    emitComment("用于未知类型的 Cache2D/FlatCache 节点");
     emitComment("===========================================");
     emit("");
     
     // 计算 2D 采样点数 (pointsX * pointsZ)
-    // 使用编译时常量，运行时从 UBO 读取
     uint32_t points2D = m_config.sampling.pointsX * m_config.sampling.pointsZ;
     
-    // 为每个 Cache2D 节点生成共享内存数组
-    // 使用 1D 数组索引: slot * (pointsX * pointsZ) + localX + localZ * pointsX
-    emit("// 共享内存: " + std::to_string(m_cache2dNodes.size()) + 
-         " 个 Cache2D 槽位 × " + std::to_string(points2D) + " 个 2D 采样点");
-    emit("shared float s_cache2d[" + std::to_string(m_cache2dNodes.size()) + 
+    emit("// 共享内存: " + std::to_string(unknownCount) + 
+         " 个未知类型 Cache2D 槽位 × " + std::to_string(points2D) + " 个 2D 采样点");
+    emit("shared float s_cache2d[" + std::to_string(unknownCount) + 
          "][" + std::to_string(points2D) + "];");
     emit("");
 }
@@ -1002,6 +1365,1665 @@ float computeBeardifier(float fx, float fy, float fz) {
     return totalContribution;
 }
 )GLSL";
+}
+
+// ============================================================================
+// 两阶段编译 - Phase 1 Shader
+// ============================================================================
+
+void DensityIRCompiler::compilePhase1Shader() {
+    // Phase 1: Column 级别计算 Cache2D
+    // 每个 Column 用 25 个线程 (5x5 grid) 计算所有 Cache2D 值
+    // 输出到 SSBO 扩展布局
+    
+    std::ostringstream phase1;
+    
+    phase1 << "#version 450\n";
+    phase1 << "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : enable\n\n";
+    
+    phase1 << "// ==========================================\n";
+    phase1 << "// Phase 1 Shader: Cache2D 预计算 (Column 级)\n";
+    phase1 << "// ==========================================\n\n";
+    
+    // WorkGroup: 25 threads per Column (5x5 grid)
+    phase1 << "layout(local_size_x = 25, local_size_y = 1, local_size_z = 1) in;\n\n";
+    
+    // 生成 bindings
+    phase1 << emitBindingsPhase1();
+    
+    // 生成噪声库代码
+    {
+        // 临时保存当前 code stream
+        std::ostringstream savedCode;
+        savedCode << m_code.str();
+        m_code.str("");
+        m_code.clear();
+        
+        emitNoiseLibrary();
+        phase1 << m_code.str();
+        
+        // 恢复
+        m_code.str("");
+        m_code.clear();
+        m_code << savedCode.str();
+    }
+    
+    // 生成 main 函数
+    phase1 << emitMainFunctionPhase1();
+    
+    m_phase1Code = phase1.str();
+}
+
+std::string DensityIRCompiler::emitBindingsPhase1() {
+    std::ostringstream ss;
+    
+    // =========================================================================
+    // Set 0: Phase 1 专用绑定
+    // =========================================================================
+    
+    ss << "// =========================================================================\n";
+    ss << "// Set 0: Phase 1 专用绑定\n";
+    ss << "// =========================================================================\n\n";
+    
+    ss << "// === Set 0, Binding 0: 配置 UBO ===\n";
+    ss << "layout(std140, set = 0, binding = 0) uniform DensityConfig {\n";
+    ss << "    uvec4 pointsPerAxis;      // x, y, z, totalPoints\n";
+    ss << "    uvec4 batchConfig;        // sectionsPerBatch, cellWidth, cellHeight, pad\n";
+    ss << "} uDensityConfig;\n\n";
+    
+    ss << "// === Set 0, Binding 1: Column 坐标 UBO ===\n";
+    ss << "layout(std140, set = 0, binding = 1) uniform ColumnCoord {\n";
+    ss << "    ivec4 columnWorldPos;     // x, -, z, sectionCount\n";
+    ss << "    ivec4 absPosInt;          // 整数部分\n";
+    ss << "    vec4  absPosFrac;         // 小数部分\n";
+    ss << "} uColumnCoord;\n\n";
+    
+    ss << "// === Set 0, Binding 2: Cache2D 输出 SSBO ===\n";
+    ss << "layout(std430, set = 0, binding = 2) buffer Cache2DOutput {\n";
+    ss << "    float cache2dData[];      // [slotIndex * totalFloatsPerSlot + noiseIndex * 25 + gridIdx]\n";
+    ss << "} uCache2DOut;\n\n";
+    
+    ss << "// === Set 0, Binding 3: Cache2D 布局 UBO ===\n";
+    ss << "layout(std140, set = 0, binding = 3) uniform Cache2DLayout {\n";
+    ss << "    uint fixedNoiseCount;     // = 8 (标准噪声)\n";
+    ss << "    uint customNoiseCount;    // 自定义 Cache2D 数量\n";
+    ss << "    uint totalFloatsPerSlot;  // (8 + custom) * 25\n";
+    ss << "    uint pad;\n";
+    ss << "} uCache2DLayout;\n\n";
+    
+    // =========================================================================
+    // Set 1: 共享噪声数据 (与传统模式相同)
+    // =========================================================================
+    
+    ss << "// =========================================================================\n";
+    ss << "// Set 1: 共享噪声数据\n";
+    ss << "// =========================================================================\n\n";
+    
+    // PerlinNoise 定义结构
+    ss << "// PerlinNoise 定义结构 (32 bytes)\n";
+    ss << "struct PerlinNoiseDef {\n";
+    ss << "    uint octaveOffset;\n";
+    ss << "    uint octaveCount;\n";
+    ss << "    int firstOctave;\n";
+    ss << "    float lowestFreqInputFactor;\n";
+    ss << "    float lowestFreqValueFactor;\n";
+    ss << "    uint _pad0, _pad1, _pad2;\n";
+    ss << "};\n\n";
+    
+    // NormalNoise 定义结构
+    ss << "// NormalNoise 定义结构 (80 bytes)\n";
+    ss << "struct NormalNoiseDef {\n";
+    ss << "    PerlinNoiseDef first;\n";
+    ss << "    PerlinNoiseDef second;\n";
+    ss << "    float valueFactor;\n";
+    ss << "    uint _pad0, _pad1, _pad2;\n";
+    ss << "};\n\n";
+    
+    // 噪声数据 SSBO
+    ss << "// === Set 1, Binding 0: NormalNoise 数据 SSBO ===\n";
+    ss << "layout(std430, set = 1, binding = 0) buffer NoiseData {\n";
+    ss << "    uint normalNoiseCount;\n";
+    ss << "    uint octaveCount;\n";
+    ss << "    uint defArrayOffset;\n";
+    ss << "    uint metaArrayOffset;\n";
+    ss << "    uint permArrayOffset;\n";
+    ss << "    uint _pad[3];\n";
+    ss << "    uint rawData[];\n";
+    ss << "} uNoiseData;\n\n";
+    
+    // 噪声数据访问函数
+    ss << "// 获取 PerlinNoise 定义\n";
+    ss << "PerlinNoiseDef getPerlinNoiseDef(uint baseIdx) {\n";
+    ss << "    PerlinNoiseDef def;\n";
+    ss << "    def.octaveOffset = uNoiseData.rawData[baseIdx + 0u];\n";
+    ss << "    def.octaveCount = uNoiseData.rawData[baseIdx + 1u];\n";
+    ss << "    def.firstOctave = int(uNoiseData.rawData[baseIdx + 2u]);\n";
+    ss << "    def.lowestFreqInputFactor = uintBitsToFloat(uNoiseData.rawData[baseIdx + 3u]);\n";
+    ss << "    def.lowestFreqValueFactor = uintBitsToFloat(uNoiseData.rawData[baseIdx + 4u]);\n";
+    ss << "    return def;\n";
+    ss << "}\n\n";
+    
+    ss << "// 获取 NormalNoise 定义\n";
+    ss << "NormalNoiseDef getNormalNoiseDef(uint noiseIdx) {\n";
+    ss << "    uint baseOffset = (uNoiseData.defArrayOffset / 4u) - 8u;\n";
+    ss << "    uint idx = baseOffset + noiseIdx * 20u;\n";
+    ss << "    NormalNoiseDef def;\n";
+    ss << "    def.first = getPerlinNoiseDef(idx);\n";
+    ss << "    def.second = getPerlinNoiseDef(idx + 8u);\n";
+    ss << "    def.valueFactor = uintBitsToFloat(uNoiseData.rawData[idx + 16u]);\n";
+    ss << "    return def;\n";
+    ss << "}\n\n";
+    
+    ss << "// 获取八度 permutation 表\n";
+    ss << "int getOctavePerm(uint octaveIdx, int permIdx) {\n";
+    ss << "    uint baseOffset = (uNoiseData.permArrayOffset / 4u) - 8u;\n";
+    ss << "    uint octaveBase = baseOffset + octaveIdx * 256u;\n";
+    ss << "    return int(uNoiseData.rawData[octaveBase + uint(permIdx & 0xFF)]);\n";
+    ss << "}\n\n";
+    
+    ss << "// 获取八度原点和振幅\n";
+    ss << "vec4 getOctaveData(uint octaveIdx) {\n";
+    ss << "    uint baseOffset = (uNoiseData.metaArrayOffset / 4u) - 8u;\n";
+    ss << "    uint metaBase = baseOffset + octaveIdx * 4u;\n";
+    ss << "    float xo = uintBitsToFloat(uNoiseData.rawData[metaBase + 0u]);\n";
+    ss << "    float yo = uintBitsToFloat(uNoiseData.rawData[metaBase + 1u]);\n";
+    ss << "    float zo = uintBitsToFloat(uNoiseData.rawData[metaBase + 2u]);\n";
+    ss << "    float amplitude = uintBitsToFloat(uNoiseData.rawData[metaBase + 3u]);\n";
+    ss << "    return vec4(xo, yo, zo, amplitude);\n";
+    ss << "}\n\n";
+    
+    // =========================================================================
+    // Set 1: 可选噪声数据绑定 (与 emitBindings() 同步)
+    // =========================================================================
+    
+    const DensityIR& ir = *m_currentIR;
+    bool hasSpline = !ir.splines.empty();
+    bool hasBlendedNoise = !ir.blendedNoiseData.empty();
+    bool hasEndIsland = !ir.endIslandData.empty();
+    bool hasPerlinSimplex = !ir.perlinSimplexData.empty();
+    
+    if (hasSpline) {
+        ss << "// === Set 1, Binding 1: 样条数据 (SSBO) ===\n";
+        ss << "struct SplinePoint {\n";
+        ss << "    float location;\n";
+        ss << "    float value;\n";
+        ss << "    float derivative;\n";
+        ss << "    uint pad;\n";
+        ss << "};\n\n";
+        ss << "struct SplineEntry {\n";
+        ss << "    uint pointOffset;\n";
+        ss << "    uint pointCount;\n";
+        ss << "};\n\n";
+        ss << "layout(set = 1, binding = 1) buffer SplineData {\n";
+        ss << "    uint splineCount;\n";
+        ss << "    uint totalPoints;\n";
+        ss << "    uint pad[2];\n";
+        ss << "    SplineEntry entries[];\n";
+        ss << "} uSplineData;\n\n";
+    }
+    
+    if (hasBlendedNoise) {
+        ss << "// === Set 1, Binding 2: BlendedNoise 多八度数据 (SSBO) ===\n";
+        ss << "struct BlendedNoiseOctave {\n";
+        ss << "    int perm[512];\n";
+        ss << "    float xo, yo, zo;\n";
+        ss << "    float amplitude;\n";
+        ss << "};\n\n";
+        ss << "struct BlendedNoiseHeader {\n";
+        ss << "    float xzMultiplier;\n";
+        ss << "    float yMultiplier;\n";
+        ss << "    float xzFactor;\n";
+        ss << "    float yFactor;\n";
+        ss << "    float smearScaleMultiplier;\n";
+        ss << "    float maxValue;\n";
+        ss << "    uint minLimitOctaves;\n";
+        ss << "    uint maxLimitOctaves;\n";
+        ss << "    uint mainOctaves;\n";
+        ss << "    uint pad[3];\n";
+        ss << "};\n\n";
+        ss << "layout(set = 1, binding = 2) buffer BlendedNoiseData {\n";
+        ss << "    BlendedNoiseHeader header;\n";
+        ss << "    BlendedNoiseOctave octaves[];\n";
+        ss << "} uBlendedNoise;\n\n";
+    }
+    
+    if (hasEndIsland) {
+        ss << "// === Set 1, Binding 3: EndIsland 数据 (SSBO) ===\n";
+        ss << "struct EndIslandNoiseData {\n";
+        ss << "    int perm[512];\n";
+        ss << "    double xo, yo, zo;\n";
+        ss << "};\n\n";
+        ss << "layout(set = 1, binding = 3) buffer EndIslandData {\n";
+        ss << "    uint endIslandCount;\n";
+        ss << "    uint pad[3];\n";
+        ss << "    EndIslandNoiseData islands[];\n";
+        ss << "} uEndIsland;\n\n";
+    }
+    
+    if (hasPerlinSimplex) {
+        ss << "// === Set 1, Binding 4: PerlinSimplexNoise 数据 (SSBO) ===\n";
+        ss << "struct SimplexOctave {\n";
+        ss << "    int perm[256];\n";
+        ss << "    float xo, yo;\n";
+        ss << "    float _pad[2];\n";
+        ss << "};\n\n";
+        ss << "struct PerlinSimplexHeader {\n";
+        ss << "    float highestFreqInputFactor;\n";
+        ss << "    float highestFreqValueFactor;\n";
+        ss << "    uint octaveCount;\n";
+        ss << "    uint octaveValidMask;\n";
+        ss << "    uint octaveArrayOffset;\n";
+        ss << "    uint _pad[3];\n";
+        ss << "};\n\n";
+        ss << "layout(set = 1, binding = 4) buffer PerlinSimplexData {\n";
+        ss << "    uint instanceCount;\n";
+        ss << "    uint totalOctaveCount;\n";
+        ss << "    uint headerArrayOffset;\n";
+        ss << "    uint octaveArrayOffset;\n";
+        ss << "    uint _pad[4];\n";
+        ss << "    uint rawData[];\n";
+        ss << "} uPerlinSimplex;\n\n";
+    }
+    
+    return ss.str();
+}
+
+std::string DensityIRCompiler::emitBindingsPhase1Interp() {
+    std::ostringstream ss;
+    
+    // =========================================================================
+    // Set 0: Phase 1 Interp 专用绑定
+    // =========================================================================
+    
+    ss << "// =========================================================================\n";
+    ss << "// Set 0: Phase 1 Interp 专用绑定\n";
+    ss << "// =========================================================================\n\n";
+    
+    ss << "// === Set 0, Binding 0: Interp 配置 UBO ===\n";
+    ss << "layout(std140, set = 0, binding = 0) uniform InterpConfig {\n";
+    ss << "    uint cellCountXZ;       // 16 / cellWidth (X 和 Z 方向相同)\n";
+    ss << "    uint activeCellCountY;  // 有效 Y 区间的 cell 数量 (由 sectionMask 决定)\n";
+    ss << "    uint sliceSize;         // (cellCountXZ + 1) * (activeCellCountY + 1)\n";
+    ss << "    uint totalSlices;       // cellCountXZ + 1 - X 方向的 slice 数量\n";
+    ss << "    uint cellWidth;         // 单元格宽度\n";
+    ss << "    uint cellHeight;        // 单元格高度\n";
+    ss << "    uint interpNodeCount;   // Interpolated 节点数量\n";
+    ss << "    uint minCellY;          // Y 区间最小 cell 索引 (用于坐标偏移)\n";
+    ss << "} uInterpConfig;\n\n";
+    
+    ss << "// === Set 0, Binding 1: Column 坐标 UBO ===\n";
+    ss << "layout(std140, set = 0, binding = 1) uniform ColumnCoord {\n";
+    ss << "    ivec4 columnWorldPos;   // x, minY, z, sectionCount\n";
+    ss << "    ivec4 absPosInt;        // 整数部分\n";
+    ss << "    vec4  absPosFrac;       // 小数部分\n";
+    ss << "} uColumnCoord;\n\n";
+    
+    ss << "// === Set 0, Binding 2: Interpolated 输出 SSBO ===\n";
+    ss << "// 布局: [nodeIdx * totalPoints + sliceX * sliceSize + z * (activeCellCountY + 1) + y]\n";
+    ss << "layout(std430, set = 0, binding = 2) buffer InterpOutput {\n";
+    ss << "    float interpData[];\n";
+    ss << "} uInterpOut;\n\n";
+    
+    // =========================================================================
+    // Set 1: 共享噪声数据 (与 Phase 1 Cache2D 相同)
+    // =========================================================================
+    
+    ss << "// =========================================================================\n";
+    ss << "// Set 1: 共享噪声数据\n";
+    ss << "// =========================================================================\n\n";
+    
+    // PerlinNoise 定义结构
+    ss << "// PerlinNoise 定义结构 (32 bytes)\n";
+    ss << "struct PerlinNoiseDef {\n";
+    ss << "    uint octaveOffset;\n";
+    ss << "    uint octaveCount;\n";
+    ss << "    int firstOctave;\n";
+    ss << "    float lowestFreqInputFactor;\n";
+    ss << "    float lowestFreqValueFactor;\n";
+    ss << "    uint _pad0, _pad1, _pad2;\n";
+    ss << "};\n\n";
+    
+    // NormalNoise 定义结构 (与 emitBindings() 一致: 80 bytes)
+    ss << "// NormalNoise 定义结构 (80 bytes)\n";
+    ss << "struct NormalNoiseDef {\n";
+    ss << "    PerlinNoiseDef first;\n";
+    ss << "    PerlinNoiseDef second;\n";
+    ss << "    float valueFactor;\n";
+    ss << "    uint _pad0, _pad1, _pad2;\n";
+    ss << "};\n\n";
+    
+    // 噪声数据 SSBO
+    ss << "// === Set 1, Binding 0: 噪声数据 SSBO ===\n";
+    ss << "layout(std430, set = 1, binding = 0) buffer NoiseData {\n";
+    ss << "    uint normalNoiseCount;\n";
+    ss << "    uint octaveCount;\n";
+    ss << "    uint defArrayOffset;\n";
+    ss << "    uint metaArrayOffset;\n";
+    ss << "    uint permArrayOffset;\n";
+    ss << "    uint _pad[3];\n";
+    ss << "    uint rawData[];\n";
+    ss << "} uNoiseData;\n\n";
+    
+    // 噪声数据访问器函数
+    ss << "// === 噪声数据访问器函数 ===\n\n";
+    
+    ss << "// 获取 PerlinNoise 定义 (8 uints = 32 bytes)\n";
+    ss << "PerlinNoiseDef getPerlinNoiseDef(uint baseIdx) {\n";
+    ss << "    PerlinNoiseDef def;\n";
+    ss << "    def.octaveOffset = uNoiseData.rawData[baseIdx + 0u];\n";
+    ss << "    def.octaveCount = uNoiseData.rawData[baseIdx + 1u];\n";
+    ss << "    def.firstOctave = int(uNoiseData.rawData[baseIdx + 2u]);\n";
+    ss << "    def.lowestFreqInputFactor = uintBitsToFloat(uNoiseData.rawData[baseIdx + 3u]);\n";
+    ss << "    def.lowestFreqValueFactor = uintBitsToFloat(uNoiseData.rawData[baseIdx + 4u]);\n";
+    ss << "    return def;\n";
+    ss << "}\n\n";
+    
+    ss << "// 获取 NormalNoise 定义 (20 uints = 80 bytes)\n";
+    ss << "NormalNoiseDef getNormalNoiseDef(uint noiseIdx) {\n";
+    ss << "    // header 大小是 32 bytes = 8 uints\n";
+    ss << "    uint baseOffset = (uNoiseData.defArrayOffset / 4u) - 8u;\n";
+    ss << "    uint idx = baseOffset + noiseIdx * 20u;  // NormalNoiseDef = 80 bytes = 20 uints\n";
+    ss << "    NormalNoiseDef def;\n";
+    ss << "    def.first = getPerlinNoiseDef(idx);\n";
+    ss << "    def.second = getPerlinNoiseDef(idx + 8u);\n";
+    ss << "    def.valueFactor = uintBitsToFloat(uNoiseData.rawData[idx + 16u]);\n";
+    ss << "    return def;\n";
+    ss << "}\n\n";
+    
+    ss << "// 获取八度 permutation 表\n";
+    ss << "int getOctavePerm(uint octaveIdx, int permIdx) {\n";
+    ss << "    uint baseOffset = (uNoiseData.permArrayOffset / 4u) - 8u;\n";
+    ss << "    uint octaveBase = baseOffset + octaveIdx * 256u;\n";
+    ss << "    return int(uNoiseData.rawData[octaveBase + uint(permIdx & 0xFF)]);\n";
+    ss << "}\n\n";
+    
+    ss << "// 获取八度原点和振幅\n";
+    ss << "vec4 getOctaveData(uint octaveIdx) {\n";
+    ss << "    uint baseOffset = (uNoiseData.metaArrayOffset / 4u) - 8u;\n";
+    ss << "    uint metaBase = baseOffset + octaveIdx * 4u;\n";
+    ss << "    float xo = uintBitsToFloat(uNoiseData.rawData[metaBase + 0u]);\n";
+    ss << "    float yo = uintBitsToFloat(uNoiseData.rawData[metaBase + 1u]);\n";
+    ss << "    float zo = uintBitsToFloat(uNoiseData.rawData[metaBase + 2u]);\n";
+    ss << "    float amplitude = uintBitsToFloat(uNoiseData.rawData[metaBase + 3u]);\n";
+    ss << "    return vec4(xo, yo, zo, amplitude);\n";
+    ss << "}\n\n";
+    
+    // 检查是否需要 BlendedNoise 数据
+    const DensityIR& ir = *m_currentIR;
+    if (!ir.blendedNoiseData.empty()) {
+        ss << "// --- Set 1, Binding 2: BlendedNoise 多八度数据 (SSBO) ---\n";
+        ss << "struct BlendedNoiseOctave {\n";
+        ss << "    int perm[512];\n";
+        ss << "    float xo, yo, zo;\n";
+        ss << "    float amplitude;\n";
+        ss << "};\n\n";
+        
+        ss << "struct BlendedNoiseHeader {\n";
+        ss << "    float xzMultiplier;\n";
+        ss << "    float yMultiplier;\n";
+        ss << "    float xzFactor;\n";
+        ss << "    float yFactor;\n";
+        ss << "    float smearScaleMultiplier;\n";
+        ss << "    float maxValue;\n";
+        ss << "    uint minLimitOctaves;\n";
+        ss << "    uint maxLimitOctaves;\n";
+        ss << "    uint mainOctaves;\n";
+        ss << "    uint pad[3];\n";
+        ss << "};\n\n";
+        
+        ss << "layout(set = 1, binding = 2) buffer BlendedNoiseData {\n";
+        ss << "    BlendedNoiseHeader header;\n";
+        ss << "    BlendedNoiseOctave octaves[];\n";
+        ss << "} uBlendedNoise;\n\n";
+    }
+    
+    // 检查是否需要 EndIsland 数据
+    if (!ir.endIslandData.empty()) {
+        ss << "// --- Set 1, Binding 3: EndIsland 数据 (SSBO) ---\n";
+        ss << "struct EndIslandNoiseData {\n";
+        ss << "    int perm[512];\n";
+        ss << "    double xo, yo, zo;\n";
+        ss << "};\n\n";
+        
+        ss << "layout(set = 1, binding = 3) buffer EndIslandData {\n";
+        ss << "    uint endIslandCount;\n";
+        ss << "    uint pad[3];\n";
+        ss << "    EndIslandNoiseData islands[];\n";
+        ss << "} uEndIsland;\n\n";
+    }
+    
+    // 检查是否需要 PerlinSimplexNoise 数据
+    if (!ir.perlinSimplexData.empty()) {
+        ss << "// --- Set 1, Binding 4: PerlinSimplexNoise 数据 (SSBO) ---\n";
+        ss << "struct SimplexOctave {\n";
+        ss << "    int perm[256];\n";
+        ss << "    float xo, yo;\n";
+        ss << "    float _pad[2];\n";
+        ss << "};\n\n";
+        
+        ss << "struct PerlinSimplexHeader {\n";
+        ss << "    float highestFreqInputFactor;\n";
+        ss << "    float highestFreqValueFactor;\n";
+        ss << "    uint octaveCount;\n";
+        ss << "    uint octaveValidMask;\n";
+        ss << "    uint octaveArrayOffset;\n";
+        ss << "    uint _pad[3];\n";
+        ss << "};\n\n";
+        
+        ss << "layout(set = 1, binding = 4) buffer PerlinSimplexData {\n";
+        ss << "    uint instanceCount;\n";
+        ss << "    uint totalOctaveCount;\n";
+        ss << "    uint headerArrayOffset;\n";
+        ss << "    uint octaveArrayOffset;\n";
+        ss << "    uint _pad[4];\n";
+        ss << "    uint rawData[];\n";
+        ss << "} uPerlinSimplex;\n\n";
+    }
+    
+    return ss.str();
+}
+
+std::string DensityIRCompiler::emitMainFunctionPhase1() {
+    std::ostringstream ss;
+    
+    ss << "void main() {\n";
+    ss << "    uint gridIdx = gl_LocalInvocationID.x;  // 0..24 (5x5 grid)\n";
+    ss << "    uint columnSlotIdx = gl_WorkGroupID.x;  // Column 在批次中的索引\n\n";
+    
+    ss << "    // 计算 2D 网格坐标\n";
+    ss << "    uint localX = gridIdx % 5;\n";
+    ss << "    uint localZ = gridIdx / 5;\n\n";
+    
+    ss << "    // === 高精度坐标: 使用 CPU 预分割的 absInt/absFrac ===\n";
+    ss << "    // 兼容结构: 模拟 uCoord (供 visitor 代码使用)\n";
+    ss << "    struct { ivec4 absInt; vec4 absFrac; } uCoord;\n";
+    ss << "    uCoord.absInt = uColumnCoord.absPosInt;\n";
+    ss << "    uCoord.absFrac = uColumnCoord.absPosFrac;\n";
+    ss << "    // localPos 需要是方块单位偏移，不是网格索引\n";
+    ss << "    uvec3 localPos = uvec3(localX * uDensityConfig.batchConfig.y, 0, localZ * uDensityConfig.batchConfig.y);\n\n";
+    
+    ss << "    // 计算世界坐标 (使用高精度分割: absInt + absFrac + localOffset)\n";
+    ss << "    // 注意: 对于噪声采样，应使用 absInt/absFrac 而非直接使用 float 世界坐标\n";
+    ss << "    float localOffsetX = float(localX * uDensityConfig.batchConfig.y);\n";
+    ss << "    float localOffsetZ = float(localZ * uDensityConfig.batchConfig.y);\n";
+    ss << "    // x/z 仅用于非噪声计算，噪声采样使用 uCoord.absInt + uCoord.absFrac + localPos\n";
+    ss << "    float x = float(uCoord.absInt.x) + uCoord.absFrac.x + localOffsetX;\n";
+    ss << "    float z = float(uCoord.absInt.z) + uCoord.absFrac.z + localOffsetZ;\n";
+    ss << "    float y = 0.0;  // Phase 1 不需要 Y\n\n";
+    
+    ss << "    // 计算 SSBO 基址\n";
+    ss << "    uint slotBase = columnSlotIdx * uCache2DLayout.totalFloatsPerSlot;\n\n";
+    
+    // 为每个 Cache2D 节点生成计算代码
+    ss << "    // === 计算所有 Cache2D 噪声值 ===\n";
+    
+    // 临时编译子节点
+    m_code.str("");
+    m_code.clear();
+    m_nodeVarMap.clear();
+    m_inPhase2 = false;
+    
+    for (const auto& cacheInfo : m_cache2dNodes) {
+        const IRNode& cacheNode = m_currentIR->nodes[cacheInfo.nodeIndex];
+        
+        // 计算 SSBO 中的噪声索引
+        uint32_t ssboNoiseIndex = cacheInfo.getSSBONoiseIndex();
+        
+        ss << "\n    // Cache2D node " << cacheInfo.nodeIndex;
+        if (cacheInfo.noiseTypeHint != generator::NoiseTypeHint::UNKNOWN) {
+            ss << " (type=" << static_cast<int>(cacheInfo.noiseTypeHint) << ")";
+        } else {
+            ss << " (CUSTOM slot=" << cacheInfo.customSlotIndex << ")";
+        }
+        ss << "\n";
+        
+        // 递归生成子节点代码
+        m_code.str("");
+        m_code.clear();
+        std::string childVar = visitNode(cacheNode.child1);
+        ss << m_code.str();
+        
+        // 写入 SSBO
+        ss << "    uCache2DOut.cache2dData[slotBase + " << ssboNoiseIndex << "u * 25u + gridIdx] = " 
+           << childVar << ";\n";
+        
+        // 清除变量映射,下一个节点重新计算
+        m_nodeVarMap.clear();
+    }
+    
+    ss << "}\n";
+    
+    return ss.str();
+}
+
+// ============================================================================
+// 两阶段编译 - Phase 1 Interpolated Shader (3D 角点预计算)
+// ============================================================================
+
+void DensityIRCompiler::compilePhase1InterpShader() {
+    // Phase 1 Interpolated: 预计算 3D 噪声的角点值
+    // 每个 Column 用 sliceSize 个线程计算一个 slice 的角点
+    // 然后在 Phase 2 中进行三线性插值
+    
+    if (m_interpNodes.empty()) {
+        m_phase1InterpCode.clear();
+        return;
+    }
+    
+    std::ostringstream phase1;
+    
+    phase1 << "#version 450\n";
+    phase1 << "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : enable\n\n";
+    
+    phase1 << "// ==========================================\n";
+    phase1 << "// Phase 1 Interpolated Shader: 3D 角点预计算\n";
+    phase1 << "// ==========================================\n\n";
+    
+    // WorkGroup 大小: sliceSize 线程
+    uint32_t sliceSize = m_interpLayout.sliceSize;
+    phase1 << "layout(local_size_x = " << sliceSize << ", local_size_y = 1, local_size_z = 1) in;\n\n";
+    
+    // === Phase 1 Interp Bindings (与 Phase 1 Cache2D 类似: Set 0 + Set 1) ===
+    phase1 << emitBindingsPhase1Interp();
+    
+    // 生成噪声库代码
+    {
+        std::ostringstream savedCode;
+        savedCode << m_code.str();
+        m_code.str("");
+        m_code.clear();
+        
+        emitNoiseLibrary();
+        phase1 << m_code.str();
+        
+        m_code.str("");
+        m_code.clear();
+        m_code << savedCode.str();
+    }
+    
+    // === Main 函数 ===
+    // GPU 布局: [nodeIdx * totalPoints + sliceX * sliceSize + z * (cellCountY + 1) + y]
+    // WorkGroup: columnCount × (cellCountXZ + 1) (X × Y 维度)
+    // - gl_WorkGroupID.x: Column 在批次中的索引
+    // - gl_WorkGroupID.y: X 方向的 slice 索引 (sliceX: 0 到 cellCountXZ)
+    // - gl_LocalInvocationID.x: 角点索引 (z, y 展开，基于 activeCellCountY)
+    phase1 << "void main() {\n";
+    phase1 << "    uint cornerIdx = gl_LocalInvocationID.x;  // 角点索引 = z * (activeCellCountY + 1) + y\n";
+    phase1 << "    uint sliceX = gl_WorkGroupID.y;           // X 方向的 slice 索引 (0 到 cellCountXZ)\n";
+    phase1 << "    uint columnSlotIdx = gl_WorkGroupID.x;    // Column 在批次中的索引\n\n";
+    
+    phase1 << "    // 从角点索引计算 cell 坐标 (z, y)\n";
+    phase1 << "    // 布局: cornerIdx = z * (activeCellCountY + 1) + y\n";
+    phase1 << "    // y 是相对于 minCellY 的索引，实际 cell Y = minCellY + y\n";
+    phase1 << "    uint cz = cornerIdx / (uInterpConfig.activeCellCountY + 1u);\n";
+    phase1 << "    uint cy = cornerIdx % (uInterpConfig.activeCellCountY + 1u);  // 相对索引\n";
+    phase1 << "    uint cyAbsolute = uInterpConfig.minCellY + cy;                // 绝对 cell Y\n\n";
+    
+    phase1 << "    // === 高精度坐标结构 (供 visitor 代码使用) ===\n";
+    phase1 << "    struct { ivec4 absInt; vec4 absFrac; } uCoord;\n";
+    phase1 << "    uCoord.absInt = uColumnCoord.absPosInt;\n";
+    phase1 << "    uCoord.absFrac = uColumnCoord.absPosFrac;\n";
+    phase1 << "    // localPos 使用 cyAbsolute (绝对 cell Y) 计算实际世界坐标\n";
+    phase1 << "    uvec3 localPos = uvec3(sliceX * uInterpConfig.cellWidth, cyAbsolute * uInterpConfig.cellHeight, cz * uInterpConfig.cellWidth);\n\n";
+    
+    phase1 << "    // 计算世界坐标 (使用高精度分割)\n";
+    phase1 << "    float localOffsetX = float(sliceX * uInterpConfig.cellWidth);\n";
+    phase1 << "    float localOffsetY = float(cyAbsolute * uInterpConfig.cellHeight);  // 使用绝对 cell Y\n";
+    phase1 << "    float localOffsetZ = float(cz * uInterpConfig.cellWidth);\n";
+    phase1 << "    float x = float(uCoord.absInt.x) + uCoord.absFrac.x + localOffsetX;\n";
+    phase1 << "    float y = float(uCoord.absInt.y) + uCoord.absFrac.y + localOffsetY;\n";
+    phase1 << "    float z = float(uCoord.absInt.z) + uCoord.absFrac.z + localOffsetZ;\n\n";
+    
+    // 为每个 Interpolated 节点生成计算代码
+    phase1 << "    // === 计算 Interpolated 噪声角点值 ===\n";
+    
+    m_code.str("");
+    m_code.clear();
+    m_nodeVarMap.clear();
+    m_inPhase2 = false;
+    
+    // 保存当前 IR 指针，以便在处理不同来源的节点后恢复
+    const DensityIR* savedIR = m_currentIR;
+    
+    for (const auto& interpInfo : m_interpNodes) {
+        // 根据节点来源切换到正确的 IR
+        const DensityIR* targetIR = getIRForSource(interpInfo.irSource);
+        if (!targetIR || interpInfo.nodeIndex >= targetIR->nodes.size()) {
+            // 跳过无效节点
+            phase1 << "\n    // [ERROR] Invalid node source or index for slot " 
+                   << interpInfo.slotIndex << "\n";
+            continue;
+        }
+        m_currentIR = targetIR;
+        
+        const IRNode& interpNode = targetIR->nodes[interpInfo.nodeIndex];
+        
+        // 添加来源注释
+        const char* sourceNames[] = {"Main", "Aquifer0", "Aquifer1", "Aquifer2", "Aquifer3", 
+                                     "OreVein0", "OreVein1", "OreVein2"};
+        int sourceIdx = static_cast<int>(interpInfo.irSource);
+        phase1 << "\n    // Interpolated node " << interpInfo.nodeIndex 
+               << " (slot=" << interpInfo.slotIndex 
+               << ", source=" << sourceNames[sourceIdx] << ")\n";
+        
+        // 递归生成子节点代码
+        m_code.str("");
+        m_code.clear();
+        std::string childVar = visitNode(interpNode.child1);
+        phase1 << m_code.str();
+        
+        // 计算 SSBO 输出索引
+        // 布局: [nodeIdx * totalPoints + sliceX * sliceSize + cornerIdx]
+        // 注意: 使用动态 uInterpConfig.sliceSize 而不是编译时常量
+        phase1 << "    uint outIdx_" << interpInfo.slotIndex << " = " 
+               << interpInfo.slotIndex << "u * uInterpConfig.sliceSize * uInterpConfig.totalSlices"
+               << " + sliceX * uInterpConfig.sliceSize + cornerIdx;\n";
+        phase1 << "    uInterpOut.interpData[outIdx_" << interpInfo.slotIndex 
+               << "] = " << childVar << ";\n";
+        
+        m_nodeVarMap.clear();
+    }
+    
+    // 恢复原来的 IR
+    m_currentIR = savedIR;
+    
+    phase1 << "}\n";
+    
+    m_phase1InterpCode = phase1.str();
+}
+
+// ============================================================================
+// 两阶段编译 - Phase 2 Shader
+// ============================================================================
+
+void DensityIRCompiler::compilePhase2Shader() {
+    // Phase 2: Section 级别计算密度 + 可选的群系计算
+    // 所有 Cache2D 从 SSBO 读取 (不使用共享内存)
+    
+    emitHeader();
+    // 不需要 emitSharedMemoryDecls - 使用 SSBO
+    emitBindingsPhase2();
+    emitNoiseLibrary();
+    
+    // 如果启用群系输出，添加相关代码
+    if (m_config.enableBiomeOutput) {
+        emitClimateCalculations();
+        emitBiomeBVHSearch();
+        emitBiomeOutput();
+    }
+    
+    // 注: Aquifer/OreVein 噪声计算现在直接内联到 emitAquiferOreVeinNoiseOutput() 中
+    // 不再需要生成独立的函数
+    
+    emitMainFunctionPhase2();
+    emitFooter();
+}
+
+void DensityIRCompiler::emitBindingsPhase2() {
+    emitComment("============================================");
+    emitComment("资源绑定 (Phase 2 - SSBO 缓存)");
+    emitComment("============================================");
+    emit("");
+    
+    // 标准 bindings
+    emit("// === UBO: 密度配置 ===");
+    emit("layout(std140, binding = 0) uniform DensityConfig {");
+    emit("    uint pointsX;");
+    emit("    uint pointsY;");
+    emit("    uint pointsZ;");
+    emit("    uint totalPoints;");
+    emit("    uint sectionsPerBatch;");
+    emit("    uint cellWidth;");
+    emit("    uint cellHeight;");
+    emit("    uint pad;");
+    emit("} uDensityConfig;");
+    emit("");
+    
+    emit("// === Push Constants: 每 Section 更新的坐标数据 (高精度) ===");
+    emit("// 总大小: 48 bytes");
+    emit("layout(push_constant) uniform PushConstants {");
+    emit("    ivec4 sectionWorldPos;    // .xyz = world pos (整数), .w = sectionIndex");
+    emit("    ivec4 absInt;             // .xyz = 高精度整数部分, .w = columnSlotIndex");
+    emit("    vec4  absFrac;            // .xyz = 高精度小数部分, .w = padding");
+    emit("} uPush;");
+    emit("");
+    
+    emit("// === SSBO: 密度输出 ===");
+    emit("layout(std430, binding = 2) buffer DensityOutput {");
+    emit("    float density[];");
+    emit("} uOutput;");
+    emit("");
+    
+    emit("// === SSBO: Cache2D 数据 (来自 Phase 1) ===");
+    emit("layout(std430, binding = 3) readonly buffer Cache2DData {");
+    emit("    float cache2dData[];      // [slotIndex * totalFloatsPerSlot + noiseIndex * 25 + gridIdx]");
+    emit("} uCache2D;");
+    emit("");
+    
+    emit("// === UBO: Cache2D 布局 ===");
+    emit("layout(std140, binding = 4) uniform Cache2DLayout {");
+    emit("    uint fixedNoiseCount;     // = 8");
+    emit("    uint customNoiseCount;");
+    emit("    uint totalFloatsPerSlot;");
+    emit("    uint pad;                 // columnSlotIndex 已移至 Push Constants");
+    emit("} uCache2DLayout;");
+    emit("");
+    
+    emit("// === UBO: 坐标 LUT ===");
+    emit("layout(std140, binding = 5) uniform CoordLUT {");
+    emit("    uvec4 coords[125];        // 预计算的 localX, localY, localZ, flat index");
+    emit("} uCoordLUT;");
+    emit("");
+    
+    // Interpolated 缓存 SSBO (如果有)
+    if (!m_interpNodes.empty()) {
+        emit("// === SSBO: Interpolated 缓存 (3D 角点) ===");
+        emit("layout(std430, binding = 6) readonly buffer InterpCache {");
+        emit("    float interpData[];      // [nodeIdx * totalPoints + sliceIdx * sliceSize + cornerIdx]");
+        emit("} uInterpCache;");
+        emit("");
+        
+        // InterpLayout UBO 使用 binding 1 (原 ColumnCoord 移走后空出)
+        emit("// === UBO: Interpolated 布局参数 (动态 Y 区间) ===");
+        emit("layout(std140, binding = 1) uniform InterpLayout {");
+        emit("    uint cellCountXZ;         // 16 / cellWidth");
+        emit("    uint activeCellCountY;    // 有效 Y 区间的 cell 数量");
+        emit("    uint sliceSize;           // (cellCountXZ + 1) * (activeCellCountY + 1)");
+        emit("    uint totalSlices;         // cellCountXZ + 1");
+        emit("    uint minCellY;            // Y 区间最小 cell 索引 (用于坐标偏移)");
+        emit("    uint cellWidth;           // 单元格宽度");
+        emit("    uint cellHeight;          // 单元格高度");
+        emit("    uint interpNodeCount;     // Interpolated 节点数量");
+        emit("} uInterpLayout;");
+        emit("");
+    }
+    
+    // CacheAllInCell 缓存 SSBO (如果有)
+    if (!m_cacheAllNodes.empty()) {
+        emit("// === SSBO: CacheAllInCell 缓存 ===");
+        emit("layout(std430, binding = 7) readonly buffer CacheAllInCellData {");
+        emit("    float cacheAllData[];    // [nodeIdx * pointsPerCell + cellInternalIdx]");
+        emit("} uCacheAllInCell;");
+        emit("");
+    }
+    
+    // Aquifer/OreVein 噪声输出 SSBO (Phase 2 新增)
+    emitAquiferOreVeinNoiseBindings();
+    
+    // ========================================================================
+    // Set 1: 静态噪声数据
+    // 条件: Aquifer/OreVein 输出 或 IR 中有噪声相关数据
+    // ========================================================================
+    const DensityIR& ir = *m_currentIR;
+    bool hasNoiseData = !ir.noiseData.empty();
+    bool hasBlendedNoise = !ir.blendedNoiseData.empty();
+    bool hasEndIsland = !ir.endIslandData.empty();
+    bool hasPerlinSimplex = !ir.perlinSimplexData.empty();
+    bool needSet1Bindings = m_config.enableAquiferNoiseOutput || 
+                            m_config.enableOreVeinNoiseOutput ||
+                            hasNoiseData || hasBlendedNoise || hasEndIsland || hasPerlinSimplex;
+    
+    if (needSet1Bindings) {
+        emitComment("============================================");
+        emitComment("Set 1: 静态噪声数据");
+        emitComment("============================================");
+        emit("");
+        
+        // 噪声数据结构定义
+        emit("// PerlinNoise 定义结构 (32 bytes)");
+        emit("struct PerlinNoiseDef {");
+        emit("    uint octaveOffset;");
+        emit("    uint octaveCount;");
+        emit("    int firstOctave;");
+        emit("    float lowestFreqInputFactor;");
+        emit("    float lowestFreqValueFactor;");
+        emit("    uint _pad0, _pad1, _pad2;");
+        emit("};");
+        emit("");
+        
+        emit("// NormalNoise 定义结构 (80 bytes)");
+        emit("struct NormalNoiseDef {");
+        emit("    PerlinNoiseDef first;");
+        emit("    PerlinNoiseDef second;");
+        emit("    float valueFactor;");
+        emit("    uint _pad0, _pad1, _pad2;");
+        emit("};");
+        emit("");
+        
+        // 噪声数据缓冲区 (Set 1)
+        emit("// === Set 1: 噪声数据缓冲区 ===");
+        emit("layout(std430, set = 1, binding = 0) buffer NoiseData {");
+        emit("    uint normalNoiseCount;");
+        emit("    uint octaveCount;");
+        emit("    uint defArrayOffset;");
+        emit("    uint metaArrayOffset;");
+        emit("    uint permArrayOffset;");
+        emit("    uint _pad[3];");
+        emit("    uint rawData[];");
+        emit("} uNoiseData;");
+        emit("");
+        
+        // 辅助函数
+        emit("// 获取 PerlinNoise 定义");
+        emit("PerlinNoiseDef getPerlinNoiseDef(uint baseIdx) {");
+        emit("    PerlinNoiseDef def;");
+        emit("    def.octaveOffset = uNoiseData.rawData[baseIdx + 0u];");
+        emit("    def.octaveCount = uNoiseData.rawData[baseIdx + 1u];");
+        emit("    def.firstOctave = int(uNoiseData.rawData[baseIdx + 2u]);");
+        emit("    def.lowestFreqInputFactor = uintBitsToFloat(uNoiseData.rawData[baseIdx + 3u]);");
+        emit("    def.lowestFreqValueFactor = uintBitsToFloat(uNoiseData.rawData[baseIdx + 4u]);");
+        emit("    return def;");
+        emit("}");
+        emit("");
+        
+        emit("// 获取 NormalNoise 定义");
+        emit("NormalNoiseDef getNormalNoiseDef(uint noiseIdx) {");
+        emit("    uint baseOffset = (uNoiseData.defArrayOffset / 4u) - 8u;");
+        emit("    uint idx = baseOffset + noiseIdx * 20u;");
+        emit("    NormalNoiseDef def;");
+        emit("    def.first = getPerlinNoiseDef(idx);");
+        emit("    def.second = getPerlinNoiseDef(idx + 8u);");
+        emit("    def.valueFactor = uintBitsToFloat(uNoiseData.rawData[idx + 16u]);");
+        emit("    return def;");
+        emit("}");
+        emit("");
+        
+        emit("// 获取八度 permutation 表");
+        emit("int getOctavePerm(uint octaveIdx, int permIdx) {");
+        emit("    uint baseOffset = (uNoiseData.permArrayOffset / 4u) - 8u;");
+        emit("    uint octaveBase = baseOffset + octaveIdx * 256u;");
+        emit("    return int(uNoiseData.rawData[octaveBase + uint(permIdx & 0xFF)]);");
+        emit("}");
+        emit("");
+        
+        emit("// 获取八度原点偏移和振幅");
+        emit("vec4 getOctaveData(uint octaveIdx) {");
+        emit("    uint baseOffset = (uNoiseData.metaArrayOffset / 4u) - 8u;");
+        emit("    uint metaBase = baseOffset + octaveIdx * 4u;");
+        emit("    float xo = uintBitsToFloat(uNoiseData.rawData[metaBase + 0u]);");
+        emit("    float yo = uintBitsToFloat(uNoiseData.rawData[metaBase + 1u]);");
+        emit("    float zo = uintBitsToFloat(uNoiseData.rawData[metaBase + 2u]);");
+        emit("    float amplitude = uintBitsToFloat(uNoiseData.rawData[metaBase + 3u]);");
+        emit("    return vec4(xo, yo, zo, amplitude);");
+        emit("}");
+        emit("");
+        
+        // BlendedNoise SSBO (Set 1, Binding 2)
+        if (hasBlendedNoise) {
+            emitComment("--- Set 1, Binding 2: BlendedNoise 多八度数据 (SSBO) ---");
+            emit("struct BlendedNoiseOctave {");
+            emit("    int perm[512];");
+            emit("    float xo, yo, zo;");
+            emit("    float amplitude;");
+            emit("};");
+            emit("");
+            emit("struct BlendedNoiseHeader {");
+            emit("    float xzMultiplier;");
+            emit("    float yMultiplier;");
+            emit("    float xzFactor;");
+            emit("    float yFactor;");
+            emit("    float smearScaleMultiplier;");
+            emit("    float maxValue;");
+            emit("    uint minLimitOctaves;");
+            emit("    uint maxLimitOctaves;");
+            emit("    uint mainOctaves;");
+            emit("    uint pad[3];");
+            emit("};");
+            emit("");
+            emit("layout(set = 1, binding = 2) buffer BlendedNoiseData {");
+            emit("    BlendedNoiseHeader header;");
+            emit("    BlendedNoiseOctave octaves[];");
+            emit("} uBlendedNoise;");
+            emit("");
+        }
+        
+        // EndIsland SSBO (Set 1, Binding 3)
+        if (hasEndIsland) {
+            emitComment("--- Set 1, Binding 3: EndIsland 数据 (SSBO) ---");
+            emit("struct EndIslandNoiseData {");
+            emit("    int perm[512];");
+            emit("    double xo, yo, zo;");
+            emit("};");
+            emit("");
+            emit("layout(set = 1, binding = 3) buffer EndIslandData {");
+            emit("    uint endIslandCount;");
+            emit("    uint pad[3];");
+            emit("    EndIslandNoiseData islands[];");
+            emit("} uEndIsland;");
+            emit("");
+        }
+        
+        // PerlinSimplexNoise SSBO (Set 1, Binding 4)
+        if (hasPerlinSimplex) {
+            emitComment("--- Set 1, Binding 4: PerlinSimplexNoise 数据 (SSBO) ---");
+            emit("struct SimplexOctave {");
+            emit("    int perm[256];       // Permutation 表");
+            emit("    float xo, yo;        // 原点偏移");
+            emit("    float _pad[2];");
+            emit("};");
+            emit("");
+            emit("struct PerlinSimplexHeader {");
+            emit("    float highestFreqInputFactor;   // pow(2, lastOctave)");
+            emit("    float highestFreqValueFactor;   // 归一化因子");
+            emit("    uint octaveCount;");
+            emit("    uint octaveValidMask;           // 有效八度位掩码");
+            emit("    uint octaveArrayOffset;         // 八度数据偏移");
+            emit("    uint _pad[3];");
+            emit("};");
+            emit("");
+            emit("layout(set = 1, binding = 4) buffer PerlinSimplexData {");
+            emit("    uint instanceCount;");
+            emit("    uint totalOctaveCount;");
+            emit("    uint headerArrayOffset;");
+            emit("    uint octaveArrayOffset;");
+            emit("    uint _pad[4];");
+            emit("    uint rawData[];");
+            emit("} uPerlinSimplex;");
+            emit("");
+        }
+    }
+}
+
+void DensityIRCompiler::emitMainFunctionPhase2() {
+    emit("void main() {");
+    emit("    uint localID = gl_LocalInvocationID.x;");
+    emit("    ");
+    
+    emitComment("=== 批处理逻辑 ===");
+    emit("    uint batchSubIndex = localID / uDensityConfig.totalPoints;");
+    emit("    if (batchSubIndex >= uDensityConfig.sectionsPerBatch) return;");
+    emit("    uint pointIndex = localID - batchSubIndex * uDensityConfig.totalPoints;");
+    emit("    if (pointIndex >= uDensityConfig.totalPoints) return;");
+    emit("    ");
+    
+    emitComment("=== 坐标计算 (高精度) ===");
+    emit("    uvec4 coordData = uCoordLUT.coords[pointIndex];");
+    emit("    uvec3 localPos = coordData.xyz;");
+    emit("    ");
+    emit("    // 本地偏移 (方块单位)");
+    emit("    float localOffsetX = float(localPos.x * uDensityConfig.cellWidth);");
+    emit("    float localOffsetY = float(localPos.y * uDensityConfig.cellHeight);");
+    emit("    float localOffsetZ = float(localPos.z * uDensityConfig.cellWidth);");
+    emit("    ");
+    emit("    // 世界坐标 (用于非噪声计算，如 YClampedGradient)");
+    emit("    float x = float(uPush.sectionWorldPos.x) + localOffsetX;");
+    emit("    float y = float(uPush.sectionWorldPos.y) + localOffsetY;");
+    emit("    float z = float(uPush.sectionWorldPos.z) + localOffsetZ;");
+    emit("    ");
+    
+    emitComment("=== 高精度坐标结构 (供噪声采样使用) ===");
+    emit("    // CPU 已将世界坐标分割为 absInt + absFrac");
+    emit("    // 噪声采样使用: (absInt + localOffset) 计算 permutation 索引");
+    emit("    //              absFrac 计算插值小数部分");
+    emit("    struct { ivec4 absInt; vec4 absFrac; } uCoord;");
+    emit("    uCoord.absInt = uPush.absInt;");
+    emit("    uCoord.absFrac = uPush.absFrac;");
+    emit("    ");
+    emit("    // 创建方块单位的 localPos (用于 visitor)");
+    emit("    uvec3 localPosBlocks = uvec3(localPos.x * uDensityConfig.cellWidth,");
+    emit("                                  localPos.y * uDensityConfig.cellHeight,");
+    emit("                                  localPos.z * uDensityConfig.cellWidth);");
+    emit("    // 重新声明 localPos 为方块单位版本（覆盖原始 localPos）");
+    emit("    #define localPos localPosBlocks");
+    emit("    ");
+    
+    emitComment("=== Cache2D 索引计算 (使用原始网格索引) ===");
+    emit("    uint idx2d = coordData.x + coordData.z * 5u;  // 5x5 grid");
+    emit("    uint columnSlotIndex = uint(uPush.absInt.w);  // 从 absInt.w 获取");
+    emit("    uint slotBase = columnSlotIndex * uCache2DLayout.totalFloatsPerSlot;");
+    emit("    ");
+    
+    // 声明全局 column slot 变量供 climate 函数使用
+    emit("    uint uColumnSlot = columnSlotIndex;");
+    emit("    ");
+    
+    emitComment("=== 计算密度函数 (Cache2D 从 SSBO 读取) ===");
+    
+    // 标记 Phase 2 模式
+    m_inPhase2 = true;
+    m_nodeVarMap.clear();
+    
+    const DensityIR& ir = *m_currentIR;
+    uint32_t rootIdx = ir.rootIndex;
+    std::string resultVar = visitNode(rootIdx);
+    
+    emit("    ");
+    emitComment("=== 输出密度 ===");
+    emit("    uint globalSectionIndex = gl_WorkGroupID.x * uDensityConfig.sectionsPerBatch + batchSubIndex;");
+    emit("    uint outIdx = globalSectionIndex * uDensityConfig.totalPoints + pointIndex;");
+    emit("    uOutput.density[outIdx] = " + resultVar + ";");
+    
+    // Aquifer/OreVein 噪声输出 (Phase 2 新增)
+    if (m_config.enableAquiferNoiseOutput || m_config.enableOreVeinNoiseOutput) {
+        emit("    ");
+        emitAquiferOreVeinNoiseOutput();
+    }
+    
+    // 如果启用群系输出，在密度计算后计算群系
+    if (m_config.enableBiomeOutput) {
+        emit("    ");
+        emitComment("=== 群系计算 (仅前 64 个线程) ===");
+        emitComment("每个 Section 有 64 个 quart (4×4×4)");
+        emitComment("pointIndex 0-63 对应 quart (0,0,0) 到 (3,3,3)");
+        emit("    if (pointIndex < 64u) {");
+        emit("        // 计算 quart 坐标 (相对于 Section)");
+        emit("        uint qLocalX = pointIndex & 3u;");
+        emit("        uint qLocalY = (pointIndex >> 4u) & 3u;");
+        emit("        uint qLocalZ = (pointIndex >> 2u) & 3u;");
+        emit("        ");
+        emit("        // 转换为世界 quart 坐标");
+        emit("        int qx = (uPush.sectionWorldPos.x >> 2) + int(qLocalX);");
+        emit("        int qy = (uPush.sectionWorldPos.y >> 2) + int(qLocalY);");
+        emit("        int qz = (uPush.sectionWorldPos.z >> 2) + int(qLocalZ);");
+        emit("        ");
+        emit("        // 计算并写入群系");
+        emit("        computeAndWriteBiome(globalSectionIndex, qx, qy, qz);");
+        emit("    }");
+    }
+    
+    emit("}");
+}
+
+// ============================================================================
+// 3D 缓存代码生成辅助函数
+// ============================================================================
+
+std::string DensityIRCompiler::emitInterpTrilinearLookup(const InterpolatedNodeInfo& info) {
+    // 生成三线性插值代码 (与 Java 版 NoiseInterpolator 一致)
+    // 
+    // GPU 缓存布局: [nodeIdx * totalPoints + sliceX * sliceSize + z * (activeCellCountY + 1) + (y - minCellY)]
+    // - sliceX: X 方向的 cell 边界索引 (0 到 cellCountXZ)
+    // - z: Z 方向的 cell 边界索引 (0 到 cellCountXZ)
+    // - y: Y 方向的 cell 边界索引 (相对于 minCellY，0 到 activeCellCountY)
+    //
+    // Java 版 NoiseInterpolator 角点命名约定:
+    // - noise000: slice0[z][y]       = (x=cellX,   z=cellZ,   y=cellY)
+    // - noise001: slice0[z+1][y]     = (x=cellX,   z=cellZ+1, y=cellY)
+    // - noise010: slice0[z][y+1]     = (x=cellX,   z=cellZ,   y=cellY+1)
+    // - noise011: slice0[z+1][y+1]   = (x=cellX,   z=cellZ+1, y=cellY+1)
+    // - noise100: slice1[z][y]       = (x=cellX+1, z=cellZ,   y=cellY)
+    // - noise101: slice1[z+1][y]     = (x=cellX+1, z=cellZ+1, y=cellY)
+    // - noise110: slice1[z][y+1]     = (x=cellX+1, z=cellZ,   y=cellY+1)
+    // - noise111: slice1[z+1][y+1]   = (x=cellX+1, z=cellZ+1, y=cellY+1)
+    //
+    // Java 版插值顺序: Y → X → Z (与 Mth.lerp3 的参数顺序一致)
+    
+    std::string resultVar = newTempVar();
+    
+    emitComment("Interpolated 三线性插值 (node=" + std::to_string(info.nodeIndex) + 
+                ", slot=" + std::to_string(info.slotIndex) + ")");
+    
+    uint32_t nodeSlotIndex = info.slotIndex;
+    
+    // 计算 cell 坐标 - 使用动态 UBO 参数
+    // 注意: localPos 是 Section 内部坐标 (0-15)，需要转换为 Column 内部坐标
+    emit("    // localPos.y 是 Section 内部坐标，需要加上 Section 偏移得到 Column 内部坐标");
+    emit("    uint columnY_" + resultVar + " = uint(localPos.y) + uint(uPush.sectionWorldPos.w) * 16u;");
+    emit("    ");
+    emit("    // 计算 cell 坐标和内部小数偏移 (使用动态 InterpLayout UBO)");
+    emit("    uint cellX_" + resultVar + " = uint(localPos.x) / uInterpLayout.cellWidth;");
+    emit("    uint cellY_" + resultVar + " = columnY_" + resultVar + " / uInterpLayout.cellHeight;");
+    emit("    uint cellZ_" + resultVar + " = uint(localPos.z) / uInterpLayout.cellWidth;");
+    
+    emit("    float fracX_" + resultVar + " = fract(float(localPos.x) / float(uInterpLayout.cellWidth));");
+    emit("    float fracY_" + resultVar + " = fract(float(columnY_" + resultVar + ") / float(uInterpLayout.cellHeight));");
+    emit("    float fracZ_" + resultVar + " = fract(float(localPos.z) / float(uInterpLayout.cellWidth));");
+    
+    // 计算相对于 minCellY 的偏移
+    emit("    ");
+    emit("    // 计算相对 Y 索引 (相对于 minCellY)");
+    emit("    uint relCellY_" + resultVar + " = cellY_" + resultVar + " - uInterpLayout.minCellY;");
+    
+    // 读取 8 个角点 - 使用动态参数
+    emit("    ");
+    emit("    // 读取 8 个角点值 (使用动态 sliceSize 和 activeCellCountY)");
+    emit("    uint nodeBase_" + resultVar + " = " + std::to_string(nodeSlotIndex) + "u * uInterpLayout.sliceSize * uInterpLayout.totalSlices;");
+    
+    // cornerInSlice = z * (activeCellCountY + 1) + relCellY
+    emit("    uint cornerInSlice_" + resultVar + " = cellZ_" + resultVar + " * (uInterpLayout.activeCellCountY + 1u) + relCellY_" + resultVar + ";");
+    
+    // 角点读取 - 使用动态参数
+    // noise000: sliceX=cellX, z=cellZ, y=relCellY
+    emit("    float noise000_" + resultVar + " = uInterpCache.interpData[nodeBase_" + resultVar + " + cellX_" + resultVar + " * uInterpLayout.sliceSize + cornerInSlice_" + resultVar + "];");
+    // noise001: sliceX=cellX, z=cellZ+1, y=relCellY
+    emit("    float noise001_" + resultVar + " = uInterpCache.interpData[nodeBase_" + resultVar + " + cellX_" + resultVar + " * uInterpLayout.sliceSize + (cellZ_" + resultVar + " + 1u) * (uInterpLayout.activeCellCountY + 1u) + relCellY_" + resultVar + "];");
+    // noise010: sliceX=cellX, z=cellZ, y=relCellY+1
+    emit("    float noise010_" + resultVar + " = uInterpCache.interpData[nodeBase_" + resultVar + " + cellX_" + resultVar + " * uInterpLayout.sliceSize + cornerInSlice_" + resultVar + " + 1u];");
+    // noise011: sliceX=cellX, z=cellZ+1, y=relCellY+1
+    emit("    float noise011_" + resultVar + " = uInterpCache.interpData[nodeBase_" + resultVar + " + cellX_" + resultVar + " * uInterpLayout.sliceSize + (cellZ_" + resultVar + " + 1u) * (uInterpLayout.activeCellCountY + 1u) + relCellY_" + resultVar + " + 1u];");
+    
+    // noise100: sliceX=cellX+1, z=cellZ, y=relCellY
+    emit("    float noise100_" + resultVar + " = uInterpCache.interpData[nodeBase_" + resultVar + " + (cellX_" + resultVar + " + 1u) * uInterpLayout.sliceSize + cornerInSlice_" + resultVar + "];");
+    // noise101: sliceX=cellX+1, z=cellZ+1, y=relCellY
+    emit("    float noise101_" + resultVar + " = uInterpCache.interpData[nodeBase_" + resultVar + " + (cellX_" + resultVar + " + 1u) * uInterpLayout.sliceSize + (cellZ_" + resultVar + " + 1u) * (uInterpLayout.activeCellCountY + 1u) + relCellY_" + resultVar + "];");
+    // noise110: sliceX=cellX+1, z=cellZ, y=relCellY+1
+    emit("    float noise110_" + resultVar + " = uInterpCache.interpData[nodeBase_" + resultVar + " + (cellX_" + resultVar + " + 1u) * uInterpLayout.sliceSize + cornerInSlice_" + resultVar + " + 1u];");
+    // noise111: sliceX=cellX+1, z=cellZ+1, y=relCellY+1
+    emit("    float noise111_" + resultVar + " = uInterpCache.interpData[nodeBase_" + resultVar + " + (cellX_" + resultVar + " + 1u) * uInterpLayout.sliceSize + (cellZ_" + resultVar + " + 1u) * (uInterpLayout.activeCellCountY + 1u) + relCellY_" + resultVar + " + 1u];");
+    
+    // 三线性插值 (与 Java 版 Mth.lerp3 顺序一致: Y → X → Z)
+    emit("    ");
+    emit("    // 三线性插值 (Java 版顺序: Y → X → Z)");
+    
+    // Step 1: 对 Y 方向插值 (frac = fracY)
+    emit("    float lerpY00_" + resultVar + " = mix(noise000_" + resultVar + ", noise010_" + resultVar + ", fracY_" + resultVar + ");");  // x=0, z=0
+    emit("    float lerpY10_" + resultVar + " = mix(noise100_" + resultVar + ", noise110_" + resultVar + ", fracY_" + resultVar + ");");  // x=1, z=0
+    emit("    float lerpY01_" + resultVar + " = mix(noise001_" + resultVar + ", noise011_" + resultVar + ", fracY_" + resultVar + ");");  // x=0, z=1
+    emit("    float lerpY11_" + resultVar + " = mix(noise101_" + resultVar + ", noise111_" + resultVar + ", fracY_" + resultVar + ");");  // x=1, z=1
+    
+    // Step 2: 对 X 方向插值 (frac = fracX)
+    emit("    float lerpYX0_" + resultVar + " = mix(lerpY00_" + resultVar + ", lerpY10_" + resultVar + ", fracX_" + resultVar + ");");  // z=0
+    emit("    float lerpYX1_" + resultVar + " = mix(lerpY01_" + resultVar + ", lerpY11_" + resultVar + ", fracX_" + resultVar + ");");  // z=1
+    
+    // Step 3: 对 Z 方向插值 (frac = fracZ)
+    emit("    float " + resultVar + " = mix(lerpYX0_" + resultVar + ", lerpYX1_" + resultVar + ", fracZ_" + resultVar + ");");
+    
+    return resultVar;
+}
+
+std::string DensityIRCompiler::emitCacheAllLookup(const CacheAllInCellNodeInfo& info) {
+    // 生成 CacheAllInCell 查找代码 (与 Java 版 NoiseChunk.CacheAllInCell 一致)
+    //
+    // Java 版索引计算:
+    // index = ((cellHeight - 1 - inCellY) * cellWidth + inCellX) * cellWidth + inCellZ
+    //
+    // 这是一个 [y_reversed][x][z] 布局:
+    // - Y 是反向的 (从顶部向下: cellHeight-1-y)
+    // - X 是第二维
+    // - Z 是最内层维度
+    
+    std::string resultVar = newTempVar();
+    
+    emitComment("CacheAllInCell 查找 (node=" + std::to_string(info.nodeIndex) + 
+                ", slot=" + std::to_string(info.slotIndex) + ")");
+    
+    uint32_t cellWidth = m_cacheAllLayout.cellWidth;
+    uint32_t cellHeight = m_cacheAllLayout.cellHeight;
+    uint32_t pointsPerCell = m_cacheAllLayout.pointsPerCell;
+    uint32_t nodeOffset = info.slotIndex * pointsPerCell;
+    
+    // 计算 cell 内的局部坐标
+    emit("    // 计算 cell 内索引 (与 Java 版一致: [y_reversed][x][z])");
+    emit("    uint inCellX_" + resultVar + " = uint(localPos.x) % " + std::to_string(cellWidth) + "u;");
+    emit("    uint inCellY_" + resultVar + " = uint(localPos.y) % " + std::to_string(cellHeight) + "u;");
+    emit("    uint inCellZ_" + resultVar + " = uint(localPos.z) % " + std::to_string(cellWidth) + "u;");
+    
+    // Java 版索引计算: ((cellHeight - 1 - y) * cellWidth + x) * cellWidth + z
+    emit("    uint cellIdx_" + resultVar + " = ((" + std::to_string(cellHeight - 1) + 
+         "u - inCellY_" + resultVar + ") * " + std::to_string(cellWidth) + 
+         "u + inCellX_" + resultVar + ") * " + std::to_string(cellWidth) + 
+         "u + inCellZ_" + resultVar + ";");
+    
+    // 从 SSBO 读取
+    emit("    float " + resultVar + " = uCacheAllInCell.cacheAllData[" + 
+         std::to_string(nodeOffset) + "u + cellIdx_" + resultVar + "];");
+    
+    return resultVar;
+}
+
+// ============================================================================
+// 密度函数编译 (供 VE Shader 等外部使用)
+// ============================================================================
+
+IRCompileResult DensityIRCompiler::compileDensityFunction(const DensityIR& ir) {
+    IRCompileResult result;
+    
+    // 重置状态
+    m_code.str("");
+    m_code.clear();
+    m_tempVarCounter = 0;
+    m_nodeVarMap.clear();
+    m_cache2dNodes.clear();
+    m_inPhase2 = false;
+    m_hasBeardifier = false;
+    m_currentIR = &ir;
+    
+    if (ir.nodes.empty()) {
+        result.success = false;
+        result.errorMessage = "Empty IR: no nodes to compile";
+        return result;
+    }
+    
+    try {
+        // 生成噪声库 (不包含 binding 声明，由调用者提供)
+        emitNoiseLibrary();
+        
+        // 生成密度计算函数
+        emit("");
+        emitComment("============================================");
+        emitComment("computeDensity - IR 生成的密度计算函数");
+        emitComment("============================================");
+        emit("float computeDensity(float x, float y, float z) {");
+        
+        // 访问 IR 根节点生成计算代码
+        m_inPhase2 = false;  // 不使用 Cache2D 优化
+        uint32_t rootIdx = ir.rootIndex;
+        std::string resultVar = visitNode(rootIdx);
+        
+        emit("    return " + resultVar + ";");
+        emit("}");
+        
+        result.success = true;
+        result.glslCode = m_code.str();
+        result.nodeCount = static_cast<uint32_t>(ir.nodes.size());
+        result.tempVarCount = m_tempVarCounter;
+        
+        GPU_LOG_INFO("[IRCompiler] Successfully compiled density function: {} nodes → {} temp vars",
+                     result.nodeCount, result.tempVarCount);
+                     
+    } catch (const std::exception& e) {
+        result.success = false;
+        result.errorMessage = std::string("Compilation failed: ") + e.what();
+        GPU_LOG_ERROR("[IRCompiler] {}", result.errorMessage);
+    }
+    
+    m_currentIR = nullptr;
+    return result;
+}
+
+// ============================================================================
+// Climate IR 设置
+// ============================================================================
+
+void DensityIRCompiler::setClimateIRs(const DensityIR* climateIRs[6]) {
+    for (int i = 0; i < 6; i++) {
+        m_climateIRs[i] = climateIRs[i];
+    }
+}
+
+// ============================================================================
+// Aquifer/OreVein IR 设置
+// ============================================================================
+
+void DensityIRCompiler::setAquiferOreVeinIRs(const DensityIR* aquiferIRs[4], 
+                                              const DensityIR* oreVeinIRs[3]) {
+    for (int i = 0; i < 4; i++) {
+        m_aquiferNoiseIRs[i] = aquiferIRs ? aquiferIRs[i] : nullptr;
+    }
+    for (int i = 0; i < 3; i++) {
+        m_oreVeinNoiseIRs[i] = oreVeinIRs ? oreVeinIRs[i] : nullptr;
+    }
+}
+
+// ============================================================================
+// IR 来源辅助函数
+// ============================================================================
+
+IRSource DensityIRCompiler::getCurrentIRSource() const {
+    // 根据当前 m_currentIR 返回对应的 IRSource
+    if (m_currentIR == nullptr) {
+        return IRSource::Main;
+    }
+    
+    // 检查是否是 Aquifer IR
+    for (int i = 0; i < 4; i++) {
+        if (m_currentIR == m_aquiferNoiseIRs[i]) {
+            return static_cast<IRSource>(static_cast<uint8_t>(IRSource::Aquifer0) + i);
+        }
+    }
+    
+    // 检查是否是 OreVein IR
+    for (int i = 0; i < 3; i++) {
+        if (m_currentIR == m_oreVeinNoiseIRs[i]) {
+            return static_cast<IRSource>(static_cast<uint8_t>(IRSource::OreVein0) + i);
+        }
+    }
+    
+    // 默认为主 IR
+    return IRSource::Main;
+}
+
+const DensityIR* DensityIRCompiler::getIRForSource(IRSource source) const {
+    switch (source) {
+        case IRSource::Main:
+            return m_mainIR;  // 使用保存的主 IR 引用
+        case IRSource::Aquifer0:
+        case IRSource::Aquifer1:
+        case IRSource::Aquifer2:
+        case IRSource::Aquifer3: {
+            int idx = static_cast<int>(source) - static_cast<int>(IRSource::Aquifer0);
+            return m_aquiferNoiseIRs[idx];
+        }
+        case IRSource::OreVein0:
+        case IRSource::OreVein1:
+        case IRSource::OreVein2: {
+            int idx = static_cast<int>(source) - static_cast<int>(IRSource::OreVein0);
+            return m_oreVeinNoiseIRs[idx];
+        }
+        default:
+            return nullptr;
+    }
+}
+
+// ============================================================================
+// Climate 和 Biome 代码生成
+// ============================================================================
+
+void DensityIRCompiler::emitClimateCalculations() {
+    // 生成 Climate 6 参数计算代码
+    // 这些参数将用于 BVH 搜索
+    //
+    // 原版 Minecraft 的 Climate.Sampler 包含 6 个 DensityFunction:
+    // - temperature: shiftedNoise2d (2D)
+    // - humidity/vegetation: shiftedNoise2d (2D)
+    // - continentalness: flatCache(shiftedNoise2d) (2D, 已缓存)
+    // - erosion: flatCache(shiftedNoise2d) (2D, 已缓存)
+    // - depth: yClampedGradient + offset (3D)
+    // - weirdness/ridges: flatCache(shiftedNoise2d) (2D, 已缓存)
+    //
+    // 策略:
+    // - 使用 2D 缓存的参数 (continentalness, erosion, weirdness): 从 Cache2D SSBO 读取
+    // - 未缓存的 2D 参数 (temperature, humidity): 如果有 Climate IR，使用 IR 编译；否则使用 Cache2D
+    // - 3D 参数 (depth): 使用 IR 编译或公式计算
+    
+    emit("");
+    emitComment("=== Climate 参数计算 (用于 BVH 群系搜索) ===");
+    emit("");
+    
+    // 从 Cache2D SSBO 读取的辅助函数
+    emit("// 从 Cache2D SSBO 读取 2D 缓存的 Climate 参数");
+    emit("// Quart 坐标 (4 blocks = 1 quart)");
+    emit("float readClimateFromCache2D(uint noiseIdx, int quartX, int quartZ) {");
+    emit("    // 转换 quart 坐标为 section 内局部 block 坐标");
+    emit("    int blockX = quartX * 4;");
+    emit("    int blockZ = quartZ * 4;");
+    emit("    int localX = blockX & 15;  // 0-15");
+    emit("    int localZ = blockZ & 15;  // 0-15");
+    emit("    ");
+    emit("    // 计算 5x5 网格中的位置 (每 4 blocks 一个采样点)");
+    emit("    uint gridX = uint(localX) / 4u;  // 0-4");
+    emit("    uint gridZ = uint(localZ) / 4u;  // 0-4");
+    emit("    uint pointIdx = gridZ * 5u + gridX;  // 0-24");
+    emit("    ");
+    emit("    // 计算 SSBO 偏移 (从 Push Constants 获取 columnSlot)");
+    emit("    uint columnSlot = uint(uPush.absInt.w);");
+    emit("    uint slotStride = " + std::to_string(m_cache2dLayout.slotStride) + "u;");
+    emit("    uint offset = columnSlot * slotStride + noiseIdx * 25u + pointIdx;");
+    emit("    return uCache2D.cache2dData[offset];");
+    emit("}");
+    emit("");
+    
+    // 生成 Climate 参数获取函数
+    // 参数 0: Temperature - 2D shiftedNoise2d
+    emit("// Temperature (2D) - NoiseTypeHint::TEMPERATURE = 2");
+    emit("float getClimate_temperature(int qx, int qy, int qz) {");
+    emit("    return readClimateFromCache2D(2u, qx, qz);");
+    emit("}");
+    emit("");
+    
+    // 参数 1: Humidity/Vegetation - 2D shiftedNoise2d
+    emit("// Humidity/Vegetation (2D) - NoiseTypeHint::VEGETATION = 3");
+    emit("float getClimate_humidity(int qx, int qy, int qz) {");
+    emit("    return readClimateFromCache2D(3u, qx, qz);");
+    emit("}");
+    emit("");
+    
+    // 参数 2: Continentalness - 2D flatCache(shiftedNoise2d)
+    emit("// Continentalness (2D cached) - NoiseTypeHint::CONTINENTALNESS = 0");
+    emit("float getClimate_continentalness(int qx, int qy, int qz) {");
+    emit("    return readClimateFromCache2D(0u, qx, qz);");
+    emit("}");
+    emit("");
+    
+    // 参数 3: Erosion - 2D flatCache(shiftedNoise2d)
+    emit("// Erosion (2D cached) - NoiseTypeHint::EROSION = 1");
+    emit("float getClimate_erosion(int qx, int qy, int qz) {");
+    emit("    return readClimateFromCache2D(1u, qx, qz);");
+    emit("}");
+    emit("");
+    
+    // 参数 4: Depth - 3D (yClampedGradient + offset)
+    // depth = yClampedGradient(-64, 320, 1.5, -1.5) + offset
+    // offset 是 spline 函数，依赖 continentalness, erosion, ridges_folded
+    emit("// Depth (3D) - yClampedGradient + offset");
+    emit("// 原版公式: depth = yClampedGradient(-64, 320, 1.5, -1.5) + offset");
+    emit("// offset 是复杂的 spline 函数，这里从 Cache2D 读取预计算值");
+    emit("float getClimate_depth(int qx, int qy, int qz) {");
+    emit("    // Y 方向梯度: 从 -64 到 320，值从 1.5 到 -1.5");
+    emit("    float worldY = float(qy * 4);  // Quart 转 Block");
+    emit("    float gradient = mix(1.5, -1.5, (worldY - (-64.0)) / (320.0 - (-64.0)));");
+    emit("    ");
+    emit("    // 读取预计算的 offset (存储在 NoiseTypeHint::DEPTH = 4)");
+    emit("    float offset = readClimateFromCache2D(4u, qx, qz);");
+    emit("    ");
+    emit("    return gradient + offset;");
+    emit("}");
+    emit("");
+    
+    // 参数 5: Weirdness/Ridges - 2D flatCache(shiftedNoise2d)
+    emit("// Weirdness/Ridges (2D cached) - NoiseTypeHint::RIDGES = 5");
+    emit("float getClimate_weirdness(int qx, int qy, int qz) {");
+    emit("    return readClimateFromCache2D(5u, qx, qz);");
+    emit("}");
+    emit("");
+}
+
+void DensityIRCompiler::emitBiomeBVHSearch() {
+    // 包含 biome_bvh_glsl.h 中的 BVH 搜索代码
+    emit("");
+    emitComment("=== BVH 群系搜索 ===");
+    emit("");
+    
+    // 嵌入 BVH GLSL 代码
+    // 使用配置的 binding 索引
+    emit(getBiomeBVHBindings(static_cast<int>(m_config.bvhBindingIndex)));
+    emit(getBiomeBVHHelperFunctions());
+    emit(getBiomeBVHMainSearch(static_cast<int>(m_config.bvhStackSize)));
+}
+
+void DensityIRCompiler::emitBiomeOutput() {
+    // 生成 biome 输出写入代码
+    emit("");
+    emitComment("=== Biome 输出 ===");
+    emit("");
+    
+    emit("layout(set = 0, binding = " + std::to_string(m_config.biomeOutputBindingIndex) + ") buffer BiomeOutput {");
+    emit("    uint biomes[];  // 每个 Section 64 个 biome (4x4x4 quarts)");
+    emit("} uBiomeOutput;");
+    emit("");
+    
+    // 生成 biome 计算和写入函数
+    emit("void computeAndWriteBiome(uint sectionIdx, int qx, int qy, int qz) {");
+    emit("    // 获取 6 个 Climate 参数");
+    emit("    int climate[7];");
+    emit("    climate[0] = int(getClimate_temperature(qx, qy, qz) * 10000.0);");
+    emit("    climate[1] = int(getClimate_humidity(qx, qy, qz) * 10000.0);");
+    emit("    climate[2] = int(getClimate_continentalness(qx, qy, qz) * 10000.0);");
+    emit("    climate[3] = int(getClimate_erosion(qx, qy, qz) * 10000.0);");
+    emit("    climate[4] = int(getClimate_depth(qx, qy, qz) * 10000.0);");
+    emit("    climate[5] = int(getClimate_weirdness(qx, qy, qz) * 10000.0);");
+    emit("    climate[6] = 0;  // offset");
+    emit("");
+    emit("    // BVH 搜索");
+    emit("    uint biomeId = findBiomeBVH(climate);");
+    emit("");
+    emit("    // 计算输出索引");
+    emit("    uint localQx = uint(qx) & 3u;  // 0-3");
+    emit("    uint localQy = uint(qy) & 3u;  // 0-3");
+    emit("    uint localQz = uint(qz) & 3u;  // 0-3");
+    emit("    uint quartIdx = localQy * 16u + localQz * 4u + localQx;  // 0-63");
+    emit("    uint outputIdx = sectionIdx * 64u + quartIdx;");
+    emit("");
+    emit("    // 写入 biome ID");
+    emit("    uBiomeOutput.biomes[outputIdx] = biomeId;");
+    emit("}");
+}
+
+// ============================================================================
+// Aquifer/OreVein 噪声输出代码生成 (Phase 2 新增)
+// ============================================================================
+
+void DensityIRCompiler::emitAquiferOreVeinNoiseBindings() {
+    if (!m_config.enableAquiferNoiseOutput && !m_config.enableOreVeinNoiseOutput) {
+        return;
+    }
+    
+    emit("");
+    emitComment("=== Aquifer/OreVein 噪声输出 SSBO (Phase 2 新增) ===");
+    
+    if (m_config.enableAquiferNoiseOutput) {
+        emit("// Aquifer 噪声输出: 每 Section totalPoints 个采样点 × 4 个噪声");
+        emit("// 布局: [sectionIdx * totalPoints * 4 + noiseType * totalPoints + pointIdx]");
+        emit("// noiseType: 0=barrier, 1=floodedness, 2=fluidSpread, 3=lava");
+        emit("layout(std430, binding = " + std::to_string(m_config.aquiferNoiseBinding) + 
+             ") buffer AquiferNoiseOutput {");
+        emit("    float aquiferNoise[];");
+        emit("} uAquiferNoise;");
+        emit("");
+    }
+    
+    if (m_config.enableOreVeinNoiseOutput) {
+        emit("// OreVein 噪声输出: 每 Section totalPoints 个采样点 × 3 个噪声");
+        emit("// 布局: [sectionIdx * totalPoints * 3 + noiseType * totalPoints + pointIdx]");
+        emit("// noiseType: 0=veinToggle, 1=veinRidged, 2=veinGap");
+        emit("layout(std430, binding = " + std::to_string(m_config.oreVeinNoiseBinding) + 
+             ") buffer OreVeinNoiseOutput {");
+        emit("    float oreVeinNoise[];");
+        emit("} uOreVeinNoise;");
+        emit("");
+    }
+}
+
+void DensityIRCompiler::emitAquiferOreVeinNoiseOutput() {
+    emitComment("=== Aquifer/OreVein 噪声输出 ===");
+    
+    if (m_config.enableAquiferNoiseOutput) {
+        emit("    // 计算 Aquifer 噪声");
+        emit("    float barrierN = 0.0;");
+        emit("    float floodednessN = 0.0;");
+        emit("    float fluidSpreadN = 0.0;");
+        emit("    float lavaN = 0.0;");
+        
+        // 内联生成 Aquifer 噪声计算代码
+        // barrier (index 0)
+        if (m_aquiferNoiseIRs[0] != nullptr) {
+            emit("    {");
+            const DensityIR* savedIR = m_currentIR;
+            auto savedNodeVarMap = m_nodeVarMap;
+            m_currentIR = m_aquiferNoiseIRs[0];
+            m_nodeVarMap.clear();
+            uint32_t rootIdx = m_currentIR->rootIndex;
+            std::string resultVar = visitNode(rootIdx);
+            emit("        barrierN = " + resultVar + ";");
+            emit("    }");
+            m_currentIR = savedIR;
+            m_nodeVarMap = savedNodeVarMap;
+        }
+        
+        // floodedness (index 1)
+        if (m_aquiferNoiseIRs[1] != nullptr) {
+            emit("    {");
+            const DensityIR* savedIR = m_currentIR;
+            auto savedNodeVarMap = m_nodeVarMap;
+            m_currentIR = m_aquiferNoiseIRs[1];
+            m_nodeVarMap.clear();
+            uint32_t rootIdx = m_currentIR->rootIndex;
+            std::string resultVar = visitNode(rootIdx);
+            emit("        floodednessN = " + resultVar + ";");
+            emit("    }");
+            m_currentIR = savedIR;
+            m_nodeVarMap = savedNodeVarMap;
+        }
+        
+        // fluidSpread (index 2)
+        if (m_aquiferNoiseIRs[2] != nullptr) {
+            emit("    {");
+            const DensityIR* savedIR = m_currentIR;
+            auto savedNodeVarMap = m_nodeVarMap;
+            m_currentIR = m_aquiferNoiseIRs[2];
+            m_nodeVarMap.clear();
+            uint32_t rootIdx = m_currentIR->rootIndex;
+            std::string resultVar = visitNode(rootIdx);
+            emit("        fluidSpreadN = " + resultVar + ";");
+            emit("    }");
+            m_currentIR = savedIR;
+            m_nodeVarMap = savedNodeVarMap;
+        }
+        
+        // lava (index 3)
+        if (m_aquiferNoiseIRs[3] != nullptr) {
+            emit("    {");
+            const DensityIR* savedIR = m_currentIR;
+            auto savedNodeVarMap = m_nodeVarMap;
+            m_currentIR = m_aquiferNoiseIRs[3];
+            m_nodeVarMap.clear();
+            uint32_t rootIdx = m_currentIR->rootIndex;
+            std::string resultVar = visitNode(rootIdx);
+            emit("        lavaN = " + resultVar + ";");
+            emit("    }");
+            m_currentIR = savedIR;
+            m_nodeVarMap = savedNodeVarMap;
+        }
+        
+        emit("    ");
+        emit("    // 写入 Aquifer 噪声到 SSBO");
+        emit("    uint aquiferBase = globalSectionIndex * uDensityConfig.totalPoints * 4u;");
+        emit("    uAquiferNoise.aquiferNoise[aquiferBase + 0u * uDensityConfig.totalPoints + pointIndex] = barrierN;");
+        emit("    uAquiferNoise.aquiferNoise[aquiferBase + 1u * uDensityConfig.totalPoints + pointIndex] = floodednessN;");
+        emit("    uAquiferNoise.aquiferNoise[aquiferBase + 2u * uDensityConfig.totalPoints + pointIndex] = fluidSpreadN;");
+        emit("    uAquiferNoise.aquiferNoise[aquiferBase + 3u * uDensityConfig.totalPoints + pointIndex] = lavaN;");
+    }
+    
+    if (m_config.enableOreVeinNoiseOutput) {
+        emit("    ");
+        emit("    // 计算 OreVein 噪声");
+        emit("    float veinToggleN = 0.0;");
+        emit("    float veinRidgedN = 0.0;");
+        emit("    float veinGapN = 0.0;");
+        
+        // 内联生成 OreVein 噪声计算代码
+        // veinToggle (index 0)
+        if (m_oreVeinNoiseIRs[0] != nullptr) {
+            emit("    {");
+            const DensityIR* savedIR = m_currentIR;
+            auto savedNodeVarMap = m_nodeVarMap;
+            m_currentIR = m_oreVeinNoiseIRs[0];
+            m_nodeVarMap.clear();
+            uint32_t rootIdx = m_currentIR->rootIndex;
+            std::string resultVar = visitNode(rootIdx);
+            emit("        veinToggleN = " + resultVar + ";");
+            emit("    }");
+            m_currentIR = savedIR;
+            m_nodeVarMap = savedNodeVarMap;
+        }
+        
+        // veinRidged (index 1)
+        if (m_oreVeinNoiseIRs[1] != nullptr) {
+            emit("    {");
+            const DensityIR* savedIR = m_currentIR;
+            auto savedNodeVarMap = m_nodeVarMap;
+            m_currentIR = m_oreVeinNoiseIRs[1];
+            m_nodeVarMap.clear();
+            uint32_t rootIdx = m_currentIR->rootIndex;
+            std::string resultVar = visitNode(rootIdx);
+            emit("        veinRidgedN = " + resultVar + ";");
+            emit("    }");
+            m_currentIR = savedIR;
+            m_nodeVarMap = savedNodeVarMap;
+        }
+        
+        // veinGap (index 2)
+        if (m_oreVeinNoiseIRs[2] != nullptr) {
+            emit("    {");
+            const DensityIR* savedIR = m_currentIR;
+            auto savedNodeVarMap = m_nodeVarMap;
+            m_currentIR = m_oreVeinNoiseIRs[2];
+            m_nodeVarMap.clear();
+            uint32_t rootIdx = m_currentIR->rootIndex;
+            std::string resultVar = visitNode(rootIdx);
+            emit("        veinGapN = " + resultVar + ";");
+            emit("    }");
+            m_currentIR = savedIR;
+            m_nodeVarMap = savedNodeVarMap;
+        }
+        
+        emit("    ");
+        emit("    // 写入 OreVein 噪声到 SSBO");
+        emit("    uint oreVeinBase = globalSectionIndex * uDensityConfig.totalPoints * 3u;");
+        emit("    uOreVeinNoise.oreVeinNoise[oreVeinBase + 0u * uDensityConfig.totalPoints + pointIndex] = veinToggleN;");
+        emit("    uOreVeinNoise.oreVeinNoise[oreVeinBase + 1u * uDensityConfig.totalPoints + pointIndex] = veinRidgedN;");
+        emit("    uOreVeinNoise.oreVeinNoise[oreVeinBase + 2u * uDensityConfig.totalPoints + pointIndex] = veinGapN;");
+    }
 }
 
 } // namespace gpu

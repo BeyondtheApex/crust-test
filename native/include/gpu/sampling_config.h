@@ -83,8 +83,12 @@ public:
      * 将 cellWidth/cellHeight 转换为完整配置。
      * 例如：cellWidth=4, cellHeight=8 → 5×3×5 网格
      * 
-     * @param cellWidth 单元格 X/Z 宽度 (1,2,4,8,16)
-     * @param cellHeight 单元格 Y 高度 (1,2,4,8,16)
+     * Minecraft 约束: cellWidth/Height = noiseSize * 4
+     * 其中 noiseSize ∈ [1, 4]
+     * 实际有效值: 4, 8, 16 (12 不能整除 16)
+     * 
+     * @param cellWidth 单元格 X/Z 宽度 (4, 8, 16)
+     * @param cellHeight 单元格 Y 高度 (4, 8, 16)
      * @param workGroupSize WorkGroup 大小 (默认 128)
      * @return 完整采样配置
      */
@@ -94,14 +98,14 @@ public:
         uint32_t workGroupSize = 128);
     
     /**
-     * @brief 获取预定义的 Minecraft 原版配置
+     * @brief 获取预定义的 Minecraft 原版配置 (Overworld)
      * @return 5×3×5 采样网格配置 (cellWidth=4, cellHeight=8)
      */
     static DensitySamplingConfig getVanillaConfig();
     
     /**
-     * @brief 获取高精度配置 (用于细节区域)
-     * @return 9×9×9 采样网格配置 (cellWidth=2, cellHeight=2)
+     * @brief 获取高精度配置 (最小单元格尺寸)
+     * @return 5×5×5 采样网格配置 (cellWidth=4, cellHeight=4)
      */
     static DensitySamplingConfig getHighPrecisionConfig();
     

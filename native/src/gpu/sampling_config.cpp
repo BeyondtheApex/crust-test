@@ -71,44 +71,29 @@ bool SamplingConfigHelper::validateConfig(
     const DensitySamplingConfig& config, 
     std::string& outError) {
     
-    auto isPowerOf2 = [](uint32_t n) { 
-        return n > 0 && (n & (n - 1)) == 0; 
+    // Minecraft 约束: cellWidth/Height = noiseSize * 4
+    // 其中 noiseSize ∈ [1, 4], 因此有效值为 4, 8, 12, 16
+    // 但是 16 必须能被 cellWidth/Height 整除才能正确分割 section
+    // 所以实际有效值为 4, 8, 16 (12 不行因为 16 % 12 != 0)
+    auto isValidCellSize = [](uint32_t n) {
+        // 有效值: 4, 8, 16 (必须整除 16)
+        return (n == 4 || n == 8 || n == 16);
     };
     
     std::ostringstream err;
     
     // 检查 cellWidth
-    if (config.cellWidth == 0 || config.cellWidth > 16) {
-        err << "cellWidth must be in range [1, 16], got " << config.cellWidth;
-        outError = err.str();
-        return false;
-    }
-    if (!isPowerOf2(config.cellWidth)) {
-        err << "cellWidth must be power of 2 (1,2,4,8,16), got " << config.cellWidth;
+    if (!isValidCellSize(config.cellWidth)) {
+        err << "cellWidth must be 4, 8, or 16 (noiseSize * 4 where 16 % cellWidth == 0), got " 
+            << config.cellWidth;
         outError = err.str();
         return false;
     }
     
     // 检查 cellHeight
-    if (config.cellHeight == 0 || config.cellHeight > 16) {
-        err << "cellHeight must be in range [1, 16], got " << config.cellHeight;
-        outError = err.str();
-        return false;
-    }
-    if (!isPowerOf2(config.cellHeight)) {
-        err << "cellHeight must be power of 2 (1,2,4,8,16), got " << config.cellHeight;
-        outError = err.str();
-        return false;
-    }
-    
-    // 检查 16 能被整除
-    if (16 % config.cellWidth != 0) {
-        err << "16 must be divisible by cellWidth, got " << config.cellWidth;
-        outError = err.str();
-        return false;
-    }
-    if (16 % config.cellHeight != 0) {
-        err << "16 must be divisible by cellHeight, got " << config.cellHeight;
+    if (!isValidCellSize(config.cellHeight)) {
+        err << "cellHeight must be 4, 8, or 16 (noiseSize * 4 where 16 % cellHeight == 0), got " 
+            << config.cellHeight;
         outError = err.str();
         return false;
     }
@@ -154,17 +139,22 @@ DensitySamplingConfig SamplingConfigHelper::fromMinecraftFormat(
 }
 
 DensitySamplingConfig SamplingConfigHelper::getVanillaConfig() {
-    // Minecraft 原版: cellWidth=4, cellHeight=8 → 5×3×5 = 75 点
+    // Minecraft 原版 Overworld: 
+    // noiseSizeHorizontal=1, noiseSizeVertical=2
+    // cellWidth=4, cellHeight=8 → 5×3×5 = 75 点
     return fromMinecraftFormat(4, 8, 128);
 }
 
 DensitySamplingConfig SamplingConfigHelper::getHighPrecisionConfig() {
-    // 高精度: cellWidth=2, cellHeight=2 → 9×9×9 = 729 点
-    return fromMinecraftFormat(2, 2, 256);
+    // 最高精度配置 (noiseSize = 1 for both):
+    // cellWidth=4, cellHeight=4 → 5×5×5 = 125 点
+    // 注: Minecraft 最小有效值是 4 (noiseSize=1)
+    return fromMinecraftFormat(4, 4, 256);
 }
 
 DensitySamplingConfig SamplingConfigHelper::getLowPrecisionConfig() {
-    // 低精度: cellWidth=8, cellHeight=8 → 3×3×3 = 27 点
+    // 低精度配置 (noiseSize = 2 for both):
+    // cellWidth=8, cellHeight=8 → 3×3×3 = 27 点
     return fromMinecraftFormat(8, 8, 128);
 }
 

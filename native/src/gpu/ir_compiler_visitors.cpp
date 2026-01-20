@@ -972,11 +972,12 @@ float samplePerlinNoise(PerlinNoiseDef def, float x, float y, float z) {
         
         // 只有当振幅非零时才采样
         if (amplitude != 0.0) {
-            // 采样八度 (sampleOctave 内部应用原点偏移)
+            // 采样八度 - 使用 perlinWrap 防止大坐标精度问题
+            // 匹配 Java: improvedNoise.noise(wrap(x * e), wrap(y * e), wrap(z * e))
             float octaveVal = sampleOctave(octaveIdx, 
-                                           x * inputFactor, 
-                                           y * inputFactor, 
-                                           z * inputFactor);
+                                           perlinWrap(x * inputFactor), 
+                                           perlinWrap(y * inputFactor), 
+                                           perlinWrap(z * inputFactor));
             result += amplitude * valueFactor * octaveVal;
         }
         

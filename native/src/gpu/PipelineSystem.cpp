@@ -12,6 +12,8 @@
 
 #include <fstream>
 #include <sstream>
+#include <filesystem>
+#include <cstdio>
 
 namespace crust {
 namespace gpu {
@@ -27,50 +29,155 @@ ShaderCompileResult ShaderCompiler::compile(
 {
     ShaderCompileResult result;
     
-    // 创建编译器
-    shaderc::Compiler compiler;
-    shaderc::CompileOptions options;
+    // 方案一: 使用命令行 glslc (更稳定)
+    // 创建临时文件
+    std::string tempDir = std::filesystem::temp_directory_path().string();
+    std::string glslPath = tempDir + "/crust_temp_shader.glsl";
+    std::string spirvPath = tempDir + "/crust_temp_shader.spv";
     
-    // 设置目标环境
-    options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
-    options.SetTargetSpirv(shaderc_spirv_version_1_5);
-    
-    // 优化级别
-    options.SetOptimizationLevel(shaderc_optimization_level_performance);
-    
-    // 确定 Shader 类型
-    shaderc_shader_kind kind;
-    switch (shaderType) {
-        case ShaderType::Compute:
-            kind = shaderc_glsl_compute_shader;
-            break;
-        case ShaderType::Vertex:
-            kind = shaderc_glsl_vertex_shader;
-            break;
-        case ShaderType::Fragment:
-            kind = shaderc_glsl_fragment_shader;
-            break;
-        default:
-            kind = shaderc_glsl_compute_shader;
+    // 写入 GLSL 代码到临时文件
+    {
+        std::ofstream glslFile(glslPath, std::ios::binary);
+        if (!glslFile.is_open()) {
+            result.success = false;
+            result.errorMessage = "无法创建临时 GLSL 文件";
+            return result;
+        }
+        glslFile.write(glslCode.data(), glslCode.size());
+        glslFile.close();
     }
     
-    // 编译
-    shaderc::SpvCompilationResult module = compiler.CompileGlslToSpv(
-        glslCode, kind, "shader", entryPoint.c_str(), options);
+    // 确定 shader stage
+    std::string stageArg;
+    switch (shaderType) {
+        case ShaderType::Compute:  stageArg = "compute"; break;
+        case ShaderType::Vertex:   stageArg = "vertex"; break;
+        case ShaderType::Fragment: stageArg = "fragment"; break;
+        default: stageArg = "compute"; break;
+    }
     
-    if (module.GetCompilationStatus() != shaderc_compilation_status_success) {
+    // 调用 glslc 编译
+    // 注意: 需要确保 glslc 在 PATH 中或使用完整路径
+    std::string command = "glslc -fshader-stage=" + stageArg + 
+                          " -o \"" + spirvPath + "\" \"" + glslPath + "\" 2>&1";
+    
+    // 执行命令
+    FILE* pipe = _popen(command.c_str(), "r");
+    if (!pipe) {
+        // 如果 glslc 不可用，回退到 shaderc
+        GPU_LOG_WARN("[ShaderCompiler] glslc 不可用，回退到 shaderc 库");
+        std::remove(glslPath.c_str());
+        return compileWithShaderc(glslCode, shaderType, entryPoint);
+    }
+    
+    // 读取错误输出
+    std::string errorOutput;
+    char buffer[256];
+    while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
+        errorOutput += buffer;
+    }
+    
+    int exitCode = _pclose(pipe);
+    
+    if (exitCode != 0) {
         result.success = false;
-        result.errorMessage = module.GetErrorMessage();
-        GPU_LOG_ERROR("[ShaderCompiler] 编译失败: %s", result.errorMessage);
+        result.errorMessage = errorOutput.empty() ? "glslc 编译失败" : errorOutput;
+        std::remove(glslPath.c_str());
+        GPU_LOG_ERROR("[ShaderCompiler] glslc 编译失败: %s", result.errorMessage.c_str());
         return result;
     }
     
-    // 拷贝 SPIR-V 代码
-    result.spirvCode.assign(module.cbegin(), module.cend());
-    result.success = true;
+    // 读取 SPIR-V 输出
+    {
+        std::ifstream spirvFile(spirvPath, std::ios::binary | std::ios::ate);
+        if (!spirvFile.is_open()) {
+            result.success = false;
+            result.errorMessage = "无法读取 SPIR-V 输出文件";
+            std::remove(glslPath.c_str());
+            return result;
+        }
+        
+        size_t fileSize = spirvFile.tellg();
+        spirvFile.seekg(0, std::ios::beg);
+        
+        result.spirvCode.resize(fileSize / sizeof(uint32_t));
+        spirvFile.read(reinterpret_cast<char*>(result.spirvCode.data()), fileSize);
+        spirvFile.close();
+    }
     
-    GPU_LOG_DEBUG("[ShaderCompiler] 编译成功，SPIR-V 大小: %s 字节", 
+    // 清理临时文件
+    std::remove(glslPath.c_str());
+    std::remove(spirvPath.c_str());
+    
+    result.success = true;
+    GPU_LOG_DEBUG("[ShaderCompiler] 编译成功，SPIR-V 大小: %zu 字节", 
               result.spirvCode.size() * sizeof(uint32_t));
+    
+    return result;
+}
+
+// 原始的 shaderc 编译方法
+ShaderCompileResult ShaderCompiler::compileWithShaderc(
+    const std::string& glslCode,
+    ShaderType shaderType,
+    const std::string& entryPoint)
+{
+    ShaderCompileResult result;
+    
+    try {
+        // 创建编译器
+        shaderc::Compiler compiler;
+        shaderc::CompileOptions options;
+        
+        // 设置目标环境
+        options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
+        options.SetTargetSpirv(shaderc_spirv_version_1_5);
+        
+        // 使用零优化来避免潜在的编译器 bug
+        options.SetOptimizationLevel(shaderc_optimization_level_zero);
+        
+        // 确定 Shader 类型
+        shaderc_shader_kind kind;
+        switch (shaderType) {
+            case ShaderType::Compute:
+                kind = shaderc_glsl_compute_shader;
+                break;
+            case ShaderType::Vertex:
+                kind = shaderc_glsl_vertex_shader;
+                break;
+            case ShaderType::Fragment:
+                kind = shaderc_glsl_fragment_shader;
+                break;
+            default:
+                kind = shaderc_glsl_compute_shader;
+        }
+        
+        // 编译
+        shaderc::SpvCompilationResult module = compiler.CompileGlslToSpv(
+            glslCode, kind, "shader", entryPoint.c_str(), options);
+        
+        if (module.GetCompilationStatus() != shaderc_compilation_status_success) {
+            result.success = false;
+            result.errorMessage = module.GetErrorMessage();
+            GPU_LOG_ERROR("[ShaderCompiler] 编译失败: %s", result.errorMessage);
+            return result;
+        }
+        
+        // 拷贝 SPIR-V 代码
+        result.spirvCode.assign(module.cbegin(), module.cend());
+        result.success = true;
+        
+        GPU_LOG_DEBUG("[ShaderCompiler] 编译成功，SPIR-V 大小: %s 字节", 
+                  result.spirvCode.size() * sizeof(uint32_t));
+    } catch (const std::exception& e) {
+        result.success = false;
+        result.errorMessage = std::string("Exception during shader compilation: ") + e.what();
+        GPU_LOG_ERROR("[ShaderCompiler] %s", result.errorMessage.c_str());
+    } catch (...) {
+        result.success = false;
+        result.errorMessage = "Unknown exception during shader compilation";
+        GPU_LOG_ERROR("[ShaderCompiler] %s", result.errorMessage.c_str());
+    }
     
     return result;
 }

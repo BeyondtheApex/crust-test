@@ -29,6 +29,7 @@ STRUCT_CLASSES = [
     "CrustBlockEntityInfo",
     "CrustEntityInfo",
     "CrustLogCallback",
+    "CrustVEResult",
 ]
 
 
@@ -235,7 +236,7 @@ def merge_files():
         r'FFMCompat.findOrThrow(SYMBOL_LOOKUP, \1)',
         output_content
     )
-    print("  应用 Java 21 兼容性修复 (SYMBOL_LOOKUP.findOrThrow -> FFMCompat.findOrThrow)")
+    print("  Applied Java 21 compatibility fix (SYMBOL_LOOKUP.findOrThrow -> FFMCompat.findOrThrow)")
     
     # 2. 替换 canonicalLayouts() 为 FFMCompat.C_XXX 常量
     # Java 22: Linker.nativeLinker().canonicalLayouts().get("xxx")
@@ -266,7 +267,7 @@ def merge_files():
     ]
     for pattern, replacement in canonical_replacements:
         output_content = re.sub(pattern, replacement, output_content, flags=re.DOTALL)
-    print("  应用 Java 21 兼容性修复 (canonicalLayouts -> FFMCompat.C_XXX)")
+    print("  Applied Java 21 compatibility fix (canonicalLayouts -> FFMCompat.C_XXX)")
     
     # 3. 移除 System.loadLibrary 调用 - 改为由 NativeLoader 显式加载
     # jextract 生成: static { System.loadLibrary("crust_native"); }
@@ -274,11 +275,11 @@ def merge_files():
     output_content = re.sub(
         r'\s*static\s*\{\s*System\.loadLibrary\("crust_native"\);\s*\}',
         '''
-    // 注意：原生库由 NativeLoader.initialize() 使用 System.load() 显式加载
-    // 移除了 jextract 生成的 System.loadLibrary 调用''',
+    // Note: Native library loaded by NativeLoader.initialize() using System.load()
+    // Removed jextract-generated System.loadLibrary call''',
         output_content
     )
-    print("  移除 System.loadLibrary (由 NativeLoader 显式加载)")
+    print("  Removed System.loadLibrary (NativeLoader handles loading)")
     
     # 添加 FFMCompat 导入
     import_line = "import com.beyondtheapex.crust.native_bridge.FFMCompat;"
@@ -295,8 +296,8 @@ def merge_files():
     
     # 统计
     line_count = len(output_content.split("\n"))
-    print(f"\n输出: {OUTPUT_FILE}")
-    print(f"总行数: {line_count}")
+    print(f"\nOutput: {OUTPUT_FILE}")
+    print(f"Total lines: {line_count}")
     
     return True, MAIN_CLASS, SHARED_CLASS
 

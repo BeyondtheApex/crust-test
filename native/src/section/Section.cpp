@@ -57,7 +57,7 @@ Section::Section()
     , version_(0)
     , dominant_biome_id_(0)
     , generation_status_(GenerationStatus::EMPTY)
-    , reserved_(0)
+    , task_type_(SectionTaskType::UNCLASSIFIED)
     , unified_complex_id_(INVALID_COMPLEX_ID)
 {
 }
@@ -71,7 +71,7 @@ Section::Section(uint16_t uniformBlockId)
     , version_(0)
     , dominant_biome_id_(0)
     , generation_status_(GenerationStatus::EMPTY)
-    , reserved_(0)
+    , task_type_(SectionTaskType::UNCLASSIFIED)
     , unified_complex_id_(INVALID_COMPLEX_ID)
     // , reserved2_{} // 暂时不用
 {
@@ -96,7 +96,7 @@ Section::Section(const LODHeader& lod)
     , version_(0)
     , dominant_biome_id_(0)
     , generation_status_(GenerationStatus::EMPTY)
-    , reserved_(0)
+    , task_type_(SectionTaskType::UNCLASSIFIED)
     , unified_complex_id_(INVALID_COMPLEX_ID)
     // , reserved2_{} // 暂时不用
 {

@@ -26,6 +26,9 @@
 #include <cstdint>
 #include <string>
 #include <memory>
+#include <vector>
+#include <atomic>
+#include <mutex>
 
 namespace crust {
 
@@ -40,6 +43,21 @@ class BlobStore;
 class SectionTickDataPool;
 class EntityRegistry;
 class BlockEntityRegistry;
+class VERequestQueue;  // VE 请求队列
+struct VERequest;      // VE 请求结构
+
+namespace generator {
+class DensityIR;  // 密度函数 IR
+}
+
+namespace gpu {
+class SectionBatchQueue;  // Section 批处理队列 (新设计)
+class GpuCache2DPool;     // GPU 2D 噪声缓存池 (旧 Chunk 模式)
+class GpuRegionCache2DPool;  // GPU Region Cache2D 池 (新 Region 模式)
+
+class VerticalExistenceGpuExecutor;  // VE GPU 执行器
+class SectionGpuExecutor;  // Section 生成 GPU 执行器
+}
 
 namespace memory {
 class SharedMemoryArena;
@@ -48,6 +66,13 @@ class SharedMemoryArena;
 namespace world {
 class RegionTable;
 }
+
+} // namespace crust
+
+// CrustVEResult 在 crust_api.h 中定义，需要 include
+#include "crust_api.h"
+
+namespace crust {
 
 /**
  * Per-World 共享内存配置
@@ -188,6 +213,165 @@ public:
     const BlockEntityRegistry& getBlockEntityRegistry() const;
     
     // ========================================================================
+    // GPU 相关
+    // ========================================================================
+    
+    /**
+     * 获取 VE 请求队列
+     * 用于 Java 直接写入 VE 请求
+     */
+    VERequestQueue& getVERequestQueue();
+    const VERequestQueue& getVERequestQueue() const;
+    
+    /**
+     * 获取 VE 队列共享内存地址
+     * Java 通过 FFM 直接写入此地址
+     */
+    void* getVEQueueMemory();
+    size_t getVEQueueMemorySize() const;
+    
+    /**
+     * 启动 VE 后台处理线程
+     * 在 Java 设置 DensityIR 后调用
+     */
+    void startVEProcessing();
+    
+    /**
+     * 停止 VE 后台处理线程
+     */
+    void stopVEProcessing();
+    
+    // ========================================================================
+    // DensityIR 管理
+    // ========================================================================
+    
+    /**
+     * 初始化 DensityIR
+     * 解析序列化数据并编译 GPU Shader
+     * @param irData 序列化的 IR 二进制数据
+     * @param irSize 数据大小
+     * @return 是否成功
+     */
+    bool initDensityIR(const uint8_t* irData, size_t irSize);
+    
+    /**
+     * 检查 DensityIR 是否已初始化
+     */
+    bool isDensityIRInitialized() const { return densityIRInitialized_; }
+    
+    /**
+     * 获取 DensityIR (用于 GPU 执行)
+     * @return IR 指针，未初始化时返回 nullptr
+     */
+    const generator::DensityIR* getDensityIR() const;
+    
+    /**
+     * 初始化 VE 阶段专用 DensityIR
+     * @param irType IR 类型 (0=erosion, 1=depth, 2=lavaNoise, 3=floodedness, 4=initialDensity)
+     * @param irData 序列化的 IR 二进制数据
+     * @param irSize 数据大小
+     * @return 是否成功
+     */
+    bool initVEDensityIR(int irType, const uint8_t* irData, size_t irSize);
+    
+    /**
+     * 检查所有 VE IR 是否已初始化
+     */
+    bool isVEDensityIRInitialized() const;
+    
+    /**
+     * 检查 Aquifer IR 是否已初始化 (barrierNoise, fluidSpread)
+     */
+    bool isAquiferIRInitialized() const;
+    
+    /**
+     * 检查 OreVein IR 是否已初始化 (veinToggle, veinRidged, veinGap)
+     */
+    bool isOreVeinIRInitialized() const;
+    
+    /**
+     * 获取 VE 专用 IR
+     * @param irType IR 类型
+     * @return IR 指针，未初始化时返回 nullptr
+     */
+    const generator::DensityIR* getVEDensityIR(int irType) const;
+    
+    /**
+     * 获取 VE GPU 执行器
+     * @return 执行器指针，未初始化时返回 nullptr
+     */
+    gpu::VerticalExistenceGpuExecutor* getVEGpuExecutor() const { 
+        return veGpuExecutor_.get(); 
+    }
+    
+    /**
+     * 检查 VE GPU 执行器是否已初始化
+     */
+    bool isVEGpuExecutorInitialized() const { return veGpuExecutorInitialized_; }
+    
+    /**
+     * 获取 Section GPU 执行器
+     * @return 执行器指针，未初始化时返回 nullptr
+     */
+    gpu::SectionGpuExecutor* getSectionGpuExecutor() const { 
+        return sectionGpuExecutor_.get(); 
+    }
+    
+    /**
+     * 检查 Section GPU 执行器是否已初始化
+     */
+    bool isSectionGpuExecutorInitialized() const { return sectionGpuExecutorInitialized_; }
+    
+    /**
+     * 获取 Section 批处理队列共享内存地址
+     */
+    void* getSectionBatchQueueAddress() const;
+    
+    /**
+     * 获取 Section 批处理队列共享内存大小
+     */
+    size_t getSectionBatchQueueSize() const;
+    
+    /**
+     * 获取 Section 批处理队列
+     */
+    gpu::SectionBatchQueue* getSectionBatchQueue() const;
+    
+    // ========================================================================
+    // VE 完成结果追踪 (Timeline Semaphore 模式)
+    // ========================================================================
+    
+    /**
+     * 获取当前 VE Timeline 值
+     * 每个批次完成后递增
+     */
+    uint64_t getVETimelineValue() const;
+    
+    /**
+     * 获取已完成的 VE 结果数量
+     */
+    uint32_t getVECompletedCount() const;
+    
+    /**
+     * 批量获取已完成的 VE 结果
+     * @param outBuffer 输出缓冲区
+     * @param maxCount 最大数量
+     * @return 实际返回的数量
+     */
+    uint32_t drainVEResults(::CrustVEResult* outBuffer, uint32_t maxCount);
+    
+    /**
+     * 获取 VE 结果缓冲区地址
+     * Java 可直接读取实现零拷贝
+     */
+    void* getVEResultBuffer();
+    
+    /**
+     * 获取 VE 结果缓冲区容量
+     */
+    uint32_t getVEResultBufferCapacity() const;
+    
+    // ========================================================================
     // 生命周期
     // ========================================================================
     
@@ -244,8 +428,49 @@ private:
     std::unique_ptr<EntityRegistry> entityRegistry_;
     std::unique_ptr<BlockEntityRegistry> blockEntityRegistry_;
     
-    // 生成共享内存名称
+    // GPU 相关
+    std::unique_ptr<VERequestQueue> veRequestQueue_;
+    std::unique_ptr<gpu::SectionBatchQueue> sectionBatchQueue_;  // 新设计
+    std::unique_ptr<gpu::GpuCache2DPool> cache2DPool_;           // GPU 2D 噪声缓存池 (旧 Chunk 模式, 保留向后兼容)
+    std::unique_ptr<gpu::GpuRegionCache2DPool> regionCache2DPool_;  // GPU Region Cache2D 池 (新 Region 模式)
+    std::unique_ptr<generator::DensityIR> densityIR_;
+    std::unique_ptr<gpu::VerticalExistenceGpuExecutor> veGpuExecutor_;
+    std::unique_ptr<gpu::SectionGpuExecutor> sectionGpuExecutor_;
+    bool densityIRInitialized_ = false;
+    bool veGpuExecutorInitialized_ = false;
+    bool sectionGpuExecutorInitialized_ = false;
+    
+    // VE 阶段专用 IR 存储
+    // 包含 16 个 DensityFunction IR:
+    // 0-7: 2D 噪声 (temperature, humidity, continentalness, erosion, ridges, shift_x, shift_z, offset)
+    // 8: initialDensity, 9: lavaNoise, 10: floodedness
+    // 11: barrierNoise, 12: fluidSpread, 13: veinToggle, 14: veinRidged, 15: veinGap
+    static constexpr size_t VE_IR_COUNT = 16;
+    std::unique_ptr<generator::DensityIR> veIRs_[VE_IR_COUNT];
+    bool veIRInitialized_[VE_IR_COUNT] = {};
+    
+    // Section 输出 Ring Buffer (Host Visible, 用于 GPU 写入)
+    static constexpr size_t SECTION_RING_BUFFER_BATCHES = 4;
+    static constexpr size_t SECTIONS_PER_BATCH = 64;
+    void* sectionRingBuffer_ = nullptr;
+    size_t sectionRingBufferSize_ = 0;
+    std::atomic<uint32_t> sectionRingWriteIndex_{0};
+    std::atomic<uint32_t> sectionRingReadIndex_{0};
+    
+    // VE 完成结果追踪 (Timeline Semaphore 模式)
+    static constexpr uint32_t VE_RESULT_BUFFER_CAPACITY = 1024;  // 结果缓冲区容量
+    std::vector<::CrustVEResult> veResultBuffer_;    // 结果缓冲区
+    std::atomic<uint64_t> veTimelineValue_{0};     // VE Timeline 值
+    std::atomic<uint32_t> veResultReadIndex_{0};   // 读取索引
+    std::atomic<uint32_t> veResultWriteIndex_{0};  // 写入索引
+    mutable std::mutex veResultMutex_;             // 保护结果队列
+    
+    // 私有方法
     std::string makeSharedMemoryName() const;
+    bool initVEGpuExecutor();  // 初始化 VE GPU 执行器
+    bool initSectionGpuExecutor();  // 初始化 Section GPU 执行器
+    void processVEBatch(const std::vector<VERequest>& batch);  // 处理 VE 批次
+    void pushVEResult(const ::CrustVEResult& result);  // 推入 VE 结果
 };
 
 } // namespace crust

@@ -91,6 +91,7 @@ enum class GpuResult : int32_t {
     ErrorDeviceLost = 103,          // GPU 设备丢失
     ErrorOutOfDeviceMemory = 104,   // GPU 显存不足
     ErrorOutOfHostMemory = 105,     // CPU 内存不足
+    ErrorInvalidParameter = 106,    // 无效的参数
     
     // Shader 错误 (2xx)
     ErrorShaderCompileFailed = 200, // Shader 编译失败

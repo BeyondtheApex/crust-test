@@ -14,7 +14,10 @@
     ],
     "cmake.configureOnOpen": true,
     "java.configuration.updateBuildConfiguration": "interactive",
-    "terminal.integrated.defaultProfile.windows": "VS Dev Shell",
+    "terminal.integrated.defaultProfile.windows": "Nushell",
+    "terminal.integrated.env.windows": {
+        "PROJECT_NEEDS_VS": "true"
+    },
     "terminal.integrated.profiles.windows": {
         "VS Dev Shell": {
             "source": "PowerShell",

@@ -94,23 +94,22 @@ CORE_CONSTANTS = """
 /* Bitmask 区域 (每个 Section 1 bit, 256 bits = 4 x uint64_t) */
 #define CRUST_COLUMN_OFFSET_EXISTS_MASK          8   /* uint64_t[4], 32 bytes */
 #define CRUST_COLUMN_OFFSET_NONEMPTY_MASK       40   /* uint64_t[4], 32 bytes */
-#define CRUST_COLUMN_OFFSET_COARSE_EXIST_MASK   72   /* uint64_t[4], 32 bytes, VE 预计算结果 */
 #define CRUST_COLUMN_SIZE_BITMASK               32
 
 /* Section 句柄数组 (内联，支持跨进程共享内存访问) */
-#define CRUST_COLUMN_OFFSET_SECTION_HANDLES    104   /* uint32_t[256], 1024 bytes */
+#define CRUST_COLUMN_OFFSET_SECTION_HANDLES     72   /* uint32_t[256], 1024 bytes */
 #define CRUST_COLUMN_SECTION_HANDLES_COUNT     256   /* 每个 Section 一个句柄 */
 #define CRUST_COLUMN_SECTION_HANDLES_SIZE     1024   /* 256 × 4 bytes */
 
 /* 坐标区域 */
-#define CRUST_COLUMN_OFFSET_CHUNK_X           1128   /* int32_t */
-#define CRUST_COLUMN_OFFSET_CHUNK_Z           1132   /* int32_t */
+#define CRUST_COLUMN_OFFSET_CHUNK_X           1096   /* int32_t */
+#define CRUST_COLUMN_OFFSET_CHUNK_Z           1100   /* int32_t */
 
 /* 统计缓存区域 */
-#define CRUST_COLUMN_OFFSET_SECTION_COUNT     1136   /* int16_t */
-#define CRUST_COLUMN_OFFSET_CACHED_TOP_Y      1138   /* int16_t */
-#define CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y   1140   /* int16_t */
-#define CRUST_COLUMN_OFFSET_FLAGS_COL         1142   /* uint16_t */
+#define CRUST_COLUMN_OFFSET_SECTION_COUNT     1104   /* int16_t */
+#define CRUST_COLUMN_OFFSET_CACHED_TOP_Y      1106   /* int16_t */
+#define CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y   1108   /* int16_t */
+#define CRUST_COLUMN_OFFSET_FLAGS_COL         1110   /* uint16_t */
 
 /* 高度图区域 (4种类型，每种 256 x int16_t = 512 bytes) */
 /* 注: alignas(64) 使高度图从 1152 开始，恰好在 64 字节边界 */
@@ -125,8 +124,10 @@ CORE_CONSTANTS = """
 #define CRUST_COLUMN_OFFSET_SURFACE_SECTION_Y 3200   /* int8_t[16][16], 256 bytes */
 #define CRUST_COLUMN_OFFSET_NEEDS_GEN_MASK    3456   /* uint64_t[4], 32 bytes */
 #define CRUST_COLUMN_OFFSET_COMPLETED_MASK    3488   /* uint64_t[4], 32 bytes */
-#define CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED  3520   /* bool (1 byte) */
-#define CRUST_COLUMN_OFFSET_VE_COMPUTED       3521   /* bool (1 byte), VE 预计算完成标记 */
+
+/* VE 轻量化结果 (16 bytes) */
+#define CRUST_COLUMN_OFFSET_VE_RESULT         3520   /* LightweightVEResult, 16 bytes */
+#define CRUST_COLUMN_VE_RESULT_SIZE             16   /* sizeof(LightweightVEResult) */
 
 /* Section 状态缓存区域 (调度器专用) */
 /* Java 调度器可通过 FFM 直接读取此连续数组，避免指针追逐 */

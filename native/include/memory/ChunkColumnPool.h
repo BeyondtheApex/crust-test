@@ -15,14 +15,13 @@
  * │ world_                :    8 bytes (World* 指针)            │
  * │ existsMask_[4]        :   32 bytes (4 × uint64_t)           │
  * │ nonEmptyMask_[4]      :   32 bytes (4 × uint64_t)           │
- * │ coarseExistMask_[4]   :   32 bytes (4 × uint64_t) [VE数据]  │
  * │ sectionHandles_[256]  : 1024 bytes (256 × uint32_t 句柄)    │
  * │ chunkX_, chunkZ_      :    8 bytes (2 × int)                │
  * │ sectionCount_         :    2 bytes (int16_t)                │
  * │ cachedTopY_           :    2 bytes (int16_t)                │
  * │ cachedBottomY_        :    2 bytes (int16_t)                │
  * │ flags_                :    2 bytes (uint16_t)               │
- * │ [padding]             :    8 bytes (对齐到 64B, heightmap)  │
+ * │ [padding]             :   40 bytes (对齐到 64B, heightmap)  │
  * ├─────────────────────────────────────────────────────────────┤
  * │ heightmapData_[1024]  : 2048 bytes (4类型 × 256 × int16_t)  │
  * │                         alignas(64), 从 offset 1152 开始    │
@@ -30,9 +29,8 @@
  * │ surfaceSectionY_      :  256 bytes (alignas(16))            │
  * │ needsGenerationMask_  :   32 bytes                          │
  * │ completedMask_        :   32 bytes                          │
- * │ phaseAComputed_       :    1 byte                           │
- * │ veComputed_           :    1 byte                           │
- * │ [padding]             :   62 bytes (对齐到 64B)             │
+ * │ veResult_             :   16 bytes (LightweightVEResult)    │
+ * │ [padding]             :   48 bytes (对齐到 64B)             │
  * ├─────────────────────────────────────────────────────────────┤
  * │ sectionStatus_[256]   :  256 bytes (调度器状态缓存)         │
  * │                         alignas(64), 从 offset 3584 开始    │
@@ -86,7 +84,6 @@ namespace ChunkColumnLayout {
     constexpr size_t WORLD_PTR_SIZE = sizeof(void*);                          // 8 (x64)
     constexpr size_t EXIST_MASK_SIZE = BITMASK_LONGS * sizeof(uint64_t);      // 32
     constexpr size_t NONEMPTY_MASK_SIZE = BITMASK_LONGS * sizeof(uint64_t);   // 32
-    constexpr size_t COARSE_EXIST_MASK_SIZE = BITMASK_LONGS * sizeof(uint64_t); // 32 (VE 预计算)
     constexpr size_t SECTION_HANDLES_SIZE = SECTION_COUNT * sizeof(uint32_t); // 1024 (内联数组替代指针)
     constexpr size_t COORDS_SIZE = 2 * sizeof(int);                           // 8
     constexpr size_t STATS_SIZE = 3 * sizeof(int16_t) + sizeof(uint16_t);     // 8
@@ -96,10 +93,14 @@ namespace ChunkColumnLayout {
     constexpr size_t SURFACE_SECTION_Y_SIZE = 16 * 16 * sizeof(int8_t);       // 256
     constexpr size_t NEEDS_GENERATION_MASK_SIZE = BITMASK_LONGS * sizeof(uint64_t);  // 32
     constexpr size_t COMPLETED_MASK_SIZE = BITMASK_LONGS * sizeof(uint64_t);  // 32
-    constexpr size_t PHASE_A_FLAG_SIZE = sizeof(bool);                         // 1 (phaseAComputed_)
-    constexpr size_t VE_FLAG_SIZE = sizeof(bool);                              // 1 (veComputed_)
+    constexpr size_t VE_RESULT_SIZE = 16;                                     // 16 (LightweightVEResult)
+    constexpr size_t CACHE2D_GRID_SIZE = 800;                                 // 800 (Cache2DGrid: 8 noises × 25 points × 4 bytes)
+    constexpr size_t GPU_CACHE_SLOT_SIZE = 4;                                 // 4 (int32_t)
+    // PHASE_A 布局: surfaceY(256) + needsGen(32) + completed(32) + veResult(16) + cache2d(800) + gpuSlot(4) + padding(12) = 1152
+    // padding 是为了让 sectionStatus_ 对齐到 64 字节
     constexpr size_t PHASE_A_TOTAL_SIZE = SURFACE_SECTION_Y_SIZE + NEEDS_GENERATION_MASK_SIZE +
-                                          COMPLETED_MASK_SIZE + 8;  // 256 + 32 + 32 + 8(flags+padding) = 328
+                                          COMPLETED_MASK_SIZE + VE_RESULT_SIZE + 
+                                          CACHE2D_GRID_SIZE + GPU_CACHE_SLOT_SIZE + 12;  // 256 + 32 + 32 + 16 + 800 + 4 + 12 = 1152
     
     // Section 状态缓存 (调度器专用)
     constexpr size_t SECTION_STATUS_SIZE = 256 * sizeof(uint8_t);             // 256
@@ -109,17 +110,18 @@ namespace ChunkColumnLayout {
     
     // 头部大小 (对齐前): world_ + bitmasks + sectionHandles + coords + stats
     constexpr size_t HEADER_SIZE_RAW = WORLD_PTR_SIZE + EXIST_MASK_SIZE + NONEMPTY_MASK_SIZE + 
-                                        COARSE_EXIST_MASK_SIZE + SECTION_HANDLES_SIZE + 
-                                        COORDS_SIZE + STATS_SIZE;  // 8 + 32 + 32 + 32 + 1024 + 8 + 8 = 1144
+                                        SECTION_HANDLES_SIZE + 
+                                        COORDS_SIZE + STATS_SIZE;  // 8 + 32 + 32 + 1024 + 8 + 8 = 1112
     
     // 头部对齐到 64B (heightmapData_ 需要 alignas(64))
     constexpr size_t HEADER_SIZE_ALIGNED = ((HEADER_SIZE_RAW + ALIGNMENT - 1) / ALIGNMENT) * ALIGNMENT;  // 1152
     
     // 总大小 (包含 Phase A 元数据 + Section 状态缓存)
-    constexpr size_t TOTAL_SIZE = HEADER_SIZE_ALIGNED + HEIGHTMAP_SIZE + PHASE_A_TOTAL_SIZE + SECTION_STATUS_SIZE;  // 1152 + 2048 + 328 + 256 = 3784
+    // 1152 + 2048 + 1152 + 256 = 4608
+    constexpr size_t TOTAL_SIZE = HEADER_SIZE_ALIGNED + HEIGHTMAP_SIZE + PHASE_A_TOTAL_SIZE + SECTION_STATUS_SIZE;
     
     // 最终槽大小 (64B 对齐)
-    constexpr size_t SLOT_SIZE = ((TOTAL_SIZE + ALIGNMENT - 1) / ALIGNMENT) * ALIGNMENT;  // 3840
+    constexpr size_t SLOT_SIZE = ((TOTAL_SIZE + ALIGNMENT - 1) / ALIGNMENT) * ALIGNMENT;  // 4608
 }
 
 // ============================================================================

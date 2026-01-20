@@ -145,36 +145,54 @@ GpuResult IRGpuExecutor::createDescriptorSetLayouts() {
     auto& core = VulkanCore::instance();
     VkDevice device = core.getDevice();
     
-    // --- Set 0: 每帧变化的数据 ---
-    // Binding 0: CoordParams (UBO)
-    // Binding 1: OutputBuffer (SSBO)
-    // Binding 2: DensityConfig (UBO) - 动态采样配置
-    // Binding 3: CoordLUT (SSBO) - 坐标查找表
-    VkDescriptorSetLayoutBinding set0Bindings[4] = {};
+    // --- Set 0: Phase 2 布局 (匹配 emitBindingsPhase2) ---
+    // Binding 0: DensityConfig (UBO)
+    // Binding 2: DensityOutput (SSBO)
+    // Binding 3: Cache2D (SSBO) - 空占位
+    // Binding 4: Cache2DLayout (UBO)
+    // Binding 5: CoordLUT (UBO)
+    // 注: Binding 1 保留给 InterpLayout (可选)
+    VkDescriptorSetLayoutBinding set0Bindings[6] = {};
     
+    // Binding 0: DensityConfig (UBO)
     set0Bindings[0].binding = 0;
     set0Bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     set0Bindings[0].descriptorCount = 1;
     set0Bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     
+    // Binding 1: InterpLayout (UBO) - 预留，目前为空
     set0Bindings[1].binding = 1;
-    set0Bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    set0Bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     set0Bindings[1].descriptorCount = 1;
     set0Bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     
+    // Binding 2: DensityOutput (SSBO)
     set0Bindings[2].binding = 2;
-    set0Bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    set0Bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     set0Bindings[2].descriptorCount = 1;
     set0Bindings[2].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     
+    // Binding 3: Cache2D (SSBO) - 空占位
     set0Bindings[3].binding = 3;
     set0Bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     set0Bindings[3].descriptorCount = 1;
     set0Bindings[3].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     
+    // Binding 4: Cache2DLayout (UBO)
+    set0Bindings[4].binding = 4;
+    set0Bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    set0Bindings[4].descriptorCount = 1;
+    set0Bindings[4].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    
+    // Binding 5: CoordLUT (UBO)
+    set0Bindings[5].binding = 5;
+    set0Bindings[5].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    set0Bindings[5].descriptorCount = 1;
+    set0Bindings[5].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    
     VkDescriptorSetLayoutCreateInfo set0Info{};
     set0Info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    set0Info.bindingCount = 4;
+    set0Info.bindingCount = 6;
     set0Info.pBindings = set0Bindings;
     
     if (vkCreateDescriptorSetLayout(device, &set0Info, nullptr, &m_set0Layout) != VK_SUCCESS) {
@@ -236,12 +254,19 @@ GpuResult IRGpuExecutor::createPipelineLayout() {
     
     VkDescriptorSetLayout layouts[] = { m_set0Layout, m_set1Layout };
     
+    // Push Constants: 坐标数据 (48 bytes)
+    // ivec4 sectionWorldPos + ivec4 absInt + vec4 absFrac
+    VkPushConstantRange pushRange{};
+    pushRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    pushRange.offset = 0;
+    pushRange.size = 48;  // 3 * sizeof(ivec4/vec4)
+    
     VkPipelineLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     layoutInfo.setLayoutCount = 2;
     layoutInfo.pSetLayouts = layouts;
-    layoutInfo.pushConstantRangeCount = 0;
-    layoutInfo.pPushConstantRanges = nullptr;
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges = &pushRange;
     
     if (vkCreatePipelineLayout(core.getDevice(), &layoutInfo, nullptr, &m_pipelineLayout) != VK_SUCCESS) {
         return GpuResult::ErrorPipelineCreateFailed;
@@ -258,6 +283,14 @@ GpuResult IRGpuExecutor::createPipelineLayout() {
 GpuResult IRGpuExecutor::compileAndCreatePipeline(const DensityIR& ir) {
     // 1. 编译 IR → GLSL
     DensityIRCompiler compiler;
+    
+    // 配置编译器：禁用 Aquifer/OreVein 输出，因为 IRGpuExecutor 是简单测试执行器
+    IRCompilerConfig compilerConfig;
+    compilerConfig.enableAquiferNoiseOutput = false;
+    compilerConfig.enableOreVeinNoiseOutput = false;
+    compilerConfig.enableBiomeOutput = false;
+    compiler.setConfig(compilerConfig);
+    
     m_compileResult = compiler.compile(ir);
     
     if (!m_compileResult.success) {
@@ -317,14 +350,23 @@ GpuResult IRGpuExecutor::createBuffers(const DensityIR& ir) {
     // 获取默认采样配置
     m_samplingConfig = DensitySamplingConfig{};  // 默认 5x3x5
     
-    // CoordParams UBO (48 bytes, 需要 Host Visible)
+    // === Set 0 Buffers (匹配 emitBindingsPhase2 布局) ===
+    
+    // Binding 0: DensityConfig UBO (32 bytes, 对齐到 64 bytes)
     result = resourceSystem.createBuffer(
-        sizeof(GpuCoordParams),
+        sizeof(GpuDensityConfigUBO),
         BufferUsage::UniformBuffer | BufferUsage::HostVisible,
-        &m_coordParamsUBO);
+        &m_densityConfigUBO);
     if (result != GpuResult::Success) return result;
     
-    // Output SSBO (动态大小: totalPoints * sizeof(float))
+    // Binding 1: InterpLayout UBO (32 bytes, 预留)
+    result = resourceSystem.createBuffer(
+        64,  // 预留空间
+        BufferUsage::UniformBuffer | BufferUsage::HostVisible,
+        &m_interpLayoutUBO);
+    if (result != GpuResult::Success) return result;
+    
+    // Binding 2: Output SSBO (动态大小: totalPoints * sizeof(float))
     size_t outputSize = m_samplingConfig.totalPoints * sizeof(float);
     result = resourceSystem.createBuffer(
         outputSize,
@@ -332,20 +374,28 @@ GpuResult IRGpuExecutor::createBuffers(const DensityIR& ir) {
         &m_outputSSBO);
     if (result != GpuResult::Success) return result;
     
-    // DensityConfig UBO (48 bytes)
+    // Binding 3: Cache2D SSBO (空占位, 最小 16 bytes)
     result = resourceSystem.createBuffer(
-        sizeof(GpuDensityConfigUBO),
-        BufferUsage::UniformBuffer | BufferUsage::HostVisible,
-        &m_densityConfigUBO);
+        16,  // 最小占位
+        BufferUsage::StorageBuffer | BufferUsage::TransferDst,
+        &m_cache2DSSBO);
     if (result != GpuResult::Success) return result;
     
-    // CoordLUT SSBO (totalPoints * 16 bytes)
+    // Binding 4: Cache2DLayout UBO (16 bytes)
+    result = resourceSystem.createBuffer(
+        16,  // fixedNoiseCount + customNoiseCount + totalFloatsPerSlot + pad
+        BufferUsage::UniformBuffer | BufferUsage::HostVisible,
+        &m_cache2DLayoutUBO);
+    if (result != GpuResult::Success) return result;
+    
+    // Binding 5: CoordLUT UBO (totalPoints * 16 bytes, 最大 125 * 16 = 2000 bytes)
+    // 使用 UBO 因为 shader 声明为 layout(std140, binding = 5) uniform CoordLUT
     auto coordLUT = SamplingConfigHelper::generateCoordLUT(m_samplingConfig);
     size_t lutSize = coordLUT.size() * sizeof(CoordLUTEntry);
     result = resourceSystem.createBuffer(
         lutSize,
-        BufferUsage::StorageBuffer | BufferUsage::TransferDst,
-        &m_coordLUTSSBO);
+        BufferUsage::UniformBuffer | BufferUsage::HostVisible,
+        &m_coordLUTUBO);
     if (result != GpuResult::Success) return result;
     
     // Staging Buffer (用于结果回读)
@@ -354,6 +404,8 @@ GpuResult IRGpuExecutor::createBuffers(const DensityIR& ir) {
         BufferUsage::TransferDst | BufferUsage::HostVisible | BufferUsage::HostCached,
         &m_stagingBuffer);
     if (result != GpuResult::Success) return result;
+    
+    // === Set 1 Buffers ===
     
     // NoiseData SSBO
     auto noiseData = GpuDataPacker::packNoiseData(ir);
@@ -447,10 +499,29 @@ GpuResult IRGpuExecutor::uploadStaticData(const DensityIR& ir) {
         resourceSystem.unmapBuffer(m_densityConfigUBO);
     }
     
-    // 使用 staging 上传
-    // 简化实现：直接 map buffer 写入 (对于 Host Visible buffer)
-    // 或使用 staging buffer + transfer command
+    // 上传 InterpLayout UBO (预留空间，填充零)
+    void* mappedInterp = resourceSystem.mapBuffer(m_interpLayoutUBO);
+    if (mappedInterp) {
+        memset(mappedInterp, 0, 64);
+        resourceSystem.unmapBuffer(m_interpLayoutUBO);
+    }
     
+    // 上传 Cache2DLayout UBO (Host Visible)
+    uint32_t cache2dLayout[4] = {8, 0, 200, 0};  // fixedNoiseCount=8, customNoiseCount=0, totalFloatsPerSlot=200, pad
+    void* mappedCache2DLayout = resourceSystem.mapBuffer(m_cache2DLayoutUBO);
+    if (mappedCache2DLayout) {
+        memcpy(mappedCache2DLayout, cache2dLayout, sizeof(cache2dLayout));
+        resourceSystem.unmapBuffer(m_cache2DLayoutUBO);
+    }
+    
+    // 上传 CoordLUT UBO (Host Visible)
+    void* mappedLUT = resourceSystem.mapBuffer(m_coordLUTUBO);
+    if (mappedLUT) {
+        memcpy(mappedLUT, coordLUT.data(), coordLUT.size() * sizeof(CoordLUTEntry));
+        resourceSystem.unmapBuffer(m_coordLUTUBO);
+    }
+    
+    // 使用 staging 上传 Set 1 数据 (Device Local buffers)
     // 创建临时命令缓冲区用于上传
     VkCommandPool tempPool = VK_NULL_HANDLE;
     GpuResult result = core.createComputeCommandPool(
@@ -471,10 +542,10 @@ GpuResult IRGpuExecutor::uploadStaticData(const DensityIR& ir) {
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmdBuffer, &beginInfo);
     
-    // 上传 CoordLUT
-    result = resourceSystem.uploadToBuffer(cmdBuffer, coordLUT.data(), 
-                                           coordLUT.size() * sizeof(CoordLUTEntry),
-                                           m_coordLUTSSBO.buffer, 0);
+    // 上传 Cache2D SSBO (空占位)
+    uint8_t emptyCache[16] = {0};
+    result = resourceSystem.uploadToBuffer(cmdBuffer, emptyCache, 16,
+                                           m_cache2DSSBO.buffer, 0);
     if (result != GpuResult::Success) {
         vkDestroyCommandPool(core.getDevice(), tempPool, nullptr);
         return result;
@@ -563,11 +634,13 @@ GpuResult IRGpuExecutor::allocateDescriptorSets() {
 // ============================================================================
 
 GpuResult IRGpuExecutor::updateDescriptorSets() {
-    VkDescriptorBufferInfo bufferInfos[9] = {};
-    VkWriteDescriptorSet writes[9] = {};
+    VkDescriptorBufferInfo bufferInfos[11] = {};
+    VkWriteDescriptorSet writes[11] = {};
     
-    // Set 0, Binding 0: CoordParams UBO
-    bufferInfos[0].buffer = m_coordParamsUBO.buffer;
+    // === Set 0 (匹配 emitBindingsPhase2 布局) ===
+    
+    // Set 0, Binding 0: DensityConfig UBO
+    bufferInfos[0].buffer = m_densityConfigUBO.buffer;
     bufferInfos[0].offset = 0;
     bufferInfos[0].range = VK_WHOLE_SIZE;
     
@@ -579,8 +652,8 @@ GpuResult IRGpuExecutor::updateDescriptorSets() {
     writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     writes[0].pBufferInfo = &bufferInfos[0];
     
-    // Set 0, Binding 1: Output SSBO
-    bufferInfos[1].buffer = m_outputSSBO.buffer;
+    // Set 0, Binding 1: InterpLayout UBO (预留)
+    bufferInfos[1].buffer = m_interpLayoutUBO.buffer;
     bufferInfos[1].offset = 0;
     bufferInfos[1].range = VK_WHOLE_SIZE;
     
@@ -589,11 +662,11 @@ GpuResult IRGpuExecutor::updateDescriptorSets() {
     writes[1].dstBinding = 1;
     writes[1].dstArrayElement = 0;
     writes[1].descriptorCount = 1;
-    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     writes[1].pBufferInfo = &bufferInfos[1];
     
-    // Set 0, Binding 2: DensityConfig UBO
-    bufferInfos[2].buffer = m_densityConfigUBO.buffer;
+    // Set 0, Binding 2: DensityOutput SSBO
+    bufferInfos[2].buffer = m_outputSSBO.buffer;
     bufferInfos[2].offset = 0;
     bufferInfos[2].range = VK_WHOLE_SIZE;
     
@@ -602,11 +675,11 @@ GpuResult IRGpuExecutor::updateDescriptorSets() {
     writes[2].dstBinding = 2;
     writes[2].dstArrayElement = 0;
     writes[2].descriptorCount = 1;
-    writes[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    writes[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writes[2].pBufferInfo = &bufferInfos[2];
     
-    // Set 0, Binding 3: CoordLUT SSBO
-    bufferInfos[3].buffer = m_coordLUTSSBO.buffer;
+    // Set 0, Binding 3: Cache2D SSBO
+    bufferInfos[3].buffer = m_cache2DSSBO.buffer;
     bufferInfos[3].offset = 0;
     bufferInfos[3].range = VK_WHOLE_SIZE;
     
@@ -618,73 +691,101 @@ GpuResult IRGpuExecutor::updateDescriptorSets() {
     writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writes[3].pBufferInfo = &bufferInfos[3];
     
-    // Set 1, Binding 0: NoiseData SSBO
-    bufferInfos[4].buffer = m_noiseDataSSBO.buffer;
+    // Set 0, Binding 4: Cache2DLayout UBO
+    bufferInfos[4].buffer = m_cache2DLayoutUBO.buffer;
     bufferInfos[4].offset = 0;
     bufferInfos[4].range = VK_WHOLE_SIZE;
     
     writes[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[4].dstSet = m_set1;
-    writes[4].dstBinding = 0;
+    writes[4].dstSet = m_set0;
+    writes[4].dstBinding = 4;
     writes[4].dstArrayElement = 0;
     writes[4].descriptorCount = 1;
-    writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     writes[4].pBufferInfo = &bufferInfos[4];
     
-    // Set 1, Binding 1: SplineData SSBO
-    bufferInfos[5].buffer = m_splineDataSSBO.buffer;
+    // Set 0, Binding 5: CoordLUT UBO
+    bufferInfos[5].buffer = m_coordLUTUBO.buffer;
     bufferInfos[5].offset = 0;
     bufferInfos[5].range = VK_WHOLE_SIZE;
     
     writes[5].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[5].dstSet = m_set1;
-    writes[5].dstBinding = 1;
+    writes[5].dstSet = m_set0;
+    writes[5].dstBinding = 5;
     writes[5].dstArrayElement = 0;
     writes[5].descriptorCount = 1;
-    writes[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[5].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     writes[5].pBufferInfo = &bufferInfos[5];
     
-    // Set 1, Binding 2: BlendedNoise SSBO
-    bufferInfos[6].buffer = m_blendedNoiseSSBO.buffer;
+    // === Set 1 ===
+    
+    // Set 1, Binding 0: NoiseData SSBO
+    bufferInfos[6].buffer = m_noiseDataSSBO.buffer;
     bufferInfos[6].offset = 0;
     bufferInfos[6].range = VK_WHOLE_SIZE;
     
     writes[6].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[6].dstSet = m_set1;
-    writes[6].dstBinding = 2;
+    writes[6].dstBinding = 0;
     writes[6].dstArrayElement = 0;
     writes[6].descriptorCount = 1;
     writes[6].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writes[6].pBufferInfo = &bufferInfos[6];
     
-    // Set 1, Binding 3: EndIsland SSBO
-    bufferInfos[7].buffer = m_endIslandSSBO.buffer;
+    // Set 1, Binding 1: SplineData SSBO
+    bufferInfos[7].buffer = m_splineDataSSBO.buffer;
     bufferInfos[7].offset = 0;
     bufferInfos[7].range = VK_WHOLE_SIZE;
     
     writes[7].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[7].dstSet = m_set1;
-    writes[7].dstBinding = 3;
+    writes[7].dstBinding = 1;
     writes[7].dstArrayElement = 0;
     writes[7].descriptorCount = 1;
     writes[7].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writes[7].pBufferInfo = &bufferInfos[7];
     
-    // Set 1, Binding 4: PerlinSimplex SSBO
-    bufferInfos[8].buffer = m_perlinSimplexSSBO.buffer;
+    // Set 1, Binding 2: BlendedNoise SSBO
+    bufferInfos[8].buffer = m_blendedNoiseSSBO.buffer;
     bufferInfos[8].offset = 0;
     bufferInfos[8].range = VK_WHOLE_SIZE;
     
     writes[8].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[8].dstSet = m_set1;
-    writes[8].dstBinding = 4;
+    writes[8].dstBinding = 2;
     writes[8].dstArrayElement = 0;
     writes[8].descriptorCount = 1;
     writes[8].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writes[8].pBufferInfo = &bufferInfos[8];
     
+    // Set 1, Binding 3: EndIsland SSBO
+    bufferInfos[9].buffer = m_endIslandSSBO.buffer;
+    bufferInfos[9].offset = 0;
+    bufferInfos[9].range = VK_WHOLE_SIZE;
+    
+    writes[9].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[9].dstSet = m_set1;
+    writes[9].dstBinding = 3;
+    writes[9].dstArrayElement = 0;
+    writes[9].descriptorCount = 1;
+    writes[9].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[9].pBufferInfo = &bufferInfos[9];
+    
+    // Set 1, Binding 4: PerlinSimplex SSBO
+    bufferInfos[10].buffer = m_perlinSimplexSSBO.buffer;
+    bufferInfos[10].offset = 0;
+    bufferInfos[10].range = VK_WHOLE_SIZE;
+    
+    writes[10].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[10].dstSet = m_set1;
+    writes[10].dstBinding = 4;
+    writes[10].dstArrayElement = 0;
+    writes[10].descriptorCount = 1;
+    writes[10].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[10].pBufferInfo = &bufferInfos[10];
+    
     auto& resourceSystem = ResourceSystem::instance();
-    resourceSystem.updateDescriptorSets(writes, 9);
+    resourceSystem.updateDescriptorSets(writes, 11);
     
     GPU_LOG_DEBUG("[IRGpuExecutor] 描述符集更新成功");
     return GpuResult::Success;
@@ -745,18 +846,24 @@ GpuResult IRGpuExecutor::executeBatch(const int* coords, size_t count, float* ou
 // ============================================================================
 
 GpuResult IRGpuExecutor::updateCoordParams(int x, int y, int z) {
-    auto& resourceSystem = ResourceSystem::instance();
+    // 使用 Push Constants 代替 UBO
+    // 结构: ivec4 sectionWorldPos + ivec4 absInt + vec4 absFrac
+    m_pushConstants.sectionWorldPosX = x;
+    m_pushConstants.sectionWorldPosY = y;
+    m_pushConstants.sectionWorldPosZ = z;
+    m_pushConstants.sectionIndex = 0;
     
-    // Map buffer
-    void* mapped = resourceSystem.mapBuffer(m_coordParamsUBO);
-    if (!mapped) {
-        return GpuResult::ErrorBufferAllocationFailed;
-    }
+    // 模拟双精度: 对于简单测试，整数部分就是坐标本身，小数部分为 0
+    m_pushConstants.absIntX = x;
+    m_pushConstants.absIntY = y;
+    m_pushConstants.absIntZ = z;
+    m_pushConstants.columnSlotIndex = 0;
     
-    GpuCoordParams params = GpuDataPacker::packCoordParams(x, y, z);
-    memcpy(mapped, &params, sizeof(params));
+    m_pushConstants.absFracX = 0.0f;
+    m_pushConstants.absFracY = 0.0f;
+    m_pushConstants.absFracZ = 0.0f;
+    m_pushConstants.pad = 0.0f;
     
-    resourceSystem.unmapBuffer(m_coordParamsUBO);
     return GpuResult::Success;
 }
 
@@ -789,8 +896,14 @@ GpuResult IRGpuExecutor::dispatchAndWait() {
     vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
                             m_pipelineLayout, 0, 2, sets, 0, nullptr);
     
-    // Dispatch 4x4x4 = 64 threads (1 workgroup)
-    // 注意：shader 中 local_size = (4, 4, 4)
+    // 推送 Push Constants (坐标数据)
+    vkCmdPushConstants(m_commandBuffer, m_pipelineLayout, 
+                       VK_SHADER_STAGE_COMPUTE_BIT, 0, 
+                       sizeof(m_pushConstants), &m_pushConstants);
+    
+    // Dispatch
+    // 注意：shader 中 local_size 是动态的 (来自配置)
+    // 对于简单测试，使用 1 个 workgroup
     vkCmdDispatch(m_commandBuffer, 1, 1, 1);
     
     // 内存屏障 (计算 → 传输)
@@ -883,13 +996,17 @@ void IRGpuExecutor::shutdown() {
         m_commandBuffer = VK_NULL_HANDLE;
     }
     
-    // 销毁 Buffers
+    // 销毁 Buffers (匹配 emitBindingsPhase2 布局)
     auto& resourceSystem = ResourceSystem::instance();
-    resourceSystem.destroyBuffer(m_coordParamsUBO);
-    resourceSystem.destroyBuffer(m_outputSSBO);
+    // Set 0 buffers
     resourceSystem.destroyBuffer(m_densityConfigUBO);
-    resourceSystem.destroyBuffer(m_coordLUTSSBO);
+    resourceSystem.destroyBuffer(m_interpLayoutUBO);
+    resourceSystem.destroyBuffer(m_outputSSBO);
+    resourceSystem.destroyBuffer(m_cache2DSSBO);
+    resourceSystem.destroyBuffer(m_cache2DLayoutUBO);
+    resourceSystem.destroyBuffer(m_coordLUTUBO);
     resourceSystem.destroyBuffer(m_stagingBuffer);
+    // Set 1 buffers
     resourceSystem.destroyBuffer(m_noiseDataSSBO);
     resourceSystem.destroyBuffer(m_splineDataSSBO);
     resourceSystem.destroyBuffer(m_blendedNoiseSSBO);

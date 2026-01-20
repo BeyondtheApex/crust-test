@@ -1,21 +1,19 @@
 /**
  * @file VerticalExistenceMap.h
- * @brief 垂直存在性位图数据结构定义
+ * @brief 垂直存在性数据结构定义 (轻量化版本)
  * 
- * 用于 GPU 预计算地形存在性信息，支持：
- * 1. 粗粒度存在性扫描 (每 16 方块采样)
- * 2. 精细表面采样 (表面带内每 4 方块采样)
+ * 用于 GPU 预计算地形的 2D 信息：
+ * - 表面 Y 坐标 (方块粒度)
+ * - Erosion/Depth 噪声 (用于 Deep Dark 判断)
  * 
- * 这些信息用于：
- * - Aquifer 系统确定地下水位
- * - 天空光系统判断上方遮挡
- * - Section 生成调度优化
+ * 设计原则：
+ * - 只计算垂直不变的信息（整列共享）
+ * - Section 自己计算需要 Y 坐标的 3D 噪声
  */
 
 #ifndef CRUST_VERTICAL_EXISTENCE_MAP_H
 #define CRUST_VERTICAL_EXISTENCE_MAP_H
 
-#include "gpu/vertical_existence_config.h"
 #include <cstdint>
 #include <cstring>
 
@@ -23,128 +21,158 @@ namespace crust {
 namespace gpu {
 
 // ============================================================================
-// 粗粒度存在性位图 (每 Chunk)
+// 轻量化 VE 结果 (每 Chunk) - 用于 Section 独立生成
 // ============================================================================
 
 /**
- * @struct CoarseExistenceBitmap
- * @brief 粗粒度垂直存在性位图
+ * @struct LightweightVEResult
+ * @brief 轻量化的垂直存在性扫描结果
  * 
- * 每个 XZ 列有 256 位 (4 个 uint64_t)，对应 256 个 Section。
- * 位 = 1 表示该 Section 高度有固体方块。
+ * 每 Chunk 只存储必要的 2D 信息，供 Section 生成时使用。
+ * 设计原则：
+ * - 只计算垂直不变的信息（整列共享）
+ * - Section 自己计算需要 Y 坐标的 3D 噪声
  * 
- * 内存布局:
- *   bitmap[localZ * 16 + localX][wordIndex]
- *   - localX, localZ: 0-15
- *   - wordIndex: 0-3 (每个 word 覆盖 64 个 Section)
+ * 数据传递：VE 阶段(GPU) → 内存 → ChunkColumn → Section 生成
  */
-struct alignas(64) CoarseExistenceBitmap {
-    /// 位图数据: 256 列 × 4 words = 8KB
-    uint64_t data[256][COARSE_BITMAP_WORDS];
+struct alignas(8) LightweightVEResult {
+    // ========== 表面高度信息 ==========
     
-    /// 清空位图
+    /// 精确表面 Y 坐标 (方块粒度)
+    /// 来自 preliminarySurfaceLevel 计算
+    int16_t surfaceY;
+    
+    /// 表面 Section Y (surfaceY / 16)
+    int8_t surfaceSectionY;
+    
+    /// 标志位 (见下方 VEFlags)
+    uint8_t flags;
+    
+    // ========== GPU Cache 信息 ==========
+    
+    /// GPU 2D 缓存槽位索引 (-1 = 无效)
+    /// VE 阶段分配，Section 生成时使用
+    int32_t cache2dSlot;
+    
+    // ========== 预计算结果 ==========
+    
+    /// 是否为 Deep Dark 区域 (erosion < -0.225 && depth > 0.9)
+    /// 从 flags 读取
+    bool isDeepDark() const {
+        return (flags & VE_FLAG_DEEP_DARK) != 0;
+    }
+    
+    /// 标志位定义
+    static constexpr uint8_t VE_FLAG_VALID = 0x01;      // 数据有效
+    static constexpr uint8_t VE_FLAG_DEEP_DARK = 0x02;  // Deep Dark 区域
+    static constexpr uint8_t VE_FLAG_HAS_SURFACE = 0x04;// 有表面（非全空/全实心）
+    
+    /// 初始化
+    void clear() {
+        surfaceY = 0;
+        surfaceSectionY = 0;
+        flags = 0;
+        cache2dSlot = -1;
+    }
+    
+    /// 设置 Deep Dark 标志
+    void setDeepDark(bool value) {
+        if (value) flags |= VE_FLAG_DEEP_DARK;
+        else flags &= ~VE_FLAG_DEEP_DARK;
+    }
+    
+    /// 检查数据是否有效
+    bool isValid() const {
+        return (flags & VE_FLAG_VALID) != 0;
+    }
+    
+    /// 设置数据有效
+    void setValid(bool value) {
+        if (value) flags |= VE_FLAG_VALID;
+        else flags &= ~VE_FLAG_VALID;
+    }
+};
+
+// 确保结构体大小符合预期 (8 bytes)
+static_assert(sizeof(LightweightVEResult) == 8, 
+              "LightweightVEResult should be 8 bytes");
+
+// ============================================================================
+// 2D 噪声采样网格缓存 (每 Chunk Column)
+// ============================================================================
+
+/**
+ * @struct Cache2DGrid
+ * @brief 2D 噪声采样网格缓存 (800 bytes)
+ * 
+ * 存储 VE 阶段预计算的 8 个 2D 噪声,每个噪声 5×5=25 个采样点。
+ * 同一列的所有 Section 共享此缓存,避免重复计算。
+ * 
+ * 采样网格对应 density 采样点 (cellWidth=4):
+ * - X: 5 个点 (0, 4, 8, 12, 16)
+ * - Z: 5 个点 (0, 4, 8, 12, 16)
+ * - 总计: 25 个 2D 采样点
+ * 
+ * 数据流: VE(GPU) → Cache2DGrid(CPU) → GPU Pool → Section Shader
+ */
+struct alignas(16) Cache2DGrid {
+    /// 采样点数量 (5×5)
+    static constexpr uint32_t POINTS_X = 5;
+    static constexpr uint32_t POINTS_Z = 5;
+    static constexpr uint32_t POINTS_2D = POINTS_X * POINTS_Z;  // 25
+    
+    /// 噪声类型数量
+    static constexpr uint32_t NUM_NOISES = 8;
+    
+    /// 总数据大小 (bytes)
+    static constexpr size_t DATA_SIZE = NUM_NOISES * POINTS_2D * sizeof(float);  // 800
+    
+    /// 噪声类型索引
+    enum NoiseIndex : uint32_t {
+        TEMPERATURE = 0,      ///< 温度 (2D, 用于群系)
+        HUMIDITY = 1,         ///< 湿度 (2D, 用于群系)
+        CONTINENTALNESS = 2,  ///< 大陆性 (2D, 用于群系+地形)
+        EROSION = 3,          ///< 侵蚀 (2D, 用于群系+地形)
+        RIDGES = 4,           ///< 山脊 (2D, = weirdness, 用于群系)
+        SHIFT_X = 5,          ///< 偏移 X (2D, 用于噪声坐标偏移)
+        SHIFT_Z = 6,          ///< 偏移 Z (2D, 用于噪声坐标偏移)
+        OFFSET = 7,           ///< 地形偏移 (2D, depth 的 2D 部分)
+    };
+    
+    /// 噪声数据: [noiseIndex][pointIndex]
+    float data[NUM_NOISES][POINTS_2D];
+    
+    /// 初始化
     void clear() {
         std::memset(data, 0, sizeof(data));
     }
     
-    /// 获取列索引
-    static inline int columnIndex(int localX, int localZ) {
-        return localZ * 16 + localX;
+    /// 获取 2D 索引
+    static uint32_t getIndex2D(uint32_t lx, uint32_t lz) {
+        return lx + lz * POINTS_X;
     }
     
-    /// 设置位
-    void setBit(int localX, int localZ, int sectionY) {
-        int col = columnIndex(localX, localZ);
-        int idx = sectionY + 128;  // 映射到 [0, 255]
-        int word = idx / 64;
-        int bit = idx % 64;
-        data[col][word] |= (1ULL << bit);
+    /// 读取噪声值
+    float get(NoiseIndex noise, uint32_t lx, uint32_t lz) const {
+        return data[noise][getIndex2D(lx, lz)];
     }
     
-    /// 检查位
-    bool getBit(int localX, int localZ, int sectionY) const {
-        int col = columnIndex(localX, localZ);
-        int idx = sectionY + 128;
-        int word = idx / 64;
-        int bit = idx % 64;
-        return (data[col][word] >> bit) & 1;
+    /// 设置噪声值
+    void set(NoiseIndex noise, uint32_t lx, uint32_t lz, float value) {
+        data[noise][getIndex2D(lx, lz)] = value;
     }
     
-    /// 找最高存在 Section Y (使用 BSR 指令)
-    int findHighestSection(int localX, int localZ) const {
-        int col = columnIndex(localX, localZ);
-        // 从高到低扫描
-        for (int w = COARSE_BITMAP_WORDS - 1; w >= 0; w--) {
-            uint64_t word = data[col][w];
-            if (word != 0) {
-#ifdef _MSC_VER
-                unsigned long bitIdx;
-                _BitScanReverse64(&bitIdx, word);
-                return (w * 64 + bitIdx) - 128;
-#else
-                int bitIdx = 63 - __builtin_clzll(word);
-                return (w * 64 + bitIdx) - 128;
-#endif
-            }
-        }
-        return WORLD_MIN_Y / SECTION_SIZE - 1;  // 无固体
+    /// 获取整个噪声平面的指针 (用于批量操作)
+    float* getNoiseData(NoiseIndex noise) {
+        return data[noise];
     }
     
-    /// 找最低存在 Section Y (使用 BSF 指令)
-    int findLowestSection(int localX, int localZ) const {
-        int col = columnIndex(localX, localZ);
-        for (int w = 0; w < COARSE_BITMAP_WORDS; w++) {
-            uint64_t word = data[col][w];
-            if (word != 0) {
-#ifdef _MSC_VER
-                unsigned long bitIdx;
-                _BitScanForward64(&bitIdx, word);
-                return (w * 64 + bitIdx) - 128;
-#else
-                int bitIdx = __builtin_ctzll(word);
-                return (w * 64 + bitIdx) - 128;
-#endif
-            }
-        }
-        return WORLD_MAX_Y / SECTION_SIZE + 1;  // 无固体
+    const float* getNoiseData(NoiseIndex noise) const {
+        return data[noise];
     }
 };
 
-// ============================================================================
-// 精细表面数据 (每 Chunk)
-// ============================================================================
-
-/**
- * @struct FineSurfaceData
- * @brief 精细表面 Y 坐标数据
- * 
- * 在粗粒度表面附近进行精细采样后的结果。
- * 每个 XZ 列存储一个精确的表面 Y 坐标。
- */
-struct alignas(64) FineSurfaceData {
-    /// 精细表面 Y 坐标 (方块坐标)
-    /// surfaceY[localZ * 16 + localX]
-    int16_t surfaceY[256];
-    
-    /// 表面下方是否有流体 (用于 Aquifer)
-    uint8_t hasFluidBelow[256];
-    
-    /// 清空数据
-    void clear() {
-        std::memset(surfaceY, 0, sizeof(surfaceY));
-        std::memset(hasFluidBelow, 0, sizeof(hasFluidBelow));
-    }
-    
-    /// 获取表面 Y
-    int16_t getSurfaceY(int localX, int localZ) const {
-        return surfaceY[localZ * 16 + localX];
-    }
-    
-    /// 设置表面 Y
-    void setSurfaceY(int localX, int localZ, int16_t y) {
-        surfaceY[localZ * 16 + localX] = y;
-    }
-};
+static_assert(sizeof(Cache2DGrid) == 800, "Cache2DGrid must be 800 bytes");
 
 // ============================================================================
 // 完整的垂直存在性数据 (每 Chunk)
@@ -152,28 +180,38 @@ struct alignas(64) FineSurfaceData {
 
 /**
  * @struct VerticalExistenceData
- * @brief 完整的垂直存在性数据结构
+ * @brief 垂直存在性数据结构 (扩展版本)
  * 
- * 包含粗粒度位图和精细表面数据。
- * 总大小约 8.5KB per Chunk。
+ * VE 阶段输出,包含:
+ * - 轻量化 VE 结果 (表面信息等)
+ * - 2D 噪声缓存 (8 种噪声 × 25 采样点)
+ * 
+ * 数据流: VE(GPU) → VerticalExistenceData → ChunkColumn → Section 生成
+ * 
+ * 大小: 864 bytes (16 + 800 + 8 对齐到 64)
  */
 struct alignas(64) VerticalExistenceData {
-    /// 粗粒度存在性位图 (8KB)
-    CoarseExistenceBitmap coarseBitmap;
+    /// 轻量化 VE 结果 (16 bytes) - 表面信息
+    LightweightVEResult lightweightResult;
     
-    /// 精细表面数据 (~512 bytes)
-    FineSurfaceData fineSurface;
+    /// 2D 噪声缓存 (800 bytes) - 预计算的 8 种 2D 噪声
+    Cache2DGrid cache2dGrid;
     
     /// 是否已计算
     bool computed = false;
     
+    /// 填充到 64 字节边界 (16 + 800 + 1 = 817, 对齐到 832)
+    uint8_t _padding[15];
+    
     /// 清空所有数据
     void clear() {
-        coarseBitmap.clear();
-        fineSurface.clear();
+        lightweightResult.clear();
+        cache2dGrid.clear();
         computed = false;
     }
 };
+
+static_assert(sizeof(VerticalExistenceData) == 832, "VerticalExistenceData should be 832 bytes");
 
 } // namespace gpu
 } // namespace crust

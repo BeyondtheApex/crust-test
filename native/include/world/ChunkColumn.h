@@ -30,6 +30,7 @@
 #include "crust_core.h"
 #include "memory/SectionPool.h"
 #include "section/Section.h"  // For GenerationStatus
+#include "gpu/VerticalExistenceMap.h"  // For LightweightVEResult
 #include <cstdint>
 #include <cstring>
 #include <array>
@@ -269,51 +270,109 @@ public:
     // ========================================================================
     
     /**
-     * 设置 VE 预计算的粗粒度存在性
-     * @param sectionY Section Y 坐标 [-128, 127]
-     * @param exists 该 Section 是否检测到有方块
-     */
-    void setCoarseExistence(int sectionY, bool exists);
-    
-    /**
-     * 批量设置 VE 预计算结果 (从 GPU 输出直接写入)
-     * @param mask 4 个 uint64_t 的数组，256 位 Bitmask
-     */
-    void setCoarseExistenceMask(const uint64_t* mask);
-    
-    /**
-     * 检查 Section 是否在 VE 阶段检测到有方块
-     * @param sectionY Section Y 坐标
-     * @return true = 有方块，false = 空
-     */
-    bool hasCoarseExistence(int sectionY) const;
-    
-    /**
-     * 获取粗粒度存在性 Bitmask 指针 (用于快速访问)
-     */
-    const uint64_t* getCoarseExistMask() const { return coarseExistMask_; }
-    
-    /**
-     * 从粗粒度存在性 Bitmask 计算表面 Section Y
-     * @return 最高有方块的 Section Y，无方块返回 MIN_SECTION_Y - 1
-     */
-    int findCoarseSurfaceSectionY() const;
-    
-    /**
-     * 从粗粒度存在性 Bitmask 计算底部 Section Y
-     * @return 最低有方块的 Section Y，无方块返回 MAX_SECTION_Y + 1
-     */
-    int findCoarseBottomSectionY() const;
-    
-    /**
      * 检查 VE 数据是否已计算
      */
-    bool isVEComputed() const { return veComputed_; }
+    bool isVEComputed() const { return veResult_.isValid(); }
     
     /**
-     * 标记 VE 数据已计算
+     * 标记 VE 数据已计算 (通过设置 valid 标志)
      */
-    void markVEComputed() { veComputed_ = true; }
+    void markVEComputed() { veResult_.setValid(true); }
+    
+    /**
+     * 获取轻量化 VE 结果 (只读)
+     * @return LightweightVEResult 引用
+     */
+    const gpu::LightweightVEResult& getVEResult() const { return veResult_; }
+    
+    /**
+     * 获取轻量化 VE 结果 (可写)
+     * @return LightweightVEResult 引用
+     */
+    gpu::LightweightVEResult& getVEResult() { return veResult_; }
+    
+    /**
+     * 设置 VE 结果 (自动标记为有效)
+     * @param result VE 计算结果
+     */
+    void setVEResult(const gpu::LightweightVEResult& result) {
+        veResult_ = result;
+        veResult_.setValid(true);
+    }
+    
+    /**
+     * 获取 VE 预计算的表面 Y 坐标 (方块级)
+     * @return 表面 Y 坐标，未计算返回 0
+     */
+    int16_t getVESurfaceY() const { 
+        return veResult_.isValid() ? veResult_.surfaceY : 0; 
+    }
+    
+    /**
+     * 获取 VE 预计算的 erosion 值（Chunk 中心点）
+     * @return erosion 值
+     */
+    float getVEErosion() const { 
+        // 从 cache2dGrid_ 读取中心点 (2,2) 的 EROSION 噪声
+        return cache2dGrid_.get(gpu::Cache2DGrid::EROSION, 2, 2);
+    }
+    
+    /**
+     * 获取 VE 预计算的 depth 值（Chunk 中心点）
+     * @return depth 值（从 OFFSET 噪声读取）
+     */
+    float getVEDepth() const { 
+        // 从 cache2dGrid_ 读取中心点 (2,2) 的 OFFSET 噪声
+        return cache2dGrid_.get(gpu::Cache2DGrid::OFFSET, 2, 2);
+    }
+    
+    /**
+     * 检查是否为 Deep Dark 区域 (VE 预计算)
+     * @return true = Deep Dark 区域
+     */
+    bool isDeepDarkRegion() const {
+        return veResult_.isValid() && veResult_.isDeepDark();
+    }
+    
+    // ========================================================================
+    // 2D 噪声缓存 (Cache2DGrid) 管理
+    // ========================================================================
+    
+    /**
+     * 获取 2D 噪声缓存 (只读)
+     */
+    const gpu::Cache2DGrid& getCache2DGrid() const { return cache2dGrid_; }
+    
+    /**
+     * 获取 2D 噪声缓存 (可写)
+     */
+    gpu::Cache2DGrid& getCache2DGrid() { return cache2dGrid_; }
+    
+    /**
+     * 设置 2D 噪声缓存
+     */
+    void setCache2DGrid(const gpu::Cache2DGrid& grid) { cache2dGrid_ = grid; }
+    
+    /**
+     * 获取 GPU 缓存槽位
+     * @return 槽位索引,或 -1 表示未分配
+     */
+    int32_t getGpuCacheSlot() const { return gpuCacheSlot_; }
+    
+    /**
+     * 设置 GPU 缓存槽位
+     */
+    void setGpuCacheSlot(int32_t slot) { gpuCacheSlot_ = slot; }
+    
+    /**
+     * 检查是否有 GPU 缓存
+     */
+    bool hasGpuCache() const { return gpuCacheSlot_ >= 0; }
+    
+    /**
+     * 使 GPU 缓存失效 (被 LRU 淘汰时调用)
+     */
+    void invalidateGpuCache() { gpuCacheSlot_ = -1; }
     
     // ========================================================================
     // Section 生成状态管理 (Section 粒度地形生成系统)
@@ -400,8 +459,9 @@ public:
     
     /**
      * 检查 Phase A 元数据是否已计算
+     * (Phase A 通过 VE 阶段完成，使用 veResult_ 判断)
      */
-    bool isPhaseAComputed() const { return phaseAComputed_; }
+    bool isPhaseAComputed() const { return veResult_.isValid(); }
     
     /**
      * 设置表面 Section Y (Phase A 预计算)
@@ -618,12 +678,6 @@ private:
     //    每 bit 表示对应 Section 是否有非空气方块
     uint64_t nonEmptyMask_[BITMASK_LONGS];
     
-    // 2.5 粗粒度存在性 Bitmask (32 字节) - VE 预计算结果
-    //    每 bit 表示该 Section 在 VE 阶段检测到有方块 (density > threshold)
-    //    用于任务分类 (SKY/SURFACE/UNDERGROUND)
-    //    由 GPU VerticalExistence 阶段计算并写入
-    uint64_t coarseExistMask_[BITMASK_LONGS];
-    
     // 3. Section 句柄数组 (1024 字节 = 256 × 4 字节)
     //    内联数组替代原来的两级分页，支持跨进程共享内存访问
     //    sectionHandles_[idx] = Section 句柄 (32位)
@@ -672,12 +726,22 @@ private:
     //     用于快速检查整列是否生成完毕
     uint64_t completedMask_[BITMASK_LONGS];  // 32 bytes
     
-    // 7.4 Phase A 元数据是否已计算
-    bool phaseAComputed_;  // 1 byte (padding will make it larger)
+    // 7.4 轻量化 VE 结果 (16 bytes)
+    //     存储 GPU VE 阶段预计算的 2D 信息
+    //     包含: surfaceY, erosion, depth, flags
+    //     使用 veResult_.isValid() 判断是否已计算
+    gpu::LightweightVEResult veResult_;  // 16 bytes
     
-    // 7.5 VE (VerticalExistence) 预计算是否完成
-    //     当 GPU VE 阶段完成并写入 coarseExistMask_ 后置为 true
-    bool veComputed_;  // 1 byte
+    // 7.5 2D 噪声采样网格缓存 (800 bytes)
+    //     存储 VE 阶段预计算的 8 个 2D 噪声的 5×5 采样网格
+    //     同一列的所有 Section 共享此缓存
+    //     用于 GPU Section 生成时避免重复计算 2D 噪声
+    gpu::Cache2DGrid cache2dGrid_;  // 800 bytes
+    
+    // 7.6 GPU 缓存槽位 (-1 表示未分配)
+    //     当 Section 生成时,如果 gpuCacheSlot_ != -1,直接使用
+    //     否则需要上传 cache2dGrid_ 到 GPU
+    int32_t gpuCacheSlot_ = -1;  // 4 bytes
     
     // ========================================================================
     // 8. Section 生成状态缓存 (调度器专用)
@@ -792,9 +856,6 @@ struct ChunkColumnLayoutValidator {
     static_assert(offsetof(ChunkColumn, nonEmptyMask_) == CRUST_COLUMN_OFFSET_NONEMPTY_MASK,
         "nonEmptyMask_ offset mismatch! Update crust_memory_layout.h");
 
-    static_assert(offsetof(ChunkColumn, coarseExistMask_) == CRUST_COLUMN_OFFSET_COARSE_EXIST_MASK,
-        "coarseExistMask_ offset mismatch! Update crust_memory_layout.h");
-
     static_assert(offsetof(ChunkColumn, sectionHandles_) == CRUST_COLUMN_OFFSET_SECTION_HANDLES,
         "sectionHandles_ offset mismatch! Update crust_memory_layout.h");
 
@@ -819,11 +880,14 @@ struct ChunkColumnLayoutValidator {
     static_assert(offsetof(ChunkColumn, completedMask_) == CRUST_COLUMN_OFFSET_COMPLETED_MASK,
         "completedMask_ offset mismatch! Update crust_memory_layout.h");
 
-    static_assert(offsetof(ChunkColumn, phaseAComputed_) == CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED,
-        "phaseAComputed_ offset mismatch! Update crust_memory_layout.h");
+    static_assert(offsetof(ChunkColumn, veResult_) == CRUST_COLUMN_OFFSET_VE_RESULT,
+        "veResult_ offset mismatch! Update crust_memory_layout.h");
 
-    static_assert(offsetof(ChunkColumn, veComputed_) == CRUST_COLUMN_OFFSET_VE_COMPUTED,
-        "veComputed_ offset mismatch! Update crust_memory_layout.h");
+    static_assert(offsetof(ChunkColumn, cache2dGrid_) == CRUST_COLUMN_OFFSET_CACHE2D_GRID,
+        "cache2dGrid_ offset mismatch! Update crust_memory_layout.h");
+
+    static_assert(offsetof(ChunkColumn, gpuCacheSlot_) == CRUST_COLUMN_OFFSET_GPU_CACHE_SLOT,
+        "gpuCacheSlot_ offset mismatch! Update crust_memory_layout.h");
 
     static_assert(offsetof(ChunkColumn, sectionStatus_) == CRUST_COLUMN_OFFSET_SECTION_STATUS,
         "sectionStatus_ offset mismatch! Update crust_memory_layout.h");

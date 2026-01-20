@@ -387,13 +387,33 @@ struct SplineEntry {
 static_assert(sizeof(SplineEntry) == 8, "SplineEntry must be 8 bytes");
 
 /**
+ * @brief NoiseTypeHint for Cache2D/FlatCache nodes
+ * 
+ * When a Cache2D/FlatCache node references a known 2D noise function,
+ * this hint allows the shader to read from pre-computed SSBO instead
+ * of computing in Phase 1.
+ */
+enum class NoiseTypeHint : uint8_t {
+    TEMPERATURE = 0,       ///< temperature noise
+    HUMIDITY = 1,          ///< vegetation/humidity noise
+    CONTINENTALNESS = 2,   ///< overworld/continents
+    EROSION = 3,           ///< overworld/erosion
+    RIDGES = 4,            ///< overworld/ridges
+    SHIFT_X = 5,           ///< shift_x
+    SHIFT_Z = 6,           ///< shift_z
+    OFFSET = 7,            ///< overworld/offset
+    UNKNOWN = 255          ///< use shared memory fallback
+};
+
+/**
  * @brief Compact IR node representation (48 bytes)
  * 
  * This fixed-size layout enables efficient GPU buffer upload.
  */
 struct alignas(16) IRNode {
     IRNodeType type;
-    uint8_t _pad[3];
+    uint8_t noiseTypeHint; ///< For Cache2D/FlatCache: which standard noise (0-7), or 255 for unknown
+    uint8_t _pad[2];
     
     // Child indices (0xFFFFFFFF = no child)
     uint32_t child1;        // First child or input

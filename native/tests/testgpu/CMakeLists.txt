@@ -5,6 +5,15 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # ============================================================================
+# 多线程编译配置
+# ============================================================================
+if(MSVC)
+    # Visual Studio 使用 /MP 开启多核编译
+    add_compile_options(/MP)
+    message(STATUS "Enabled multi-processor compilation (/MP)")
+endif()
+
+# ============================================================================
 # Vulkan SDK 检测 (仅当作为独立项目构建时)
 # ============================================================================
 if(NOT Vulkan_FOUND)
@@ -101,10 +110,17 @@ set(GPU_SOURCES
     ${NATIVE_ROOT}/src/gpu/gpu_data_packer.cpp
     ${NATIVE_ROOT}/src/gpu/IRGpuExecutor.cpp
     ${NATIVE_ROOT}/src/gpu/PerlinSimplexGpuExecutor.cpp
+    ${NATIVE_ROOT}/src/gpu/SectionGpuExecutor.cpp
+    ${NATIVE_ROOT}/src/gpu/SectionBatchQueue.cpp
+    ${NATIVE_ROOT}/src/gpu/GpuCache2DPool.cpp
+    ${NATIVE_ROOT}/src/gpu/GpuGeneratorContext.cpp
+    ${NATIVE_ROOT}/src/gpu/CompletionTracker.cpp
+    ${NATIVE_ROOT}/src/gpu/RingBufferManager.cpp
     ${NATIVE_ROOT}/src/gpu/biome_bvh.cpp
     ${NATIVE_ROOT}/src/gpu/BiomeBVHGpuExecutor.cpp
     ${NATIVE_ROOT}/src/gpu/VerticalExistenceGpuExecutor.cpp
-    ${NATIVE_ROOT}/src/gpu/AquiferGpuExecutor.cpp
+    ${NATIVE_ROOT}/src/gpu/GpuRegionCache2DPool.cpp
+    ${NATIVE_ROOT}/src/gpu/SectionSchedulingHelper.cpp
     ${NATIVE_ROOT}/src/Logger.cpp
     ${NATIVE_ROOT}/src/generator/density_ir.cpp
 )
@@ -119,6 +135,7 @@ set(TEST_SOURCES
     test_gpu_ir_export.cpp
     test_biome_bvh.cpp
     test_vertical_existence.cpp
+    test_section_gpu_executor.cpp
 )
 
 # ============================================================================
@@ -143,6 +160,13 @@ target_link_libraries(gpu_tests
     VulkanMemoryAllocator
     glm
 )
+
+# 链接 mimalloc（如果父项目启用了 CRUST_USE_MIMALLOC）
+if(TARGET mimalloc-static)
+    target_link_libraries(gpu_tests mimalloc-static)
+    target_compile_definitions(gpu_tests PRIVATE CRUST_USE_MIMALLOC)
+    message(STATUS "gpu_tests: Linking with mimalloc")
+endif()
 
 # Shaderc
 find_library(SHADERC_LIB shaderc_combined 

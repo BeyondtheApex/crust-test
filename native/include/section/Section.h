@@ -75,6 +75,80 @@ inline const char* getGenerationStatusName(GenerationStatus status) {
 }
 
 /**
+ * Section 任务类型 (VE 分类结果)
+ * 
+ * 由 Java 端 SectionTaskClassifier 在 VE 完成后写入 Section 内存。
+ * Native 端 SectionQueue 根据此类型决定处理策略。
+ * 
+ * =============================================================================
+ * 简化设计原则 (Phase 1 - 与原版一致)
+ * =============================================================================
+ * 
+ * **首要目标**: 确保与 Minecraft 原版生成结果完全一致。
+ * 
+ * 原版 NoiseBasedChunkGenerator.doFill() 对每个 Cell 都执行完整的密度计算，
+ * 没有跳过任何 Section。因此我们简化为两种类型：
+ * 
+ * - NORMAL (1): 完整计算，与原版一致
+ * - NORMAL_WITH_STRUCT (2): 完整计算 + Beardifier 结构调整
+ * 
+ * =============================================================================
+ * 保留的扩展架构 (Phase 2 - 性能优化)
+ * =============================================================================
+ * 
+ * 以下优化类型保留架构，但当前不使用（值设为 NORMAL 的别名）：
+ * 
+ * - SKY: 高空填充空气（需验证无浮岛结构时才能启用）
+ * - DEEP_UNDERGROUND: 深层简化 Aquifer（需验证 Y < -54 时熔岩逻辑）
+ * 
+ * 值定义:
+ * - UNCLASSIFIED (0): 未分类，需要触发 VE 预计算
+ * - NORMAL (1): 完整处理（与原版一致）
+ * - NORMAL_WITH_STRUCT (2): 完整处理 + Beardifier
+ * 
+ * [RESERVED for future optimization]
+ * - SKY (3): 天空区域优化
+ * - DEEP_UNDERGROUND (4): 深层地下优化
+ */
+enum class SectionTaskType : uint8_t {
+    UNCLASSIFIED = 0,           // 未分类，需要触发 VE
+    NORMAL = 1,                 // 完整处理（与原版一致）
+    NORMAL_WITH_STRUCT = 2,     // 完整处理 + Beardifier
+    
+    // === 保留的优化类型（Phase 2）===
+    SKY = 3,                    // [RESERVED] 天空区域优化
+    DEEP_UNDERGROUND = 4        // [RESERVED] 深层地下优化
+};
+
+/**
+ * 检查 Section 是否已被 VE 分类
+ */
+inline bool isSectionClassified(SectionTaskType type) {
+    return type != SectionTaskType::UNCLASSIFIED;
+}
+
+/**
+ * 检查 Section 是否需要 Beardifier (结构处理)
+ */
+inline bool needsBeardifier(SectionTaskType type) {
+    return type == SectionTaskType::NORMAL_WITH_STRUCT;
+}
+
+/**
+ * 获取任务类型名称 (用于调试)
+ */
+inline const char* getSectionTaskTypeName(SectionTaskType type) {
+    switch (type) {
+        case SectionTaskType::UNCLASSIFIED: return "UNCLASSIFIED";
+        case SectionTaskType::NORMAL: return "NORMAL";
+        case SectionTaskType::NORMAL_WITH_STRUCT: return "NORMAL_WITH_STRUCT";
+        case SectionTaskType::SKY: return "SKY";
+        case SectionTaskType::DEEP_UNDERGROUND: return "DEEP_UNDERGROUND";
+        default: return "UNKNOWN";
+    }
+}
+
+/**
  * Section 存储单元
  * 
  * 内存布局 (64 字节头部):
@@ -86,7 +160,7 @@ inline const char* getGenerationStatusName(GenerationStatus status) {
  * [0x14] version         (4 字节) - 乐观并发版本号
  * [0x18] dominant_biome  (2 字节)
  * [0x1A] generationStatus (1 字节) - Section 生成状态 (ChunkStatus.index)
- * [0x1B] reserved        (1 字节)
+ * [0x1B] taskType        (1 字节) - Section 任务类型 (VE 分类后写入)
  * [0x1C] unified_complex_id (4 字节) - 统一复杂数据索引
  * [0x20] reserved2       (32 字节) - 预留给 LOD 扩展
  * 
@@ -445,6 +519,22 @@ public:
         return false;
     }
     
+    // ========================================================================
+    // 任务类型访问 (VE 分类结果)
+    // ========================================================================
+    
+    /** 获取任务类型 */
+    SectionTaskType getTaskType() const { return task_type_; }
+    
+    /** 设置任务类型 (由 Java 端 VE 完成回调写入) */
+    void setTaskType(SectionTaskType type) { task_type_ = type; }
+    
+    /** 检查是否已被 VE 分类 */
+    bool isClassified() const { return isSectionClassified(task_type_); }
+    
+    /** 检查是否需要 Beardifier (结构处理) */
+    bool needsBeardifier() const { return crust::needsBeardifier(task_type_); }
+    
     /** 检查是否完全生成 */
     bool isFullyGenerated() const { 
         return generation_status_ == GenerationStatus::FULL; 
@@ -504,7 +594,7 @@ private:
     // 偏移 0x14: version (4 字节)
     // 偏移 0x18: dominant_biome_id (2 字节)
     // 偏移 0x1A: generation_status_ (1 字节) - Section 生成状态
-    // 偏移 0x1B: reserved_ (1 字节)
+    // 偏移 0x1B: task_type_ (1 字节) - Section 任务类型
     // 偏移 0x1C: unified_complex_id_ (4 字节) - 统一复杂数据索引
     // 偏移 0x20: reserved2_ (32 字节) - 预留给 LOD 扩展
     // 总计: 64 字节
@@ -537,8 +627,14 @@ private:
     /** Section 生成状态 (与 Java ChunkStatus.index 对应) */
     GenerationStatus generation_status_;
     
-    /** 保留 (1 字节) */
-    uint8_t reserved_;
+    /** 
+     * Section 任务类型 (VE 分类结果)
+     * - UNCLASSIFIED (0): 未分类，需要触发 VE
+     * - SKY ~ UNDERGROUND_STRUCT: 已分类，直接处理
+     * 
+     * 由 Java 端 SectionTaskClassifier 在 VE 完成后写入
+     */
+    SectionTaskType task_type_;
     
     /** 统一复杂数据 ID (指向 UnifiedComplexDataStore) */
     uint32_t unified_complex_id_;
@@ -606,8 +702,8 @@ public:
             "dominant_biome_id_ must be at offset 0x18 (24 bytes)");
         static_assert(offsetof(Section, generation_status_) == 0x1A, 
             "generation_status_ must be at offset 0x1A (26 bytes)");
-        static_assert(offsetof(Section, reserved_) == 0x1B, 
-            "reserved_ must be at offset 0x1B (27 bytes)");
+        static_assert(offsetof(Section, task_type_) == 0x1B, 
+            "task_type_ must be at offset 0x1B (27 bytes)");
         static_assert(offsetof(Section, unified_complex_id_) == 0x1C,
             "unified_complex_id_ must be at offset 0x1C (28 bytes)");
         static_assert(offsetof(Section, reserved2_) == 0x20,

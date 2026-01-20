@@ -18,6 +18,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -76,6 +77,18 @@ public class DensityFunctionSerializer {
     private static final byte NODE_BEARDIFIER = 50;
     private static final byte NODE_REFERENCE = 51;
     
+    // NoiseTypeHint constants for Cache2D/FlatCache nodes
+    // These allow the shader to read from pre-computed SSBO instead of Phase 1 computation
+    private static final byte NOISE_HINT_TEMPERATURE = 0;
+    private static final byte NOISE_HINT_HUMIDITY = 1;      // vegetation
+    private static final byte NOISE_HINT_CONTINENTALNESS = 2;
+    private static final byte NOISE_HINT_EROSION = 3;
+    private static final byte NOISE_HINT_RIDGES = 4;
+    private static final byte NOISE_HINT_SHIFT_X = 5;
+    private static final byte NOISE_HINT_SHIFT_Z = 6;
+    private static final byte NOISE_HINT_OFFSET = 7;
+    private static final byte NOISE_HINT_UNKNOWN = (byte)255;
+    
     private static final int MAGIC = 0x52494443; // 'CDIR'
     private static final int VERSION = 6;  // v6: includes BiomeSearchTree support
     private static final int NO_CHILD = 0xFFFFFFFF;
@@ -86,6 +99,11 @@ public class DensityFunctionSerializer {
     private final List<SplineEntry> splines = new ArrayList<>();
     private final Map<DensityFunction, Integer> functionToIndex = new HashMap<>();
     private final Map<Double, Integer> constantCache = new HashMap<>();  // Cache for constant values
+    
+    // NoiseRouter semantic mapping - uses identity comparison, not equals()
+    // This maps DensityFunction instances from NoiseRouter fields to their known noise types.
+    // Built by analyzeNoiseRouter() before serialization.
+    private final IdentityHashMap<DensityFunction, Byte> noiseRouterSemantics = new IdentityHashMap<>();
     
     // Full noise data for accurate CPU/GPU evaluation
     private final List<NormalNoiseFullData> noiseFullData = new ArrayList<>();
@@ -227,8 +245,153 @@ public class DensityFunctionSerializer {
         }
     }
     
+    // ============================================================================
+    // NoiseRouter Semantic Analysis
+    // ============================================================================
+    
     /**
-     * Serialize a DensityFunction tree to binary format
+     * Analyze NoiseRouter structure to build semantic mappings for noise types.
+     * 
+     * This method should be called before serializing any DensityFunction that
+     * may reference NoiseRouter fields (e.g., finalDensity, temperature, etc.).
+     * 
+     * The analysis walks the NoiseRouter's 8 relevant 2D noise fields and marks
+     * any Cache2D/FlatCache nodes with their semantic type. This allows the GPU
+     * compiler to read pre-computed values from the Cache2D SSBO instead of
+     * recomputing them.
+     * 
+     * @param router The NoiseRouter to analyze
+     */
+    public void analyzeNoiseRouter(NoiseRouter router) {
+        noiseRouterSemantics.clear();
+        
+        // Mark the 8 known 2D noise types from NoiseRouter
+        // These correspond to Cache2DGrid::NoiseIndex in C++
+        markNoiseRouterField(router.temperature(), NOISE_HINT_TEMPERATURE);
+        markNoiseRouterField(router.vegetation(), NOISE_HINT_HUMIDITY);
+        markNoiseRouterField(router.continents(), NOISE_HINT_CONTINENTALNESS);
+        markNoiseRouterField(router.erosion(), NOISE_HINT_EROSION);
+        markNoiseRouterField(router.ridges(), NOISE_HINT_RIDGES);
+        
+        // For shift_x/z, we need to find them within the shifted noise functions
+        // They are typically wrapped as: flatCache(cache2d(shiftA/B(...)))
+        findAndMarkShiftFunctions(router);
+        
+        // Offset is typically part of depth, but may have its own cache
+        // depth = yClampedGradient + offset, where offset uses splines
+        markOffsetFromDepth(router.depth());
+        
+        LOGGER.debug("[DensitySerializer] Analyzed NoiseRouter: {} semantic mappings", 
+                     noiseRouterSemantics.size());
+    }
+    
+    /**
+     * Mark a NoiseRouter field's innermost cached function with a noise type hint.
+     * 
+     * Walks through HolderHolder and Marker wrappers to find the actual cached content.
+     */
+    private void markNoiseRouterField(DensityFunction func, byte noiseHint) {
+        DensityFunction unwrapped = unwrapToCache(func);
+        if (unwrapped != null) {
+            noiseRouterSemantics.put(unwrapped, noiseHint);
+        }
+    }
+    
+    /**
+     * Unwrap a DensityFunction to find the innermost Cache2D or FlatCache marker.
+     * Returns the wrapped content of that marker, or null if no cache marker found.
+     */
+    private DensityFunction unwrapToCache(DensityFunction func) {
+        if (func == null) return null;
+        
+        // Unwrap HolderHolder
+        if (func instanceof DensityFunctions.HolderHolder hh) {
+            return unwrapToCache(hh.function().value());
+        }
+        
+        // Found a cache marker - return its wrapped content
+        if (func instanceof DensityFunctions.Marker m) {
+            var type = m.type();
+            if (type == DensityFunctions.Marker.Type.Cache2D || 
+                type == DensityFunctions.Marker.Type.FlatCache) {
+                // Return the wrapped function - this is what we want to mark
+                return m.wrapped();
+            }
+            // Other marker types (Interpolated, etc.) - continue unwrapping
+            return unwrapToCache(m.wrapped());
+        }
+        
+        // No cache marker found at this level
+        return null;
+    }
+    
+    /**
+     * Find and mark shift_x/z functions from NoiseRouter's temperature/vegetation.
+     * 
+     * Shift functions are typically structured as:
+     *   temperature = shiftedNoise2d(shiftX, shiftZ, scale, noiseParams)
+     * where shiftX/Z are flatCache(cache2d(shiftA/B(...)))
+     */
+    private void findAndMarkShiftFunctions(NoiseRouter router) {
+        // Try to find shift functions from temperature (they're shared)
+        findShiftInShiftedNoise(router.temperature());
+    }
+    
+    /**
+     * Find shift functions within a ShiftedNoise2d structure.
+     */
+    private void findShiftInShiftedNoise(DensityFunction func) {
+        if (func == null) return;
+        
+        // Unwrap HolderHolder
+        if (func instanceof DensityFunctions.HolderHolder hh) {
+            findShiftInShiftedNoise(hh.function().value());
+            return;
+        }
+        
+        // Unwrap cache markers
+        if (func instanceof DensityFunctions.Marker m) {
+            findShiftInShiftedNoise(m.wrapped());
+            return;
+        }
+        
+        // Look for ShiftedNoise2d
+        if (func instanceof DensityFunctions.ShiftedNoise2d sn) {
+            // The shiftX and shiftZ are the first two arguments
+            DensityFunction shiftX = sn.shiftX();
+            DensityFunction shiftZ = sn.shiftZ();
+            
+            // Mark them
+            DensityFunction unwrappedX = unwrapToCache(shiftX);
+            DensityFunction unwrappedZ = unwrapToCache(shiftZ);
+            
+            if (unwrappedX != null) {
+                noiseRouterSemantics.put(unwrappedX, NOISE_HINT_SHIFT_X);
+            }
+            if (unwrappedZ != null) {
+                noiseRouterSemantics.put(unwrappedZ, NOISE_HINT_SHIFT_Z);
+            }
+        }
+    }
+    
+    /**
+     * Mark offset from the depth function.
+     * 
+     * Depth is typically: yClampedGradient + offset
+     * Offset uses splines based on continents/erosion/ridges.
+     */
+    private void markOffsetFromDepth(DensityFunction depth) {
+        // This is more complex - offset may be deeply nested
+        // For now, we rely on the path-based fallback for offset
+        // TODO: Implement proper offset detection if needed
+    }
+    
+    /**
+     * Serialize a DensityFunction tree to binary format.
+     * 
+     * NOTE: For best results when serializing NoiseRouter-related functions
+     * (like finalDensity), call analyzeNoiseRouter() first or use
+     * serialize(root, router) overload.
      */
     public byte[] serialize(DensityFunction root) {
         nodes.clear();
@@ -243,10 +406,28 @@ public class DensityFunctionSerializer {
         splines.clear();
         functionToIndex.clear();
         constantCache.clear();  // Clear constant cache too
+        // NOTE: Do NOT clear noiseRouterSemantics here - it may have been
+        // set by analyzeNoiseRouter() before this call
         
         int rootIndex = serializeNode(root);
         
         return buildBinary(rootIndex, root.minValue(), root.maxValue());
+    }
+    
+    /**
+     * Serialize a DensityFunction tree to binary format with NoiseRouter context.
+     * 
+     * This overload first analyzes the NoiseRouter to build semantic mappings,
+     * ensuring Cache2D/FlatCache nodes are correctly identified regardless of
+     * their path names.
+     * 
+     * @param root The root DensityFunction to serialize
+     * @param router The NoiseRouter context for semantic analysis
+     * @return Binary IR data
+     */
+    public byte[] serialize(DensityFunction root, NoiseRouter router) {
+        analyzeNoiseRouter(router);
+        return serialize(root);
     }
     
     /**
@@ -288,9 +469,17 @@ public class DensityFunctionSerializer {
     }
     
     /**
-     * Serialize the entire NoiseRouter
+     * Serialize the entire NoiseRouter.
+     * 
+     * This method first analyzes the NoiseRouter structure to build semantic
+     * mappings, then serializes each field. The semantic analysis ensures that
+     * Cache2D/FlatCache nodes are correctly identified regardless of their
+     * path names (important for data pack compatibility).
      */
     public Map<String, byte[]> serializeNoiseRouter(NoiseRouter router) {
+        // Build semantic mappings FIRST, before any serialization
+        analyzeNoiseRouter(router);
+        
         Map<String, byte[]> result = new HashMap<>();
         
         result.put("barrier", serialize(router.barrierNoise()));
@@ -519,8 +708,14 @@ public class DensityFunctionSerializer {
         else if (func instanceof DensityFunctions.MarkerOrMarked m) {
             switch (m.type()) {
                 case Interpolated -> node.type = NODE_INTERPOLATED;
-                case FlatCache -> node.type = NODE_FLAT_CACHE;
-                case Cache2D -> node.type = NODE_CACHE_2D;
+                case FlatCache -> {
+                    node.type = NODE_FLAT_CACHE;
+                    node.noiseTypeHint = identifyNoiseTypeHint(m.wrapped());
+                }
+                case Cache2D -> {
+                    node.type = NODE_CACHE_2D;
+                    node.noiseTypeHint = identifyNoiseTypeHint(m.wrapped());
+                }
                 case CacheOnce -> node.type = NODE_CACHE_ONCE;
                 case CacheAllInCell -> node.type = NODE_CACHE_ALL_IN_CELL;
             }
@@ -1010,6 +1205,7 @@ public class DensityFunctionSerializer {
      */
     private static class IRNode {
         byte type;
+        byte noiseTypeHint = (byte)255; // 0-7 = known noise, 255 = unknown
         int child1 = NO_CHILD;
         int child2 = NO_CHILD;
         int child3 = NO_CHILD;
@@ -1030,8 +1226,8 @@ public class DensityFunctionSerializer {
             int startPos = buf.position();
             
             buf.put(type);
+            buf.put(noiseTypeHint); // For Cache2D/FlatCache: which standard noise
             buf.put((byte)0); // padding
-            buf.put((byte)0);
             buf.put((byte)0);
             
             buf.putInt(child1);
@@ -1471,5 +1667,99 @@ public class DensityFunctionSerializer {
             // 6 * 16 (parameters) + 8 (offset) + 4 (biomeId) + 4 (padding) = 112 bytes
             return 112;
         }
+    }
+    
+    /**
+     * Identify the noise type hint for a Cache2D/FlatCache node by checking
+     * if its wrapped function references a known standard noise.
+     * 
+     * Priority:
+     * 1. Check noiseRouterSemantics (identity-based, from analyzeNoiseRouter)
+     * 2. Fall back to path-based matching (for compatibility)
+     * 
+     * @param wrapped The wrapped DensityFunction inside the cache node
+     * @return The noise type hint (0-7 for known types, 255 for unknown)
+     */
+    private byte identifyNoiseTypeHint(DensityFunction wrapped) {
+        // Priority 1: Check semantic mapping (identity-based)
+        // This is the most reliable method when analyzeNoiseRouter() was called
+        Byte semanticHint = noiseRouterSemantics.get(wrapped);
+        if (semanticHint != null) {
+            return semanticHint;
+        }
+        
+        // Priority 2: Unwrap and recurse
+        // Unwrap HolderHolder to get the actual function and its key
+        if (wrapped instanceof DensityFunctions.HolderHolder hh) {
+            // First check if the inner value has a semantic mapping
+            Byte innerHint = noiseRouterSemantics.get(hh.function().value());
+            if (innerHint != null) {
+                return innerHint;
+            }
+            
+            // Fall back to path-based matching
+            var keyOpt = hh.function().unwrapKey();
+            if (keyOpt.isPresent()) {
+                String path = keyOpt.get().location().getPath();
+                return matchPathToNoiseHint(path);
+            }
+            // If no key, check the inner value
+            return identifyNoiseTypeHint(hh.function().value());
+        }
+        
+        // For Cache2D wrapping another cache or marker, recurse
+        if (wrapped instanceof DensityFunctions.MarkerOrMarked m) {
+            // Check semantic mapping for wrapped content
+            Byte markerHint = noiseRouterSemantics.get(m.wrapped());
+            if (markerHint != null) {
+                return markerHint;
+            }
+            return identifyNoiseTypeHint(m.wrapped());
+        }
+        
+        // Unknown structure
+        return NOISE_HINT_UNKNOWN;
+    }
+    
+    /**
+     * Match a ResourceKey path to a known noise type hint.
+     */
+    private byte matchPathToNoiseHint(String path) {
+        // Check for exact matches first
+        if (path.equals("shift_x")) return NOISE_HINT_SHIFT_X;
+        if (path.equals("shift_z")) return NOISE_HINT_SHIFT_Z;
+        if (path.equals("temperature")) return NOISE_HINT_TEMPERATURE;
+        if (path.equals("vegetation")) return NOISE_HINT_HUMIDITY;
+        
+        // Check for overworld/* patterns
+        if (path.equals("overworld/continents")) return NOISE_HINT_CONTINENTALNESS;
+        if (path.equals("overworld/erosion")) return NOISE_HINT_EROSION;
+        if (path.equals("overworld/ridges")) return NOISE_HINT_RIDGES;
+        if (path.equals("overworld/offset")) return NOISE_HINT_OFFSET;
+        
+        // Check for large biomes variants (they use the same noise type)
+        if (path.equals("overworld_large_biomes/continents")) return NOISE_HINT_CONTINENTALNESS;
+        if (path.equals("overworld_large_biomes/erosion")) return NOISE_HINT_EROSION;
+        
+        // Check for noise_router paths
+        if (path.equals("overworld/noise_router/continents")) return NOISE_HINT_CONTINENTALNESS;
+        if (path.equals("overworld/noise_router/erosion")) return NOISE_HINT_EROSION;
+        if (path.equals("overworld/noise_router/ridges")) return NOISE_HINT_RIDGES;
+        if (path.equals("overworld/noise_router/temperature")) return NOISE_HINT_TEMPERATURE;
+        if (path.equals("overworld/noise_router/vegetation")) return NOISE_HINT_HUMIDITY;
+        
+        // Check if path contains key noise names (fallback)
+        if (path.contains("/temperature") || path.endsWith("temperature")) 
+            return NOISE_HINT_TEMPERATURE;
+        if (path.contains("/vegetation") || path.endsWith("vegetation")) 
+            return NOISE_HINT_HUMIDITY;
+        if (path.contains("/continents") && !path.contains("effective")) 
+            return NOISE_HINT_CONTINENTALNESS;
+        if (path.contains("/erosion") && !path.contains("base")) 
+            return NOISE_HINT_EROSION;
+        if (path.contains("/ridges")) 
+            return NOISE_HINT_RIDGES;
+        
+        return NOISE_HINT_UNKNOWN;
     }
 }

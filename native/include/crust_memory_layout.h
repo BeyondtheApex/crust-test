@@ -31,17 +31,15 @@
 // │ Offset 0:    world_                  8 bytes (World* 指针)      │
 // │ Offset 8:    existsMask_[4]         32 bytes (4 × uint64_t)     │
 // │ Offset 40:   nonEmptyMask_[4]       32 bytes (4 × uint64_t)     │
-// │ Offset 72:   coarseExistMask_[4]    32 bytes (4 × uint64_t)     │
-// │              VE 预计算结果，用于 Section 任务分类                │
-// │ Offset 104:  sectionHandles_[256] 1024 bytes (256 × uint32_t)   │
+// │ Offset 72:   sectionHandles_[256] 1024 bytes (256 × uint32_t)   │
 // │              内联句柄数组，支持跨进程共享内存访问                 │
-// │ Offset 1128: chunkX_                 4 bytes (int32_t)          │
-// │ Offset 1132: chunkZ_                 4 bytes (int32_t)          │
-// │ Offset 1136: sectionCount_           2 bytes (int16_t)          │
-// │ Offset 1138: cachedTopY_             2 bytes (int16_t)          │
-// │ Offset 1140: cachedBottomY_          2 bytes (int16_t)          │
-// │ Offset 1142: flags_                  2 bytes (uint16_t)         │
-// │ Offset 1144: [padding]               8 bytes (对齐到 1152)      │
+// │ Offset 1096: chunkX_                 4 bytes (int32_t)          │
+// │ Offset 1100: chunkZ_                 4 bytes (int32_t)          │
+// │ Offset 1104: sectionCount_           2 bytes (int16_t)          │
+// │ Offset 1106: cachedTopY_             2 bytes (int16_t)          │
+// │ Offset 1108: cachedBottomY_          2 bytes (int16_t)          │
+// │ Offset 1110: flags_                  2 bytes (uint16_t)         │
+// │ Offset 1112: [padding]              40 bytes (对齐到 1152)      │
 // ├─────────────────────────────────────────────────────────────────┤
 // │ Offset 1152: heightmapData_[1024] 2048 bytes (alignas(64))      │
 // │              - WORLD_SURFACE:       offset 1152, 256 int16_t    │
@@ -52,9 +50,9 @@
 // │ Offset 3200: surfaceSectionY_[16][16]  256 bytes (int8_t)       │
 // │ Offset 3456: needsGenerationMask_[4]    32 bytes (uint64_t)     │
 // │ Offset 3488: completedMask_[4]          32 bytes (uint64_t)     │
-// │ Offset 3520: phaseAComputed_             1 byte  (bool)         │
-// │ Offset 3521: veComputed_                 1 byte  (bool)         │
-// │ Offset 3522: [padding]                  62 bytes (对齐到 3584)  │
+// │ Offset 3520: veResult_                  16 bytes (LightweightVE)│
+// │              包含 surfaceY, erosion, depth, flags               │
+// │ Offset 3536: [padding]                  48 bytes (对齐到 3584)  │
 // ├─────────────────────────────────────────────────────────────────┤
 // │ Offset 3584: sectionStatus_[256]       256 bytes (调度器缓存)   │
 // │              每字节 = GenerationStatus，索引 = sectionY + 128   │
@@ -70,23 +68,22 @@
 // Bitmask 区域 (注意: 相对于对象起始的偏移量)
 #define CRUST_COLUMN_OFFSET_EXISTS_MASK          8    // uint64_t[4]
 #define CRUST_COLUMN_OFFSET_NONEMPTY_MASK       40    // uint64_t[4]
-#define CRUST_COLUMN_OFFSET_COARSE_EXIST_MASK   72    // uint64_t[4], VE 预计算结果
 #define CRUST_COLUMN_SIZE_BITMASK               32    // 每个 bitmask 32 字节
 
 // Section 句柄数组 (内联，支持跨进程共享内存访问)
-#define CRUST_COLUMN_OFFSET_SECTION_HANDLES    104    // uint32_t[256], 1024 bytes
+#define CRUST_COLUMN_OFFSET_SECTION_HANDLES     72    // uint32_t[256], 1024 bytes
 #define CRUST_COLUMN_SECTION_HANDLES_COUNT     256
 #define CRUST_COLUMN_SECTION_HANDLES_SIZE     1024
 
 // 坐标区域
-#define CRUST_COLUMN_OFFSET_CHUNK_X           1128    // int32_t
-#define CRUST_COLUMN_OFFSET_CHUNK_Z           1132    // int32_t
+#define CRUST_COLUMN_OFFSET_CHUNK_X           1096    // int32_t
+#define CRUST_COLUMN_OFFSET_CHUNK_Z           1100    // int32_t
 
 // 统计缓存区域
-#define CRUST_COLUMN_OFFSET_SECTION_COUNT     1136    // int16_t
-#define CRUST_COLUMN_OFFSET_CACHED_TOP_Y      1138    // int16_t
-#define CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y   1140    // int16_t
-#define CRUST_COLUMN_OFFSET_FLAGS             1142    // uint16_t
+#define CRUST_COLUMN_OFFSET_SECTION_COUNT     1104    // int16_t
+#define CRUST_COLUMN_OFFSET_CACHED_TOP_Y      1106    // int16_t
+#define CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y   1108    // int16_t
+#define CRUST_COLUMN_OFFSET_FLAGS             1110    // uint16_t
 
 // 高度图区域 (4种类型，每种256个int16_t)
 // 注: alignas(64) 使高度图从 1152 开始，恰好在 64 字节边界
@@ -101,12 +98,25 @@
 #define CRUST_COLUMN_OFFSET_SURFACE_SECTION_Y  3200   // int8_t[16][16], 256 bytes
 #define CRUST_COLUMN_OFFSET_NEEDS_GEN_MASK     3456   // uint64_t[4], 32 bytes
 #define CRUST_COLUMN_OFFSET_COMPLETED_MASK     3488   // uint64_t[4], 32 bytes
-#define CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED   3520   // bool (1 byte)
-#define CRUST_COLUMN_OFFSET_VE_COMPUTED        3521   // bool (1 byte), VE 预计算完成标记
+
+// VE 轻量化结果 (16 bytes, alignas(16))
+// completedMask_(3488) + 32 = 3520，已 16 对齐
+#define CRUST_COLUMN_OFFSET_VE_RESULT          3520   // LightweightVEResult (16 bytes)
+#define CRUST_COLUMN_VE_RESULT_SIZE              16   // sizeof(LightweightVEResult)
+
+// Cache2D 网格 (800 bytes) - VE 预计算的 8 种 2D 噪声的 5×5 采样
+// veResult_(3520) + 16 = 3536
+#define CRUST_COLUMN_OFFSET_CACHE2D_GRID       3536   // Cache2DGrid (800 bytes)
+#define CRUST_COLUMN_CACHE2D_GRID_SIZE          800   // sizeof(Cache2DGrid)
+
+// GPU 缓存槽位 (4 bytes)
+// cache2dGrid_(3536) + 800 = 4336
+#define CRUST_COLUMN_OFFSET_GPU_CACHE_SLOT     4336   // int32_t (4 bytes)
 
 // Section 状态缓存区域 (调度器专用)
 // Java 调度器可通过 FFM 直接读取此连续数组
-#define CRUST_COLUMN_OFFSET_SECTION_STATUS     3584   // uint8_t[256], 256 bytes
+// gpuCacheSlot_(4336) + 4 = 4340，alignas(64) 对齐到 4352
+#define CRUST_COLUMN_OFFSET_SECTION_STATUS     4352   // uint8_t[256], 256 bytes
 #define CRUST_COLUMN_SECTION_STATUS_COUNT       256   // 每个 Section 一个字节
 
 // ============================================================================
@@ -213,5 +223,55 @@
 // sectionHandles_[index] = Section 句柄
 // index = sectionY + 128 (范围 0~255)
 // 内联数组设计，支持跨进程共享内存访问
+
+// ============================================================================
+// VE 请求队列内存布局 (Java 直接写入，Native 后台线程读取)
+// ============================================================================
+//
+// 设计原则：
+//   - Java 通过 FFM 直接写入请求队列 (无函数调用)
+//   - Native 后台线程轮询队列，执行 GPU 计算
+//   - GPU 完成后直接写入 ChunkColumn.veResult_ (16 bytes)
+//   - Java 读取 ChunkColumn.veResult_.flags & VE_FLAG_VALID 判断完成
+//
+// 内存布局 (每个 World 一个队列):
+// ┌─────────────────────────────────────────────────────────────────┐
+// │ VEQueueHeader (64 bytes, cache-line aligned)                    │
+// │   [0x00] writeIndex    : uint32_t (Java 写，原子操作)           │
+// │   [0x04] readIndex     : uint32_t (Native 读，原子操作)         │
+// │   [0x08] capacity      : uint32_t (队列容量)                    │
+// │   [0x0C] worldId       : int32_t  (世界 ID)                     │
+// │   [0x10] flags         : uint32_t (状态标志)                    │
+// │   [0x14] reserved      : 44 bytes (对齐到 64)                   │
+// ├─────────────────────────────────────────────────────────────────┤
+// │ VERequest[0..capacity-1] (每个 16 bytes)                        │
+// │   [0x00] chunkX        : int32_t                                │
+// │   [0x04] chunkZ        : int32_t                                │
+// │   [0x08] columnPtr     : uint64_t (ChunkColumn 地址)            │
+// └─────────────────────────────────────────────────────────────────┘
+
+// VE 队列 Header 偏移量
+#define CRUST_VE_QUEUE_HEADER_SIZE              64
+#define CRUST_VE_QUEUE_OFFSET_WRITE_INDEX        0    // uint32_t (atomic)
+#define CRUST_VE_QUEUE_OFFSET_READ_INDEX         4    // uint32_t (atomic)
+#define CRUST_VE_QUEUE_OFFSET_CAPACITY           8    // uint32_t
+#define CRUST_VE_QUEUE_OFFSET_WORLD_ID          12    // int32_t
+#define CRUST_VE_QUEUE_OFFSET_FLAGS             16    // uint32_t
+
+// VE 队列标志位
+#define CRUST_VE_QUEUE_FLAG_ACTIVE              0x01  // 队列激活
+#define CRUST_VE_QUEUE_FLAG_SHUTDOWN            0x02  // 正在关闭
+
+// VE Request 偏移量
+#define CRUST_VE_REQUEST_SIZE                   16    // 每个请求 16 bytes
+#define CRUST_VE_REQUEST_OFFSET_CHUNK_X          0    // int32_t
+#define CRUST_VE_REQUEST_OFFSET_CHUNK_Z          4    // int32_t
+#define CRUST_VE_REQUEST_OFFSET_COLUMN_PTR       8    // uint64_t
+
+// VE 队列默认容量
+#define CRUST_VE_QUEUE_DEFAULT_CAPACITY       1024    // 支持 1024 个并发请求
+
+// VE 请求数组起始偏移 (从 Header 后开始)
+#define CRUST_VE_QUEUE_REQUESTS_OFFSET          64    // = HEADER_SIZE
 
 #endif // CRUST_MEMORY_LAYOUT_H

@@ -75,7 +75,8 @@ public class CrustMemory {
      * [0x10] data_handle_    (4 字节) - SectionData 句柄 (非指针!)
      * [0x14] version         (4 字节) - 乐观并发版本号
      * [0x18] dominant_biome  (2 字节)
-     * [0x1A] reserved        (2 字节)
+     * [0x1A] generation_status (1 字节) - 生成状态
+     * [0x1B] task_type       (1 字节) - VE 分类任务类型
      * [0x1C] unified_complex_id (4 字节)
      * [0x20] reserved2       (32 字节)
      */
@@ -90,8 +91,19 @@ public class CrustMemory {
     public static final int SECTION_OFFSET_VERSION = 0x14;          // version (4 字节)
     public static final int SECTION_OFFSET_DOMINANT_BIOME = 0x18;   // (2 字节)
     public static final int SECTION_OFFSET_GENERATION_STATUS = 0x1A; // (1 字节) - 生成状态
-    public static final int SECTION_OFFSET_RESERVED = 0x1B;         // (1 字节)
+    public static final int SECTION_OFFSET_TASK_TYPE = 0x1B;        // (1 字节) - VE 分类任务类型
     public static final int SECTION_OFFSET_UNIFIED_COMPLEX_ID = 0x1C; // (4 字节)
+    
+    /**
+     * SectionTaskType 枚举值 (对应 C++ SectionTaskType)
+     * 由 VE 分类后写入 Section 的 [0x1B] 位置
+     */
+    public static final int TASK_TYPE_UNCLASSIFIED = 0;       // 未分类，需要触发 VE
+    public static final int TASK_TYPE_SKY = 1;                // 天空区域，跳过 NOISE
+    public static final int TASK_TYPE_DEEP_UNDERGROUND = 2;   // 深层地下，简化 Aquifer
+    public static final int TASK_TYPE_SURFACE_NORMAL = 3;     // 表面区域，完整处理
+    public static final int TASK_TYPE_SURFACE_STRUCT = 4;     // 表面 + 结构
+    public static final int TASK_TYPE_UNDERGROUND_STRUCT = 5; // 地下 + 结构
     
     /** SectionState 枚举值 */
     public static final int STATE_EMPTY = 0;

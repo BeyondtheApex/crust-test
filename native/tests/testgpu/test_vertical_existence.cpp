@@ -1,6 +1,6 @@
 /**
  * @file test_vertical_existence.cpp
- * @brief 垂直存在性扫描和 Aquifer GPU 执行器测试
+ * @brief 轻量化 VE GPU 执行器测试
  */
 
 #include <gtest/gtest.h>
@@ -11,7 +11,6 @@
 
 #include "gpu/GpuModule.h"
 #include "gpu/VerticalExistenceGpuExecutor.h"
-#include "gpu/AquiferGpuExecutor.h"
 #include "gpu/IRGpuExecutor.h"
 #include "generator/density_ir.h"
 #include <random>
@@ -118,62 +117,6 @@ protected:
 };
 
 // ============================================================================
-// CoarseExistenceBitmap 单元测试
-// ============================================================================
-
-TEST_F(VerticalExistenceTest, CoarseExistenceBitmap_BasicOperations) {
-    CoarseExistenceBitmap bitmap;
-    bitmap.clear();
-    
-    // 测试设置和获取位
-    bitmap.setBit(0, 0, 0);
-    EXPECT_TRUE(bitmap.getBit(0, 0, 0));
-    EXPECT_FALSE(bitmap.getBit(0, 0, 1));
-    
-    // 测试多个位
-    bitmap.setBit(8, 8, 64);
-    bitmap.setBit(8, 8, -32);
-    EXPECT_TRUE(bitmap.getBit(8, 8, 64));
-    EXPECT_TRUE(bitmap.getBit(8, 8, -32));
-    
-    // 测试 findHighestSection
-    int highest = bitmap.findHighestSection(8, 8);
-    EXPECT_EQ(highest, 64);
-    
-    // 测试 findLowestSection
-    int lowest = bitmap.findLowestSection(8, 8);
-    EXPECT_EQ(lowest, -32);
-}
-
-TEST_F(VerticalExistenceTest, CoarseExistenceBitmap_EdgeCases) {
-    CoarseExistenceBitmap bitmap;
-    bitmap.clear();
-    
-    // 测试边界值 (Section Y 范围: -128 到 127)
-    bitmap.setBit(0, 0, -128);  // 最低 Section
-    bitmap.setBit(0, 0, 127);   // 最高 Section
-    
-    EXPECT_TRUE(bitmap.getBit(0, 0, -128));
-    EXPECT_TRUE(bitmap.getBit(0, 0, 127));
-    
-    int highest = bitmap.findHighestSection(0, 0);
-    int lowest = bitmap.findLowestSection(0, 0);
-    
-    EXPECT_EQ(highest, 127);
-    EXPECT_EQ(lowest, -128);
-}
-
-TEST_F(VerticalExistenceTest, CoarseExistenceBitmap_EmptyColumn) {
-    CoarseExistenceBitmap bitmap;
-    bitmap.clear();
-    
-    // 空列应该返回特殊值
-    int highest = bitmap.findHighestSection(5, 5);
-    // 根据实现，空列返回 WORLD_MIN_Y / SECTION_SIZE - 1
-    EXPECT_LT(highest, -128);
-}
-
-// ============================================================================
 // VerticalExistenceGpuExecutor 测试
 // ============================================================================
 
@@ -217,114 +160,39 @@ TEST_F(VerticalExistenceTest, VerticalExistenceExecutor_InitializeShutdownCycle)
 }
 
 // ============================================================================
-// AquiferGpuExecutor 测试
+// LightweightVEResult 测试
 // ============================================================================
 
-TEST_F(VerticalExistenceTest, AquiferExecutor_Initialize) {
-    if (!m_gpuAvailable) {
-        GTEST_SKIP() << "GPU not available";
-    }
+TEST_F(VerticalExistenceTest, LightweightVEResult_BasicOperations) {
+    LightweightVEResult result;
+    result.clear();
     
-    auto ir = createSimpleDensityIR();
+    // 测试初始状态
+    EXPECT_FALSE(result.isValid());
+    EXPECT_EQ(result.surfaceY, 0);
+    EXPECT_EQ(result.flags, 0);
     
-    AquiferGpuExecutor executor;
-    AquiferGpuConfig config;
-    config.seaLevel = 63;
+    // 设置有效结果
+    result.surfaceY = 64;
+    result.surfaceSectionY = 4;
+    result.flags = LightweightVEResult::VE_FLAG_VALID | LightweightVEResult::VE_FLAG_HAS_SURFACE;
+    result.cache2dSlot = 0;
     
-    GpuResult result = executor.initialize(*ir, config);
-    EXPECT_EQ(result, GpuResult::Success);
-    EXPECT_TRUE(executor.isInitialized());
-    
-    executor.shutdown();
+    EXPECT_TRUE(result.isValid());
+    EXPECT_EQ(result.surfaceY, 64);
+    EXPECT_EQ(result.surfaceSectionY, 4);
+    EXPECT_EQ(result.cache2dSlot, 0);
 }
 
-TEST_F(VerticalExistenceTest, AquiferExecutor_ExecuteWithoutExistence) {
-    if (!m_gpuAvailable) {
-        GTEST_SKIP() << "GPU not available";
-    }
+TEST_F(VerticalExistenceTest, LightweightVEResult_DeepDarkFlag) {
+    LightweightVEResult result;
+    result.clear();
     
-    auto ir = createConstantDensityIR(1.0);  // 全固体
+    // 设置 Deep Dark 标志
+    result.flags = LightweightVEResult::VE_FLAG_VALID | LightweightVEResult::VE_FLAG_DEEP_DARK;
     
-    AquiferGpuExecutor executor;
-    AquiferGpuConfig config;
-    
-    GpuResult result = executor.initialize(*ir, config);
-    ASSERT_EQ(result, GpuResult::Success);
-    
-    // 不提供存在性位图，直接执行
-    AquiferRequest request;
-    request.worldX = 0;
-    request.worldY = 0;
-    request.worldZ = 0;
-    request.existenceBitmap = nullptr;  // 无存在性数据
-    request.densityData = nullptr;
-    request.densityCount = 0;
-    
-    result = executor.execute(request);
-    EXPECT_EQ(result, GpuResult::Success);
-    
-    // 读取结果
-    AquiferOutputData output;
-    result = executor.readResults(&output);
-    EXPECT_EQ(result, GpuResult::Success);
-    
-    // 对于全固体密度，所有方块应该是石头 (BLOCK_STONE = 1)
-    // 或者根据 Aquifer 逻辑可能有其他状态
-    
-    executor.shutdown();
-}
-
-// ============================================================================
-// 集成测试
-// ============================================================================
-
-TEST_F(VerticalExistenceTest, Integration_BasicFlow) {
-    if (!m_gpuAvailable) {
-        GTEST_SKIP() << "GPU not available";
-    }
-    
-    auto ir = createSimpleDensityIR();
-    
-    // 步骤 1: 初始化垂直存在性执行器
-    VerticalExistenceGpuExecutor veExecutor;
-    VerticalExistenceExecutorConfig veConfig;  // 使用正确的类型名
-    GpuResult result = veExecutor.initialize(*ir, veConfig);
-    ASSERT_EQ(result, GpuResult::Success) << "VerticalExistence init failed";
-    
-    // 步骤 2: 初始化 Aquifer 执行器
-    AquiferGpuExecutor aqExecutor;
-    AquiferGpuConfig aqConfig;
-    result = aqExecutor.initialize(*ir, aqConfig);
-    ASSERT_EQ(result, GpuResult::Success) << "Aquifer init failed";
-    
-    // 步骤 3: 执行 Aquifer (简化测试，不执行完整流程)
-    AquiferRequest aqRequest;
-    aqRequest.worldX = 0;
-    aqRequest.worldY = 32;  // Section Y=2 (方块 32-47)
-    aqRequest.worldZ = 0;
-    aqRequest.seaLevel = 63;
-    aqRequest.existenceBitmap = nullptr;
-    
-    result = aqExecutor.execute(aqRequest);
-    EXPECT_EQ(result, GpuResult::Success);
-    
-    // 步骤 4: 读取结果
-    AquiferOutputData aqOutput;
-    result = aqExecutor.readResults(&aqOutput);
-    EXPECT_EQ(result, GpuResult::Success);
-    
-    // 简单验证：输出数据不全为 0
-    bool hasNonZero = false;
-    for (size_t i = 0; i < SECTION_BLOCK_COUNT; i++) {
-        if (aqOutput.blockTypes[i] != 0) {
-            hasNonZero = true;
-            break;
-        }
-    }
-    // 注意：由于密度是 64-Y，在 Y=32~47 处密度为正，应该有石头方块
-    
-    veExecutor.shutdown();
-    aqExecutor.shutdown();
+    EXPECT_TRUE(result.isValid());
+    EXPECT_TRUE((result.flags & LightweightVEResult::VE_FLAG_DEEP_DARK) != 0);
 }
 
 } // namespace test

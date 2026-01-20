@@ -113,6 +113,202 @@ CRUST_API int crust_setIpcActiveWorld(int worldId);
 CRUST_API int crust_isIpcServiceRunning();
 
 // ============================================================================
+// VE 请求队列 (GPU 地形生成)
+// ============================================================================
+
+/**
+ * 获取 VE 队列共享内存地址
+ * Java 使用此地址通过 FFM 直接读写队列
+ * @param worldId 世界 ID
+ * @return 队列内存地址，失败返回 0
+ */
+CRUST_API uint64_t crust_getVEQueueAddress(int worldId);
+
+/**
+ * 获取 VE 队列共享内存大小
+ * @param worldId 世界 ID
+ * @return 队列大小（字节），失败返回 0
+ */
+CRUST_API uint64_t crust_getVEQueueSize(int worldId);
+
+/**
+ * 启动 VE 后台处理线程
+ * 在 Java 设置好 DensityIR 后调用
+ * @param worldId 世界 ID
+ * @return 1 成功，0 失败
+ */
+CRUST_API int crust_startVEProcessing(int worldId);
+
+/**
+ * 停止 VE 后台处理线程
+ * @param worldId 世界 ID
+ * @return 1 成功，0 失败
+ */
+CRUST_API int crust_stopVEProcessing(int worldId);
+
+/**
+ * 初始化 GPU 密度函数 IR
+ * 
+ * 在世界注册时调用，传入 finalDensity 的序列化 IR 数据。
+ * IR 数据将被解析并编译为 GPU Shader，常驻显存。
+ * 
+ * @param worldId 世界 ID
+ * @param irData 序列化的 DensityIR 二进制数据
+ * @param irSize IR 数据大小（字节）
+ * @return 1 成功，0 失败
+ */
+CRUST_API int crust_initDensityIR(int worldId, const uint8_t* irData, size_t irSize);
+
+/**
+ * 检查 GPU 密度函数 IR 是否已初始化
+ * 
+ * @param worldId 世界 ID
+ * @return 1 已初始化，0 未初始化
+ */
+CRUST_API int crust_isDensityIRInitialized(int worldId);
+
+/**
+ * VE 阶段所需的 DensityFunction IR 类型
+ * 
+ * 8 个 2D 噪声用于 Cache2DGrid (与 NoiseTypeHint 对应):
+ * - temperature, humidity, continentalness, erosion, ridges, shift_x, shift_z, offset
+ * 
+ * 其他 IR:
+ * - initialDensity: 用于表面高度估算 (3D)
+ * - lavaNoise, floodedness: Aquifer 系统
+ * - barrierNoise, fluidSpread: Aquifer 系统
+ * - veinToggle, veinRidged, veinGap: OreVeinifier 系统
+ */
+typedef enum {
+    // 2D 噪声 (0-7, 与 Cache2DGrid::NoiseIndex 对应)
+    CRUST_VE_IR_TEMPERATURE = 0,       ///< 温度 (2D)
+    CRUST_VE_IR_HUMIDITY = 1,          ///< 湿度/vegetation (2D)
+    CRUST_VE_IR_CONTINENTALNESS = 2,   ///< 大陆性 (2D)
+    CRUST_VE_IR_EROSION = 3,           ///< 侵蚀 (2D)
+    CRUST_VE_IR_RIDGES = 4,            ///< 山脊 (2D)
+    CRUST_VE_IR_SHIFT_X = 5,           ///< 偏移 X (2D)
+    CRUST_VE_IR_SHIFT_Z = 6,           ///< 偏移 Z (2D)
+    CRUST_VE_IR_OFFSET = 7,            ///< 地形偏移 (2D, = depth 的 2D 部分)
+    // 其他 IR (8-10)
+    CRUST_VE_IR_INITIAL_DENSITY = 8,   ///< initialDensityWithoutJaggedness (3D)
+    CRUST_VE_IR_LAVA_NOISE = 9,        ///< 熔岩噪声 (Aquifer)
+    CRUST_VE_IR_FLOODEDNESS = 10,      ///< 淹没度 (Aquifer)
+    // Aquifer 扩展 IR (11-12)
+    CRUST_VE_IR_BARRIER_NOISE = 11,    ///< Aquifer 边界噪声
+    CRUST_VE_IR_FLUID_SPREAD = 12,     ///< 水位扩散噪声
+    // OreVeinifier IR (13-15)
+    CRUST_VE_IR_VEIN_TOGGLE = 13,      ///< 矿脉开关 (决定铜/铁)
+    CRUST_VE_IR_VEIN_RIDGED = 14,      ///< 矿脉脊状噪声
+    CRUST_VE_IR_VEIN_GAP = 15,         ///< 矿脉间隙噪声
+    // 常量
+    CRUST_VE_IR_COUNT = 16,            ///< IR 总数
+    CRUST_VE_IR_2D_COUNT = 8           ///< 2D 噪声数量
+} CrustVEIRType;
+
+/**
+ * 初始化 VE 阶段所需的 DensityFunction IR
+ * 
+ * @param worldId 世界 ID
+ * @param irType IR 类型 (CRUST_VE_IR_*)
+ * @param irData 序列化的 DensityIR 二进制数据
+ * @param irSize IR 数据大小（字节）
+ * @return 1 成功，0 失败
+ */
+CRUST_API int crust_initVEDensityIR(int worldId, CrustVEIRType irType, 
+                                     const uint8_t* irData, size_t irSize);
+
+/**
+ * 检查所有 VE IR 是否已初始化
+ * 
+ * @param worldId 世界 ID
+ * @return 1 所有已初始化，0 有未初始化的
+ */
+CRUST_API int crust_isVEDensityIRInitialized(int worldId);
+
+// ============================================================================
+// VE 完成批次追踪 (Timeline Semaphore 模式)
+// ============================================================================
+
+/**
+ * VE 轻量化结果标志位
+ */
+#define CRUST_VE_FLAG_VALID        0x01   // 数据有效
+#define CRUST_VE_FLAG_DEEP_DARK    0x02   // Deep Dark 区域
+#define CRUST_VE_FLAG_HAS_SURFACE  0x04   // 有表面（非全空/全实心）
+
+/**
+ * VE 完成结果结构 (轻量化版本)
+ * 
+ * 用于批量返回已完成的 VE 计算结果。
+ * Java 端通过 FFM 直接读取此结构。
+ * 
+ * 大小: 24 bytes (包含坐标)
+ */
+typedef struct {
+    int32_t chunkX;               // [0x00] Chunk X 坐标
+    int32_t chunkZ;               // [0x04] Chunk Z 坐标
+    int16_t surfaceY;             // [0x08] 精确表面 Y 坐标 (方块粒度)
+    int8_t  surfaceSectionY;      // [0x0A] 表面 Section Y (surfaceY / 16)
+    uint8_t flags;                // [0x0B] 标志位 (VE_FLAG_*)
+    float   erosion;              // [0x0C] Erosion 噪声值 (2D)
+    float   depth;                // [0x10] Depth 噪声值 (2D)
+    uint32_t reserved;            // [0x14] 保留对齐
+} CrustVEResult;
+
+/**
+ * 获取当前 VE Timeline 值
+ * 
+ * Timeline 值单调递增，每个 VE 批次提交后递增。
+ * Java 可以通过比较 lastProcessedValue < currentValue 判断是否有新完成。
+ * 
+ * @param worldId 世界 ID
+ * @return 当前 Timeline 值
+ */
+CRUST_API uint64_t crust_getVETimelineValue(int worldId);
+
+/**
+ * 获取已完成的 VE 结果数量
+ * 
+ * 返回自上次 drainVEResults 调用后新完成的结果数量。
+ * 
+ * @param worldId 世界 ID
+ * @return 待处理的完成结果数量
+ */
+CRUST_API uint32_t crust_getVECompletedCount(int worldId);
+
+/**
+ * 批量获取已完成的 VE 结果
+ * 
+ * 将已完成的结果拷贝到输出缓冲区，并从内部队列移除。
+ * 如果 outBuffer 为 NULL，则只返回可用数量（不移除）。
+ * 
+ * @param worldId 世界 ID
+ * @param outBuffer 输出缓冲区 (CrustVEResult 数组)
+ * @param maxCount 缓冲区最大容量
+ * @return 实际返回的结果数量
+ */
+CRUST_API uint32_t crust_drainVEResults(int worldId, CrustVEResult* outBuffer, uint32_t maxCount);
+
+/**
+ * 获取 VE 结果缓冲区的共享内存地址
+ * 
+ * Java 可直接通过此地址读取完成的 VE 结果，实现零拷贝。
+ * 返回的地址指向 CrustVEResult 数组。
+ * 
+ * @param worldId 世界 ID
+ * @return 结果缓冲区地址，失败返回 0
+ */
+CRUST_API uint64_t crust_getVEResultBufferAddress(int worldId);
+
+/**
+ * 获取 VE 结果缓冲区容量
+ * 
+ * @param worldId 世界 ID
+ * @return 缓冲区可容纳的 CrustVEResult 数量
+ */
+CRUST_API uint32_t crust_getVEResultBufferCapacity(int worldId);
+
+// ============================================================================
 // 方块操作 (已弃用 - 使用 Direct API)
 // ============================================================================
 

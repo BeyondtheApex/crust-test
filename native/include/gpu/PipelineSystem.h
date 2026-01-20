@@ -67,6 +67,14 @@ public:
         const std::string& entryPoint = "main");
     
     /**
+     * @brief 使用 shaderc 库编译 (内部方法)
+     */
+    ShaderCompileResult compileWithShaderc(
+        const std::string& glslCode,
+        ShaderType shaderType,
+        const std::string& entryPoint = "main");
+    
+    /**
      * @brief 从文件编译
      * @param filePath 文件路径
      * @param shaderType Shader 类型

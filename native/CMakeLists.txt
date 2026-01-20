@@ -386,13 +386,24 @@ if(USE_VULKAN AND Vulkan_FOUND)
         src/gpu/ir_compiler_visitors.cpp
         src/gpu/ir_plugin.cpp
         src/gpu/sampling_config.cpp
-        src/gpu/block_generator.cpp
         src/gpu/gpu_data_packer.cpp
         src/gpu/IRGpuExecutor.cpp
         src/gpu/biome_bvh.cpp
         src/gpu/BiomeBVHGpuExecutor.cpp
         src/gpu/VerticalExistenceGpuExecutor.cpp
-        src/gpu/AquiferGpuExecutor.cpp
+        src/gpu/GpuCache2DPool.cpp
+        src/gpu/GpuRegionCache2DPool.cpp
+        src/gpu/SectionSchedulingHelper.cpp
+        # Phase 1: GPU Section Generator Infrastructure
+        src/gpu/RingBufferManager.cpp
+        src/gpu/CompletionTracker.cpp
+        src/gpu/GpuGeneratorContext.cpp
+        src/gpu/VERequestQueue.cpp
+        # Phase 3: Section Batch Generation Queue (New Design)
+        src/gpu/SectionBatchQueue.cpp
+        src/gpu/SectionGpuExecutor.cpp
+        # Phase 4: Beardifier Buffer Management
+        src/gpu/BeardifierBuffer.cpp
     )
     list(APPEND CRUST_SOURCES ${GPU_SOURCES})
     message(STATUS "GPU compute sources added to build")
