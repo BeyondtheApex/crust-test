@@ -1,41 +1,68 @@
 {
-  "version": 3,
-  "cmakeMinimumRequired": {
-    "major": 3,
-    "minor": 20,
-    "patch": 0
-  },
-  "configurePresets": [
-    {
-      "name": "vcpkg-x64-windows",
-      "displayName": "Windows x64 with vcpkg",
-      "generator": "Visual Studio 17 2022",
-      "architecture": "x64",
-      "binaryDir": "${sourceDir}/build",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
-      }
-    },
-    {
-      "name": "vcpkg-x64-windows-debug",
-      "displayName": "Windows x64 with vcpkg (Debug)",
-      "inherits": "vcpkg-x64-windows",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
-      }
-    }
-  ],
-  "buildPresets": [
-    {
-      "name": "release",
-      "configurePreset": "vcpkg-x64-windows",
-      "configuration": "Release"
-    },
-    {
-      "name": "debug",
-      "configurePreset": "vcpkg-x64-windows-debug",
-      "configuration": "Debug"
-    }
-  ]
+	"version": 3,
+	"cmakeMinimumRequired": {
+		"major": 3,
+		"minor": 20,
+		"patch": 0
+	},
+	"configurePresets": [
+		{
+			"name": "vcpkg-x64-windows",
+			"displayName": "Windows x64 with vcpkg",
+			"generator": "Visual Studio 17 2022",
+			"architecture": "x64",
+			"binaryDir": "${sourceDir}/build",
+			"cacheVariables": {
+				"CMAKE_BUILD_TYPE": "Release",
+				"CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
+			}
+		},
+		{
+			"name": "vcpkg-x64-windows-debug",
+			"displayName": "Windows x64 with vcpkg (Debug)",
+			"inherits": "vcpkg-x64-windows",
+			"cacheVariables": {
+				"CMAKE_BUILD_TYPE": "Debug"
+			}
+		},
+		{
+			"name": "macos-ninja",
+			"displayName": "macOS with Ninja",
+			"generator": "Ninja",
+			"binaryDir": "${sourceDir}/build",
+			"cacheVariables": {
+				"CMAKE_BUILD_TYPE": "Release"
+			}
+		},
+		{
+			"name": "macos-ninja-debug",
+			"displayName": "macOS with Ninja (Debug)",
+			"inherits": "macos-ninja",
+			"cacheVariables": {
+				"CMAKE_BUILD_TYPE": "Debug"
+			}
+		}
+	],
+	"buildPresets": [
+		{
+			"name": "release",
+			"configurePreset": "vcpkg-x64-windows",
+			"configuration": "Release"
+		},
+		{
+			"name": "debug",
+			"configurePreset": "vcpkg-x64-windows-debug",
+			"configuration": "Debug"
+		},
+		{
+			"name": "macos-release",
+			"configurePreset": "macos-ninja",
+			"configuration": "Release"
+		},
+		{
+			"name": "macos-debug",
+			"configurePreset": "macos-ninja-debug",
+			"configuration": "Debug"
+		}
+	]
 }

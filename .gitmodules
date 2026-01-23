@@ -22,3 +22,8 @@
 [submodule "native/third_party/Cubic-11"]
 	path = native/third_party/Cubic-11
 	url = https://github.com/ACh-K/Cubic-11.git
+[submodule "gui/third_party/imgui"]
+	path = gui/third_party/imgui
+	url = https://github.com/ocornut/imgui.git
+  branch = docking
+  

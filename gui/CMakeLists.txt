@@ -8,11 +8,53 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 
-# 查找依赖 (通过 vcpkg)
+# 查找依赖
 find_package(OpenGL REQUIRED)
-find_package(glfw3 CONFIG REQUIRED)
-find_package(glad CONFIG REQUIRED)
-find_package(imgui CONFIG REQUIRED)
+
+# GLFW - 優先使用 CONFIG (vcpkg),否則使用 MODULE (pkg-config/Nix)
+find_package(glfw3 CONFIG QUIET)
+if(NOT glfw3_FOUND)
+    find_package(glfw3 REQUIRED)
+endif()
+
+# ============================================================================
+# ImGui - 使用項目內子模塊 (跨平台一致)
+# ============================================================================
+set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
+add_library(imgui STATIC
+    ${IMGUI_DIR}/imgui.cpp
+    ${IMGUI_DIR}/imgui_demo.cpp
+    ${IMGUI_DIR}/imgui_draw.cpp
+    ${IMGUI_DIR}/imgui_tables.cpp
+    ${IMGUI_DIR}/imgui_widgets.cpp
+    ${IMGUI_DIR}/backends/imgui_impl_glfw.cpp
+    ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp
+)
+target_include_directories(imgui PUBLIC
+    ${IMGUI_DIR}
+    ${IMGUI_DIR}/backends
+)
+# 啟用 ImGui Docking 和 Viewports 功能
+target_compile_definitions(imgui PUBLIC
+    IMGUI_ENABLE_DOCKING
+    IMGUI_ENABLE_VIEWPORTS
+)
+target_link_libraries(imgui PUBLIC glfw OpenGL::GL)
+set(IMGUI_TARGET imgui)
+
+# ============================================================================
+# OpenGL 加載器 - Windows 使用 glad (vcpkg), macOS 使用 epoxy
+# ============================================================================
+if(WIN32)
+    find_package(glad CONFIG REQUIRED)
+    set(GL_LOADER_TARGET glad::glad)
+else()
+    # macOS: 使用 epoxy
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(EPOXY REQUIRED epoxy)
+    set(GL_LOADER_TARGET ${EPOXY_LIBRARIES})
+    add_compile_definitions(USE_EPOXY)
+endif()
 
 # ============================================================================
 # 公共接口库 (header-only)
@@ -39,7 +81,7 @@ target_include_directories(crust_gui_core PUBLIC
 
 target_link_libraries(crust_gui_core PUBLIC
     crust_gui_interfaces
-    imgui::imgui
+    ${IMGUI_TARGET}
 )
 
 # ============================================================================
@@ -83,7 +125,7 @@ target_include_directories(crust_plugins_common PUBLIC
 
 target_link_libraries(crust_plugins_common PUBLIC
     crust_gui_core
-    imgui::imgui
+    ${IMGUI_TARGET}
 )
 
 # ============================================================================
@@ -106,15 +148,17 @@ target_include_directories(crust_plugins_shared_memory PUBLIC
 target_link_libraries(crust_plugins_shared_memory PUBLIC
     crust_gui_core
     crust_gui_backend
-    imgui::imgui
+    ${IMGUI_TARGET}
 )
 
 # ============================================================================
 # 主可执行文件
 # ============================================================================
-add_executable(crust_gui WIN32
-    src/main.cpp
-)
+if(WIN32)
+    add_executable(crust_gui WIN32 src/main.cpp)
+else()
+    add_executable(crust_gui src/main.cpp)
+endif()
 
 target_include_directories(crust_gui PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -126,8 +170,8 @@ target_link_libraries(crust_gui PRIVATE
     crust_gui_backend
     crust_plugins_common
     crust_plugins_shared_memory
-    imgui::imgui
-    glad::glad
+    ${IMGUI_TARGET}
+    ${GL_LOADER_TARGET}
     glfw
     OpenGL::GL
 )
@@ -138,6 +182,19 @@ if(WIN32)
     # 使用 main 作为入口点（而不是 WinMain）
     set_target_properties(crust_gui PROPERTIES
         LINK_FLAGS "/ENTRY:mainCRTStartup"
+    )
+endif()
+
+# macOS 特定配置
+if(APPLE)
+    # macOS 需要 Cocoa 框架用於 GLFW
+    find_library(COCOA_LIBRARY Cocoa REQUIRED)
+    find_library(IOKIT_LIBRARY IOKit REQUIRED)
+    find_library(COREVIDEO_LIBRARY CoreVideo REQUIRED)
+    target_link_libraries(crust_gui PRIVATE 
+        ${COCOA_LIBRARY}
+        ${IOKIT_LIBRARY}
+        ${COREVIDEO_LIBRARY}
     )
 endif()
 

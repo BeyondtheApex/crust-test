@@ -69,22 +69,40 @@ if(USE_VULKAN)
         message(STATUS "Using VULKAN_SDK environment variable: ${VULKAN_SDK_PATH}")
     else()
         # 尝试常见安装位置
-        set(VULKAN_SEARCH_PATHS
-            "D:/VulkanSDK"
-            "C:/VulkanSDK"
-            "$ENV{USERPROFILE}/VulkanSDK"
-        )
+        if(WIN32)
+            set(VULKAN_SEARCH_PATHS
+                "D:/VulkanSDK"
+                "C:/VulkanSDK"
+                "$ENV{USERPROFILE}/VulkanSDK"
+            )
+        elseif(APPLE)
+            set(VULKAN_SEARCH_PATHS
+                "$ENV{HOME}/VulkanSDK"
+                "/usr/local/share/vulkan"
+            )
+        else()
+            set(VULKAN_SEARCH_PATHS
+                "$ENV{HOME}/VulkanSDK"
+                "/usr/share/vulkan"
+            )
+        endif()
+        
         foreach(SEARCH_PATH ${VULKAN_SEARCH_PATHS})
             if(EXISTS "${SEARCH_PATH}")
                 # 查找最新版本目录
-                file(GLOB VULKAN_VERSIONS "${SEARCH_PATH}/1.*")
+                file(GLOB VULKAN_VERSIONS "${SEARCH_PATH}/1.*" "${SEARCH_PATH}/macOS")
                 if(VULKAN_VERSIONS)
                     list(SORT VULKAN_VERSIONS ORDER DESCENDING)
                     list(GET VULKAN_VERSIONS 0 LATEST_VERSION)
                     set(VULKAN_SDK_PATH "${LATEST_VERSION}")
                     set(ENV{VULKAN_SDK} "${VULKAN_SDK_PATH}")
-                    set(Vulkan_INCLUDE_DIR "${VULKAN_SDK_PATH}/Include")
-                    set(Vulkan_LIBRARY "${VULKAN_SDK_PATH}/Lib/vulkan-1.lib")
+                    if(WIN32)
+                        set(Vulkan_INCLUDE_DIR "${VULKAN_SDK_PATH}/Include")
+                        set(Vulkan_LIBRARY "${VULKAN_SDK_PATH}/Lib/vulkan-1.lib")
+                    elseif(APPLE)
+                        set(Vulkan_INCLUDE_DIR "${VULKAN_SDK_PATH}/MoltenVK/include")
+                        set(Vulkan_LIBRARY "${VULKAN_SDK_PATH}/MoltenVK/dylib/macOS/libMoltenVK.dylib")
+                    endif()
                     message(STATUS "Found Vulkan SDK at: ${VULKAN_SDK_PATH}")
                     break()
                 endif()
@@ -126,15 +144,29 @@ if(USE_VULKAN)
         message(STATUS "Using GLM for mathematics")
         
         # Shaderc - 运行时 GLSL 到 SPIR-V 编译
-        # 通常包含在 Vulkan SDK 中
-        find_library(SHADERC_LIB shaderc_combined 
-            PATHS "$ENV{VULKAN_SDK}/Lib"
-            DOC "Shaderc combined library for runtime GLSL compilation"
-        )
+        # 优先使用 SHADERC_STATIC_LIB 环境变量指定的静态库
+        # 这避免了与 mimalloc 等自定义分配器的冲突
+        if(DEFINED ENV{SHADERC_STATIC_LIB} AND EXISTS "$ENV{SHADERC_STATIC_LIB}")
+            set(SHADERC_LIB "$ENV{SHADERC_STATIC_LIB}" CACHE FILEPATH "Shaderc static library" FORCE)
+            message(STATUS "Using SHADERC_STATIC_LIB from environment: ${SHADERC_LIB}")
+        else()
+            # 回退到动态查找
+            find_library(SHADERC_LIB 
+                NAMES shaderc_combined shaderc_shared shaderc
+                PATHS 
+                    "$ENV{VULKAN_SDK}/Lib"
+                    "$ENV{VULKAN_SDK}/lib"
+                    "/usr/local/lib"
+                    "/opt/homebrew/lib"
+                DOC "Shaderc combined library for runtime GLSL compilation"
+            )
+        endif()
         if(SHADERC_LIB)
             message(STATUS "Shaderc found: ${SHADERC_LIB}")
+            add_compile_definitions(CRUST_HAS_SHADERC)
         else()
             message(WARNING "Shaderc not found. Runtime GLSL compilation will not be available.")
+            message(WARNING "在 macOS 上可以使用 'nix develop' 或 'brew install shaderc'")
         endif()
         
         # Vulkan-Hpp - 官方 C++ RAII 包装器 (header-only)
@@ -226,18 +258,32 @@ if(ENABLE_ASAN AND USE_MIMALLOC)
     message(WARNING "AddressSanitizer is enabled with mimalloc. Consider using -DUSE_MIMALLOC=OFF for better ASan coverage.")
 endif()
 
+# 测试时建议禁用 mimalloc override 以避免与第三方库冲突
+if(BUILD_TESTS AND USE_MIMALLOC)
+    message(STATUS "BUILD_TESTS=ON: Disabling mimalloc malloc override to avoid conflicts")
+    set(MI_OVERRIDE OFF CACHE BOOL "Override standard malloc (disabled for tests)" FORCE)
+    set(MI_OSX_INTERPOSE OFF CACHE BOOL "Use interpose (disabled for tests)" FORCE)
+endif()
+
 if(USE_MIMALLOC)
-    # 静态链接 mimalloc
-    set(MI_BUILD_SHARED OFF CACHE BOOL "Build mimalloc shared library")
-    set(MI_BUILD_STATIC ON CACHE BOOL "Build mimalloc static library")
-    set(MI_BUILD_TESTS OFF CACHE BOOL "Build mimalloc tests")
-    set(MI_BUILD_OBJECT OFF CACHE BOOL "Build mimalloc object library")
-    
-    add_subdirectory(third_party/mimalloc)
-    
-    # 启用 mimalloc
-    add_compile_definitions(CRUST_USE_MIMALLOC)
-    message(STATUS "Using mimalloc for memory allocation")
+    # 检查 mimalloc 是否存在
+    if(EXISTS "${CMAKE_SOURCE_DIR}/third_party/mimalloc/CMakeLists.txt")
+        # 静态链接 mimalloc
+        set(MI_BUILD_SHARED OFF CACHE BOOL "Build mimalloc shared library")
+        set(MI_BUILD_STATIC ON CACHE BOOL "Build mimalloc static library")
+        set(MI_BUILD_TESTS OFF CACHE BOOL "Build mimalloc tests")
+        set(MI_BUILD_OBJECT OFF CACHE BOOL "Build mimalloc object library")
+        
+        add_subdirectory(third_party/mimalloc)
+        
+        # 启用 mimalloc
+        add_compile_definitions(CRUST_USE_MIMALLOC)
+        message(STATUS "Using mimalloc for memory allocation")
+    else()
+        message(WARNING "mimalloc not found in third_party/. Disabling mimalloc support.")
+        message(WARNING "Run 'git submodule update --init' to fetch mimalloc or use -DUSE_MIMALLOC=OFF")
+        set(USE_MIMALLOC OFF)
+    endif()
 endif()
 
 # ============================================================================
@@ -388,6 +434,7 @@ if(USE_VULKAN AND Vulkan_FOUND)
         src/gpu/sampling_config.cpp
         src/gpu/gpu_data_packer.cpp
         src/gpu/IRGpuExecutor.cpp
+        src/gpu/PerlinSimplexGpuExecutor.cpp
         src/gpu/biome_bvh.cpp
         src/gpu/BiomeBVHGpuExecutor.cpp
         src/gpu/VerticalExistenceGpuExecutor.cpp
@@ -409,8 +456,61 @@ if(USE_VULKAN AND Vulkan_FOUND)
     message(STATUS "GPU compute sources added to build")
 endif()
 
+# ============================================================================
+# 创建 OBJECT 库（供测试和主库共享）
+# ============================================================================
+# OBJECT 库编译一次，可同时用于动态库和测试可执行文件
+add_library(crust_core OBJECT ${CRUST_SOURCES})
+
+# 设置 crust_core 属性
+set_target_properties(crust_core PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+)
+
+# crust_core 的头文件目录
+target_include_directories(crust_core PUBLIC
+    ${CMAKE_SOURCE_DIR}/include
+    ${CMAKE_SOURCE_DIR}/third_party
+    ${CMAKE_SOURCE_DIR}/third_party/lz4
+    ${CMAKE_SOURCE_DIR}/third_party/zstd/lib
+    ${CMAKE_SOURCE_DIR}/third_party/lmdb
+)
+
+# crust_core 的编译定义
+target_compile_definitions(crust_core PUBLIC
+    CRUST_EXPORTS
+)
+
+# crust_core 链接第三方库的头文件
+if(USE_VULKAN AND Vulkan_FOUND)
+    target_include_directories(crust_core PUBLIC
+        ${Vulkan_INCLUDE_DIRS}
+        ${CMAKE_SOURCE_DIR}/third_party/volk
+        ${CMAKE_SOURCE_DIR}/third_party/vma/include
+        ${CMAKE_SOURCE_DIR}/third_party/glm
+    )
+    target_compile_definitions(crust_core PUBLIC
+        CRUST_USE_VULKAN
+        CRUST_HAS_VULKAN_HPP
+    )
+    if(SHADERC_LIB)
+        target_compile_definitions(crust_core PUBLIC CRUST_HAS_SHADERC)
+    endif()
+endif()
+
+if(USE_MIMALLOC)
+    target_include_directories(crust_core PUBLIC 
+        ${CMAKE_SOURCE_DIR}/third_party/mimalloc/include
+    )
+    target_compile_definitions(crust_core PUBLIC CRUST_USE_MIMALLOC)
+endif()
+
+# ============================================================================
 # 创建动态库
-add_library(crust_native SHARED ${CRUST_SOURCES})
+# ============================================================================
+add_library(crust_native SHARED $<TARGET_OBJECTS:crust_core>)
 
 # 链接 LZ4
 target_link_libraries(crust_native PRIVATE lz4)
@@ -496,10 +596,46 @@ if(APPLE)
         PREFIX "lib"
         SUFFIX ".dylib"
     )
+    # macOS 需要链接线程库
+    target_link_libraries(crust_native PRIVATE pthread)
 endif()
 
 # 启用位置无关代码（对于共享库是必需的）
 set_target_properties(crust_native PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# ============================================================================
+# 定义 crust_deps 接口库（供测试链接所有依赖）
+# ============================================================================
+add_library(crust_deps INTERFACE)
+
+target_link_libraries(crust_deps INTERFACE
+    lz4
+    zstd
+    lmdb
+)
+
+if(USE_MIMALLOC)
+    target_link_libraries(crust_deps INTERFACE mimalloc-static)
+endif()
+
+if(USE_VULKAN AND Vulkan_FOUND)
+    target_link_libraries(crust_deps INTERFACE
+        volk
+        VulkanMemoryAllocator
+        glm
+    )
+    if(SHADERC_LIB)
+        target_link_libraries(crust_deps INTERFACE ${SHADERC_LIB})
+    endif()
+endif()
+
+# 平台特定依赖
+if(UNIX AND NOT APPLE)
+    target_link_libraries(crust_deps INTERFACE pthread)
+endif()
+if(APPLE)
+    target_link_libraries(crust_deps INTERFACE pthread)
+endif()
 
 # ============================================================================
 # 测试构建（可选）

@@ -1,33 +1,24 @@
+# ============================================================================
+# DensityIR 测试 (链接 crust_core OBJECT 库)
+# ============================================================================
+# 本测试直接链接主项目的 crust_core OBJECT 库
+# 需要通过父项目构建：cd native && cmake -B build -DBUILD_TESTS=ON && cmake --build build
+# ============================================================================
 cmake_minimum_required(VERSION 3.15)
-project(crust_density_ir_tests VERSION 0.1.0 LANGUAGES CXX)
-
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # ============================================================================
-# Google Test 测试框架
+# Google Test 测试框架 (应该已由父项目提供)
 # ============================================================================
-include(FetchContent)
-FetchContent_Declare(
-    googletest
-    GIT_REPOSITORY https://github.com/google/googletest.git
-    GIT_TAG v1.14.0
-)
-# Windows: 防覆盖父项目之编译器与链接器设置
-set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(googletest)
-
-# ============================================================================
-# 头文件目录
-# ============================================================================
-include_directories(${CMAKE_SOURCE_DIR}/../../include)
-
-# ============================================================================
-# DensityIR 源文件
-# ============================================================================
-set(DENSITY_IR_SOURCES
-    ../../src/generator/density_ir.cpp
-)
+if(NOT TARGET GTest::gtest)
+    include(FetchContent)
+    FetchContent_Declare(
+        googletest
+        GIT_REPOSITORY https://github.com/google/googletest.git
+        GIT_TAG v1.14.0
+    )
+    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(googletest)
+endif()
 
 # ============================================================================
 # 测试源文件
@@ -39,15 +30,22 @@ set(TEST_SOURCES
 # ============================================================================
 # 创建测试可执行文件
 # ============================================================================
-add_executable(density_ir_tests 
-    ${DENSITY_IR_SOURCES}
-    ${TEST_SOURCES}
-)
+add_executable(density_ir_tests ${TEST_SOURCES})
 
-# 链接 Google Test
+# 链接 crust_core OBJECT 库和依赖
 target_link_libraries(density_ir_tests 
+    $<TARGET_OBJECTS:crust_core>
+    crust_deps
     GTest::gtest
     GTest::gtest_main
+)
+
+# 继承 crust_core 的编译设置
+target_include_directories(density_ir_tests PRIVATE
+    $<TARGET_PROPERTY:crust_core,INCLUDE_DIRECTORIES>
+)
+target_compile_definitions(density_ir_tests PRIVATE
+    $<TARGET_PROPERTY:crust_core,COMPILE_DEFINITIONS>
 )
 
 # ============================================================================
@@ -64,7 +62,7 @@ set_target_properties(density_ir_tests PROPERTIES
 # ============================================================================
 add_custom_command(TARGET density_ir_tests POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_SOURCE_DIR}/ir_export"
+        "${CMAKE_CURRENT_SOURCE_DIR}/ir_export"
         "${CMAKE_BINARY_DIR}/bin/ir_export"
     COMMENT "Copying IR export test data..."
 )
@@ -73,7 +71,4 @@ add_custom_command(TARGET density_ir_tests POST_BUILD
 # CTest 集成
 # ============================================================================
 enable_testing()
-include(GoogleTest)
-gtest_discover_tests(density_ir_tests
-    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
+add_test(NAME density_ir_tests COMMAND density_ir_tests)

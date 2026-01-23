@@ -27,3 +27,8 @@ repo
 devdocs/
 
 build-*
+
+.devenv/
+
+# macOS
+.DS_Store
