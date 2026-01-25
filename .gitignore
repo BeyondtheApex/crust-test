@@ -28,7 +28,11 @@ devdocs/
 
 build-*
 
+# Devenv generated files
+.devenv*
 .devenv/
 
 # macOS
 .DS_Store
+
+test_output/

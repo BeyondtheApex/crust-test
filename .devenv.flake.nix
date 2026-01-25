@@ -15,7 +15,7 @@
   container_name = null;
   active_profiles = [
   ];
-  hostname = "192.168.1.4";
+  hostname = "Kevin-MBA-M2.local";
   username = "kevin";
   git_root = "/Users/kevin/Documents/code/mc/crust-test";
   secretspec = null;
@@ -52,7 +52,7 @@
   container_name = null;
   active_profiles = [
   ];
-  hostname = "192.168.1.4";
+  hostname = "Kevin-MBA-M2.local";
   username = "kevin";
   git_root = "/Users/kevin/Documents/code/mc/crust-test";
   secretspec = null;

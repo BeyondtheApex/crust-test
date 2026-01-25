@@ -1,9 +1,9 @@
 /**
  * @file aquifer_glsl.h
  * @brief Aquifer 系统 GPU GLSL 代码生成
- * 
+ *
  * 实现 Minecraft Aquifer (含水层) 系统的 GPU 版本。
- * 
+ *
  * Aquifer 系统特性:
  * 1. 低分辨率网格 (16×12×16 块) 的水体中心点
  * 2. 基于 positionalRandom 的伪随机偏移
@@ -11,7 +11,7 @@
  * 4. barrierNoise 控制水体边界
  * 5. floodedness/spread 控制水位
  * 6. lavaNoise 控制岩浆生成
- * 
+ *
  * 依赖的 DensityFunctions (IR):
  * - barrierNoise (IR 11): 水体边界噪声
  * - fluidLevelFloodednessNoise (IR 10): 淹没程度
@@ -28,55 +28,59 @@
 #include <string>
 #include <sstream>
 
-namespace crust {
-namespace gpu {
+namespace crust
+{
+  namespace gpu
+  {
 
-// ============================================================================
-// Aquifer 配置
-// ============================================================================
+    // ============================================================================
+    // Aquifer 配置
+    // ============================================================================
 
-/**
- * @brief Aquifer 系统配置
- */
-struct AquiferConfig {
-    // 网格参数 (Minecraft 原版固定值)
-    static constexpr int X_SPACING = 16;
-    static constexpr int Y_SPACING = 12;
-    static constexpr int Z_SPACING = 16;
-    static constexpr int X_RANGE = 10;  // 随机偏移范围
-    static constexpr int Y_RANGE = 9;
-    static constexpr int Z_RANGE = 10;
-    
-    // 流体常量
-    int seaLevel = 63;              // 海平面
-    int lavaLevel = -54;            // 岩浆层
-    int minY = -64;                 // 世界最低 Y
-    int maxY = 320;                 // 世界最高 Y
-    
-    // SSBO binding 索引
-    uint32_t aquiferStateBinding = 10;  // AquiferState 输出
-    
-    // IR 缓存索引 (对应 2D/3D 缓存系统)
-    // 这些值从 Cache2D SSBO 读取
-    bool hasBarrierNoise = false;
-    bool hasFloodedness = false;
-    bool hasFluidSpread = false;
-    bool hasLavaNoise = false;
-    bool hasErosion = false;
-    bool hasDepth = false;
-};
+    /**
+     * @brief Aquifer 系统配置
+     */
+    struct AquiferConfig
+    {
+      // 网格参数 (Minecraft 原版固定值)
+      static constexpr int X_SPACING = 16;
+      static constexpr int Y_SPACING = 12;
+      static constexpr int Z_SPACING = 16;
+      static constexpr int X_RANGE = 10; // 随机偏移范围
+      static constexpr int Y_RANGE = 9;
+      static constexpr int Z_RANGE = 10;
 
-// ============================================================================
-// GLSL 代码生成函数
-// ============================================================================
+      // 流体常量
+      int seaLevel = 63;   // 海平面
+      int lavaLevel = -54; // 岩浆层
+      int minY = -64;      // 世界最低 Y
+      int maxY = 320;      // 世界最高 Y
 
-/**
- * @brief 获取 Aquifer GLSL 常量定义
- * 
- * 所有参数都是 Minecraft 原版的固定常量，不可通过数据包配置
- */
-inline std::string getAquiferConstants() {
-    return R"GLSL(
+      // SSBO binding 索引
+      uint32_t aquiferStateBinding = 10; // AquiferState 输出
+
+      // IR 缓存索引 (对应 2D/3D 缓存系统)
+      // 这些值从 Cache2D SSBO 读取
+      bool hasBarrierNoise = false;
+      bool hasFloodedness = false;
+      bool hasFluidSpread = false;
+      bool hasLavaNoise = false;
+      bool hasErosion = false;
+      bool hasDepth = false;
+    };
+
+    // ============================================================================
+    // GLSL 代码生成函数
+    // ============================================================================
+
+    /**
+     * @brief 获取 Aquifer GLSL 常量定义
+     *
+     * 所有参数都是 Minecraft 原版的固定常量，不可通过数据包配置
+     */
+    inline std::string getAquiferConstants()
+    {
+      return R"GLSL(
 // ============================================================================
 // Aquifer 常量定义 (Minecraft 原版固定值)
 // ============================================================================
@@ -98,6 +102,7 @@ const int WAY_BELOW_MIN_Y = -2147483648;  // Integer.MIN_VALUE
 const uint FLUID_WATER = 0u;
 const uint FLUID_LAVA = 1u;
 const uint FLUID_AIR = 2u;
+const uint FLUID_NONE = 3u;  // 表示保持原密度（不是流体）
 
 // 表面采样偏移 (13 个采样点，相对于当前 chunk 的 chunk 偏移)
 // SURFACE_SAMPLING_OFFSETS_IN_CHUNKS from Aquifer.java
@@ -118,15 +123,16 @@ const ivec2 SURFACE_SAMPLING_OFFSETS[13] = ivec2[13](
 );
 
 )GLSL";
-}
+    }
 
-/**
- * @brief 获取数学辅助函数
- * 
- * 包含 floorDiv 等与 Java 语义一致的数学函数
- */
-inline std::string getAquiferMathUtils() {
-    return R"GLSL(
+    /**
+     * @brief 获取数学辅助函数
+     *
+     * 包含 floorDiv 等与 Java 语义一致的数学函数
+     */
+    inline std::string getAquiferMathUtils()
+    {
+      return R"GLSL(
 // ============================================================================
 // 数学辅助函数 (与 Java 语义一致)
 // ============================================================================
@@ -148,16 +154,17 @@ int floorMod(int a, int b) {
 }
 
 )GLSL";
-}
+    }
 
-/**
- * @brief 获取 Xoroshiro128++ 随机数生成器 (纯 32 位实现)
- * 
- * 策略: 使用两个 32 位值模拟 64 位状态
- * 与 Java net.minecraft.world.level.levelgen.Xoroshiro128PlusPlus 结果一致
- */
-inline std::string getAquiferXoroshiroRNG() {
-    return R"GLSL(
+    /**
+     * @brief 获取 Xoroshiro128++ 随机数生成器 (纯 32 位实现)
+     *
+     * 策略: 使用两个 32 位值模拟 64 位状态
+     * 与 Java net.minecraft.world.level.levelgen.Xoroshiro128PlusPlus 结果一致
+     */
+    inline std::string getAquiferXoroshiroRNG()
+    {
+      return R"GLSL(
 // ============================================================================
 // Xoroshiro128++ 随机数生成器 (纯 32 位实现)
 // ============================================================================
@@ -262,15 +269,16 @@ int xoroshiroNextInt(inout uvec4 state, int bound) {
 }
 
 )GLSL";
-}
+    }
 
-/**
- * @brief 获取 Aquifer 中心点生成函数
- * 
- * 使用纯 32 位 RNG，与原版结果相近（非精确，但视觉等效）
- */
-inline std::string getAquiferCenterGeneration() {
-    return R"GLSL(
+    /**
+     * @brief 获取 Aquifer 中心点生成函数
+     *
+     * 使用纯 32 位 RNG，与原版结果相近（非精确，但视觉等效）
+     */
+    inline std::string getAquiferCenterGeneration()
+    {
+      return R"GLSL(
 // ============================================================================
 // Aquifer 中心点生成
 // ============================================================================
@@ -307,15 +315,16 @@ ivec3 getAquiferCenter(int gridX, int gridY, int gridZ,
 }
 
 )GLSL";
-}
+    }
 
-/**
- * @brief 获取无分支 preliminarySurfaceLevel 计算函数
- * 
- * 与原版 NoiseChunk.computePreliminarySurfaceLevel 完全一致
- */
-inline std::string getAquiferSurfaceLevelCalc() {
-    return R"GLSL(
+    /**
+     * @brief 获取无分支 preliminarySurfaceLevel 计算函数
+     *
+     * 与原版 NoiseChunk.computePreliminarySurfaceLevel 完全一致
+     */
+    inline std::string getAquiferSurfaceLevelCalc()
+    {
+      return R"GLSL(
 // ============================================================================
 // preliminarySurfaceLevel 计算 (与原版 NoiseChunk.java:200-210 一致)
 // ============================================================================
@@ -377,16 +386,17 @@ int computePreliminarySurfaceLevel(float worldX, float worldZ) {
 }
 
 )GLSL";
-}
+    }
 
-/**
- * @brief 获取使用 Region Cache 的 preliminarySurfaceLevel 查询函数
- * 
- * 从 Region Pool 读取预计算的表面高度，避免实时计算
- * 需要 SectionRegionParams 参数传递 Region slot 信息
- */
-inline std::string getAquiferSurfaceLevelCalcCached() {
-    return R"GLSL(
+    /**
+     * @brief 获取使用 Region Cache 的 preliminarySurfaceLevel 查询函数
+     *
+     * 从 Region Pool 读取预计算的表面高度，避免实时计算
+     * 需要 SectionRegionParams 参数传递 Region slot 信息
+     */
+    inline std::string getAquiferSurfaceLevelCalcCached()
+    {
+      return R"GLSL(
 // ============================================================================
 // preliminarySurfaceLevel 缓存查询 (使用 Region Pool)
 // ============================================================================
@@ -435,13 +445,14 @@ int getNeighborPreliminarySurfaceLevel(int baseX, int baseZ, int chunkOffsetX, i
 }
 
 )GLSL";
-}
+    }
 
-/**
- * @brief 获取 FluidStatus 结构和辅助函数
- */
-inline std::string getAquiferFluidStatus() {
-    return R"GLSL(
+    /**
+     * @brief 获取 FluidStatus 结构和辅助函数
+     */
+    inline std::string getAquiferFluidStatus()
+    {
+      return R"GLSL(
 // ============================================================================
 // FluidStatus 结构
 // ============================================================================
@@ -569,14 +580,15 @@ float calculateAquiferPressure(
 }
 
 )GLSL";
-}
+    }
 
-/**
- * @brief 获取 computeFluid 辅助函数 (共用版本)
- * 包含 computeSurfaceLevel, computeFluidType 等缓存和非缓存版本都需要的函数
- */
-inline std::string getAquiferComputeFluidHelpers() {
-    return R"GLSL(
+    /**
+     * @brief 获取 computeFluid 辅助函数 (共用版本)
+     * 包含 computeSurfaceLevel, computeFluidType 等缓存和非缓存版本都需要的函数
+     */
+    inline std::string getAquiferComputeFluidHelpers()
+    {
+      return R"GLSL(
 // ============================================================================
 // 水体状态计算辅助函数 (缓存和非缓存版本共用)
 // ============================================================================
@@ -647,14 +659,15 @@ uint computeFluidType(
 }
 
 )GLSL";
-}
+    }
 
-/**
- * @brief 获取 computeFluid 缓存版本
- * 仅包含使用 Region Cache 的 computeAquiferFluidCached
- */
-inline std::string getAquiferComputeFluidCached() {
-    return R"GLSL(
+    /**
+     * @brief 获取 computeFluid 缓存版本
+     * 仅包含使用 Region Cache 的 computeAquiferFluidCached
+     */
+    inline std::string getAquiferComputeFluidCached()
+    {
+      return R"GLSL(
 // ============================================================================
 // 使用 Region Cache 的 computeFluid 版本
 // ============================================================================
@@ -719,13 +732,14 @@ FluidStatus computeAquiferFluidCached(
 }
 
 )GLSL";
-}
+    }
 
-/**
- * @brief 获取 computeFluid 和水体状态计算函数 (非缓存版本，与原版完全一致)
- */
-inline std::string getAquiferComputeFluid() {
-    return R"GLSL(
+    /**
+     * @brief 获取 computeFluid 和水体状态计算函数 (非缓存版本，与原版完全一致)
+     */
+    inline std::string getAquiferComputeFluid()
+    {
+      return R"GLSL(
 // ============================================================================
 // 水体状态计算 (computeFluid) - 非缓存版本
 // ============================================================================
@@ -804,15 +818,16 @@ FluidStatus computeAquiferFluid(
 }
 
 )GLSL";
-}
+    }
 
-/**
- * @brief 获取 Aquifer 主计算函数 (更新版：无需外部 preliminarySurfaceLevel)
- * 
- * 需要外部传入 factorySeedLo, factorySeedHi 用于随机数生成 (uvec2 模拟 64 位)
- */
-inline std::string getAquiferMainFunction() {
-    return R"GLSL(
+    /**
+     * @brief 获取 Aquifer 主计算函数 (更新版：无需外部 preliminarySurfaceLevel)
+     *
+     * 需要外部传入 factorySeedLo, factorySeedHi 用于随机数生成 (uvec2 模拟 64 位)
+     */
+    inline std::string getAquiferMainFunction()
+    {
+      return R"GLSL(
 // ============================================================================
 // Aquifer 主计算函数 (实时计算表面高度版本)
 // ============================================================================
@@ -857,9 +872,9 @@ uint computeAquiferBlock(
 ) {
     modifiedDensity = density;
     
-    // 密度 > 0 表示实心，不处理
+    // 密度 > 0 表示实心，不处理（保持原密度）
     if (density > 0.0) {
-        return 0u;
+        return FLUID_NONE;
     }
     
     // 获取全局流体状态
@@ -957,7 +972,7 @@ uint computeAquiferBlock(
     
     if (density + pressure12 > 0.0) {
         modifiedDensity = density + pressure12;
-        return 0u;  // 形成屏障 (石头)
+        return FLUID_NONE;  // 形成屏障 (石头)
     }
     
     // 检查第三个水体
@@ -973,7 +988,7 @@ uint computeAquiferBlock(
         );
         if (density + pressure13 > 0.0) {
             modifiedDensity = density + pressure13;
-            return 0u;
+            return FLUID_NONE;
         }
     }
     
@@ -984,7 +999,7 @@ uint computeAquiferBlock(
         );
         if (density + pressure23 > 0.0) {
             modifiedDensity = density + pressure23;
-            return 0u;
+            return FLUID_NONE;
         }
     }
     
@@ -993,16 +1008,17 @@ uint computeAquiferBlock(
 }
 
 )GLSL";
-}
+    }
 
-/**
- * @brief 获取使用 Region Cache 的 Aquifer 主计算函数
- * 
- * 从 Region Pool 读取预计算的表面高度，避免实时计算
- * 需要 SectionRegionParams 参数传递 Region slot 信息
- */
-inline std::string getAquiferMainFunctionCached() {
-    return R"GLSL(
+    /**
+     * @brief 获取使用 Region Cache 的 Aquifer 主计算函数
+     *
+     * 从 Region Pool 读取预计算的表面高度，避免实时计算
+     * 需要 SectionRegionParams 参数传递 Region slot 信息
+     */
+    inline std::string getAquiferMainFunctionCached()
+    {
+      return R"GLSL(
 // ============================================================================
 // Aquifer 主计算函数 (使用 Region Cache 版本)
 // ============================================================================
@@ -1043,8 +1059,9 @@ uint computeAquiferBlockCached(
 ) {
     modifiedDensity = density;
     
+    // 密度 > 0 表示实心，不处理（保持原密度）
     if (density > 0.0) {
-        return 0u;
+        return FLUID_NONE;
     }
     
     FluidStatus globalStatus = getGlobalFluidStatus(blockX, blockY, blockZ);
@@ -1127,7 +1144,7 @@ uint computeAquiferBlockCached(
     
     if (density + pressure12 > 0.0) {
         modifiedDensity = density + pressure12;
-        return 0u;
+        return FLUID_NONE;  // 形成屏障 (石头)
     }
     
     FluidStatus status3 = getOrComputeAquiferStatusCached(
@@ -1142,7 +1159,7 @@ uint computeAquiferBlockCached(
         );
         if (density + pressure13 > 0.0) {
             modifiedDensity = density + pressure13;
-            return 0u;
+            return FLUID_NONE;
         }
     }
     
@@ -1153,7 +1170,7 @@ uint computeAquiferBlockCached(
         );
         if (density + pressure23 > 0.0) {
             modifiedDensity = density + pressure23;
-            return 0u;
+            return FLUID_NONE;
         }
     }
     
@@ -1161,59 +1178,61 @@ uint computeAquiferBlockCached(
 }
 
 )GLSL";
-}
+    }
 
-/**
- * @brief 获取完整的 Aquifer GLSL 库代码 (实时计算版本)
- * 
- * 注意: 此库依赖外部定义的 computeInitialDensity(x, y, z) 函数
- * 该函数应由 IR 编译器生成，用于计算 initialDensityWithoutJaggedness
- * 
- * 噪声采样坐标要求 (调用者必须使用正确的坐标):
- * - barrierNoise: 使用原始 (x, y, z) 坐标
- * - floodednessNoise: 使用原始 (x, y, z) 坐标
- * - spreadNoise: 使用 (floorDiv(x, 16), floorDiv(y, 40), floorDiv(z, 16)) 坐标
- * - lavaNoise: 使用 (floorDiv(x, 64), floorDiv(y, 40), floorDiv(z, 64)) 坐标
- * - erosion, depth: 使用原始 (x, y, z) 坐标
- */
-inline std::string getAquiferLibraryGLSL() {
-    return getAquiferConstants() +
-           getAquiferMathUtils() +      // floorDiv, floorMod
-           getAquiferXoroshiroRNG() +   // Xoroshiro128++, mthGetSeed
-           getAquiferCenterGeneration() +  // getAquiferCenter
-           getAquiferSurfaceLevelCalc() +  // 表面高度计算 (fallback)
-           getAquiferFluidStatus() +
-           getAquiferComputeFluid() +
-           getAquiferMainFunction();
-}
+    /**
+     * @brief 获取完整的 Aquifer GLSL 库代码 (实时计算版本)
+     *
+     * 注意: 此库依赖外部定义的 computeInitialDensity(x, y, z) 函数
+     * 该函数应由 IR 编译器生成，用于计算 initialDensityWithoutJaggedness
+     *
+     * 噪声采样坐标要求 (调用者必须使用正确的坐标):
+     * - barrierNoise: 使用原始 (x, y, z) 坐标
+     * - floodednessNoise: 使用原始 (x, y, z) 坐标
+     * - spreadNoise: 使用 (floorDiv(x, 16), floorDiv(y, 40), floorDiv(z, 16)) 坐标
+     * - lavaNoise: 使用 (floorDiv(x, 64), floorDiv(y, 40), floorDiv(z, 64)) 坐标
+     * - erosion, depth: 使用原始 (x, y, z) 坐标
+     */
+    inline std::string getAquiferLibraryGLSL()
+    {
+      return getAquiferConstants() +
+             getAquiferMathUtils() +        // floorDiv, floorMod
+             getAquiferXoroshiroRNG() +     // Xoroshiro128++, mthGetSeed
+             getAquiferCenterGeneration() + // getAquiferCenter
+             getAquiferSurfaceLevelCalc() + // 表面高度计算 (fallback)
+             getAquiferFluidStatus() +
+             getAquiferComputeFluid() +
+             getAquiferMainFunction();
+    }
 
-/**
- * @brief 获取使用 Region Cache 的 Aquifer GLSL 库代码
- * 
- * 此版本使用预计算的表面高度缓存，避免实时计算 initialDensityWithoutJaggedness
- * 需要在 shader 中包含 region_cache2d_glsl.h 生成的代码
- * 
- * 使用方法:
- * 1. 先生成 Region Cache 代码: getRegionCache2DGlsl()
- * 2. 然后生成此库: getAquiferLibraryGLSLCached()
- * 3. 在 main 函数中使用 computeAquiferBlockCached() 替代 computeAquiferBlock()
- */
-inline std::string getAquiferLibraryGLSLCached() {
-    // 纯缓存版本 - 不包含需要 computeInitialDensity 的 fallback 代码
-    return getAquiferConstants() +
-           getAquiferMathUtils() +
-           getAquiferXoroshiroRNG() +
-           getAquiferCenterGeneration() +
-           // 跳过 getAquiferSurfaceLevelCalc() (需要 computeInitialDensity)
-           getAquiferSurfaceLevelCalcCached() +   // 缓存版本的表面高度计算
-           getAquiferFluidStatus() +              // FluidStatus 结构和辅助函数
-           getAquiferComputeFluidHelpers() +      // computeSurfaceLevel, computeFluidType (共用)
-           getAquiferComputeFluidCached() +       // 缓存版本的 computeAquiferFluidCached
-           // 跳过 getAquiferMainFunction() (需要非缓存函数)
-           getAquiferMainFunctionCached();        // 缓存版本的主函数
-}
+    /**
+     * @brief 获取使用 Region Cache 的 Aquifer GLSL 库代码
+     *
+     * 此版本使用预计算的表面高度缓存，避免实时计算 initialDensityWithoutJaggedness
+     * 需要在 shader 中包含 region_cache2d_glsl.h 生成的代码
+     *
+     * 使用方法:
+     * 1. 先生成 Region Cache 代码: getRegionCache2DGlsl()
+     * 2. 然后生成此库: getAquiferLibraryGLSLCached()
+     * 3. 在 main 函数中使用 computeAquiferBlockCached() 替代 computeAquiferBlock()
+     */
+    inline std::string getAquiferLibraryGLSLCached()
+    {
+      // 纯缓存版本 - 不包含需要 computeInitialDensity 的 fallback 代码
+      return getAquiferConstants() +
+             getAquiferMathUtils() +
+             getAquiferXoroshiroRNG() +
+             getAquiferCenterGeneration() +
+             // 跳过 getAquiferSurfaceLevelCalc() (需要 computeInitialDensity)
+             getAquiferSurfaceLevelCalcCached() + // 缓存版本的表面高度计算
+             getAquiferFluidStatus() +            // FluidStatus 结构和辅助函数
+             getAquiferComputeFluidHelpers() +    // computeSurfaceLevel, computeFluidType (共用)
+             getAquiferComputeFluidCached() +     // 缓存版本的 computeAquiferFluidCached
+             // 跳过 getAquiferMainFunction() (需要非缓存函数)
+             getAquiferMainFunctionCached(); // 缓存版本的主函数
+    }
 
-} // namespace gpu
+  } // namespace gpu
 } // namespace crust
 
 #endif // CRUST_USE_VULKAN

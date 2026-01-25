@@ -79,6 +79,7 @@ public class DensityFunctionSerializer {
     
     // NoiseTypeHint constants for Cache2D/FlatCache nodes
     // These allow the shader to read from pre-computed SSBO instead of Phase 1 computation
+    // Standard Overworld noises (0-7)
     private static final byte NOISE_HINT_TEMPERATURE = 0;
     private static final byte NOISE_HINT_HUMIDITY = 1;      // vegetation
     private static final byte NOISE_HINT_CONTINENTALNESS = 2;
@@ -87,6 +88,12 @@ public class DensityFunctionSerializer {
     private static final byte NOISE_HINT_SHIFT_X = 5;
     private static final byte NOISE_HINT_SHIFT_Z = 6;
     private static final byte NOISE_HINT_OFFSET = 7;
+    // Large Biomes noises (8-11, firstOctave = -2)
+    private static final byte NOISE_HINT_TEMPERATURE_LARGE = 8;
+    private static final byte NOISE_HINT_HUMIDITY_LARGE = 9;
+    private static final byte NOISE_HINT_CONTINENTALNESS_LARGE = 10;
+    private static final byte NOISE_HINT_EROSION_LARGE = 11;
+    // Unknown
     private static final byte NOISE_HINT_UNKNOWN = (byte)255;
     
     private static final int MAGIC = 0x52494443; // 'CDIR'
@@ -326,6 +333,54 @@ public class DensityFunctionSerializer {
     }
     
     /**
+     * Extract SHIFT_X function from NoiseRouter.
+     * 
+     * SHIFT_X is typically nested inside temperature as:
+     *   temperature = flatCache(ShiftedNoise(shiftX, zero(), shiftZ, ...))
+     * where shiftX = flatCache(cache2d(shiftA(SHIFT_NOISE)))
+     * 
+     * @param router The NoiseRouter
+     * @return The SHIFT_X DensityFunction, or null if not found
+     */
+    public DensityFunction extractShiftX(NoiseRouter router) {
+        return extractShiftFromShiftedNoise(router.temperature(), true);
+    }
+    
+    /**
+     * Extract SHIFT_Z function from NoiseRouter.
+     * 
+     * @param router The NoiseRouter
+     * @return The SHIFT_Z DensityFunction, or null if not found
+     */
+    public DensityFunction extractShiftZ(NoiseRouter router) {
+        return extractShiftFromShiftedNoise(router.temperature(), false);
+    }
+    
+    /**
+     * Extract shift function from a ShiftedNoise structure.
+     */
+    private DensityFunction extractShiftFromShiftedNoise(DensityFunction func, boolean extractX) {
+        if (func == null) return null;
+        
+        // Unwrap HolderHolder
+        if (func instanceof DensityFunctions.HolderHolder hh) {
+            return extractShiftFromShiftedNoise(hh.function().value(), extractX);
+        }
+        
+        // Unwrap cache markers
+        if (func instanceof DensityFunctions.Marker m) {
+            return extractShiftFromShiftedNoise(m.wrapped(), extractX);
+        }
+        
+        // Found ShiftedNoise
+        if (func instanceof DensityFunctions.ShiftedNoise sn) {
+            return extractX ? sn.shiftX() : sn.shiftZ();
+        }
+        
+        return null;
+    }
+    
+    /**
      * Find and mark shift_x/z functions from NoiseRouter's temperature/vegetation.
      * 
      * Shift functions are typically structured as:
@@ -338,7 +393,10 @@ public class DensityFunctionSerializer {
     }
     
     /**
-     * Find shift functions within a ShiftedNoise2d structure.
+     * Find shift functions within a ShiftedNoise structure.
+     * 
+     * ShiftedNoise is created by shiftedNoise2d() as:
+     *   ShiftedNoise(shiftX, zero(), shiftZ, xzScale, 0.0, noise)
      */
     private void findShiftInShiftedNoise(DensityFunction func) {
         if (func == null) return;
@@ -355,9 +413,9 @@ public class DensityFunctionSerializer {
             return;
         }
         
-        // Look for ShiftedNoise2d
-        if (func instanceof DensityFunctions.ShiftedNoise2d sn) {
-            // The shiftX and shiftZ are the first two arguments
+        // Look for ShiftedNoise (note: shiftedNoise2d creates ShiftedNoise, not ShiftedNoise2d)
+        if (func instanceof DensityFunctions.ShiftedNoise sn) {
+            // The shiftX and shiftZ are the first and third arguments
             DensityFunction shiftX = sn.shiftX();
             DensityFunction shiftZ = sn.shiftZ();
             
@@ -1731,24 +1789,38 @@ public class DensityFunctionSerializer {
         if (path.equals("temperature")) return NOISE_HINT_TEMPERATURE;
         if (path.equals("vegetation")) return NOISE_HINT_HUMIDITY;
         
-        // Check for overworld/* patterns
+        // Check for overworld/* patterns (standard)
         if (path.equals("overworld/continents")) return NOISE_HINT_CONTINENTALNESS;
         if (path.equals("overworld/erosion")) return NOISE_HINT_EROSION;
         if (path.equals("overworld/ridges")) return NOISE_HINT_RIDGES;
         if (path.equals("overworld/offset")) return NOISE_HINT_OFFSET;
         
-        // Check for large biomes variants (they use the same noise type)
-        if (path.equals("overworld_large_biomes/continents")) return NOISE_HINT_CONTINENTALNESS;
-        if (path.equals("overworld_large_biomes/erosion")) return NOISE_HINT_EROSION;
+        // Check for large biomes variants (use dedicated indices 8-11)
+        if (path.equals("overworld_large_biomes/continents")) return NOISE_HINT_CONTINENTALNESS_LARGE;
+        if (path.equals("overworld_large_biomes/erosion")) return NOISE_HINT_EROSION_LARGE;
+        if (path.equals("overworld_large_biomes/offset")) return NOISE_HINT_OFFSET;  // offset is still the same
+        // Large biomes temperature/vegetation are implied through shiftedNoise2d with LARGE noise
         
-        // Check for noise_router paths
+        // Check for noise_router paths (standard)
         if (path.equals("overworld/noise_router/continents")) return NOISE_HINT_CONTINENTALNESS;
         if (path.equals("overworld/noise_router/erosion")) return NOISE_HINT_EROSION;
         if (path.equals("overworld/noise_router/ridges")) return NOISE_HINT_RIDGES;
         if (path.equals("overworld/noise_router/temperature")) return NOISE_HINT_TEMPERATURE;
         if (path.equals("overworld/noise_router/vegetation")) return NOISE_HINT_HUMIDITY;
         
-        // Check if path contains key noise names (fallback)
+        // Check for large biomes in path patterns
+        if (path.contains("large_biomes") || path.contains("_large")) {
+            if (path.contains("/temperature") || path.endsWith("temperature")) 
+                return NOISE_HINT_TEMPERATURE_LARGE;
+            if (path.contains("/vegetation") || path.endsWith("vegetation")) 
+                return NOISE_HINT_HUMIDITY_LARGE;
+            if (path.contains("/continents") && !path.contains("effective")) 
+                return NOISE_HINT_CONTINENTALNESS_LARGE;
+            if (path.contains("/erosion") && !path.contains("base")) 
+                return NOISE_HINT_EROSION_LARGE;
+        }
+        
+        // Check if path contains key noise names (fallback for standard)
         if (path.contains("/temperature") || path.endsWith("temperature")) 
             return NOISE_HINT_TEMPERATURE;
         if (path.contains("/vegetation") || path.endsWith("vegetation")) 

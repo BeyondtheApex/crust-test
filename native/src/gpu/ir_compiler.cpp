@@ -147,8 +147,8 @@ namespace crust
       emitComment("--- Push Constants: 每 Section 更新的高精度坐标 (48 bytes) ---");
       emit("layout(push_constant) uniform PushConstants {");
       emit("    ivec4 sectionWorldPos;    // .xyz = world pos (整数), .w = sectionIndex");
-      emit("    ivec4 absInt;             // .xyz = 高精度整数部分, .w = columnSlotIndex");
-      emit("    vec4  absFrac;            // .xyz = 高精度小数部分, .w = padding");
+      emit("    ivec4 absInt;             // .xyz = 高精度整数部分, .w = regionSlotIndex (Region Pool)");
+      emit("    vec4  absFrac;            // .xyz = 高精度小数部分, .w = chunkLocalIdx (Region 内 Chunk 索引: 0-8)");
       emit("} uPush;");
       emit("");
 
@@ -1526,8 +1526,7 @@ float computeBeardifier(float fx, float fy, float fz) {
 
       std::ostringstream phase1;
 
-      phase1 << "#version 450\n";
-      phase1 << "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : enable\n\n";
+      phase1 << "#version 450\n\n";
 
       phase1 << "// ==========================================\n";
       phase1 << "// Phase 1 Shader: Cache2D 预计算 (Column 级)\n";
@@ -1594,9 +1593,9 @@ float computeBeardifier(float fx, float fy, float fz) {
 
       ss << "// === Set 0, Binding 3: Cache2D 布局 UBO ===\n";
       ss << "layout(std140, set = 0, binding = 3) uniform Cache2DLayout {\n";
-      ss << "    uint fixedNoiseCount;     // = 8 (标准噪声)\n";
+      ss << "    uint fixedNoiseCount;     // = 12 (8 标准 + 4 Large Biomes)\n";
       ss << "    uint customNoiseCount;    // 自定义 Cache2D 数量\n";
-      ss << "    uint totalFloatsPerSlot;  // (8 + custom) * 25\n";
+      ss << "    uint totalFloatsPerSlot;  // (12 + custom) * 25\n";
       ss << "    uint pad;\n";
       ss << "} uCache2DLayout;\n\n";
 
@@ -2076,8 +2075,7 @@ float computeBeardifier(float fx, float fy, float fz) {
 
       std::ostringstream phase1;
 
-      phase1 << "#version 450\n";
-      phase1 << "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : enable\n\n";
+      phase1 << "#version 450\n\n";
 
       phase1 << "// ==========================================\n";
       phase1 << "// Phase 1 Interpolated Shader: 3D 角点预计算\n";
@@ -2252,8 +2250,8 @@ float computeBeardifier(float fx, float fy, float fz) {
       emit("// 总大小: 48 bytes");
       emit("layout(push_constant) uniform PushConstants {");
       emit("    ivec4 sectionWorldPos;    // .xyz = world pos (整数), .w = sectionIndex");
-      emit("    ivec4 absInt;             // .xyz = 高精度整数部分, .w = columnSlotIndex");
-      emit("    vec4  absFrac;            // .xyz = 高精度小数部分, .w = padding");
+      emit("    ivec4 absInt;             // .xyz = 高精度整数部分, .w = regionSlotIndex (Region Pool)");
+      emit("    vec4  absFrac;            // .xyz = 高精度小数部分, .w = chunkLocalIdx (0-8)");
       emit("} uPush;");
       emit("");
 
@@ -2269,12 +2267,12 @@ float computeBeardifier(float fx, float fy, float fz) {
       emit("} uCache2D;");
       emit("");
 
-      emit("// === UBO: Cache2D 布局 ===");
+      emit("// === UBO: Cache2D 布局 (用于 Phase 1 Cache2D 计算) ===");
       emit("layout(std140, binding = 4) uniform Cache2DLayout {");
-      emit("    uint fixedNoiseCount;     // = 8");
+      emit("    uint fixedNoiseCount;     // = 12 (8 标准 + 4 Large Biomes)");
       emit("    uint customNoiseCount;");
       emit("    uint totalFloatsPerSlot;");
-      emit("    uint pad;                 // columnSlotIndex 已移至 Push Constants");
+      emit("    uint pad;");
       emit("} uCache2DLayout;");
       emit("");
 
@@ -2543,17 +2541,12 @@ float computeBeardifier(float fx, float fy, float fz) {
       emit("    #define localPos localPosBlocks");
       emit("    ");
 
-      emitComment("=== Cache2D 索引计算 (使用原始网格索引) ===");
+      emitComment("=== Region Pool 索引 (Cache2D 读取在 readClimateFromCache2D 中完成) ===");
       emit("    uint idx2d = coordData.x + coordData.z * 5u;  // 5x5 grid");
-      emit("    uint columnSlotIndex = uint(uPush.absInt.w);  // 从 absInt.w 获取");
-      emit("    uint slotBase = columnSlotIndex * uCache2DLayout.totalFloatsPerSlot;");
+      emit("    // Region Pool 索引已在 readClimateFromCache2D 中从 Push Constants 获取");
       emit("    ");
 
-      // 声明全局 column slot 变量供 climate 函数使用
-      emit("    uint uColumnSlot = columnSlotIndex;");
-      emit("    ");
-
-      emitComment("=== 计算密度函数 (Cache2D 从 SSBO 读取) ===");
+      emitComment("=== 计算密度函数 (Cache2D 从 Region Pool SSBO 读取) ===");
 
       // 标记 Phase 2 模式
       m_inPhase2 = true;
@@ -2805,6 +2798,82 @@ float computeBeardifier(float fx, float fy, float fz) {
       return result;
     }
 
+    IRCompileResult DensityIRCompiler::compileDensityFunctionBody(const DensityIR &ir)
+    {
+      IRCompileResult result;
+
+      // 重置状态
+      m_code.str("");
+      m_code.clear();
+      m_tempVarCounter = 0;
+      m_nodeVarMap.clear();
+      m_cache2dNodes.clear();
+      m_inPhase2 = false;
+      m_hasBeardifier = false;
+      m_currentIR = &ir;
+
+      if (ir.nodes.empty())
+      {
+        result.success = false;
+        result.errorMessage = "Empty IR: no nodes to compile";
+        return result;
+      }
+
+      try
+      {
+        // 不生成噪声库 - 由调用者负责添加
+
+        // 生成密度计算函数
+        emitComment("============================================");
+        emitComment("computeDensity - IR 生成的密度计算函数");
+        emitComment("============================================");
+        emit("float computeDensity(float x, float y, float z) {");
+
+        // === 统一坐标系统: 构建 uCoord 和 localPos ===
+        // 为了与 visitor 生成的代码兼容，需要定义 uCoord 结构和 localPos
+        // 使用 perlinWrap 确保坐标在 float 精度范围内 (±16M)
+        emitComment("构建兼容 visitor 代码的坐标结构 (带 perlinWrap 精度处理)");
+        emit("    // Perlin 坐标环绕: 将坐标映射到 [-ROUND_OFF/2, ROUND_OFF/2) 范围");
+        emit("    // 这与 Java PerlinNoise.ROUND_OFF (33554432.0 = 2^25) 保持一致");
+        emit("    const float ROUND_OFF = 33554432.0;");
+        emit("    float wrapped_x = x - floor(x / ROUND_OFF + 0.5) * ROUND_OFF;");
+        emit("    float wrapped_y = y - floor(y / ROUND_OFF + 0.5) * ROUND_OFF;");
+        emit("    float wrapped_z = z - floor(z / ROUND_OFF + 0.5) * ROUND_OFF;");
+        emit("");
+        emit("    // 高精度坐标分割: absInt = floor(wrapped), absFrac = fract(wrapped)");
+        emit("    struct { ivec4 absInt; vec4 absFrac; } uCoord;");
+        emit("    uCoord.absInt = ivec4(int(floor(wrapped_x)), int(floor(wrapped_y)), int(floor(wrapped_z)), 0);");
+        emit("    uCoord.absFrac = vec4(fract(wrapped_x), fract(wrapped_y), fract(wrapped_z), 0.0);");
+        emit("    uvec3 localPos = uvec3(0u);  // 独立函数模式下 localPos 为 0");
+        emit("");
+
+        // 访问 IR 根节点生成计算代码
+        m_inPhase2 = false; // 不使用 Cache2D 优化
+        uint32_t rootIdx = ir.rootIndex;
+        std::string resultVar = visitNode(rootIdx);
+
+        emit("    return " + resultVar + ";");
+        emit("}");
+
+        result.success = true;
+        result.glslCode = m_code.str();
+        result.nodeCount = static_cast<uint32_t>(ir.nodes.size());
+        result.tempVarCount = m_tempVarCounter;
+
+        GPU_LOG_INFO("[IRCompiler] Successfully compiled density function body: {} nodes → {} temp vars",
+                     result.nodeCount, result.tempVarCount);
+      }
+      catch (const std::exception &e)
+      {
+        result.success = false;
+        result.errorMessage = std::string("Compilation failed: ") + e.what();
+        GPU_LOG_ERROR("[IRCompiler] {}", result.errorMessage.c_str());
+      }
+
+      m_currentIR = nullptr;
+      return result;
+    }
+
     // ============================================================================
     // Climate IR 设置
     // ============================================================================
@@ -2920,8 +2989,9 @@ float computeBeardifier(float fx, float fy, float fz) {
       emitComment("=== Climate 参数计算 (用于 BVH 群系搜索) ===");
       emit("");
 
-      // 从 Cache2D SSBO 读取的辅助函数
-      emit("// 从 Cache2D SSBO 读取 2D 缓存的 Climate 参数");
+      // 从 Region Pool Cache2D SSBO 读取的辅助函数
+      emit("// 从 Region Pool Cache2D SSBO 读取 2D 缓存的 Climate 参数");
+      emit("// 使用 Region Pool 布局: regionSlot * REGION_SLOT_FLOATS + chunkLocalIdx * FLOATS_PER_CHUNK + noiseIdx * 25 + pointIdx");
       emit("// Quart 坐标 (4 blocks = 1 quart)");
       emit("float readClimateFromCache2D(uint noiseIdx, int quartX, int quartZ) {");
       emit("    // 转换 quart 坐标为 section 内局部 block 坐标");
@@ -2935,40 +3005,53 @@ float computeBeardifier(float fx, float fy, float fz) {
       emit("    uint gridZ = uint(localZ) / 4u;  // 0-4");
       emit("    uint pointIdx = gridZ * 5u + gridX;  // 0-24");
       emit("    ");
-      emit("    // 计算 SSBO 偏移 (从 Push Constants 获取 columnSlot)");
-      emit("    uint columnSlot = uint(uPush.absInt.w);");
-      emit("    uint slotStride = " + std::to_string(m_cache2dLayout.slotStride) + "u;");
-      emit("    uint offset = columnSlot * slotStride + noiseIdx * 25u + pointIdx;");
+      emit("    // Region Pool 布局常量 (与 GpuRegionCache2DPool/VE 保持一致)");
+      emit("    const uint BUILTIN_NOISE_COUNT = 12u;   // 8 标准 + 4 Large Biomes");
+      emit("    const uint FLOATS_PER_CHUNK = (BUILTIN_NOISE_COUNT + " + std::to_string(m_cache2dLayout.customNoiseCount) + "u) * 25u;");
+      emit("    const uint CHUNKS_PER_REGION = 9u;");
+      emit("    const uint SURFACE_HEIGHTS_PER_REGION = 144u;  // 9 × 16");
+      emit("    const uint REGION_SLOT_FLOATS = CHUNKS_PER_REGION * FLOATS_PER_CHUNK + (SURFACE_HEIGHTS_PER_REGION + 1u) / 2u;");
+      emit("    ");
+      emit("    // 从 Push Constants 获取 Region Pool 索引");
+      emit("    uint regionSlot = uint(uPush.absInt.w);");
+      emit("    uint chunkLocalIdx = uint(uPush.absFrac.w);  // 0-8: Region 内的 Chunk 索引");
+      emit("    ");
+      emit("    // 计算 Region Pool 偏移");
+      emit("    uint offset = regionSlot * REGION_SLOT_FLOATS + chunkLocalIdx * FLOATS_PER_CHUNK + noiseIdx * 25u + pointIdx;");
       emit("    return uCache2D.cache2dData[offset];");
       emit("}");
       emit("");
 
       // 生成 Climate 参数获取函数
+      // 索引与 Cache2DGrid::NoiseIndex (VerticalExistenceMap.h) 一致:
+      //   TEMPERATURE = 0, HUMIDITY = 1, CONTINENTALNESS = 2, EROSION = 3
+      //   RIDGES = 4, SHIFT_X = 5, SHIFT_Z = 6, OFFSET = 7
+
       // 参数 0: Temperature - 2D shiftedNoise2d
-      emit("// Temperature (2D) - NoiseTypeHint::TEMPERATURE = 2");
+      emit("// Temperature (2D) - Cache2DGrid::TEMPERATURE = 0");
       emit("float getClimate_temperature(int qx, int qy, int qz) {");
-      emit("    return readClimateFromCache2D(2u, qx, qz);");
-      emit("}");
-      emit("");
-
-      // 参数 1: Humidity/Vegetation - 2D shiftedNoise2d
-      emit("// Humidity/Vegetation (2D) - NoiseTypeHint::VEGETATION = 3");
-      emit("float getClimate_humidity(int qx, int qy, int qz) {");
-      emit("    return readClimateFromCache2D(3u, qx, qz);");
-      emit("}");
-      emit("");
-
-      // 参数 2: Continentalness - 2D flatCache(shiftedNoise2d)
-      emit("// Continentalness (2D cached) - NoiseTypeHint::CONTINENTALNESS = 0");
-      emit("float getClimate_continentalness(int qx, int qy, int qz) {");
       emit("    return readClimateFromCache2D(0u, qx, qz);");
       emit("}");
       emit("");
 
-      // 参数 3: Erosion - 2D flatCache(shiftedNoise2d)
-      emit("// Erosion (2D cached) - NoiseTypeHint::EROSION = 1");
-      emit("float getClimate_erosion(int qx, int qy, int qz) {");
+      // 参数 1: Humidity/Vegetation - 2D shiftedNoise2d
+      emit("// Humidity/Vegetation (2D) - Cache2DGrid::HUMIDITY = 1");
+      emit("float getClimate_humidity(int qx, int qy, int qz) {");
       emit("    return readClimateFromCache2D(1u, qx, qz);");
+      emit("}");
+      emit("");
+
+      // 参数 2: Continentalness - 2D flatCache(shiftedNoise2d)
+      emit("// Continentalness (2D cached) - Cache2DGrid::CONTINENTALNESS = 2");
+      emit("float getClimate_continentalness(int qx, int qy, int qz) {");
+      emit("    return readClimateFromCache2D(2u, qx, qz);");
+      emit("}");
+      emit("");
+
+      // 参数 3: Erosion - 2D flatCache(shiftedNoise2d)
+      emit("// Erosion (2D cached) - Cache2DGrid::EROSION = 3");
+      emit("float getClimate_erosion(int qx, int qy, int qz) {");
+      emit("    return readClimateFromCache2D(3u, qx, qz);");
       emit("}");
       emit("");
 
@@ -2977,23 +3060,25 @@ float computeBeardifier(float fx, float fy, float fz) {
       // offset 是 spline 函数，依赖 continentalness, erosion, ridges_folded
       emit("// Depth (3D) - yClampedGradient + offset");
       emit("// 原版公式: depth = yClampedGradient(-64, 320, 1.5, -1.5) + offset");
-      emit("// offset 是复杂的 spline 函数，这里从 Cache2D 读取预计算值");
+      emit("// offset 存储在 Cache2DGrid::OFFSET = 7");
       emit("float getClimate_depth(int qx, int qy, int qz) {");
       emit("    // Y 方向梯度: 从 -64 到 320，值从 1.5 到 -1.5");
+      emit("    // 使用 clampedMap 匹配 Java Mth.clampedMap()");
       emit("    float worldY = float(qy * 4);  // Quart 转 Block");
-      emit("    float gradient = mix(1.5, -1.5, (worldY - (-64.0)) / (320.0 - (-64.0)));");
+      emit("    float t = clamp((worldY - (-64.0)) / (320.0 - (-64.0)), 0.0, 1.0);");
+      emit("    float gradient = mix(1.5, -1.5, t);");
       emit("    ");
-      emit("    // 读取预计算的 offset (存储在 NoiseTypeHint::DEPTH = 4)");
-      emit("    float offset = readClimateFromCache2D(4u, qx, qz);");
+      emit("    // 读取预计算的 offset (Cache2DGrid::OFFSET = 7)");
+      emit("    float offset = readClimateFromCache2D(7u, qx, qz);");
       emit("    ");
       emit("    return gradient + offset;");
       emit("}");
       emit("");
 
       // 参数 5: Weirdness/Ridges - 2D flatCache(shiftedNoise2d)
-      emit("// Weirdness/Ridges (2D cached) - NoiseTypeHint::RIDGES = 5");
+      emit("// Weirdness/Ridges (2D cached) - Cache2DGrid::RIDGES = 4");
       emit("float getClimate_weirdness(int qx, int qy, int qz) {");
-      emit("    return readClimateFromCache2D(5u, qx, qz);");
+      emit("    return readClimateFromCache2D(4u, qx, qz);");
       emit("}");
       emit("");
     }

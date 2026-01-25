@@ -1,43 +1,79 @@
 {
-    "configurations": [
-        {
-            "name": "Win32",
-            "includePath": [
-                "${workspaceFolder}/native/include",
-                "${workspaceFolder}/native/build/_deps/googletest-src/googletest/include",
-                "${workspaceFolder}/native/build/_deps/googletest-src/googlemock/include",
-                "${workspaceFolder}/native/third_party/mimalloc/include",
-                "${workspaceFolder}/native/third_party/lz4",
-                "${workspaceFolder}/native/third_party/lmdb",
-                "${workspaceFolder}/native/third_party/zstd/lib",
-                "${workspaceFolder}/native/third_party/ankerl",
-                "${workspaceFolder}/native/third_party/volk",
-                "${workspaceFolder}/native/third_party/vma/include",
-                "${workspaceFolder}/native/third_party/glm",
-                "${workspaceFolder}/native/third_party/vulkan-hpp",
-                "${workspaceFolder}/gui/include",
-                "${workspaceFolder}/gui/vcpkg_installed/x64-windows/include",
-                "D:\\VulkanSDK\\1.4.335.0\\Include"
-            ],
-            "defines": [
-                "_DEBUG",
-                "UNICODE",
-                "_UNICODE",
-                "CRUST_EXPORTS",
-                "CRUST_USE_VULKAN",
-                "CRUST_HAS_VULKAN_HPP",
-                "CRUST_HAS_SHADERC",
-                "CRUST_USE_LZ4",
-                "CRUST_USE_ZSTD",
-                "CRUST_USE_MIMALLOC",
-                "VK_NO_PROTOTYPES"
-            ],
-            "cStandard": "c17",
-            "cppStandard": "c++20",
-            "intelliSenseMode": "windows-msvc-x64",
-            "compilerPath": "C:/TDM-GCC-64/bin/gcc.exe",
-            "configurationProvider": "ms-vscode.cmake-tools"
-        }
-    ],
-    "version": 4
+	"configurations": [
+		{
+			"name": "Win32",
+			"includePath": [
+				"${workspaceFolder}/native/include",
+				"${workspaceFolder}/native/build/_deps/googletest-src/googletest/include",
+				"${workspaceFolder}/native/build/_deps/googletest-src/googlemock/include",
+				"${workspaceFolder}/native/third_party/mimalloc/include",
+				"${workspaceFolder}/native/third_party/lz4",
+				"${workspaceFolder}/native/third_party/lmdb",
+				"${workspaceFolder}/native/third_party/zstd/lib",
+				"${workspaceFolder}/native/third_party/ankerl",
+				"${workspaceFolder}/native/third_party/volk",
+				"${workspaceFolder}/native/third_party/vma/include",
+				"${workspaceFolder}/native/third_party/glm",
+				"${workspaceFolder}/native/third_party/vulkan-hpp",
+				"${workspaceFolder}/gui/include",
+				"${workspaceFolder}/gui/vcpkg_installed/x64-windows/include",
+				"D:\\VulkanSDK\\1.4.335.0\\Include"
+			],
+			"defines": [
+				"_DEBUG",
+				"UNICODE",
+				"_UNICODE",
+				"CRUST_EXPORTS",
+				"CRUST_USE_VULKAN",
+				"CRUST_HAS_VULKAN_HPP",
+				"CRUST_HAS_SHADERC",
+				"CRUST_USE_LZ4",
+				"CRUST_USE_ZSTD",
+				"CRUST_USE_MIMALLOC",
+				"VK_NO_PROTOTYPES"
+			],
+			"cStandard": "c17",
+			"cppStandard": "c++20",
+			"intelliSenseMode": "windows-msvc-x64",
+			"compilerPath": "C:/TDM-GCC-64/bin/gcc.exe",
+			"configurationProvider": "ms-vscode.cmake-tools"
+		},
+		{
+			"name": "macOS",
+			"includePath": [
+				"${workspaceFolder}/native/include",
+				"${workspaceFolder}/native/build/_deps/googletest-src/googletest/include",
+				"${workspaceFolder}/native/build/_deps/googletest-src/googlemock/include",
+				"${workspaceFolder}/native/third_party/mimalloc/include",
+				"${workspaceFolder}/native/third_party/lz4",
+				"${workspaceFolder}/native/third_party/lmdb",
+				"${workspaceFolder}/native/third_party/zstd/lib",
+				"${workspaceFolder}/native/third_party/ankerl",
+				"${workspaceFolder}/native/third_party/volk",
+				"${workspaceFolder}/native/third_party/vma/include",
+				"${workspaceFolder}/native/third_party/glm",
+				"${workspaceFolder}/native/third_party/vulkan-hpp",
+				"${workspaceFolder}/gui/include"
+			],
+			"defines": [
+				"_DEBUG",
+				"UNICODE",
+				"_UNICODE",
+				"CRUST_EXPORTS",
+				"CRUST_USE_VULKAN",
+				"CRUST_HAS_VULKAN_HPP",
+				"CRUST_HAS_SHADERC",
+				"CRUST_USE_LZ4",
+				"CRUST_USE_ZSTD",
+				"CRUST_USE_MIMALLOC",
+				"VK_NO_PROTOTYPES"
+			],
+			"cStandard": "c17",
+			"cppStandard": "c++20",
+			"intelliSenseMode": "macos-clang-arm64",
+			"compilerPath": "/usr/bin/clang",
+			"configurationProvider": "ms-vscode.cmake-tools"
+		}
+	],
+	"version": 4
 }

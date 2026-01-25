@@ -753,11 +753,12 @@ namespace crust
     //     使用 veResult_.isValid() 判断是否已计算
     gpu::LightweightVEResult veResult_; // 16 bytes
 
-    // 7.5 2D 噪声采样网格缓存 (800 bytes)
-    //     存储 VE 阶段预计算的 8 个 2D 噪声的 5×5 采样网格
+    // 7.5 2D 噪声采样网格缓存 (1200 bytes)
+    //     存储 VE 阶段预计算的 12 个 2D 噪声的 5×5 采样网格
+    //     包含 8 种标准噪声 + 4 种 Large Biomes 噪声
     //     同一列的所有 Section 共享此缓存
     //     用于 GPU Section 生成时避免重复计算 2D 噪声
-    gpu::Cache2DGrid cache2dGrid_; // 800 bytes
+    gpu::Cache2DGrid cache2dGrid_; // 1200 bytes
 
     // 7.6 GPU 缓存槽位 (-1 表示未分配)
     //     当 Section 生成时,如果 gpuCacheSlot_ != -1,直接使用

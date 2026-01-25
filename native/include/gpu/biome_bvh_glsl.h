@@ -1,9 +1,9 @@
 /**
  * @file biome_bvh_glsl.h
  * @brief BiomeSearchTree Quantized BVH GPU GLSL 代码生成
- * 
+ *
  * 为 IR 编译器提供 BiomeSearchTree BVH 搜索的 GLSL 代码。
- * 
+ *
  * BVH 特性:
  * 1. 32 字节节点，包含 7D 量化边界框
  * 2. SAH 构建，最小化子树重叠
@@ -16,16 +16,19 @@
 
 #include <string>
 
-namespace crust {
-namespace gpu {
+namespace crust
+{
+  namespace gpu
+  {
 
-/**
- * @brief 获取 BiomeSearchTree BVH GLSL 绑定声明
- * @param bindingBase 起始绑定索引
- * @return GLSL 代码字符串
- */
-inline std::string getBiomeBVHBindings(int bindingBase = 5) {
-    return R"GLSL(
+    /**
+     * @brief 获取 BiomeSearchTree BVH GLSL 绑定声明
+     * @param bindingBase 起始绑定索引
+     * @return GLSL 代码字符串
+     */
+    inline std::string getBiomeBVHBindings(int bindingBase = 5)
+    {
+      return R"GLSL(
 // ============================================================================
 // BiomeSearchTree Quantized BVH 数据绑定
 // ============================================================================
@@ -49,7 +52,8 @@ inline std::string getBiomeBVHBindings(int bindingBase = 5) {
 //   uint16 biomeId     (2 bytes)
 //   uint16 pad         (2 bytes)
 
-layout(set = 1, binding = )GLSL" + std::to_string(bindingBase) + R"GLSL() readonly buffer BiomeBVHData {
+layout(set = 1, binding = )GLSL" +
+             std::to_string(bindingBase) + R"GLSL() readonly buffer BiomeBVHData {
     uint nodeCount;
     uint entryCount;
     uint nodeArrayOffset;
@@ -61,14 +65,15 @@ layout(set = 1, binding = )GLSL" + std::to_string(bindingBase) + R"GLSL() readon
 } uBiomeBVH;
 
 )GLSL";
-}
+    }
 
-/**
- * @brief 获取 BiomeSearchTree BVH GLSL 辅助函数
- * @return GLSL 代码字符串
- */
-inline std::string getBiomeBVHHelperFunctions() {
-    return R"GLSL(
+    /**
+     * @brief 获取 BiomeSearchTree BVH GLSL 辅助函数
+     * @return GLSL 代码字符串
+     */
+    inline std::string getBiomeBVHHelperFunctions()
+    {
+      return R"GLSL(
 // ============================================================================
 // BiomeSearchTree BVH 辅助函数
 // ============================================================================
@@ -202,22 +207,24 @@ uint bvhCalcFitness(int climate[7], uint entryIdx) {
 }
 
 )GLSL";
-}
+    }
 
-/**
- * @brief 获取 BiomeSearchTree BVH 主搜索函数
- * @param maxStackSize 最大栈深度 (推荐 32)
- * @return GLSL 代码字符串
- */
-inline std::string getBiomeBVHMainSearch(int maxStackSize = 32) {
-    return R"GLSL(
+    /**
+     * @brief 获取 BiomeSearchTree BVH 主搜索函数
+     * @param maxStackSize 最大栈深度 (推荐 32)
+     * @return GLSL 代码字符串
+     */
+    inline std::string getBiomeBVHMainSearch(int maxStackSize = 32)
+    {
+      return R"GLSL(
 // ============================================================================
 // BVH 搜索函数 (带剪枝和距离有序遍历)
 // ============================================================================
 
 uint findBiomeBVH(int climate[7]) {
     // 栈
-    uint stack[)GLSL" + std::to_string(maxStackSize) + R"GLSL(];
+    uint stack[)GLSL" +
+             std::to_string(maxStackSize) + R"GLSL(];
     int stackPtr = 0;
     
     stack[stackPtr++] = uBiomeBVH.rootNodeIdx;
@@ -266,10 +273,12 @@ uint findBiomeBVH(int climate[7]) {
             uint farDist   = leftNear ? rightDist : leftDist;
             
             // 统一压栈逻辑：先远后近（近的先弹出）
-            if (farDist < bestFitness && stackPtr < )GLSL" + std::to_string(maxStackSize) + R"GLSL() {
+            if (farDist < bestFitness && stackPtr < )GLSL" +
+             std::to_string(maxStackSize) + R"GLSL() {
                 stack[stackPtr++] = farChild;
             }
-            if (nearDist < bestFitness && stackPtr < )GLSL" + std::to_string(maxStackSize) + R"GLSL() {
+            if (nearDist < bestFitness && stackPtr < )GLSL" +
+             std::to_string(maxStackSize) + R"GLSL() {
                 stack[stackPtr++] = nearChild;
             }
         }
@@ -279,31 +288,32 @@ uint findBiomeBVH(int climate[7]) {
 }
 
 )GLSL";
-}
+    }
 
-/**
- * @brief 获取完整的 BVH GLSL 代码 (用于嵌入 IR 编译器)
- * @param bindingBase 绑定索引
- * @param maxStackSize 栈大小
- * @return 完整的 GLSL 代码
- */
-inline std::string getBiomeBVHFullGLSL(int bindingBase = 5, int maxStackSize = 32) {
-    return getBiomeBVHBindings(bindingBase) + 
-           getBiomeBVHHelperFunctions() + 
-           getBiomeBVHMainSearch(maxStackSize);
-}
+    /**
+     * @brief 获取完整的 BVH GLSL 代码 (用于嵌入 IR 编译器)
+     * @param bindingBase 绑定索引
+     * @param maxStackSize 栈大小
+     * @return 完整的 GLSL 代码
+     */
+    inline std::string getBiomeBVHFullGLSL(int bindingBase = 5, int maxStackSize = 32)
+    {
+      return getBiomeBVHBindings(bindingBase) +
+             getBiomeBVHHelperFunctions() +
+             getBiomeBVHMainSearch(maxStackSize);
+    }
 
-/**
- * @brief 获取独立的 BiomeBVH 测试 Compute Shader
- * 
- * 用于 BiomeBVHGpuExecutor，不依赖 IR 编译器。
- * 
- * @param maxStackSize 栈大小
- * @return 完整的可编译 GLSL compute shader
- */
-inline std::string getBiomeBVHTestShader(int maxStackSize = 32) {
-    return R"GLSL(#version 450
-#extension GL_EXT_shader_explicit_arithmetic_types_int64 : enable
+    /**
+     * @brief 获取独立的 BiomeBVH 测试 Compute Shader
+     *
+     * 用于 BiomeBVHGpuExecutor，不依赖 IR 编译器。
+     *
+     * @param maxStackSize 栈大小
+     * @return 完整的可编译 GLSL compute shader
+     */
+    inline std::string getBiomeBVHTestShader(int maxStackSize = 32)
+    {
+      return R"GLSL(#version 450
 
 layout(local_size_x = 64) in;
 
@@ -463,7 +473,8 @@ uint bvhCalcFitness(int climate[7], uint entryIdx) {
 // ============================================================================
 
 uint findBiomeBVH(int climate[7]) {
-    uint stack[)GLSL" + std::to_string(maxStackSize) + R"GLSL(];
+    uint stack[)GLSL" +
+             std::to_string(maxStackSize) + R"GLSL(];
     int stackPtr = 0;
     
     stack[stackPtr++] = uBiomeBVH.rootNodeIdx;
@@ -510,10 +521,12 @@ uint findBiomeBVH(int climate[7]) {
             uint farDist   = leftNear ? rightDist : leftDist;
             
             // 统一压栈逻辑：先远后近（近的先弹出）
-            if (farDist < bestFitness && stackPtr < )GLSL" + std::to_string(maxStackSize) + R"GLSL() {
+            if (farDist < bestFitness && stackPtr < )GLSL" +
+             std::to_string(maxStackSize) + R"GLSL() {
                 stack[stackPtr++] = farChild;
             }
-            if (nearDist < bestFitness && stackPtr < )GLSL" + std::to_string(maxStackSize) + R"GLSL() {
+            if (nearDist < bestFitness && stackPtr < )GLSL" +
+             std::to_string(maxStackSize) + R"GLSL() {
                 stack[stackPtr++] = nearChild;
             }
         }
@@ -546,10 +559,9 @@ void main() {
     uOutput.biomeIds[idx] = biome;
 }
 )GLSL";
-}
+    }
 
-} // namespace gpu
+  } // namespace gpu
 } // namespace crust
 
 #endif // CRUST_USE_VULKAN
-

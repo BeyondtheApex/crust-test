@@ -174,16 +174,21 @@ namespace crust
     /**
      * @brief Cache2D 扩展布局信息
      *
-     * 描述 GPU Cache2D 池的内存布局,支持固定噪声 (8 种) 和自定义噪声 (N 种)。
+     * 描述 GPU Cache2D 池的内存布局,支持固定噪声 (12 种) 和自定义噪声 (N 种)。
+     * 固定噪声包含:
+     *   - 标准 Overworld 噪声 (0-7): temperature, humidity, continentalness, erosion, ridges, shift_x, shift_z, offset
+     *   - Large Biomes 噪声 (8-11): temperature_large, humidity_large, continentalness_large, erosion_large
      *
      * 内存布局: [Slot 0][Slot 1]...[Slot M]
-     * 每个 Slot: [固定 8×25 floats][自定义 N×25 floats]
+     * 每个 Slot: [固定 12×25 floats][自定义 N×25 floats]
      */
     struct Cache2DExtendedLayout
     {
-      static constexpr uint32_t FIXED_NOISE_COUNT = 8;                        // 已知 8 种 2D 噪声
+      static constexpr uint32_t STANDARD_NOISE_COUNT = 8;                     // 标准 Overworld 噪声数量
+      static constexpr uint32_t LARGE_BIOMES_NOISE_COUNT = 4;                 // Large Biomes 噪声数量
+      static constexpr uint32_t FIXED_NOISE_COUNT = 12;                       // 总内置噪声数量 (8 + 4)
       static constexpr uint32_t POINTS_2D = 25;                               // 5×5 采样点
-      static constexpr uint32_t FIXED_STRIDE = FIXED_NOISE_COUNT * POINTS_2D; // = 200
+      static constexpr uint32_t FIXED_STRIDE = FIXED_NOISE_COUNT * POINTS_2D; // = 300
 
       uint32_t customNoiseCount = 0;      // 自定义噪声数量 (编译时确定)
       uint32_t customStride = 0;          // customNoiseCount × 25
@@ -692,11 +697,28 @@ namespace crust
        * 可以嵌入到其他 Shader 中 (如 VE Shader)。
        *
        * 注意：调用者需要提供噪声数据的 binding 定义。
+       * 注意：包含噪声函数库，如果需要编译多个 IR 到同一 shader，
+       *       请使用 compileDensityFunctionBody() 并手动添加一次噪声库。
        *
        * @param ir DensityIR 对象
        * @return 编译结果 (glslCode 只包含函数定义，无 main)
        */
       IRCompileResult compileDensityFunction(const generator::DensityIR &ir);
+
+      /**
+       * @brief 编译 DensityIR 到可调用的密度函数 (只生成函数体，不包含噪声库)
+       *
+       * 生成 `float computeDensity(float x, float y, float z)` 函数体，
+       * 不包含噪声函数库。适用于需要编译多个 IR 到同一 shader 的场景。
+       *
+       * 调用者需要：
+       * 1. 手动添加一次噪声函数库 (调用 getNoiseLibraryGLSL() 等)
+       * 2. 提供噪声数据的 binding 定义
+       *
+       * @param ir DensityIR 对象
+       * @return 编译结果 (glslCode 只包含函数定义，无噪声库)
+       */
+      IRCompileResult compileDensityFunctionBody(const generator::DensityIR &ir);
 
       /**
        * @brief 设置 Climate IR 数据 (6 个参数)
@@ -876,8 +898,17 @@ namespace crust
     // ============================================================================
 
     /**
+     * @brief 获取噪声数据访问函数 GLSL 代码
+     * 包含 getPerlinNoiseDef, getNormalNoiseDef, getOctavePerm, getOctaveData 等
+     * 这些函数用于从 uNoiseData SSBO 读取数据
+     * 调用者需要先定义 uNoiseData SSBO
+     */
+    std::string getNoiseAccessFunctionsGLSL();
+
+    /**
      * @brief 获取噪声公共库 GLSL 代码
      * 包含 hash, grad, lerp, perlinNoise 等基础函数
+     * 依赖于 getNoiseAccessFunctionsGLSL() 中定义的函数
      */
     std::string getNoiseLibraryGLSL();
 

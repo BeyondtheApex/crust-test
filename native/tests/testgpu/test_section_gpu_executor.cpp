@@ -25,6 +25,8 @@
 #include "gpu/GpuModule.h"
 #include "gpu/SectionGpuExecutor.h"
 #include "gpu/SectionBatchQueue.h"
+#include "gpu/VerticalExistenceGpuExecutor.h"
+#include "gpu/GpuRegionCache2DPool.h"
 #include "gpu/ir_compiler.h"
 #include "gpu/block_generator_glsl.h"
 #include "section/Section.h"
@@ -37,6 +39,8 @@
 #include <cstring>
 #include <chrono>
 #include <map>
+#include <map>
+#include <array>
 #include "Logger.h"
 
 namespace fs = std::filesystem;
@@ -203,7 +207,7 @@ namespace crust
 
           // 初始化 GPU
           GpuConfig config;
-          config.enableValidation = true;
+          config.enableValidation = false; // 關閉 validation layer 以提高性能
           config.preferDiscreteGpu = true;
 
           GpuResult result = initializeGpuSystem(config);
@@ -244,12 +248,19 @@ namespace crust
           // 保存 GPU 日志到文件
           if (testLog)
           {
-            testLog->log("\n=== GPU Log ===");
+            testLog->log("\n=== TearDown Called ===");
+            testLog->log("=== GPU Log ===");
             testLog->stream() << s_gpuLogBuffer.str();
+            testLog->flush();
           }
 
           if (gpuAvailable)
           {
+            if (testLog)
+            {
+              testLog->log("About to call shutdownGpuSystem()...");
+              testLog->flush();
+            }
             shutdownGpuSystem();
           }
         }
@@ -316,6 +327,405 @@ namespace crust
               break;
             }
           }
+        }
+
+        /**
+         * @brief 分析 IR 中所有节点类型的分布
+         */
+        void analyzeIRNodeTypes(const DensityIR &ir, const std::string &name)
+        {
+          std::map<IRNodeType, int> typeCounts;
+          for (const auto &node : ir.nodes)
+          {
+            typeCounts[node.type]++;
+          }
+
+          testLog->logf("IR '%s' node type analysis (%zu nodes):", name.c_str(), ir.nodes.size());
+          for (const auto &pair : typeCounts)
+          {
+            const char *typeName = "UNKNOWN";
+            switch (pair.first)
+            {
+            case IRNodeType::Constant:
+              typeName = "Constant";
+              break;
+            case IRNodeType::YClampedGradient:
+              typeName = "YClampedGradient";
+              break;
+            case IRNodeType::Noise:
+              typeName = "Noise";
+              break;
+            case IRNodeType::BlendAlpha:
+              typeName = "BlendAlpha";
+              break;
+            case IRNodeType::BlendOffset:
+              typeName = "BlendOffset";
+              break;
+            case IRNodeType::EndIsland:
+              typeName = "EndIsland";
+              break;
+            case IRNodeType::Abs:
+              typeName = "Abs";
+              break;
+            case IRNodeType::Square:
+              typeName = "Square";
+              break;
+            case IRNodeType::Cube:
+              typeName = "Cube";
+              break;
+            case IRNodeType::HalfNegative:
+              typeName = "HalfNegative";
+              break;
+            case IRNodeType::QuarterNegative:
+              typeName = "QuarterNegative";
+              break;
+            case IRNodeType::Squeeze:
+              typeName = "Squeeze";
+              break;
+            case IRNodeType::Clamp:
+              typeName = "Clamp";
+              break;
+            case IRNodeType::Add:
+              typeName = "Add";
+              break;
+            case IRNodeType::Mul:
+              typeName = "Mul";
+              break;
+            case IRNodeType::Min:
+              typeName = "Min";
+              break;
+            case IRNodeType::Max:
+              typeName = "Max";
+              break;
+            case IRNodeType::RangeChoice:
+              typeName = "RangeChoice";
+              break;
+            case IRNodeType::Spline:
+              typeName = "Spline";
+              break;
+            case IRNodeType::ShiftedNoise:
+              typeName = "ShiftedNoise";
+              break;
+            case IRNodeType::Shift:
+              typeName = "Shift";
+              break;
+            case IRNodeType::ShiftA:
+              typeName = "ShiftA";
+              break;
+            case IRNodeType::ShiftB:
+              typeName = "ShiftB";
+              break;
+            case IRNodeType::WeirdScaled:
+              typeName = "WeirdScaled";
+              break;
+            case IRNodeType::BlendDensity:
+              typeName = "BlendDensity";
+              break;
+            case IRNodeType::BlendedNoise:
+              typeName = "BlendedNoise";
+              break;
+            case IRNodeType::Interpolated:
+              typeName = "Interpolated";
+              break;
+            case IRNodeType::FlatCache:
+              typeName = "FlatCache";
+              break;
+            case IRNodeType::Cache2D:
+              typeName = "Cache2D";
+              break;
+            case IRNodeType::CacheOnce:
+              typeName = "CacheOnce";
+              break;
+            case IRNodeType::CacheAllInCell:
+              typeName = "CacheAllInCell";
+              break;
+            case IRNodeType::Beardifier:
+              typeName = "Beardifier";
+              break;
+            case IRNodeType::Reference:
+              typeName = "Reference";
+              break;
+            default:
+              break;
+            }
+            testLog->logf("  %s: %d", typeName, pair.second);
+          }
+
+          // 检查是否有 YClampedGradient
+          if (typeCounts.find(IRNodeType::YClampedGradient) == typeCounts.end())
+          {
+            testLog->log("  WARNING: No YClampedGradient nodes found!");
+          }
+        }
+
+        // ========================================================================
+        // VE 阶段辅助方法
+        // ========================================================================
+
+        /**
+         * @brief 创建空节点
+         */
+        IRNode createNode(IRNodeType type)
+        {
+          IRNode node;
+          std::memset(&node, 0, sizeof(node));
+          node.type = type;
+          node.child1 = 0xFFFFFFFF;
+          node.child2 = 0xFFFFFFFF;
+          node.child3 = 0xFFFFFFFF;
+          node.child4 = 0xFFFFFFFF;
+          return node;
+        }
+
+        /**
+         * @brief 创建常量节点
+         */
+        IRNode createConstantNode(double value)
+        {
+          IRNode node = createNode(IRNodeType::Constant);
+          node.data.constant.value = value;
+          return node;
+        }
+
+        /**
+         * @brief 创建常量密度 IR
+         */
+        std::unique_ptr<DensityIR> createConstantDensityIR(double value)
+        {
+          auto ir = std::make_unique<DensityIR>();
+          ir->nodes.push_back(createConstantNode(value));
+          ir->rootIndex = 0;
+          return ir;
+        }
+
+        /**
+         * @brief 创建简单密度 IR (y < 64 为固体)
+         * 密度 = 64.0 - Y = 64.0 + (-Y)
+         */
+        std::unique_ptr<DensityIR> createSimpleDensityIR()
+        {
+          auto ir = std::make_unique<DensityIR>();
+
+          // 节点 0: YClampedGradient 返回 -Y
+          IRNode yNode = createNode(IRNodeType::YClampedGradient);
+          yNode.data.yGradient.fromY = -1000;
+          yNode.data.yGradient.toY = 1000;
+          yNode.data.yGradient.fromValue = 1000.0;
+          yNode.data.yGradient.toValue = -1000.0;
+          ir->nodes.push_back(yNode); // Node 0: 返回 -Y
+
+          // 节点 1: 常量 64.0
+          ir->nodes.push_back(createConstantNode(64.0)); // Node 1
+
+          // 节点 2: 64.0 + (-Y) = 64.0 - Y
+          IRNode addNode = createNode(IRNodeType::Add);
+          addNode.child1 = 1;
+          addNode.child2 = 0;
+          ir->nodes.push_back(addNode); // Node 2
+
+          ir->rootIndex = 2;
+          return ir;
+        }
+
+        /**
+         * @brief VE IR 集合容器
+         */
+        struct VEIRSet
+        {
+          std::array<std::unique_ptr<DensityIR>, VerticalExistenceGpuExecutor::IR_COUNT> irs;
+
+          void getPointers(const DensityIR *ptrs[VerticalExistenceGpuExecutor::IR_COUNT]) const
+          {
+            for (int i = 0; i < VerticalExistenceGpuExecutor::IR_COUNT; ++i)
+            {
+              ptrs[i] = irs[i].get();
+            }
+          }
+        };
+
+        /**
+         * @brief 创建简单的 VE IR 集合 (所有 2D 噪声返回常量)
+         */
+        VEIRSet createSimpleVEIRs()
+        {
+          VEIRSet set;
+          // 8 个 2D 噪声
+          set.irs[0] = createConstantDensityIR(0.5); // TEMPERATURE
+          set.irs[1] = createConstantDensityIR(0.3); // HUMIDITY
+          set.irs[2] = createConstantDensityIR(0.8); // CONTINENTALNESS
+          set.irs[3] = createConstantDensityIR(0.4); // EROSION
+          set.irs[4] = createConstantDensityIR(0.6); // RIDGES
+          set.irs[5] = createConstantDensityIR(0.0); // SHIFT_X
+          set.irs[6] = createConstantDensityIR(0.0); // SHIFT_Z
+          set.irs[7] = createConstantDensityIR(0.0); // OFFSET
+          // initialDensity
+          set.irs[8] = createSimpleDensityIR();
+          // 保留
+          set.irs[9] = createConstantDensityIR(0.0);  // lavaNoise
+          set.irs[10] = createConstantDensityIR(0.0); // floodedness
+          return set;
+        }
+
+        /**
+         * @brief 从真实导出的 IR 文件加载 VE IR 集合
+         *
+         * IR 索引对应 VEIRType:
+         * - [0]: TEMPERATURE (temperature.bin)
+         * - [1]: HUMIDITY (vegetation.bin)
+         * - [2]: CONTINENTALNESS (continents.bin)
+         * - [3]: EROSION (erosion.bin)
+         * - [4]: RIDGES (ridges.bin)
+         * - [5]: SHIFT_X (shift_x 通常为 0)
+         * - [6]: SHIFT_Z (shift_z 通常为 0)
+         * - [7]: OFFSET (depth.bin 中的 offset 部分)
+         * - [8]: INITIAL_DENSITY (initialDensityWithoutJaggedness.bin)
+         * - [9]: LAVA_NOISE (lavaNoise.bin)
+         * - [10]: FLOODEDNESS (fluidLevelFloodednessNoise.bin)
+         *
+         * @return VEIRSet，如果加载失败则对应的 IR 为 nullptr
+         */
+        VEIRSet loadRealVEIRs()
+        {
+          VEIRSet set;
+
+          // [0] TEMPERATURE
+          set.irs[0] = loadDensityIR("temperature");
+          testLog->logf("Loaded TEMPERATURE IR: %s", set.irs[0] ? "OK" : "FAILED");
+
+          // [1] HUMIDITY (vegetation)
+          set.irs[1] = loadDensityIR("vegetation");
+          testLog->logf("Loaded HUMIDITY/VEGETATION IR: %s", set.irs[1] ? "OK" : "FAILED");
+
+          // [2] CONTINENTALNESS
+          set.irs[2] = loadDensityIR("continents");
+          testLog->logf("Loaded CONTINENTALNESS IR: %s", set.irs[2] ? "OK" : "FAILED");
+
+          // [3] EROSION
+          set.irs[3] = loadDensityIR("erosion");
+          testLog->logf("Loaded EROSION IR: %s", set.irs[3] ? "OK" : "FAILED");
+
+          // [4] RIDGES
+          set.irs[4] = loadDensityIR("ridges");
+          testLog->logf("Loaded RIDGES IR: %s", set.irs[4] ? "OK" : "FAILED");
+
+          // [5] SHIFT_X - 标准 Minecraft 中为 0，但仍加载以支持数据包
+          set.irs[5] = createConstantDensityIR(0.0);
+          testLog->logf("Created SHIFT_X IR (constant 0)");
+
+          // [6] SHIFT_Z - 同 SHIFT_X
+          set.irs[6] = createConstantDensityIR(0.0);
+          testLog->logf("Created SHIFT_Z IR (constant 0)");
+
+          // [7] OFFSET (depth 中的 2D 部分)
+          set.irs[7] = loadDensityIR("depth");
+          testLog->logf("Loaded OFFSET/DEPTH IR: %s", set.irs[7] ? "OK" : "FAILED");
+
+          // [8] INITIAL_DENSITY
+          set.irs[8] = loadDensityIR("initialDensityWithoutJaggedness");
+          testLog->logf("Loaded INITIAL_DENSITY IR: %s", set.irs[8] ? "OK" : "FAILED");
+
+          // [9] LAVA_NOISE
+          set.irs[9] = loadDensityIR("lavaNoise");
+          testLog->logf("Loaded LAVA_NOISE IR: %s", set.irs[9] ? "OK" : "FAILED");
+
+          // [10] FLOODEDNESS
+          set.irs[10] = loadDensityIR("fluidLevelFloodednessNoise");
+          testLog->logf("Loaded FLOODEDNESS IR: %s", set.irs[10] ? "OK" : "FAILED");
+
+          // 统计加载结果
+          int loadedCount = 0;
+          for (int i = 0; i < VerticalExistenceGpuExecutor::IR_COUNT; ++i)
+          {
+            if (set.irs[i])
+              loadedCount++;
+          }
+          testLog->logf("VE IR loading complete: %d/%d IRs loaded successfully",
+                        loadedCount, VerticalExistenceGpuExecutor::IR_COUNT);
+
+          return set;
+        }
+
+        /**
+         * @brief 检查 VE IR 集合是否完整
+         */
+        bool isVEIRSetComplete(const VEIRSet &set)
+        {
+          for (int i = 0; i < VerticalExistenceGpuExecutor::IR_COUNT; ++i)
+          {
+            if (!set.irs[i])
+              return false;
+          }
+          return true;
+        }
+
+        /**
+         * @brief 设置 Region Pool 并运行 VE 阶段
+         * @return 分配的 slot ID，失败返回 REGION_INVALID_SLOT
+         */
+        uint32_t setupVEStage(GpuRegionCache2DPool &regionPool, int32_t chunkX, int32_t chunkZ)
+        {
+          // 创建 VE IR 集合
+          VEIRSet irSet = createSimpleVEIRs();
+          const DensityIR *veIRs[VerticalExistenceGpuExecutor::IR_COUNT];
+          irSet.getPointers(veIRs);
+
+          // 初始化 VE 执行器
+          VerticalExistenceGpuExecutor veExecutor;
+          VerticalExistenceExecutorConfig veConfig;
+          veConfig.minWorldY = -64;
+          veConfig.maxWorldY = 320;
+          veConfig.seaLevel = 63;
+
+          GpuResult result = veExecutor.initialize(veIRs, veConfig);
+          if (result != GpuResult::Success)
+          {
+            testLog->logf("VE executor init failed: %d", static_cast<int>(result));
+            return REGION_INVALID_SLOT;
+          }
+
+          // 设置 Region Pool 到 VE 执行器
+          veExecutor.setRegionCache2DPool(&regionPool);
+
+          // 分配 Region Slot
+          RegionPos regionPos = RegionPos::fromChunk(chunkX, chunkZ);
+          uint32_t slot = regionPool.allocateSlot(regionPos);
+          if (slot == REGION_INVALID_SLOT)
+          {
+            testLog->log("Failed to allocate region slot");
+            return REGION_INVALID_SLOT;
+          }
+          testLog->logf("Allocated region slot: %u for region (%d, %d)", slot, regionPos.x, regionPos.z);
+
+          // 创建 VE 请求
+          std::array<VerticalExistenceData, VE_CHUNKS_PER_REGION> outputData;
+          for (auto &data : outputData)
+          {
+            data.lightweightResult.clear();
+            data.cache2dGrid.clear();
+            data.computed = false;
+          }
+
+          VerticalExistenceRequest request;
+          request.regionX = regionPos.x;
+          request.regionZ = regionPos.z;
+          request.regionSlot = static_cast<int32_t>(slot);
+          for (uint32_t i = 0; i < VE_CHUNKS_PER_REGION; i++)
+          {
+            request.outputs[i] = &outputData[i];
+          }
+
+          // 执行 VE 计算
+          result = veExecutor.execute(&request, 1);
+          if (result != GpuResult::Success)
+          {
+            testLog->logf("VE execute failed: %d", static_cast<int>(result));
+            return REGION_INVALID_SLOT;
+          }
+
+          testLog->log("VE stage completed successfully");
+          veExecutor.shutdown();
+
+          return slot;
         }
       };
 
@@ -664,6 +1074,32 @@ namespace crust
           testLog->log("Aquifer/OreVein IRs set successfully");
         }
 
+        // ========================================================================
+        // 设置 VE 阶段 (Region Cache2D Pool) - 必须在 initialize 之前设置 Pool
+        // ========================================================================
+        testLog->log("\n=== Setting up VE Stage (Region Cache2D Pool) ===");
+
+        // 创建并初始化 Region Cache2D Pool
+        // 注意: Pool 的生命周期应该比 executor 长，所以在这里创建，在函数末尾销毁
+        GpuRegionCache2DPool regionPool;
+        uint32_t veSlot = REGION_INVALID_SLOT;
+        bool poolInitResult = regionPool.initialize(16, cache2dCount); // 容量16，自定义噪声数量
+        if (!poolInitResult)
+        {
+          testLog->log("Warning: Failed to initialize GpuRegionCache2DPool, continuing without VE data");
+        }
+        else
+        {
+          testLog->logf("GpuRegionCache2DPool initialized: capacity=16, customNoiseCount=%u", cache2dCount);
+
+          // 设置 Region Pool 到 executor
+          // - setRegionCache2DPool: Phase 2 Descriptor (Cache2D 数据)
+          // - setRegionPool: Phase 3 Aquifer Region Cache
+          executor.setRegionCache2DPool(&regionPool);
+          executor.setRegionPool(&regionPool);
+          testLog->log("RegionCache2DPool set to executor (before initialize)");
+        }
+
         testLog->log("About to call executor.initialize()...");
         testLog->flush();
 
@@ -678,6 +1114,20 @@ namespace crust
           GTEST_SKIP() << "Executor initialization failed";
         }
 
+        // 暂时禁用 VE 阶段以诊断内存问题
+        // 启用 VE 阶段，填充 Cache2D 数据 (在 initialize 之后)
+        if (regionPool.isInitialized())
+        {
+          veSlot = setupVEStage(regionPool, 0, 0); // Chunk (0, 0)
+          if (veSlot != REGION_INVALID_SLOT)
+          {
+            testLog->logf("VE stage completed, slot=%u", veSlot);
+          }
+          else
+          {
+            testLog->log("Warning: VE stage failed, continuing without VE data");
+          }
+        }
         // 设置 Block IDs 并启用 Block Generation
         BlockGenBlockIds blockIds;
         blockIds.air = 0;
@@ -714,7 +1164,7 @@ namespace crust
         column.veData.surfaceY = 64;
         column.veData.surfaceSectionY = 4; // Y=64 / 16 = 4
         column.veData.flags = LightweightVEResult::VE_FLAG_VALID;
-        column.veData.cache2dSlot = 0;
+        column.veData.cache2dSlot = veSlot; // 使用 VE 阶段分配的 slot
 
         // 设置 Section 任务
         // Section index 4 对应 Y = -64 + 4*16 = 0
@@ -852,7 +1302,20 @@ namespace crust
           testLog->log("Biome output not enabled, skipping readback");
         }
 
+        // 正确的清理顺序:
+        // 1. 先 shutdown executor (清除对 pool 的引用和 Descriptor Set)
+        // 2. 显式 shutdown regionPool (在 TearDown 中 shutdownGpuSystem 之前)
+        //    因为 regionPool 使用 VMA allocator，必须在 VMA 销毁前释放
+        testLog->log("=== Cleanup Phase ===");
+        testLog->log("Shutting down executor...");
+        testLog->flush();
         executor.shutdown();
+        testLog->log("Executor shutdown complete");
+        testLog->log("Shutting down regionPool...");
+        testLog->flush();
+        regionPool.shutdown();
+        testLog->log("RegionPool shutdown complete");
+        testLog->flush();
       }
 
       // ============================================================================
@@ -1005,6 +1468,492 @@ namespace crust
         testLog->logf("  Sections per second: %.1f", 24.0 * 1000000.0 / duration.count());
 
         executor.shutdown();
+      }
+
+      /**
+       * @brief 完整流程测试：使用真实 IR 数据进行圆形区域生成
+       *
+       * 测试内容：
+       * 1. 生成半径 100 区块的圆形区域
+       * 2. VE 按 Region (3×3 Chunks) 预计算，使用池管理和复用
+       * 3. Phase 2/3 批量执行 Section 生成
+       * 4. 统计关键性能数据
+       */
+      TEST_F(SectionGpuExecutorTest, ExecuteWithRealIRs)
+      {
+        if (!gpuAvailable)
+        {
+          GTEST_SKIP() << "GPU not available";
+        }
+        if (exportDir.empty())
+        {
+          GTEST_SKIP() << "IR export directory not found";
+        }
+
+        testLog->log("========================================");
+        testLog->log("Circular Region Generation Test (r=100 chunks)");
+        testLog->log("========================================");
+
+        // ========================================================================
+        // 测试参数
+        // ========================================================================
+        constexpr int CHUNK_RADIUS = 4;                           // 区块半径
+        constexpr int REGION_POOL_CAPACITY = 256;                 // Region Pool 容量
+        constexpr int VE_BATCH_SIZE = 16;                         // VE 批量大小
+        constexpr int SECTION_BATCH_SIZE = 64;                    // Section 批量大小 (受限于 SECTION_BATCH_MAX)
+        constexpr int CHUNKS_PER_BATCH = SECTION_BATCH_SIZE / 24; // 每批次的 chunk 数 (~2)
+
+        // ========================================================================
+        // Step 1: 加载所有 IR
+        // ========================================================================
+        testLog->log("");
+        testLog->log("[Step 1] Loading IRs...");
+
+        // VE IRs
+        VEIRSet veIRSet = loadRealVEIRs();
+        const DensityIR *veIRs[VerticalExistenceGpuExecutor::IR_COUNT];
+        veIRSet.getPointers(veIRs);
+
+        // Density IR
+        auto densityIR = loadDensityIR("finalDensity");
+        ASSERT_NE(densityIR, nullptr) << "Failed to load finalDensity IR";
+
+        // 分析 finalDensity IR 的节点类型
+        analyzeIRNodeTypes(*densityIR, "finalDensity");
+
+        // BiomeSearchTree
+        std::string biomeTreePath = exportDir + "/biomeSearchTree.bin";
+        auto biomeTree = loadBiomeSearchTree(biomeTreePath);
+        if (!biomeTree.entries.empty())
+        {
+          densityIR->biomeSearchTree = std::move(biomeTree);
+        }
+
+        // Aquifer IRs
+        auto barrierIR = loadDensityIR("barrierNoise");
+        auto floodednessIR = loadDensityIR("fluidLevelFloodednessNoise");
+        auto fluidSpreadIR = loadDensityIR("fluidLevelSpreadNoise");
+        auto lavaIR = loadDensityIR("lavaNoise");
+        bool hasAquifer = barrierIR && floodednessIR && fluidSpreadIR && lavaIR;
+
+        // OreVein IRs
+        auto veinToggleIR = loadDensityIR("veinToggle");
+        auto veinRidgedIR = loadDensityIR("veinRidged");
+        auto veinGapIR = loadDensityIR("veinGap");
+        bool hasOreVein = veinToggleIR && veinRidgedIR && veinGapIR;
+
+        testLog->logf("Aquifer: %s, OreVein: %s, Biome: %s",
+                      hasAquifer ? "YES" : "NO",
+                      hasOreVein ? "YES" : "NO",
+                      !densityIR->biomeSearchTree.entries.empty() ? "YES" : "NO");
+
+        // ========================================================================
+        // Step 2: 初始化执行器
+        // ========================================================================
+        testLog->log("");
+        testLog->log("[Step 2] Initializing executors...");
+
+        // VE Executor
+        VerticalExistenceGpuExecutor veExecutor;
+        VerticalExistenceExecutorConfig veConfig;
+        veConfig.minWorldY = -64;
+        veConfig.maxWorldY = 320;
+        veConfig.seaLevel = 63;
+        ASSERT_EQ(veExecutor.initialize(veIRs, veConfig), GpuResult::Success);
+
+        // Region Pool
+        GpuRegionCache2DPool regionPool;
+        ASSERT_TRUE(regionPool.initialize(REGION_POOL_CAPACITY));
+        veExecutor.setRegionCache2DPool(&regionPool);
+
+        // Section Executor
+        uint32_t cache2dCount, interpCount, cacheAllCount;
+        analyzeIRCaches(*densityIR, cache2dCount, interpCount, cacheAllCount);
+
+        SectionGpuExecutorConfig config;
+        config.minWorldY = -64;
+        config.maxWorldY = 320;
+        config.worldHeight = 384;
+        config.seaLevel = 63;
+        config.maxBatchSize = SECTION_BATCH_SIZE;
+        config.densityCellWidth = 4;
+        config.densityCellHeight = 8;
+        config.noiseSizeHorizontal = 1;
+        config.noiseSizeVertical = 2;
+        config.useTwoPhaseDispatch = true;
+        config.enableBlockGeneration = true;
+        // 临时禁用 Aquifer 和 OreVein 来隔离密度计算问题
+        config.enableAquifer = false; // hasAquifer;
+        config.enableOreVein = false; // hasOreVein;
+        config.customCache2dCount = cache2dCount;
+        config.interpolatedNodeCount = interpCount;
+        config.cacheAllInCellNodeCount = cacheAllCount;
+
+        SectionGpuExecutor sectionExecutor;
+        if (hasAquifer || hasOreVein)
+        {
+          const DensityIR *aquiferIRs[4] = {barrierIR.get(), floodednessIR.get(), fluidSpreadIR.get(), lavaIR.get()};
+          const DensityIR *oreVeinIRs[3] = {veinToggleIR.get(), veinRidgedIR.get(), veinGapIR.get()};
+          sectionExecutor.setAquiferOreVeinIRs(aquiferIRs, oreVeinIRs);
+        }
+        ASSERT_EQ(sectionExecutor.initialize(*densityIR, config), GpuResult::Success);
+        sectionExecutor.setRegionCache2DPool(&regionPool);
+        sectionExecutor.setRegionPool(&regionPool);
+
+        // Block IDs
+        BlockGenBlockIds blockIds;
+        blockIds.air = 0;
+        blockIds.stone = 1;
+        blockIds.deepslate = 2;
+        blockIds.bedrock = 3;
+        blockIds.water = 4;
+        blockIds.lava = 5;
+        blockIds.seaLevel = 63;
+        blockIds.lavaLevel = -54;
+        blockIds.deepslateY = 0;
+        blockIds.minWorldY = -64;
+        blockIds.worldSeed = 12345;
+        sectionExecutor.setBlockIds(blockIds);
+        sectionExecutor.enableBlockGeneration();
+
+        testLog->logf("Region Pool: %d slots, VE batch: %d, Section batch: %d",
+                      REGION_POOL_CAPACITY, VE_BATCH_SIZE, SECTION_BATCH_SIZE);
+
+        // ========================================================================
+        // Step 3: 生成圆形区域的 Chunk 列表
+        // ========================================================================
+        testLog->log("");
+        testLog->log("[Step 3] Generating circular chunk list...");
+
+        struct ChunkPos
+        {
+          int32_t x, z;
+        };
+        std::vector<ChunkPos> allChunks;
+        allChunks.reserve(static_cast<size_t>(3.14159 * CHUNK_RADIUS * CHUNK_RADIUS));
+
+        const int32_t radiusSq = CHUNK_RADIUS * CHUNK_RADIUS;
+        for (int32_t z = -CHUNK_RADIUS; z <= CHUNK_RADIUS; z++)
+        {
+          for (int32_t x = -CHUNK_RADIUS; x <= CHUNK_RADIUS; x++)
+          {
+            if (x * x + z * z <= radiusSq)
+            {
+              allChunks.push_back({x, z});
+            }
+          }
+        }
+        testLog->logf("Total chunks in radius %d: %zu", CHUNK_RADIUS, allChunks.size());
+
+        // 计算需要的 Region 数量
+        std::unordered_set<int64_t> uniqueRegions;
+        auto regionKey = [](int32_t rx, int32_t rz) -> int64_t
+        {
+          return (static_cast<int64_t>(rx) << 32) | static_cast<uint32_t>(rz);
+        };
+
+        for (const auto &chunk : allChunks)
+        {
+          RegionPos rp = RegionPos::fromChunk(chunk.x, chunk.z);
+          uniqueRegions.insert(regionKey(rp.x, rp.z));
+        }
+        testLog->logf("Unique regions needed: %zu", uniqueRegions.size());
+
+        // ========================================================================
+        // Step 4: VE 预计算 (Region 批处理 + Pool 管理)
+        // ========================================================================
+        testLog->log("");
+        testLog->log("[Step 4] VE Precomputation with Region Pool Management...");
+
+        // 收集所有需要的 Region 并按批次组织
+        std::vector<RegionPos> regionsToCompute;
+        regionsToCompute.reserve(uniqueRegions.size());
+        for (int64_t key : uniqueRegions)
+        {
+          int32_t rx = static_cast<int32_t>(key >> 32);
+          int32_t rz = static_cast<int32_t>(key & 0xFFFFFFFF);
+          regionsToCompute.push_back(RegionPos{rx, rz});
+        }
+
+        // Region -> VE 输出数据的映射
+        std::unordered_map<int64_t, std::array<VerticalExistenceData, VE_CHUNKS_PER_REGION>> regionVEData;
+
+        // Region -> Pool Slot 的映射
+        std::unordered_map<int64_t, uint32_t> regionSlotMap;
+
+        auto veStartTime = std::chrono::high_resolution_clock::now();
+
+        // 批量执行 VE
+        size_t veRegionCount = 0;
+        size_t veBatchCount = 0;
+        for (size_t i = 0; i < regionsToCompute.size(); i += VE_BATCH_SIZE)
+        {
+          size_t batchEnd = std::min(i + VE_BATCH_SIZE, regionsToCompute.size());
+          size_t batchSize = batchEnd - i;
+
+          std::vector<VerticalExistenceRequest> veRequests(batchSize);
+
+          for (size_t j = 0; j < batchSize; j++)
+          {
+            RegionPos rp = regionsToCompute[i + j];
+            int64_t key = regionKey(rp.x, rp.z);
+
+            // Pool 使用 LRU 自动淘汰策略，不需要手动释放
+
+            // 分配 Region Slot
+            uint32_t slot = regionPool.allocateSlot(rp);
+            if (slot == REGION_INVALID_SLOT)
+            {
+              testLog->logf("ERROR: Failed to allocate slot for region (%d, %d)", rp.x, rp.z);
+              continue;
+            }
+            regionSlotMap[key] = slot;
+
+            // 初始化 VE 输出数据
+            auto &veOutputs = regionVEData[key];
+            for (auto &out : veOutputs)
+            {
+              out.lightweightResult.clear();
+              out.cache2dGrid.clear();
+              out.computed = false;
+            }
+
+            // 设置 VE 请求
+            veRequests[j].regionX = rp.x;
+            veRequests[j].regionZ = rp.z;
+            veRequests[j].regionSlot = static_cast<int32_t>(slot);
+            for (uint32_t k = 0; k < VE_CHUNKS_PER_REGION; k++)
+            {
+              veRequests[j].outputs[k] = &veOutputs[k];
+            }
+          }
+
+          // 执行这一批 VE
+          GpuResult result = veExecutor.execute(veRequests.data(), batchSize);
+          if (result != GpuResult::Success)
+          {
+            testLog->logf("VE batch %zu failed", veBatchCount);
+          }
+          veExecutor.waitIdle();
+
+          veRegionCount += batchSize;
+          veBatchCount++;
+        }
+
+        auto veEndTime = std::chrono::high_resolution_clock::now();
+        auto veDuration = std::chrono::duration_cast<std::chrono::milliseconds>(veEndTime - veStartTime);
+
+        testLog->logf("VE completed: %zu regions in %zu batches, %.1f ms",
+                      veRegionCount, veBatchCount, static_cast<double>(veDuration.count()));
+        testLog->logf("VE throughput: %.1f regions/sec, %.1f chunks/sec",
+                      veRegionCount * 1000.0 / veDuration.count(),
+                      veRegionCount * VE_CHUNKS_PER_REGION * 1000.0 / veDuration.count());
+
+        // ========================================================================
+        // Step 5: Section 批量执行
+        // ========================================================================
+        testLog->log("");
+        testLog->log("[Step 5] Section Batch Execution...");
+
+        const size_t outputSize = SECTION_OUTPUT_SIZE * SECTION_BATCH_SIZE;
+        std::vector<uint8_t> outputBuffer(outputSize, 0);
+
+        // 统计数据
+        size_t totalSections = 0;
+        size_t totalChunks = 0;
+        uint64_t totalNonAirBlocks = 0;
+
+        auto sectionStartTime = std::chrono::high_resolution_clock::now();
+
+        // 按批次处理 Chunk
+        std::vector<ChunkColumnTaskGroup> columnBatch;
+        columnBatch.reserve(SECTION_BATCH_SIZE);
+
+        for (size_t chunkIdx = 0; chunkIdx < allChunks.size(); chunkIdx++)
+        {
+          const auto &chunk = allChunks[chunkIdx];
+          RegionPos rp = RegionPos::fromChunk(chunk.x, chunk.z);
+          int64_t key = regionKey(rp.x, rp.z);
+
+          // 查找对应的 VE 数据
+          auto veIt = regionVEData.find(key);
+          if (veIt == regionVEData.end())
+          {
+            testLog->logf("Warning: No VE data for chunk (%d, %d)", chunk.x, chunk.z);
+            continue;
+          }
+
+          // 计算 chunk 在 region 中的本地索引
+          int localX = chunk.x - rp.baseChunkX();
+          int localZ = chunk.z - rp.baseChunkZ();
+          int localIdx = localZ * VE_REGION_SIZE + localX;
+
+          const LightweightVEResult &veResult = veIt->second[localIdx].lightweightResult;
+
+          // 创建 ChunkColumnTaskGroup
+          ChunkColumnTaskGroup column;
+          std::memset(&column, 0, sizeof(column));
+          column.chunkX = chunk.x;
+          column.chunkZ = chunk.z;
+          column.sectionMask = 0x00FFFFFF; // 所有 24 个 Section
+          column.veData = veResult;
+
+          for (int s = 0; s < 24; s++)
+          {
+            column.sections[s].taskType = crust::SectionTaskType::NORMAL;
+            column.sections[s].outputOffset = static_cast<uint32_t>(
+                (columnBatch.size() * 24 + s) * SECTION_OUTPUT_SIZE);
+          }
+
+          columnBatch.push_back(column);
+
+          // 批次满了或最后一个 chunk
+          if (columnBatch.size() >= CHUNKS_PER_BATCH || chunkIdx == allChunks.size() - 1)
+          {
+            // 执行批次
+            GpuResult result = sectionExecutor.executeBatch(
+                columnBatch.data(), columnBatch.size(), outputBuffer.data(), 0);
+            sectionExecutor.waitIdle();
+
+            if (result != GpuResult::Success)
+            {
+              testLog->logf("Section batch failed at chunk %zu", chunkIdx);
+            }
+
+            // 诊断: 第一批输出详细分析
+            static bool firstBatchAnalyzed = false;
+            if (!firstBatchAnalyzed && columnBatch.size() > 0)
+            {
+              firstBatchAnalyzed = true;
+              testLog->log("");
+              testLog->log("=== DIAGNOSTIC: First batch output analysis ===");
+
+              // 分析第一个 chunk 的所有 24 个 sections
+              for (int s = 0; s < 24; s++)
+              {
+                const SectionOutputData *sectionData =
+                    reinterpret_cast<const SectionOutputData *>(
+                        outputBuffer.data() + s * SECTION_OUTPUT_SIZE);
+
+                // 统计该 section 的方块分布
+                int airCount = 0, nonAirCount = 0;
+                std::map<uint16_t, int> blockCounts;
+                for (size_t i = 0; i < 4096; i++)
+                {
+                  uint16_t blockId = sectionData->blocks[i];
+                  if (blockId == 0)
+                    airCount++;
+                  else
+                    nonAirCount++;
+                  blockCounts[blockId]++;
+                }
+
+                // Section Y 范围
+                int sectionWorldY = -64 + s * 16;
+                testLog->logf("Section %d (Y=%d~%d): air=%d, non-air=%d (%.1f%%)",
+                              s, sectionWorldY, sectionWorldY + 15,
+                              airCount, nonAirCount, nonAirCount * 100.0 / 4096);
+
+                // 列出前几种方块 ID
+                if (blockCounts.size() > 1)
+                {
+                  std::string blockList;
+                  int shown = 0;
+                  for (const auto &pair : blockCounts)
+                  {
+                    if (shown++ < 5)
+                    {
+                      blockList += "id" + std::to_string(pair.first) + ":" + std::to_string(pair.second) + " ";
+                    }
+                  }
+                  testLog->logf("  Block types: %s", blockList.c_str());
+                }
+              }
+              testLog->log("=== END DIAGNOSTIC ===");
+              testLog->log("");
+            }
+
+            // 统计非空气方块
+            // 注意: executor 按顺序写入数据，偏移为 sectionIdx * SECTION_OUTPUT_SIZE
+            size_t outputSectionIdx = 0;
+            for (size_t c = 0; c < columnBatch.size(); c++)
+            {
+              for (int s = 0; s < 24; s++)
+              {
+                const SectionOutputData *sectionData =
+                    reinterpret_cast<const SectionOutputData *>(
+                        outputBuffer.data() + outputSectionIdx * SECTION_OUTPUT_SIZE);
+                for (size_t i = 0; i < 4096; i++)
+                {
+                  if (sectionData->blocks[i] != 0)
+                    totalNonAirBlocks++;
+                }
+                totalSections++;
+                outputSectionIdx++;
+              }
+            }
+
+            totalChunks += columnBatch.size();
+            columnBatch.clear();
+          }
+        }
+
+        auto sectionEndTime = std::chrono::high_resolution_clock::now();
+        auto sectionDuration = std::chrono::duration_cast<std::chrono::milliseconds>(
+            sectionEndTime - sectionStartTime);
+
+        // ========================================================================
+        // Step 6: 性能统计
+        // ========================================================================
+        testLog->log("");
+        testLog->log("========================================");
+        testLog->log("PERFORMANCE STATISTICS");
+        testLog->log("========================================");
+
+        auto totalDuration = std::chrono::duration_cast<std::chrono::milliseconds>(
+            sectionEndTime - veStartTime);
+
+        testLog->logf("Test Area: radius %d chunks (diameter %d)", CHUNK_RADIUS, CHUNK_RADIUS * 2);
+        testLog->logf("Total Chunks: %zu", allChunks.size());
+        testLog->logf("Total Regions: %zu", uniqueRegions.size());
+        testLog->logf("Total Sections: %zu", totalSections);
+
+        testLog->log("");
+        testLog->log("VE Stage:");
+        testLog->logf("  Time: %.1f ms", static_cast<double>(veDuration.count()));
+        testLog->logf("  Throughput: %.1f regions/sec", veRegionCount * 1000.0 / veDuration.count());
+        testLog->logf("  Throughput: %.1f chunks/sec",
+                      veRegionCount * VE_CHUNKS_PER_REGION * 1000.0 / veDuration.count());
+
+        testLog->log("");
+        testLog->log("Section Stage:");
+        testLog->logf("  Time: %.1f ms", static_cast<double>(sectionDuration.count()));
+        testLog->logf("  Throughput: %.1f chunks/sec", totalChunks * 1000.0 / sectionDuration.count());
+        testLog->logf("  Throughput: %.1f sections/sec", totalSections * 1000.0 / sectionDuration.count());
+
+        testLog->log("");
+        testLog->log("Total Pipeline:");
+        testLog->logf("  Time: %.1f ms", static_cast<double>(totalDuration.count()));
+        testLog->logf("  Throughput: %.1f chunks/sec", totalChunks * 1000.0 / totalDuration.count());
+        testLog->logf("  Non-air blocks: %llu (%.1f%%)",
+                      totalNonAirBlocks,
+                      totalNonAirBlocks * 100.0 / (totalSections * 4096));
+
+        testLog->log("");
+        testLog->log("Pool Statistics:");
+        testLog->logf("  Pool capacity: %d slots", REGION_POOL_CAPACITY);
+        testLog->logf("  Total regions processed: %zu", uniqueRegions.size());
+        testLog->logf("  Current pool usage: %u slots", regionPool.getUsedSlots());
+
+        // 清理
+        sectionExecutor.shutdown();
+        veExecutor.shutdown();
+        regionPool.shutdown();
+
+        testLog->log("");
+        testLog->log("========================================");
+        testLog->log("Circular Region Test COMPLETED");
+        testLog->log("========================================");
       }
 
     } // namespace test

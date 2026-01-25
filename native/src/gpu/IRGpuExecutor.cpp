@@ -558,7 +558,8 @@ namespace crust
       }
 
       // 上传 Cache2DLayout UBO (Host Visible)
-      uint32_t cache2dLayout[4] = {8, 0, 200, 0}; // fixedNoiseCount=8, customNoiseCount=0, totalFloatsPerSlot=200, pad
+      // 使用 12 个内置噪声 (8 标准 + 4 Large Biomes) 与 Region Pool 布局匹配
+      uint32_t cache2dLayout[4] = {12, 0, 300, 0}; // fixedNoiseCount=12, customNoiseCount=0, totalFloatsPerSlot=300, pad
       void *mappedCache2DLayout = resourceSystem.mapBuffer(m_cache2DLayoutUBO);
       if (mappedCache2DLayout)
       {
@@ -932,12 +933,12 @@ namespace crust
       m_pushConstants.absIntX = x;
       m_pushConstants.absIntY = y;
       m_pushConstants.absIntZ = z;
-      m_pushConstants.columnSlotIndex = 0;
+      m_pushConstants.regionSlotIndex = 0; // Region Pool 槽位索引
 
       m_pushConstants.absFracX = 0.0f;
       m_pushConstants.absFracY = 0.0f;
       m_pushConstants.absFracZ = 0.0f;
-      m_pushConstants.pad = 0.0f;
+      m_pushConstants.chunkLocalIdx = 0.0f; // Region 内 Chunk 索引 (0-8)
 
       return GpuResult::Success;
     }

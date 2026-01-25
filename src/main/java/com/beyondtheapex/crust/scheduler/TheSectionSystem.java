@@ -160,9 +160,12 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
      * 3. continents (continentalness) - 大陆性
      * 4. erosion - 侵蚀
      * 5. ridges - 山脊
-     * 6. shift_x - 偏移 X (通过 barrierNoise 占位)
-     * 7. shift_z - 偏移 Z (通过 barrierNoise 占位)
+     * 6. shift_x - 偏移 X (从 temperature 的 ShiftedNoise 结构中提取)
+     * 7. shift_z - 偏移 Z (从 temperature 的 ShiftedNoise 结构中提取)
      * 8. depth (offset) - 地形偏移
+     * 
+     * 注: shift_x/z 在标准 Minecraft 中输出为 0 (SHIFT 噪声的 amplitudes 为 [0.0])，
+     *     但数据包可以修改 worldgen/noise/shift.json 来提供非零偏移。
      * 
      * 3 个其他 IR:
      * 9. initialDensityWithoutJaggedness - 用于表面高度估算 (3D)
@@ -198,11 +201,25 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
                                   router.erosion(), "erosion");
             serializeAndSendVEIR(serializer, CrustWorld.VEIRType.RIDGES, 
                                   router.ridges(), "ridges");
-            // shift_x 和 shift_z 暂时使用 barrierNoise 占位
-            serializeAndSendVEIR(serializer, CrustWorld.VEIRType.SHIFT_X, 
-                                  router.barrierNoise(), "shift_x (placeholder)");
-            serializeAndSendVEIR(serializer, CrustWorld.VEIRType.SHIFT_Z, 
-                                  router.barrierNoise(), "shift_z (placeholder)");
+            
+            // 正确提取 shift_x 和 shift_z (从 temperature 的 ShiftedNoise 结构中获取)
+            DensityFunction shiftX = serializer.extractShiftX(router);
+            DensityFunction shiftZ = serializer.extractShiftZ(router);
+            if (shiftX != null) {
+                serializeAndSendVEIR(serializer, CrustWorld.VEIRType.SHIFT_X, shiftX, "shift_x");
+            } else {
+                Crust.LOGGER.warn("[Crust] Could not extract shift_x from NoiseRouter, using zero");
+                serializeAndSendVEIR(serializer, CrustWorld.VEIRType.SHIFT_X, 
+                                      DensityFunctions.zero(), "shift_x (zero fallback)");
+            }
+            if (shiftZ != null) {
+                serializeAndSendVEIR(serializer, CrustWorld.VEIRType.SHIFT_Z, shiftZ, "shift_z");
+            } else {
+                Crust.LOGGER.warn("[Crust] Could not extract shift_z from NoiseRouter, using zero");
+                serializeAndSendVEIR(serializer, CrustWorld.VEIRType.SHIFT_Z, 
+                                      DensityFunctions.zero(), "shift_z (zero fallback)");
+            }
+            
             serializeAndSendVEIR(serializer, CrustWorld.VEIRType.OFFSET, 
                                   router.depth(), "offset/depth");
             
