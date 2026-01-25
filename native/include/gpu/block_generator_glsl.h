@@ -165,6 +165,11 @@ namespace crust
       // 最大批处理 Section 数量
       uint32_t maxSections = 64;
 
+      // 调试模式: 直接把密度值映射为 block ID
+      // 用于诊断 Phase 3 读取密度数据是否正确
+      // 0 = 正常模式, 1 = 密度调试模式 (正密度=1/石头, 负密度=0/空气, NaN=3)
+      uint32_t debugDensityMode = 0;
+
       // 根据 cellWidth/cellHeight 计算采样点数
       void updatePointCounts()
       {
@@ -301,9 +306,11 @@ namespace crust
       {
         ss << R"GLSL(
 // 从采样点网格读取 Aquifer 噪声 (用于三线性插值)
+// 布局: Y-Z-X 顺序 (与 Phase 2 写入一致)
 float readAquiferSample(uint sectionOffset, uint noiseType, uint gridX, uint gridY, uint gridZ) {
     // noiseType: 0=barrier, 1=floodedness, 2=fluidSpread, 3=lava
-    uint pointIdx = gridZ * POINTS_X * POINTS_Y + gridY * POINTS_X + gridX;
+    // idx = gridY * POINTS_Z * POINTS_X + gridZ * POINTS_X + gridX
+    uint pointIdx = gridY * POINTS_Z * POINTS_X + gridZ * POINTS_X + gridX;
     return uAquiferNoise.values[sectionOffset * 4u + noiseType * TOTAL_SAMPLE_POINTS + pointIdx];
 }
 
@@ -417,9 +424,11 @@ float getDepthFromRegionCache(int worldX, int worldY, int worldZ, SectionRegionP
       {
         ss << R"GLSL(
 // 从采样点网格读取 OreVein 噪声 (用于三线性插值)
+// 布局: Y-Z-X 顺序 (与 Phase 2 写入一致)
 float readOreVeinSample(uint sectionOffset, uint noiseType, uint gridX, uint gridY, uint gridZ) {
     // noiseType: 0=veinToggle, 1=veinRidged, 2=veinGap
-    uint pointIdx = gridZ * POINTS_X * POINTS_Y + gridY * POINTS_X + gridX;
+    // idx = gridY * POINTS_Z * POINTS_X + gridZ * POINTS_X + gridX
+    uint pointIdx = gridY * POINTS_Z * POINTS_X + gridZ * POINTS_X + gridX;
     return uOreVeinNoise.values[sectionOffset * 3u + noiseType * TOTAL_SAMPLE_POINTS + pointIdx];
 }
 
@@ -466,9 +475,12 @@ float getInterpolatedOreVeinNoise(uint sectionOffset, uint noiseType, int localX
 // ============================================================================
 
 // 从密度采样网格读取值
+// 布局: Y-Z-X 顺序 (与 Phase 2 CoordLUT 一致)
+// idx = gridY * POINTS_Z * POINTS_X + gridZ * POINTS_X + gridX
 float readDensitySample(uint sectionOffset, uint gridX, uint gridY, uint gridZ,
                         uint pointsX, uint pointsY) {
-    uint idx = gridZ * pointsX * pointsY + gridY * pointsX + gridX;
+    // 注意: 这里 pointsY 实际上未使用，使用全局常量 POINTS_Z 和 POINTS_X
+    uint idx = gridY * POINTS_Z * POINTS_X + gridZ * POINTS_X + gridX;
     return uDensity.samples[sectionOffset + idx];
 }
 
@@ -722,26 +734,32 @@ uint decideBlockType(
         return (worldY < BLOCK_GEN_DEEPSLATE_Y) ? BLOCK_ID_DEEPSLATE : BLOCK_ID_STONE;
     }
     else {
-        // 非固体方块 (空气或水)
+        // 非固体方块
 )GLSL";
 
       if (!config.enableAquifer)
       {
-        // 如果没有启用 Aquifer，使用简化版本
+        // 禁用 Aquifer 时: 简化版本，不含流体，所有负密度都是空气
         ss << R"GLSL(
-        // 简化版本: 海平面以下是水，以上是空气
-        if (worldY < BLOCK_GEN_SEA_LEVEL) {
-            return BLOCK_ID_WATER;
-        }
-)GLSL";
-      }
-
-      ss << R"GLSL(
+        // 简化版本 (无 Aquifer): 所有负密度方块都是空气，不生成流体
         return BLOCK_ID_AIR;
     }
 }
 
 )GLSL";
+      }
+      else
+      {
+        // 启用 Aquifer 时: Aquifer 函数已在前面处理过流体
+        ss << R"GLSL(
+        // Aquifer 模式: 非流体的负密度方块是空气
+        return BLOCK_ID_AIR;
+    }
+}
+
+)GLSL";
+      }
+
       return ss.str();
     }
 
@@ -755,6 +773,10 @@ uint decideBlockType(
       ss << "// ============================================================================\n";
       ss << "// Phase 3 Block Generation Main 函数\n";
       ss << "// ============================================================================\n\n";
+
+      // 调试模式常量
+      ss << "// 调试模式: " << config.debugDensityMode << " (0=正常, 1=密度调试)\n";
+      ss << "const uint DEBUG_DENSITY_MODE = " << config.debugDensityMode << "u;\n\n";
 
       // Region Cache 版本 - 从 UBO 获取 SectionRegionParams
       ss << R"GLSL(
@@ -806,8 +828,26 @@ void main() {
             CELL_WIDTH, CELL_HEIGHT, POINTS_X, POINTS_Y
         );
         
-        // 决策方块类型 (使用 Region Cache)
-        uint blockId = decideBlockType(sectionIdx, localX, localY, localZ, worldX, worldY, worldZ, density, regionParams);
+        // 决策方块类型
+        uint blockId;
+        if (DEBUG_DENSITY_MODE == 1u) {
+            // 调试模式 1: 直接把密度值映射为 block ID
+            // 正密度 = 1 (石头), 负密度 = 0 (空气), NaN/Inf = 3 (bedrock)
+            if (isnan(density) || isinf(density)) {
+                blockId = 3u;  // bedrock 表示异常值
+            } else if (density > 0.0) {
+                blockId = 1u;  // stone (正密度=固体)
+            } else {
+                blockId = 0u;  // air (负密度=空气)
+            }
+        } else if (DEBUG_DENSITY_MODE == 2u) {
+            // 调试模式 2: 输出 worldY / 16 作为 block ID
+            // 用于诊断坐标计算是否正确
+            blockId = uint(clamp((worldY + 64) / 16, 0, 255));
+        } else {
+            // 正常模式: 使用完整的方块决策逻辑 (Region Cache)
+            blockId = decideBlockType(sectionIdx, localX, localY, localZ, worldX, worldY, worldZ, density, regionParams);
+        }
         
         // 打包写入输出 SSBO
         uint globalBlockIdx = sectionIdx * 4096u + blockIdx;

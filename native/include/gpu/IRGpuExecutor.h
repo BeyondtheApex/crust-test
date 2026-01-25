@@ -167,14 +167,15 @@ namespace crust
       GpuBuffer m_endIslandSSBO;     // Set 1, Binding 3
       GpuBuffer m_perlinSimplexSSBO; // Set 1, Binding 4
 
-      // === Push Constants 数据 (48 bytes) ===
-      // 结构: ivec4 sectionWorldPos + ivec4 absInt + vec4 absFrac
+      // === Push Constants 数据 (64 bytes) ===
+      // 结构: ivec4 sectionWorldPos + ivec4 absInt + vec4 absFrac + uvec4 outputInfo
       // Region Pool 布局: absInt.w = regionSlotIndex, absFrac.w = chunkLocalIdx
       struct PushConstantsData
       {
         int32_t sectionWorldPosX, sectionWorldPosY, sectionWorldPosZ, sectionIndex;
         int32_t absIntX, absIntY, absIntZ, regionSlotIndex;
         float absFracX, absFracY, absFracZ, chunkLocalIdx;
+        uint32_t outputSectionIndex, pad1, pad2, pad3; // outputInfo
       };
       PushConstantsData m_pushConstants;
 

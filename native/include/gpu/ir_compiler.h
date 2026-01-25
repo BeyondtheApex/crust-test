@@ -154,6 +154,9 @@ namespace crust
       bool disableCache2D = false;           // 禁用 Cache2D SSBO 读取，改为直接计算 (用于简单测试执行器)
       bool disableInterpolatedCache = false; // 禁用 Interpolated 缓存 (用于简单测试执行器)
 
+      // === 调试选项 ===
+      bool debugOutputInterpCacheRaw = false; // 输出 InterpCache 原始值而非最终 density (调试用)
+
       // === 群系计算配置 ===
       bool enableBiomeOutput = false;       // 是否启用群系输出
       uint32_t bvhBindingIndex = 5;         // BVH SSBO 绑定索引 (set = 1, binding = 5)
@@ -716,9 +719,12 @@ namespace crust
        * 2. 提供噪声数据的 binding 定义
        *
        * @param ir DensityIR 对象
+       * @param noiseIndexOffset 噪声索引偏移量，用于多 IR 合并场景。
+       *                         IR 内部的本地噪声索引 + 此偏移 = 全局索引
        * @return 编译结果 (glslCode 只包含函数定义，无噪声库)
        */
-      IRCompileResult compileDensityFunctionBody(const generator::DensityIR &ir);
+      IRCompileResult compileDensityFunctionBody(const generator::DensityIR &ir,
+                                                 uint32_t noiseIndexOffset = 0);
 
       /**
        * @brief 设置 Climate IR 数据 (6 个参数)
@@ -809,6 +815,11 @@ namespace crust
 
       // Beardifier 状态
       bool m_hasBeardifier = false; // IR 中是否包含 Beardifier 节点
+
+      // === 噪声索引偏移 ===
+      // 当编译多个 IR 到同一 shader 时，每个 IR 的噪声数据被追加到合并 buffer 中。
+      // 此偏移量用于将 IR 内部的本地噪声索引转换为全局索引。
+      uint32_t m_noiseIndexOffset = 0;
 
       // 两阶段编译输出
       std::string m_phase1Code;       // Phase 1 Shader 代码 (2D 缓存预计算)

@@ -18,6 +18,7 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.levelgen.DensityFunctions;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.levelgen.DensityFunction;
@@ -618,7 +619,7 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
             sectionPtr = sectionPtr.reinterpret(CrustMemory.SECTION_HEADER_SIZE);
             
             // 将 TaskType 枚举转换为 byte 值
-            byte taskTypeValue = (byte) task.type().getId();
+            byte taskTypeValue = task.getPackedTaskType();
             
             // 写入 task_type_ 字段 (偏移 0x1B)
             sectionPtr.set(ValueLayout.JAVA_BYTE, CrustMemory.SECTION_OFFSET_TASK_TYPE, taskTypeValue);

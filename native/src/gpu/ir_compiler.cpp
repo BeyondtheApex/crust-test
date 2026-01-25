@@ -43,7 +43,8 @@ namespace crust
       m_phase1Code.clear();
       m_phase1InterpCode.clear();
       m_currentIR = &ir;
-      m_mainIR = &ir; // 保存主 IR 引用
+      m_mainIR = &ir;         // 保存主 IR 引用
+      m_noiseIndexOffset = 0; // 重置噪声索引偏移 (单独编译时不需要偏移)
 
       // 验证 IR
       if (ir.nodes.empty())
@@ -621,9 +622,9 @@ namespace crust
         std::string resultVar = visitNode(rootIdx);
 
         emit("    ");
-        emitComment("=== 计算输出索引 (批处理模式) ===");
-        emit("    uint globalSectionIndex = gl_WorkGroupID.x * uDensityConfig.sectionsPerBatch + batchSubIndex;");
-        emit("    uint outIdx = globalSectionIndex * uDensityConfig.totalPoints + pointIndex;");
+        emitComment("=== 计算输出索引 ===");
+        // 使用 Push Constants 中的 outputSectionIndex 来确定输出位置
+        emit("    uint outIdx = uPush.outputInfo.x * uDensityConfig.totalPoints + pointIndex;");
         emit("    uOutput.density[outIdx] = " + resultVar + ";");
       }
 
@@ -720,9 +721,8 @@ namespace crust
       std::string resultVar = visitNode(rootIdx);
 
       emit("    ");
-      emitComment("=== 计算输出索引 (批处理模式) ===");
-      emit("    uint globalSectionIndex = gl_WorkGroupID.x * uDensityConfig.sectionsPerBatch + batchSubIndex;");
-      emit("    uint outIdx = globalSectionIndex * uDensityConfig.totalPoints + pointIndex;");
+      emitComment("=== 计算输出索引 (使用 Push Constants) ===");
+      emit("    uint outIdx = uPush.outputInfo.x * uDensityConfig.totalPoints + pointIndex;");
       emit("    uOutput.density[outIdx] = " + resultVar + ";");
     }
 
@@ -1793,15 +1793,16 @@ float computeBeardifier(float fx, float fy, float fz) {
       ss << "// =========================================================================\n\n";
 
       ss << "// === Set 0, Binding 0: Interp 配置 UBO ===\n";
+      ss << "// 注意: 结构顺序与 Phase 2 InterpLayout UBO 保持一致\n";
       ss << "layout(std140, set = 0, binding = 0) uniform InterpConfig {\n";
       ss << "    uint cellCountXZ;       // 16 / cellWidth (X 和 Z 方向相同)\n";
       ss << "    uint activeCellCountY;  // 有效 Y 区间的 cell 数量 (由 sectionMask 决定)\n";
       ss << "    uint sliceSize;         // (cellCountXZ + 1) * (activeCellCountY + 1)\n";
       ss << "    uint totalSlices;       // cellCountXZ + 1 - X 方向的 slice 数量\n";
+      ss << "    uint minCellY;          // Y 区间最小 cell 索引 (用于坐标偏移)\n";
       ss << "    uint cellWidth;         // 单元格宽度\n";
       ss << "    uint cellHeight;        // 单元格高度\n";
       ss << "    uint interpNodeCount;   // Interpolated 节点数量\n";
-      ss << "    uint minCellY;          // Y 区间最小 cell 索引 (用于坐标偏移)\n";
       ss << "} uInterpConfig;\n\n";
 
       ss << "// === Set 0, Binding 1: Column 坐标 UBO ===\n";
@@ -2177,10 +2178,13 @@ float computeBeardifier(float fx, float fy, float fz) {
         phase1 << m_code.str();
 
         // 计算 SSBO 输出索引
-        // 布局: [nodeIdx * totalPoints + sliceX * sliceSize + cornerIdx]
+        // 布局: [columnSlotIdx * interpNodeCount * pointsPerColumn + nodeIdx * pointsPerColumn + sliceX * sliceSize + cornerIdx]
+        // 其中 pointsPerColumn = sliceSize * totalSlices
         // 注意: 使用动态 uInterpConfig.sliceSize 而不是编译时常量
+        phase1 << "    uint pointsPerColumn_" << interpInfo.slotIndex << " = uInterpConfig.sliceSize * uInterpConfig.totalSlices;\n";
         phase1 << "    uint outIdx_" << interpInfo.slotIndex << " = "
-               << interpInfo.slotIndex << "u * uInterpConfig.sliceSize * uInterpConfig.totalSlices"
+               << "columnSlotIdx * uInterpConfig.interpNodeCount * pointsPerColumn_" << interpInfo.slotIndex << " + "
+               << interpInfo.slotIndex << "u * pointsPerColumn_" << interpInfo.slotIndex
                << " + sliceX * uInterpConfig.sliceSize + cornerIdx;\n";
         phase1 << "    uInterpOut.interpData[outIdx_" << interpInfo.slotIndex
                << "] = " << childVar << ";\n";
@@ -2247,11 +2251,12 @@ float computeBeardifier(float fx, float fy, float fz) {
       emit("");
 
       emit("// === Push Constants: 每 Section 更新的坐标数据 (高精度) ===");
-      emit("// 总大小: 48 bytes");
+      emit("// 总大小: 64 bytes");
       emit("layout(push_constant) uniform PushConstants {");
-      emit("    ivec4 sectionWorldPos;    // .xyz = world pos (整数), .w = sectionIndex");
+      emit("    ivec4 sectionWorldPos;    // .xyz = world pos (整数), .w = sectionIndex (编码: 低16位=secY, 高16位=columnSlotIdx)");
       emit("    ivec4 absInt;             // .xyz = 高精度整数部分, .w = regionSlotIndex (Region Pool)");
       emit("    vec4  absFrac;            // .xyz = 高精度小数部分, .w = chunkLocalIdx (0-8)");
+      emit("    uvec4 outputInfo;         // .x = outputSectionIndex (输出buffer中的section索引), .yzw = padding");
       emit("} uPush;");
       emit("");
 
@@ -2558,9 +2563,51 @@ float computeBeardifier(float fx, float fy, float fz) {
 
       emit("    ");
       emitComment("=== 输出密度 ===");
-      emit("    uint globalSectionIndex = gl_WorkGroupID.x * uDensityConfig.sectionsPerBatch + batchSubIndex;");
-      emit("    uint outIdx = globalSectionIndex * uDensityConfig.totalPoints + pointIndex;");
-      emit("    uOutput.density[outIdx] = " + resultVar + ";");
+      // 使用 Push Constants 中的 outputSectionIndex 来确定输出位置
+      // 这样每个 section 单独 dispatch 时也能正确写入
+      emit("    uint outIdx = uPush.outputInfo.x * uDensityConfig.totalPoints + pointIndex;");
+
+      // 调试模式: 输出 InterpCache 原始值
+      GPU_LOG_INFO("[IRCompiler] debugOutputInterpCacheRaw={}, interpNodes.size()={}",
+                   m_config.debugOutputInterpCacheRaw, m_interpNodes.size());
+      if (m_config.debugOutputInterpCacheRaw && !m_interpNodes.empty())
+      {
+        emit("    // DEBUG: 输出 InterpCache 原始值 (slot 0, noise000)");
+        emit("    uint dbgPackedIdx = uint(uPush.sectionWorldPos.w);");
+        emit("    uint dbgSectionIdx = dbgPackedIdx & 0xFFFFu;");
+        emit("    uint dbgColumnSlotIdx = dbgPackedIdx >> 16u;");
+        emit("    uint dbgColumnY = uint(localPos.y) + dbgSectionIdx * 16u;");
+        emit("    uint dbgCellX = uint(localPos.x) / uInterpLayout.cellWidth;");
+        emit("    uint dbgCellY = dbgColumnY / uInterpLayout.cellHeight;");
+        emit("    uint dbgCellZ = uint(localPos.z) / uInterpLayout.cellWidth;");
+        emit("    uint dbgRelCellY = dbgCellY - uInterpLayout.minCellY;");
+        emit("    uint dbgPointsPerColumn = uInterpLayout.sliceSize * uInterpLayout.totalSlices;");
+        emit("    uint dbgColumnBase = dbgColumnSlotIdx * uInterpLayout.interpNodeCount * dbgPointsPerColumn;");
+        emit("    uint dbgNodeBase = dbgColumnBase + 0u * dbgPointsPerColumn;"); // slot 0
+        emit("    uint dbgCornerInSlice = dbgCellZ * (uInterpLayout.activeCellCountY + 1u) + dbgRelCellY;");
+        emit("    uint dbgIdx = dbgNodeBase + dbgCellX * uInterpLayout.sliceSize + dbgCornerInSlice;");
+        emit("    float dbgRawValue = uInterpCache.interpData[dbgIdx];");
+        emit("    // 输出 debug 信息到前几个点");
+        emit("    if (pointIndex == 0u) {");
+        emit("        uOutput.density[outIdx] = float(dbgIdx);  // 输出索引");
+        emit("    } else if (pointIndex == 1u) {");
+        emit("        uOutput.density[outIdx] = float(dbgSectionIdx);  // sectionIdx");
+        emit("    } else if (pointIndex == 2u) {");
+        emit("        uOutput.density[outIdx] = float(dbgColumnY);  // columnY");
+        emit("    } else if (pointIndex == 3u) {");
+        emit("        uOutput.density[outIdx] = float(dbgRelCellY);  // relCellY");
+        emit("    } else if (pointIndex == 4u) {");
+        emit("        uOutput.density[outIdx] = float(uInterpLayout.minCellY);  // minCellY");
+        emit("    } else if (pointIndex == 5u) {");
+        emit("        uOutput.density[outIdx] = float(uInterpLayout.activeCellCountY);  // activeCellCountY");
+        emit("    } else {");
+        emit("        uOutput.density[outIdx] = dbgRawValue;  // 原始 InterpCache 值");
+        emit("    }");
+      }
+      else
+      {
+        emit("    uOutput.density[outIdx] = " + resultVar + ";");
+      }
 
       // Aquifer/OreVein 噪声输出 (Phase 2 新增)
       if (m_config.enableAquiferNoiseOutput || m_config.enableOreVeinNoiseOutput)
@@ -2588,7 +2635,7 @@ float computeBeardifier(float fx, float fy, float fz) {
         emit("        int qz = (uPush.sectionWorldPos.z >> 2) + int(qLocalZ);");
         emit("        ");
         emit("        // 计算并写入群系");
-        emit("        computeAndWriteBiome(globalSectionIndex, qx, qy, qz);");
+        emit("        computeAndWriteBiome(uPush.outputInfo.x, qx, qy, qz);");
         emit("    }");
       }
 
@@ -2630,7 +2677,11 @@ float computeBeardifier(float fx, float fy, float fz) {
       // 计算 cell 坐标 - 使用动态 UBO 参数
       // 注意: localPos 是 Section 内部坐标 (0-15)，需要转换为 Column 内部坐标
       emit("    // localPos.y 是 Section 内部坐标，需要加上 Section 偏移得到 Column 内部坐标");
-      emit("    uint columnY_" + resultVar + " = uint(localPos.y) + uint(uPush.sectionWorldPos.w) * 16u;");
+      emit("    // sectionWorldPos.w 编码: 低 16 位 = sectionIndex, 高 16 位 = columnSlotIdx");
+      emit("    uint packedIdx_" + resultVar + " = uint(uPush.sectionWorldPos.w);");
+      emit("    uint sectionIdx_" + resultVar + " = packedIdx_" + resultVar + " & 0xFFFFu;");
+      emit("    uint columnSlotIdx_" + resultVar + " = packedIdx_" + resultVar + " >> 16u;");
+      emit("    uint columnY_" + resultVar + " = uint(localPos.y) + sectionIdx_" + resultVar + " * 16u;");
       emit("    ");
       emit("    // 计算 cell 坐标和内部小数偏移 (使用动态 InterpLayout UBO)");
       emit("    uint cellX_" + resultVar + " = uint(localPos.x) / uInterpLayout.cellWidth;");
@@ -2646,10 +2697,13 @@ float computeBeardifier(float fx, float fy, float fz) {
       emit("    // 计算相对 Y 索引 (相对于 minCellY)");
       emit("    uint relCellY_" + resultVar + " = cellY_" + resultVar + " - uInterpLayout.minCellY;");
 
-      // 读取 8 个角点 - 使用动态参数
+      // 读取 8 个角点 - 使用动态参数，包含 columnSlotIdx 偏移
       emit("    ");
       emit("    // 读取 8 个角点值 (使用动态 sliceSize 和 activeCellCountY)");
-      emit("    uint nodeBase_" + resultVar + " = " + std::to_string(nodeSlotIndex) + "u * uInterpLayout.sliceSize * uInterpLayout.totalSlices;");
+      emit("    // 布局: [columnSlotIdx * interpNodeCount * pointsPerColumn + nodeIdx * pointsPerColumn + ...]");
+      emit("    uint pointsPerColumn_" + resultVar + " = uInterpLayout.sliceSize * uInterpLayout.totalSlices;");
+      emit("    uint columnBase_" + resultVar + " = columnSlotIdx_" + resultVar + " * uInterpLayout.interpNodeCount * pointsPerColumn_" + resultVar + ";");
+      emit("    uint nodeBase_" + resultVar + " = columnBase_" + resultVar + " + " + std::to_string(nodeSlotIndex) + "u * pointsPerColumn_" + resultVar + ";");
 
       // cornerInSlice = z * (activeCellCountY + 1) + relCellY
       emit("    uint cornerInSlice_" + resultVar + " = cellZ_" + resultVar + " * (uInterpLayout.activeCellCountY + 1u) + relCellY_" + resultVar + ";");
@@ -2798,7 +2852,8 @@ float computeBeardifier(float fx, float fy, float fz) {
       return result;
     }
 
-    IRCompileResult DensityIRCompiler::compileDensityFunctionBody(const DensityIR &ir)
+    IRCompileResult DensityIRCompiler::compileDensityFunctionBody(const DensityIR &ir,
+                                                                  uint32_t noiseIndexOffset)
     {
       IRCompileResult result;
 
@@ -2811,6 +2866,7 @@ float computeBeardifier(float fx, float fy, float fz) {
       m_inPhase2 = false;
       m_hasBeardifier = false;
       m_currentIR = &ir;
+      m_noiseIndexOffset = noiseIndexOffset; // 设置噪声索引偏移
 
       if (ir.nodes.empty())
       {
@@ -3254,7 +3310,7 @@ float computeBeardifier(float fx, float fy, float fz) {
 
         emit("    ");
         emit("    // 写入 Aquifer 噪声到 SSBO");
-        emit("    uint aquiferBase = globalSectionIndex * uDensityConfig.totalPoints * 4u;");
+        emit("    uint aquiferBase = uPush.outputInfo.x * uDensityConfig.totalPoints * 4u;");
         emit("    uAquiferNoise.aquiferNoise[aquiferBase + 0u * uDensityConfig.totalPoints + pointIndex] = barrierN;");
         emit("    uAquiferNoise.aquiferNoise[aquiferBase + 1u * uDensityConfig.totalPoints + pointIndex] = floodednessN;");
         emit("    uAquiferNoise.aquiferNoise[aquiferBase + 2u * uDensityConfig.totalPoints + pointIndex] = fluidSpreadN;");
@@ -3320,7 +3376,7 @@ float computeBeardifier(float fx, float fy, float fz) {
 
         emit("    ");
         emit("    // 写入 OreVein 噪声到 SSBO");
-        emit("    uint oreVeinBase = globalSectionIndex * uDensityConfig.totalPoints * 3u;");
+        emit("    uint oreVeinBase = uPush.outputInfo.x * uDensityConfig.totalPoints * 3u;");
         emit("    uOreVeinNoise.oreVeinNoise[oreVeinBase + 0u * uDensityConfig.totalPoints + pointIndex] = veinToggleN;");
         emit("    uOreVeinNoise.oreVeinNoise[oreVeinBase + 1u * uDensityConfig.totalPoints + pointIndex] = veinRidgedN;");
         emit("    uOreVeinNoise.oreVeinNoise[oreVeinBase + 2u * uDensityConfig.totalPoints + pointIndex] = veinGapN;");

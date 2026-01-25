@@ -20,6 +20,10 @@
 #include "gpu/GpuRegionCache2DPool.h"
 #include "generator/density_ir.h"
 #include <sstream>
+#include <fstream>
+
+// 啟用 VE shader 導出 (調試用)
+#define DEBUG_DUMP_VE_SHADER
 
 namespace crust
 {
@@ -453,11 +457,16 @@ namespace crust
       {
         const DensityIR *ir = m_veIRs[i];
         if (!ir)
+        {
+          m_veIRNoiseOffsets[i] = 0; // 无 IR 时偏移为 0
           continue;
+        }
+
+        // 记录当前 IR 的噪声偏移量 (在合并数据中的起始位置)
+        m_veIRNoiseOffsets[i] = static_cast<uint32_t>(mergedIR->noiseData.size());
 
         // 合并 NormalNoiseData
         // 简化策略：直接追加（可能有重复，但保证正确）
-        size_t noiseOffset = mergedIR->noiseData.size();
         for (const auto &noise : ir->noiseData)
         {
           mergedIR->noiseData.push_back(noise);
@@ -487,8 +496,8 @@ namespace crust
           mergedIR->splines.push_back(spline);
         }
 
-        GPU_LOG_DEBUG("[VerticalExistenceGpuExecutor] 合并 IR %d: noise=%zu, blended=%zu, splines=%zu",
-                      i, ir->noiseData.size(), ir->blendedNoiseData.size(), ir->splines.size());
+        GPU_LOG_DEBUG("[VerticalExistenceGpuExecutor] 合并 IR %d: noiseOffset=%u, noise=%zu, blended=%zu, splines=%zu",
+                      i, m_veIRNoiseOffsets[i], ir->noiseData.size(), ir->blendedNoiseData.size(), ir->splines.size());
       }
 
       GPU_LOG_INFO("[VerticalExistenceGpuExecutor] 合并 IR 完成: "
@@ -1076,11 +1085,14 @@ namespace crust
       };
 
       // 编译 8 个标准 2D 噪声函数 (使用 compileDensityFunctionBody，不包含噪声库)
+      // 每个 IR 使用其对应的噪声偏移量，将 IR 内部索引映射到合并 buffer 的全局索引
       for (int i = 0; i < IR_2D_COUNT; ++i)
       {
         if (m_veIRs[i])
         {
-          IRCompileResult result = compiler.compileDensityFunctionBody(*m_veIRs[i]);
+          // 使用该 IR 的噪声偏移量进行编译
+          uint32_t noiseOffset = m_veIRNoiseOffsets[i];
+          IRCompileResult result = compiler.compileDensityFunctionBody(*m_veIRs[i], noiseOffset);
           if (result.success)
           {
             std::string code = result.glslCode;
@@ -1157,7 +1169,9 @@ namespace crust
       ss << "// ============================================\n\n";
 
       {
-        IRCompileResult initResult = compiler.compileDensityFunctionBody(*m_veIRs[IR_INITIAL_DENSITY]);
+        // IR_INITIAL_DENSITY 使用其对应的噪声偏移量
+        uint32_t initDensityNoiseOffset = m_veIRNoiseOffsets[IR_INITIAL_DENSITY];
+        IRCompileResult initResult = compiler.compileDensityFunctionBody(*m_veIRs[IR_INITIAL_DENSITY], initDensityNoiseOffset);
         if (initResult.success)
         {
           std::string code = initResult.glslCode;
@@ -1390,6 +1404,20 @@ namespace crust
       VkDevice device = core.getDevice();
 
       std::string glslCode = generateClassifyShader();
+
+      // [DEBUG] 導出生成的 shader 代碼到文件
+#ifdef DEBUG_DUMP_VE_SHADER
+      {
+        std::ofstream dumpFile("ve_classify_shader.glsl");
+        if (dumpFile.is_open())
+        {
+          dumpFile << glslCode;
+          dumpFile.close();
+          GPU_LOG_INFO("[VerticalExistenceGpuExecutor] Dumped VE shader to ve_classify_shader.glsl (%zu bytes)",
+                       glslCode.size());
+        }
+      }
+#endif
 
       // 编译 GLSL -> SPIR-V
       ShaderCompiler compiler;

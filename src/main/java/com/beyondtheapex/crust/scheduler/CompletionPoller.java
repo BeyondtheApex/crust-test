@@ -148,7 +148,7 @@ public class CompletionPoller {
         // 计算表面 Section Y (从上往下找首个有方块的 Section)
         int surfaceY = findSurfaceSectionY(mask);
         
-        return new VECompletionResult(chunkX, chunkZ, mask, surfaceY);
+        return new VECompletionResult(chunkX, chunkZ, surfaceY);
     }
     
     /**

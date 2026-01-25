@@ -278,6 +278,192 @@ namespace crust
         }
 
         /**
+         * @brief 導出 VE 階段結果到文件 (用於調試)
+         *
+         * 輸出格式:
+         * - ve_results.txt: 人類可讀的摘要
+         * - ve_cache2d.bin: 二進制原始數據
+         *
+         * @param outputData VE 計算結果數組
+         * @param regionX Region X 座標
+         * @param regionZ Region Z 座標
+         * @param filePrefix 文件名前綴 (可選)
+         */
+        void exportVEResults(const std::array<VerticalExistenceData, VE_CHUNKS_PER_REGION> &outputData,
+                             int32_t regionX, int32_t regionZ,
+                             const std::string &filePrefix = "ve_results")
+        {
+          std::string txtPath = outputDir + "/" + filePrefix + ".txt";
+          std::string binPath = outputDir + "/" + filePrefix + "_cache2d.bin";
+
+          // 文本格式輸出
+          std::ofstream txtFile(txtPath);
+          txtFile << "=== VE Stage Results Export ===" << std::endl;
+          txtFile << "Region: (" << regionX << ", " << regionZ << ")" << std::endl;
+          txtFile << "Chunks per Region: " << VE_CHUNKS_PER_REGION << std::endl;
+          txtFile << std::endl;
+
+          // 噪聲名稱
+          const char *noiseNames[] = {
+              "Temperature", "Humidity", "Continentalness", "Erosion",
+              "Ridges", "Shift_X", "Shift_Z", "Offset"};
+
+          for (uint32_t chunkIdx = 0; chunkIdx < VE_CHUNKS_PER_REGION; chunkIdx++)
+          {
+            const auto &data = outputData[chunkIdx];
+            int32_t localChunkX = static_cast<int32_t>(chunkIdx % 3) - 1; // -1, 0, 1
+            int32_t localChunkZ = static_cast<int32_t>(chunkIdx / 3) - 1; // -1, 0, 1
+            int32_t chunkX = regionX * 2 + localChunkX;
+            int32_t chunkZ = regionZ * 2 + localChunkZ;
+
+            txtFile << "--- Chunk " << chunkIdx << " (" << chunkX << ", " << chunkZ << ") ---" << std::endl;
+            txtFile << "  Computed: " << (data.computed ? "Yes" : "No") << std::endl;
+            txtFile << "  SurfaceY: " << data.lightweightResult.surfaceY << std::endl;
+            txtFile << "  SurfaceSectionY: " << static_cast<int>(data.lightweightResult.surfaceSectionY) << std::endl;
+            txtFile << "  Flags: 0x" << std::hex << static_cast<int>(data.lightweightResult.flags) << std::dec << std::endl;
+
+            // 輸出每個噪聲的 5x5 網格統計
+            txtFile << "  Cache2D Grid (8 noises × 25 points):" << std::endl;
+            for (int noiseIdx = 0; noiseIdx < 8; noiseIdx++)
+            {
+              float minVal = FLT_MAX, maxVal = -FLT_MAX, sum = 0;
+              for (int p = 0; p < 25; p++)
+              {
+                float val = data.cache2dGrid.data[noiseIdx][p];
+                minVal = std::min(minVal, val);
+                maxVal = std::max(maxVal, val);
+                sum += val;
+              }
+              float avg = sum / 25.0f;
+              txtFile << "    [" << noiseIdx << "] " << noiseNames[noiseIdx]
+                      << ": min=" << minVal << ", max=" << maxVal << ", avg=" << avg << std::endl;
+
+              // 輸出完整的 5x5 網格
+              txtFile << "        Grid values:" << std::endl;
+              for (int pz = 0; pz < 5; pz++)
+              {
+                txtFile << "        ";
+                for (int px = 0; px < 5; px++)
+                {
+                  float val = data.cache2dGrid.data[noiseIdx][pz * 5 + px];
+                  char buf[16];
+                  snprintf(buf, sizeof(buf), "%8.4f ", val);
+                  txtFile << buf;
+                }
+                txtFile << std::endl;
+              }
+            }
+            txtFile << std::endl;
+          }
+          txtFile.close();
+
+          // 二進制格式輸出 (完整的 cache2dGrid 數據)
+          std::ofstream binFile(binPath, std::ios::binary);
+          for (uint32_t chunkIdx = 0; chunkIdx < VE_CHUNKS_PER_REGION; chunkIdx++)
+          {
+            const auto &data = outputData[chunkIdx];
+            // 每個 chunk: 8 noises × 25 points × 4 bytes = 800 bytes
+            binFile.write(reinterpret_cast<const char *>(data.cache2dGrid.data),
+                          sizeof(data.cache2dGrid.data));
+          }
+          binFile.close();
+
+          testLog->logf("Exported VE results: %s, %s", txtPath.c_str(), binPath.c_str());
+        }
+
+        /**
+         * @brief 導出 Phase 2 Density 結果到文件 (用於調試)
+         *
+         * @param densityData Density 采样点数据
+         * @param sectionCount Section 數量
+         * @param samplesPerSection 每個 Section 的采样点數量
+         * @param baseY 基準 Y 座標 (世界座標)
+         */
+        void exportDensityResults(const float *densityData,
+                                  size_t sectionCount,
+                                  size_t samplesPerSection,
+                                  int32_t baseY,
+                                  int32_t chunkX,
+                                  int32_t chunkZ)
+        {
+          std::string txtPath = outputDir + "/density_results.txt";
+          std::string binPath = outputDir + "/density_data.bin";
+
+          // 文本格式輸出
+          std::ofstream txtFile(txtPath);
+          txtFile << "=== Phase 2 Density Results Export ===" << std::endl;
+          txtFile << "Chunk: (" << chunkX << ", " << chunkZ << ")" << std::endl;
+          txtFile << "Section count: " << sectionCount << std::endl;
+          txtFile << "Samples per section: " << samplesPerSection << std::endl;
+          txtFile << "Base Y: " << baseY << std::endl;
+          txtFile << std::endl;
+
+          // 假設默認的采样精度是 5x3x5
+          uint32_t pointsX = 5, pointsY = 3, pointsZ = 5;
+
+          for (size_t secIdx = 0; secIdx < sectionCount; secIdx++)
+          {
+            int32_t sectionY = baseY / 16 + static_cast<int32_t>(secIdx);
+            int32_t worldYMin = sectionY * 16;
+            int32_t worldYMax = worldYMin + 15;
+
+            const float *sectionData = densityData + secIdx * samplesPerSection;
+
+            // 統計
+            float minVal = FLT_MAX, maxVal = -FLT_MAX, sum = 0;
+            int positiveCount = 0, negativeCount = 0;
+            for (size_t i = 0; i < samplesPerSection; i++)
+            {
+              float val = sectionData[i];
+              minVal = std::min(minVal, val);
+              maxVal = std::max(maxVal, val);
+              sum += val;
+              if (val > 0)
+                positiveCount++;
+              else
+                negativeCount++;
+            }
+            float avg = sum / samplesPerSection;
+
+            txtFile << "--- Section " << secIdx << " (Y=" << worldYMin << "~" << worldYMax << ") ---" << std::endl;
+            txtFile << "  Min: " << minVal << ", Max: " << maxVal << ", Avg: " << avg << std::endl;
+            txtFile << "  Positive (solid): " << positiveCount << ", Negative (air): " << negativeCount << std::endl;
+
+            // 輸出完整的采样点數據 (按 Z-Y-X 順序)
+            txtFile << "  Sample grid (Z × Y × X = " << pointsZ << " × " << pointsY << " × " << pointsX << "):" << std::endl;
+            for (uint32_t z = 0; z < pointsZ; z++)
+            {
+              txtFile << "    Z=" << z << ":" << std::endl;
+              for (uint32_t y = 0; y < pointsY; y++)
+              {
+                txtFile << "      Y=" << y << ": ";
+                for (uint32_t x = 0; x < pointsX; x++)
+                {
+                  uint32_t idx = z * pointsY * pointsX + y * pointsX + x;
+                  if (idx < samplesPerSection)
+                  {
+                    char buf[16];
+                    snprintf(buf, sizeof(buf), "%8.4f ", sectionData[idx]);
+                    txtFile << buf;
+                  }
+                }
+                txtFile << std::endl;
+              }
+            }
+            txtFile << std::endl;
+          }
+          txtFile.close();
+
+          // 二進制格式輸出
+          std::ofstream binFile(binPath, std::ios::binary);
+          binFile.write(reinterpret_cast<const char *>(densityData),
+                        sectionCount * samplesPerSection * sizeof(float));
+          binFile.close();
+
+          testLog->logf("Exported Density results: %s, %s", txtPath.c_str(), binPath.c_str());
+        }
+
+        /**
          * @brief 载入指定密度函数的 IR
          */
         std::unique_ptr<DensityIR> loadDensityIR(const std::string &name)
@@ -616,9 +802,17 @@ namespace crust
           set.irs[6] = createConstantDensityIR(0.0);
           testLog->logf("Created SHIFT_Z IR (constant 0)");
 
-          // [7] OFFSET (depth 中的 2D 部分)
-          set.irs[7] = loadDensityIR("depth");
-          testLog->logf("Loaded OFFSET/DEPTH IR: %s", set.irs[7] ? "OK" : "FAILED");
+          // [7] OFFSET (纯 2D 函数，不含 yClampedGradient)
+          // 注意: 使用 "offset" 而不是 "depth"
+          // depth = yClampedGradient + offset，不能直接用于 Cache2D
+          set.irs[7] = loadDensityIR("offset");
+          if (!set.irs[7])
+          {
+            // 如果 offset.bin 不存在，尝试从 depth 中提取（临时兼容）
+            testLog->log("WARNING: offset.bin not found, using depth as fallback (may produce incorrect results)");
+            set.irs[7] = loadDensityIR("depth");
+          }
+          testLog->logf("Loaded OFFSET IR: %s", set.irs[7] ? "OK" : "FAILED");
 
           // [8] INITIAL_DENSITY
           set.irs[8] = loadDensityIR("initialDensityWithoutJaggedness");
@@ -723,6 +917,10 @@ namespace crust
           }
 
           testLog->log("VE stage completed successfully");
+
+          // 導出 VE 結果到文件 (用於調試)
+          exportVEResults(outputData, regionPos.x, regionPos.z);
+
           veExecutor.shutdown();
 
           return slot;
@@ -774,11 +972,16 @@ namespace crust
         compilerConfig.noiseSettings.noiseSizeHorizontal = 1;
         compilerConfig.noiseSettings.noiseSizeVertical = 2;
 
+        // DEBUG: 禁用 InterpCache 原始值调试输出
+        compilerConfig.debugOutputInterpCacheRaw = false;
+        testLog->logf("DEBUG: compilerConfig.debugOutputInterpCacheRaw = %d", compilerConfig.debugOutputInterpCacheRaw);
+
         // 启用 biome 输出
         compilerConfig.enableBiomeOutput = !ir->biomeSearchTree.entries.empty();
         testLog->logf("Biome output enabled: %s", compilerConfig.enableBiomeOutput ? "Yes" : "No");
 
         compiler.setConfig(compilerConfig);
+        testLog->logf("DEBUG: After setConfig, compiler.getConfig().debugOutputInterpCacheRaw = %d", compiler.getConfig().debugOutputInterpCacheRaw);
 
         auto compileResult = compiler.compile(*ir);
 
@@ -1192,6 +1395,23 @@ namespace crust
 
         ASSERT_EQ(result, GpuResult::Success) << "Failed to execute batch";
 
+        // ========================================================================
+        // 導出 Phase 2 Density 結果 (用於調試)
+        // ========================================================================
+        {
+          constexpr size_t SAMPLES_PER_SECTION = 75; // 5x3x5 = 75 (默認采样精度)
+          std::vector<float> densityData(SAMPLES_PER_SECTION);
+          GpuResult densityResult = executor.readbackDensityResults(1, densityData.data(), SAMPLES_PER_SECTION);
+          if (densityResult == GpuResult::Success)
+          {
+            exportDensityResults(densityData.data(), 1, SAMPLES_PER_SECTION, 0, column.chunkX, column.chunkZ);
+          }
+          else
+          {
+            testLog->logf("Density readback failed: %d", static_cast<int>(densityResult));
+          }
+        }
+
         // 检查输出 (检查 blocks 数据，从偏移 128 开始，而不是 header)
         constexpr size_t BLOCKS_OFFSET = 128; // SectionData header 大小
         bool hasBlockOutput = false;
@@ -1582,9 +1802,11 @@ namespace crust
         config.noiseSizeVertical = 2;
         config.useTwoPhaseDispatch = true;
         config.enableBlockGeneration = true;
-        // 临时禁用 Aquifer 和 OreVein 来隔离密度计算问题
-        config.enableAquifer = false; // hasAquifer;
-        config.enableOreVein = false; // hasOreVein;
+        // 启用 Aquifer 以生成完整地形 (含流体)
+        config.enableAquifer = true;
+        config.enableOreVein = true;
+        // 调试模式: 0=正常, 1=密度调试, 2=worldY 调试 (输出 (worldY+64)/16)
+        config.debugDensityMode = 0;
         config.customCache2dCount = cache2dCount;
         config.interpolatedNodeCount = interpCount;
         config.cacheAllInCellNodeCount = cacheAllCount;
@@ -1750,6 +1972,28 @@ namespace crust
                       veRegionCount * VE_CHUNKS_PER_REGION * 1000.0 / veDuration.count());
 
         // ========================================================================
+        // Step 4.5: 導出第一個 Region 的 VE 結果 (調試用)
+        // ========================================================================
+        {
+          testLog->log("");
+          testLog->log("[Step 4.5] Exporting first region VE results...");
+
+          if (!regionVEData.empty())
+          {
+            // 取第一個 region 的數據
+            auto firstRegionIt = regionVEData.begin();
+            int64_t firstKey = firstRegionIt->first;
+            int32_t regionX = static_cast<int32_t>(firstKey >> 32);
+            int32_t regionZ = static_cast<int32_t>(firstKey & 0xFFFFFFFF);
+            const auto &outputData = firstRegionIt->second;
+
+            // 導出
+            exportVEResults(outputData, regionX, regionZ, "ve_results_realir");
+            testLog->logf("Exported VE results for region (%d, %d)", regionX, regionZ);
+          }
+        }
+
+        // ========================================================================
         // Step 5: Section 批量执行
         // ========================================================================
         testLog->log("");
@@ -1828,6 +2072,25 @@ namespace crust
               testLog->log("");
               testLog->log("=== DIAGNOSTIC: First batch output analysis ===");
 
+              // 先查看原始 buffer 的前 100 個 uint16_t
+              testLog->log("Raw block data (first 100 uint16_t):");
+              const uint16_t *rawBlocks = reinterpret_cast<const uint16_t *>(
+                  outputBuffer.data() + 128); // 跳過 header
+              std::string rawStr;
+              for (int r = 0; r < 100 && r < 4096; r++)
+              {
+                rawStr += std::to_string(rawBlocks[r]) + " ";
+                if ((r + 1) % 20 == 0)
+                {
+                  testLog->logf("  [%d-%d]: %s", r - 19, r, rawStr.c_str());
+                  rawStr.clear();
+                }
+              }
+              if (!rawStr.empty())
+              {
+                testLog->logf("  [...]: %s", rawStr.c_str());
+              }
+
               // 分析第一个 chunk 的所有 24 个 sections
               for (int s = 0; s < 24; s++)
               {
@@ -1854,8 +2117,7 @@ namespace crust
                               s, sectionWorldY, sectionWorldY + 15,
                               airCount, nonAirCount, nonAirCount * 100.0 / 4096);
 
-                // 列出前几种方块 ID
-                if (blockCounts.size() > 1)
+                // 列出所有方块 ID (不仅是 size>1)
                 {
                   std::string blockList;
                   int shown = 0;
@@ -1871,6 +2133,143 @@ namespace crust
               }
               testLog->log("=== END DIAGNOSTIC ===");
               testLog->log("");
+
+              // 導出第一批的 Density 數據
+              testLog->log("[DEBUG] Exporting density results for first batch...");
+              size_t batchSections = columnBatch.size() * 24;
+              size_t samplesPerSection = 75; // 5x3x5 points per section
+              std::vector<float> densityBuffer(batchSections * samplesPerSection);
+              GpuResult readResult = sectionExecutor.readbackDensityResults(
+                  batchSections,
+                  densityBuffer.data(),
+                  samplesPerSection);
+              if (readResult == GpuResult::Success)
+              {
+                // 為這個批次創建一個帶不同後綴的導出文件
+                std::string exportPrefix = "density_results_realir";
+                std::string txtPath = outputDir + "/" + exportPrefix + ".txt";
+                std::string binPath = outputDir + "/" + exportPrefix + "_data.bin";
+
+                // 文本格式輸出
+                std::ofstream txtFile(txtPath);
+                txtFile << "=== Phase 2 Density Results Export (Real IR) ===" << std::endl;
+                txtFile << "First Chunk: (" << columnBatch[0].chunkX << ", " << columnBatch[0].chunkZ << ")" << std::endl;
+                txtFile << "Section count: " << batchSections << std::endl;
+                txtFile << "Samples per section: " << samplesPerSection << std::endl;
+                txtFile << "Base Y: -64" << std::endl;
+                txtFile << std::endl;
+
+                uint32_t pointsX = 5, pointsY = 3, pointsZ = 5;
+
+                for (size_t secIdx = 0; secIdx < std::min(batchSections, size_t(24)); secIdx++)
+                {
+                  int32_t worldYMin = -64 + static_cast<int32_t>(secIdx * 16);
+                  int32_t worldYMax = worldYMin + 15;
+
+                  const float *sectionData = densityBuffer.data() + secIdx * samplesPerSection;
+
+                  // 統計
+                  float minVal = FLT_MAX, maxVal = -FLT_MAX, sum = 0;
+                  int positiveCount = 0, negativeCount = 0;
+                  for (size_t i = 0; i < samplesPerSection; i++)
+                  {
+                    float val = sectionData[i];
+                    minVal = std::min(minVal, val);
+                    maxVal = std::max(maxVal, val);
+                    sum += val;
+                    if (val > 0)
+                      positiveCount++;
+                    else
+                      negativeCount++;
+                  }
+                  float avg = sum / samplesPerSection;
+
+                  txtFile << "--- Section " << secIdx << " (Y=" << worldYMin << "~" << worldYMax << ") ---" << std::endl;
+                  txtFile << "  Min: " << minVal << ", Max: " << maxVal << ", Avg: " << avg << std::endl;
+                  txtFile << "  Positive (solid): " << positiveCount << ", Negative (air): " << negativeCount << std::endl;
+
+                  // 輸出完整的采样点數據
+                  txtFile << "  Sample grid (Z × Y × X = " << pointsZ << " × " << pointsY << " × " << pointsX << "):" << std::endl;
+                  for (uint32_t z = 0; z < pointsZ; z++)
+                  {
+                    txtFile << "    Z=" << z << ":" << std::endl;
+                    for (uint32_t y = 0; y < pointsY; y++)
+                    {
+                      txtFile << "      Y=" << y << ": ";
+                      for (uint32_t x = 0; x < pointsX; x++)
+                      {
+                        uint32_t idx = z * pointsY * pointsX + y * pointsX + x;
+                        if (idx < samplesPerSection)
+                        {
+                          char buf[16];
+                          snprintf(buf, sizeof(buf), "%8.4f ", sectionData[idx]);
+                          txtFile << buf;
+                        }
+                      }
+                      txtFile << std::endl;
+                    }
+                  }
+                  txtFile << std::endl;
+                }
+                txtFile.close();
+
+                // 二進制格式
+                std::ofstream binFile(binPath, std::ios::binary);
+                binFile.write(reinterpret_cast<const char *>(densityBuffer.data()),
+                              batchSections * samplesPerSection * sizeof(float));
+                binFile.close();
+
+                testLog->logf("[DEBUG] Density export completed: %s", txtPath.c_str());
+
+                // [DEBUG] 也讀取 InterpCache 來驗證 Phase 1 Interp 執行
+                std::vector<float> interpCacheBuffer(4096); // 只讀取前 4096 個 floats
+                size_t interpReadCount = sectionExecutor.debugReadbackInterpCache(
+                    interpCacheBuffer.data(), interpCacheBuffer.size());
+                if (interpReadCount > 0)
+                {
+                  std::string interpPath = outputDir + "/interp_cache_debug.txt";
+                  std::ofstream interpFile(interpPath);
+                  interpFile << "=== InterpCache Debug Readback ===" << std::endl;
+                  interpFile << "Read " << interpReadCount << " floats" << std::endl;
+                  interpFile << std::endl;
+
+                  // 統計
+                  float minVal = FLT_MAX, maxVal = -FLT_MAX;
+                  int zeroCount = 0, nonZeroCount = 0;
+                  for (size_t i = 0; i < interpReadCount; i++)
+                  {
+                    float val = interpCacheBuffer[i];
+                    minVal = std::min(minVal, val);
+                    maxVal = std::max(maxVal, val);
+                    if (val == 0.0f)
+                      zeroCount++;
+                    else
+                      nonZeroCount++;
+                  }
+                  interpFile << "Statistics:" << std::endl;
+                  interpFile << "  Min: " << minVal << ", Max: " << maxVal << std::endl;
+                  interpFile << "  Zero: " << zeroCount << ", Non-zero: " << nonZeroCount << std::endl;
+                  interpFile << std::endl;
+
+                  // 輸出前 256 個值
+                  interpFile << "First 256 values:" << std::endl;
+                  for (size_t i = 0; i < std::min(interpReadCount, size_t(256)); i++)
+                  {
+                    if (i > 0 && i % 16 == 0)
+                      interpFile << std::endl;
+                    char buf[16];
+                    snprintf(buf, sizeof(buf), "%8.4f ", interpCacheBuffer[i]);
+                    interpFile << buf;
+                  }
+                  interpFile << std::endl;
+                  interpFile.close();
+                  testLog->logf("[DEBUG] InterpCache debug export completed: %s", interpPath.c_str());
+                }
+              }
+              else
+              {
+                testLog->logf("[DEBUG] Failed to readback density results: %d", static_cast<int>(readResult));
+              }
             }
 
             // 统计非空气方块

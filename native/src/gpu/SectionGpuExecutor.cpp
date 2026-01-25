@@ -13,6 +13,9 @@
 
 #include "gpu/SectionGpuExecutor.h"
 
+// [DEBUG] 启用此宏导出 Density Shader 代码
+#define DEBUG_DUMP_DENSITY_SHADER
+
 #ifdef CRUST_USE_VULKAN
 
 #include "gpu/VulkanCore.h"
@@ -28,6 +31,7 @@
 #include <cstring>
 #include <unordered_map>
 #include <vector>
+#include <fstream>
 
 namespace crust
 {
@@ -1344,6 +1348,72 @@ namespace crust
       if (m_enableBlockGeneration && m_phase3Pipeline != VK_NULL_HANDLE &&
           m_phase3Descriptor != VK_NULL_HANDLE)
       {
+        // ====================================================================
+        // 填充 SectionRegionParams UBO (Phase 3 需要世界坐标等信息)
+        // ====================================================================
+        if (m_regionParamsUBO.isValid() && m_regionPool != nullptr)
+        {
+          VmaAllocator allocator = core.getVmaAllocator();
+          void *mappedUBO = nullptr;
+          vmaMapMemory(allocator, m_regionParamsUBO.allocation, &mappedUBO);
+          auto *paramsArray = static_cast<SectionRegionParamsGPU *>(mappedUBO);
+
+          size_t phase3SectionIdx = 0;
+          for (size_t col = 0; col < columnCount; col++)
+          {
+            const auto &group = columns[col];
+            int32_t chunkX = group.chunkX;
+            int32_t chunkZ = group.chunkZ;
+            uint32_t readyMask = group.getReadySectionMask();
+
+            // 获取 Region 依赖 (同一 Column 共享)
+            SectionRegionDependency dep;
+            if (m_regionCache2dPool)
+            {
+              dep = SectionSchedulingHelper::computeDependency(chunkX, chunkZ, 0, m_regionCache2dPool);
+            }
+
+            // Region 参数 - 使用 requiredRegions 数组
+            int32_t regionSlots[4] = {-1, -1, -1, -1};
+            int32_t regionBaseChunks[8] = {0};
+            for (uint32_t i = 0; i < dep.regionCount && i < 4; i++)
+            {
+              const RegionPos &region = dep.requiredRegions[i];
+              uint32_t slot = m_regionPool->getSlot(region);
+              regionSlots[i] = (slot != REGION_INVALID_SLOT) ? static_cast<int32_t>(slot) : -1;
+              regionBaseChunks[i * 2] = region.baseChunkX();
+              regionBaseChunks[i * 2 + 1] = region.baseChunkZ();
+            }
+
+            // 为每个 Section 填充参数
+            for (int secY = 0; secY < SECTIONS_PER_COLUMN; secY++)
+            {
+              if ((readyMask & (1u << secY)) == 0)
+                continue;
+
+              SectionRegionParamsGPU &p = paramsArray[phase3SectionIdx];
+              p.sectionWorldX = chunkX * 16;
+              p.sectionWorldY = m_config.minWorldY + secY * 16;
+              p.sectionWorldZ = chunkZ * 16;
+              p.taskType = 0;
+              p.seaLevel = m_config.seaLevel;
+              p.minWorldY = m_config.minWorldY;
+              p.maxWorldY = m_config.maxWorldY;
+              p.coarseSurfaceY = 64;
+              p.currentChunkX = chunkX;
+              p.currentChunkZ = chunkZ;
+              p.sectionIndex = static_cast<uint32_t>(phase3SectionIdx);
+              p._pad0 = 0;
+              std::memcpy(p.regionSlots, regionSlots, sizeof(regionSlots));
+              std::memcpy(p.regionBaseChunks, regionBaseChunks, sizeof(regionBaseChunks));
+
+              phase3SectionIdx++;
+            }
+          }
+
+          vmaUnmapMemory(allocator, m_regionParamsUBO.allocation);
+          GPU_LOG_DEBUG("[SectionGpuExecutor] Phase 3 UBO filled: %zu sections", phase3SectionIdx);
+        }
 
         // 清零 Block Output SSBO (打包模式需要初始化为 0，因为使用 atomicOr)
         vkCmdFillBuffer(m_commandBuffer, m_blockOutputSSBO.buffer, 0,
@@ -1509,6 +1579,10 @@ namespace crust
       compilerConfig.noiseSettings.height = m_config.worldHeight;
       compilerConfig.noiseSettings.minY = m_config.minWorldY;
 
+      // DEBUG: InterpCache 原始值调试输出 (已禁用)
+      compilerConfig.debugOutputInterpCacheRaw = false;
+      // GPU_LOG_INFO("[SectionGpuExecutor] DEBUG: debugOutputInterpCacheRaw = true");
+
       // 检查是否有 Aquifer/OreVein IR，启用对应的噪声输出
       bool hasAquiferIR = false;
       bool hasOreVeinIR = false;
@@ -1570,6 +1644,20 @@ namespace crust
 
       if (!compileResult.phase1InterpGlslCode.empty() && compileResult.hasInterpolatedCache)
       {
+        // [DEBUG] 导出 Phase 1 Interp shader 代码
+#ifdef DEBUG_DUMP_DENSITY_SHADER
+        {
+          std::ofstream dumpFile("phase1_interp_shader.glsl");
+          if (dumpFile.is_open())
+          {
+            dumpFile << compileResult.phase1InterpGlslCode;
+            dumpFile.close();
+            GPU_LOG_INFO("[SectionGpuExecutor] Dumped Phase 1 Interp shader to phase1_interp_shader.glsl ({} bytes)",
+                         compileResult.phase1InterpGlslCode.size());
+          }
+        }
+#endif
+
         ShaderCompiler shaderCompiler;
         auto spirvResult = shaderCompiler.compile(compileResult.phase1InterpGlslCode, ShaderType::Compute);
         if (!spirvResult.success)
@@ -1719,11 +1807,11 @@ namespace crust
 
       // Density SSBO: totalPoints × maxSections × sizeof(float)
       // 用于存储 Phase 2 计算的 density 采样点，供 Phase 3 三线性插值
+      // 使用 ReadbackBuffer 以支持調試時讀取數據
       {
         size_t densitySsboSize = totalPoints * SectionBatchLimits::MAX_SECTIONS_PER_BATCH * sizeof(float);
-        GpuResult bufferResult = ResourceSystem::instance().createBuffer(
+        GpuResult bufferResult = ResourceSystem::instance().createReadbackBuffer(
             densitySsboSize,
-            BufferUsage::StorageBuffer,
             &m_densityOutputSSBO);
 
         if (bufferResult != GpuResult::Success)
@@ -1742,6 +1830,20 @@ namespace crust
 
       if (!compileResult.glslCode.empty())
       {
+        // [DEBUG] 导出 Density shader 代码
+#ifdef DEBUG_DUMP_DENSITY_SHADER
+        {
+          std::ofstream dumpFile("density_shader.glsl");
+          if (dumpFile.is_open())
+          {
+            dumpFile << compileResult.glslCode;
+            dumpFile.close();
+            GPU_LOG_INFO("[SectionGpuExecutor] Dumped Density shader to density_shader.glsl ({} bytes)",
+                         compileResult.glslCode.size());
+          }
+        }
+#endif
+
         ShaderCompiler shaderCompiler;
         auto spirvResult = shaderCompiler.compile(compileResult.glslCode, ShaderType::Compute);
         if (!spirvResult.success)
@@ -2540,6 +2642,7 @@ namespace crust
         uint32_t totalSlices = cellCountXZ + 1;
 
         // 更新 Phase 1 InterpConfig UBO
+        // 注意: 结构顺序与 Phase 2 InterpLayout UBO 保持一致
         if (m_phase1InterpConfigUBO.isValid() && foundSection)
         {
           struct InterpConfigUBO
@@ -2548,10 +2651,10 @@ namespace crust
             uint32_t activeCellCountY;
             uint32_t sliceSize;
             uint32_t totalSlices;
+            uint32_t minCellY; // 与 Phase 2 一致
             uint32_t cellWidth;
             uint32_t cellHeight;
             uint32_t interpNodeCount;
-            uint32_t minCellY;
           };
 
           void *mapped = ResourceSystem::instance().mapBuffer(m_phase1InterpConfigUBO);
@@ -2562,10 +2665,10 @@ namespace crust
             config->activeCellCountY = activeCellCountY;
             config->sliceSize = sliceSize;
             config->totalSlices = totalSlices;
+            config->minCellY = minCellY; // 与 Phase 2 一致
             config->cellWidth = cellWidth;
             config->cellHeight = cellHeight;
             config->interpNodeCount = m_config.interpolatedNodeCount;
-            config->minCellY = minCellY;
             ResourceSystem::instance().unmapBuffer(m_phase1InterpConfigUBO);
 
             GPU_LOG_DEBUG("[SectionGpuExecutor] Phase 1 Interp Y-range: minCellY=%d, activeCellCountY=%u, sliceSize=%u",
@@ -2658,14 +2761,14 @@ namespace crust
 
       // Phase 2 Push Constants 布局 (与 Shader 中 uPush 一致)
       // 包含高精度坐标分割：absInt + absFrac
-      // 总大小: 48 bytes (在大多数 GPU 的 Push Constants 限制内)
+      // 总大小: 64 bytes (在大多数 GPU 的 Push Constants 限制内)
       struct Phase2PushConstants
       {
         // 原始世界坐标 (用于其他非噪声计算)
         int32_t sectionWorldX; // sectionWorldPos.x
         int32_t sectionWorldY; // sectionWorldPos.y
         int32_t sectionWorldZ; // sectionWorldPos.z
-        int32_t sectionIndex;  // sectionWorldPos.w (16 bytes)
+        int32_t sectionIndex;  // sectionWorldPos.w - 编码: 低 16 位 = secY (0-23), 高 16 位 = columnSlotIdx
 
         // 高精度坐标分割 - 整数部分
         int32_t absIntX; // 用于 permutation 索引
@@ -2678,9 +2781,15 @@ namespace crust
         float absFracY;
         float absFracZ;
         float chunkLocalIdx; // Region 内 Chunk 索引 (0-8), 使用 float 因为 absFrac 是 vec4 (16 bytes)
-      }; // 总计 48 bytes
 
-      static_assert(sizeof(Phase2PushConstants) == 48, "Phase2PushConstants must be 48 bytes");
+        // 输出索引 (用于 density 输出位置计算)
+        uint32_t outputSectionIndex; // 在输出 buffer 中的 section 索引 (从 0 开始递增)
+        uint32_t pad1;               // 对齐填充
+        uint32_t pad2;
+        uint32_t pad3;
+      }; // 总计 64 bytes
+
+      static_assert(sizeof(Phase2PushConstants) == 64, "Phase2PushConstants must be 64 bytes");
 
       // 绑定 Phase 2 Pipeline 和 Descriptor Sets
       vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_phase2Pipeline);
@@ -2717,7 +2826,8 @@ namespace crust
           pushData.sectionWorldX = static_cast<int32_t>(group.chunkX * 16);
           pushData.sectionWorldY = m_config.minWorldY + secY * 16;
           pushData.sectionWorldZ = static_cast<int32_t>(group.chunkZ * 16);
-          pushData.sectionIndex = static_cast<int32_t>(secY); // Section 索引 (0-23), 用于 Interp Y 偏移
+          // sectionIndex 编码: 低 16 位 = secY (0-23), 高 16 位 = columnSlotIdx
+          pushData.sectionIndex = static_cast<int32_t>((col << 16) | (secY & 0xFFFF));
 
           // 填充高精度坐标分割结果
           pushData.absIntX = split.absIntX;
@@ -2742,6 +2852,12 @@ namespace crust
           int32_t localX = floorMod(group.chunkX, 3);
           int32_t localZ = floorMod(group.chunkZ, 3);
           pushData.chunkLocalIdx = static_cast<float>(localZ * 3 + localX);
+
+          // 设置输出 section 索引 (用于正确写入 density 输出位置)
+          pushData.outputSectionIndex = static_cast<uint32_t>(sectionIdx);
+          pushData.pad1 = 0;
+          pushData.pad2 = 0;
+          pushData.pad3 = 0;
 
           // 推送常量到 Phase 2 Pipeline Layout
           vkCmdPushConstants(m_commandBuffer, m_phase2PipelineLayout,
@@ -2857,6 +2973,88 @@ namespace crust
     }
 
     // ============================================================================
+    // Density 結果讀取 (用於調試)
+    // ============================================================================
+
+    GpuResult SectionGpuExecutor::readbackDensityResults(
+        size_t sectionCount,
+        float *outDensity,
+        size_t samplesPerSection)
+    {
+      if (!m_densityOutputSSBO.isValid())
+      {
+        GPU_LOG_ERROR("[SectionGpuExecutor] Density output SSBO invalid");
+        return GpuResult::ErrorNotInitialized;
+      }
+
+      if (sectionCount == 0 || outDensity == nullptr)
+      {
+        return GpuResult::Success;
+      }
+
+      auto &core = VulkanCore::instance();
+      VmaAllocator allocator = core.getVmaAllocator();
+
+      // Map density output SSBO
+      void *mappedData = nullptr;
+      vmaMapMemory(allocator, m_densityOutputSSBO.allocation, &mappedData);
+
+      const float *gpuDensity = static_cast<const float *>(mappedData);
+
+      // 複製數據
+      size_t totalSamples = sectionCount * samplesPerSection;
+      std::memcpy(outDensity, gpuDensity, totalSamples * sizeof(float));
+
+      vmaUnmapMemory(allocator, m_densityOutputSSBO.allocation);
+
+      GPU_LOG_DEBUG("[SectionGpuExecutor] Density readback completed: %zu sections × %zu samples",
+                    sectionCount, samplesPerSection);
+      return GpuResult::Success;
+    }
+
+    // ============================================================================
+    // [DEBUG] Interpolated Cache 读取
+    // ============================================================================
+
+    size_t SectionGpuExecutor::debugReadbackInterpCache(float *outData, size_t maxFloats)
+    {
+      if (!m_interpCacheSSBO.isValid())
+      {
+        GPU_LOG_WARN("[SectionGpuExecutor] InterpCache SSBO invalid");
+        return 0;
+      }
+
+      if (outData == nullptr || maxFloats == 0)
+      {
+        return 0;
+      }
+
+      auto &core = VulkanCore::instance();
+      VmaAllocator allocator = core.getVmaAllocator();
+
+      // Map interp cache SSBO
+      void *mappedData = nullptr;
+      VkResult mapResult = vmaMapMemory(allocator, m_interpCacheSSBO.allocation, &mappedData);
+      if (mapResult != VK_SUCCESS || mappedData == nullptr)
+      {
+        GPU_LOG_ERROR("[SectionGpuExecutor] Failed to map InterpCache SSBO: VkResult=%d", mapResult);
+        return 0;
+      }
+
+      const float *gpuData = static_cast<const float *>(mappedData);
+      size_t ssboFloats = m_interpCacheSSBO.size / sizeof(float);
+      size_t copyCount = std::min(maxFloats, ssboFloats);
+
+      std::memcpy(outData, gpuData, copyCount * sizeof(float));
+
+      vmaUnmapMemory(allocator, m_interpCacheSSBO.allocation);
+
+      GPU_LOG_DEBUG("[SectionGpuExecutor] InterpCache readback: %zu floats (SSBO size: %zu bytes)",
+                    copyCount, m_interpCacheSSBO.size);
+      return copyCount;
+    }
+
+    // ============================================================================
     // Phase 3: Block Generation 实现
     // ============================================================================
 
@@ -2875,6 +3073,7 @@ namespace crust
       m_blockGenConfig.enableAquifer = m_config.enableAquifer;
       m_blockGenConfig.enableOreVein = m_config.enableOreVein;
       m_blockGenConfig.maxSections = static_cast<uint32_t>(m_config.maxBatchSize);
+      m_blockGenConfig.debugDensityMode = m_config.debugDensityMode;
 
       // Region Pool 是必需的 (Phase 3 只有 Region Cache 模式)
       if (m_regionPool == nullptr)
@@ -2921,7 +3120,9 @@ namespace crust
     {
       VkDevice device = VulkanCore::instance().getDevice();
 
-      bool useRegionCache = m_blockGenConfig.useAquiferRegionCache && m_blockGenConfig.enableAquifer;
+      // Phase 3 总是需要 Region Cache (SectionRegionParams UBO)
+      // 因为它包含 sectionWorldY 等必要的坐标信息
+      bool useRegionCache = true; // m_blockGenConfig.useAquiferRegionCache
       bool enableAquifer = m_blockGenConfig.enableAquifer;
       bool enableOreVein = m_blockGenConfig.enableOreVein;
 
@@ -3012,6 +3213,18 @@ namespace crust
 
       GPU_LOG_DEBUG("[SectionGpuExecutor] Phase 3 shader code (%zu bytes):\n%s",
                     phase3GlslCode.size(), phase3GlslCode.substr(0, 500).c_str());
+
+      // Dump Phase 3 shader to file for debugging
+      {
+        std::ofstream shaderFile("phase3_block_gen_shader.glsl");
+        if (shaderFile.is_open())
+        {
+          shaderFile << phase3GlslCode;
+          shaderFile.close();
+          GPU_LOG_INFO("[SectionGpuExecutor] Dumped Phase 3 shader to phase3_block_gen_shader.glsl (%zu bytes)",
+                       phase3GlslCode.size());
+        }
+      }
 
       // ========================================================================
       // 编译 Shader
@@ -3265,7 +3478,8 @@ namespace crust
       }
 
       // Region Cache 模式检查
-      const bool useRegionCache = m_blockGenConfig.useAquiferRegionCache && m_blockGenConfig.enableAquifer && m_regionPool != nullptr;
+      // Phase 3 总是需要 SectionRegionParams UBO (包含 sectionWorldY 等坐标信息)
+      const bool useRegionCache = m_regionPool != nullptr;
 
       // ========================================================================
       // Region Cache 模式: 填充 SectionRegionParams UBO
@@ -3460,17 +3674,21 @@ namespace crust
             if ((readyMask & (1u << secY)) == 0)
               continue;
 
-            // GPU SSBO 偏移: sectionIdx * 4096 (uint32)
-            const uint32_t *srcBlocks = gpuBlocks + outputSectionIdx * 4096;
+            // GPU SSBO 偏移: sectionIdx * 2048 (打包模式: 每个 uint32 存 2 个 block ID)
+            // 4096 个 block IDs / 2 = 2048 个 uint32
+            const uint32_t *srcBlocks = gpuBlocks + outputSectionIdx * 2048;
 
             // OutputBuffer 偏移: sectionIdx * SECTION_DATA_SIZE + BLOCKS_OFFSET
             uint8_t *dstSection = outData + outputSectionIdx * SECTION_DATA_SIZE;
             uint16_t *dstBlocks = reinterpret_cast<uint16_t *>(dstSection + BLOCKS_OFFSET);
 
-            // 转换 4096 个 block IDs (uint32 → uint16)
-            for (size_t i = 0; i < 4096; i++)
+            // 解包 2048 个 uint32 到 4096 个 uint16 block IDs
+            // 每个 uint32 包含 2 个 16-bit block ID: low 16 bits + high 16 bits
+            for (size_t i = 0; i < 2048; i++)
             {
-              dstBlocks[i] = static_cast<uint16_t>(srcBlocks[i]);
+              uint32_t packed = srcBlocks[i];
+              dstBlocks[i * 2] = static_cast<uint16_t>(packed & 0xFFFF);             // low 16 bits
+              dstBlocks[i * 2 + 1] = static_cast<uint16_t>((packed >> 16) & 0xFFFF); // high 16 bits
             }
 
             outputSectionIdx++;

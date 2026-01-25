@@ -204,7 +204,11 @@ namespace crust
       // 获取 scale 参数
       double xzScale = node.data.noise.xzScale;
       double yScale = node.data.noise.yScale;
-      uint32_t noiseIdx = node.data.noise.noiseIndex;
+      uint32_t localNoiseIdx = node.data.noise.noiseIndex;
+
+      // 应用噪声索引偏移 (用于多 IR 合并场景)
+      // 注意：BlendedNoise 使用独立的 blendedNoiseData，不需要偏移
+      uint32_t globalNoiseIdx = localNoiseIdx + m_noiseIndexOffset;
 
       std::ostringstream oss;
       oss << std::fixed << std::setprecision(8);
@@ -214,8 +218,11 @@ namespace crust
       {
       case IRNodeType::Noise:
       {
-        emitComment("Noise idx=" + std::to_string(noiseIdx) + " - NormalNoise multi-octave sampling");
-        oss << "    // Scale: xz=" << xzScale << ", y=" << yScale << ", noiseIdx=" << noiseIdx;
+        emitComment("Noise localIdx=" + std::to_string(localNoiseIdx) +
+                    " globalIdx=" + std::to_string(globalNoiseIdx) +
+                    " - NormalNoise multi-octave sampling");
+        oss << "    // Scale: xz=" << xzScale << ", y=" << yScale
+            << ", localNoiseIdx=" << localNoiseIdx << ", globalNoiseIdx=" << globalNoiseIdx;
         emit(oss.str());
         oss.str("");
 
@@ -232,8 +239,8 @@ namespace crust
         emit(oss.str());
         oss.str("");
 
-        // 使用 sampleNormalNoise 进行完整的多八度采样
-        emit("    float " + var + " = sampleNormalNoise(" + std::to_string(noiseIdx) + "u, coordX_" + var + ", coordY_" + var + ", coordZ_" + var + ");");
+        // 使用 sampleNormalNoise 进行完整的多八度采样 (使用全局索引)
+        emit("    float " + var + " = sampleNormalNoise(" + std::to_string(globalNoiseIdx) + "u, coordX_" + var + ", coordY_" + var + ", coordZ_" + var + ");");
       }
       break;
 
@@ -241,7 +248,8 @@ namespace crust
       {
         // ShiftedNoise: noise(x*scale + shiftX, y*scale + shiftY, z*scale + shiftZ)
         // child1 = shiftX function, child2 = shiftY function, child3 = shiftZ function
-        emitComment("ShiftedNoise idx=" + std::to_string(noiseIdx));
+        emitComment("ShiftedNoise localIdx=" + std::to_string(localNoiseIdx) +
+                    " globalIdx=" + std::to_string(globalNoiseIdx));
 
         // 先计算 shift 值
         std::string shiftXVar = "0.0";
@@ -261,7 +269,8 @@ namespace crust
           shiftZVar = visitNode(node.child3);
         }
 
-        oss << "    // Scale: xz=" << xzScale << ", y=" << yScale << ", noiseIdx=" << noiseIdx;
+        oss << "    // Scale: xz=" << xzScale << ", y=" << yScale
+            << ", localNoiseIdx=" << localNoiseIdx << ", globalNoiseIdx=" << globalNoiseIdx;
         emit(oss.str());
         oss.str("");
 
@@ -283,8 +292,8 @@ namespace crust
         emit(oss.str());
         oss.str("");
 
-        // 使用 sampleNormalNoise
-        emit("    float " + var + " = sampleNormalNoise(" + std::to_string(noiseIdx) + "u, coordX_" + var + ", coordY_" + var + ", coordZ_" + var + ");");
+        // 使用 sampleNormalNoise (使用全局索引)
+        emit("    float " + var + " = sampleNormalNoise(" + std::to_string(globalNoiseIdx) + "u, coordX_" + var + ", coordY_" + var + ", coordZ_" + var + ");");
       }
       break;
 
@@ -292,8 +301,8 @@ namespace crust
       {
         // BlendedNoise - 3 层 Perlin 噪声混合
         // 参考 CPU: BlendedNoiseData::compute()
-
-        uint32_t noiseIdx = node.data.noise.noiseIndex;
+        // 注意：BlendedNoise 使用独立的 blendedNoiseData，本地索引直接使用
+        uint32_t noiseIdx = localNoiseIdx;
 
         emitComment("BlendedNoise - compile-time unrolled implementation");
 
@@ -746,7 +755,9 @@ namespace crust
 
       // 固定使用 0.25 scale
       constexpr double scale = 0.25;
-      uint32_t noiseIdx = node.data.noise.noiseIndex;
+      uint32_t localNoiseIdx = node.data.noise.noiseIndex;
+      // 应用噪声索引偏移 (用于多 IR 合并场景)
+      uint32_t globalNoiseIdx = localNoiseIdx + m_noiseIndexOffset;
 
       std::ostringstream oss;
       oss << std::fixed << std::setprecision(8);
@@ -798,8 +809,8 @@ namespace crust
       }
 
       // 提取整数和小数部分并采样
-      // 注意: noiseIdx 是 NormalNoise 的索引，使用 sampleNormalNoise
-      emit("    float " + var + " = sampleNormalNoise(" + std::to_string(noiseIdx) + "u, coordX_" + var + ", coordY_" + var + ", coordZ_" + var + ") * 4.0;");
+      // 注意: globalNoiseIdx 是应用偏移后的 NormalNoise 索引
+      emit("    float " + var + " = sampleNormalNoise(" + std::to_string(globalNoiseIdx) + "u, coordX_" + var + ", coordY_" + var + ", coordZ_" + var + ") * 4.0;");
 
       return var;
     }
@@ -820,7 +831,9 @@ namespace crust
       std::string var = newTempVar();
 
       // 从节点获取参数
-      uint32_t noiseIdx = node.data.weirdScaled.noiseIndex;
+      uint32_t localNoiseIdx = node.data.weirdScaled.noiseIndex;
+      // 应用噪声索引偏移 (用于多 IR 合并场景)
+      uint32_t globalNoiseIdx = localNoiseIdx + m_noiseIndexOffset;
       uint8_t mapperType = node.data.weirdScaled.mapperType;
 
       emitComment("WeirdScaled - dynamic scale based on input");
@@ -861,12 +874,12 @@ namespace crust
       }
 
       // 使用动态尺度采样噪声: coord / scale
-      // 注意: noiseIdx 是 NormalNoise 的索引
+      // 注意: globalNoiseIdx 是应用偏移后的 NormalNoise 索引
       emit("    float coordX_" + var + " = (float(uCoord.absInt.x) + uCoord.absFrac.x + float(localPos.x)) / scale_" + var + ";");
       emit("    float coordY_" + var + " = (float(uCoord.absInt.y) + uCoord.absFrac.y + float(localPos.y)) / scale_" + var + ";");
       emit("    float coordZ_" + var + " = (float(uCoord.absInt.z) + uCoord.absFrac.z + float(localPos.z)) / scale_" + var + ";");
 
-      emit("    float noise_" + var + " = sampleNormalNoise(" + std::to_string(noiseIdx) + "u, coordX_" + var + ", coordY_" + var + ", coordZ_" + var + ");");
+      emit("    float noise_" + var + " = sampleNormalNoise(" + std::to_string(globalNoiseIdx) + "u, coordX_" + var + ", coordY_" + var + ", coordZ_" + var + ");");
 
       // 最终值: scale * abs(noise)
       emit("    float " + var + " = scale_" + var + " * abs(noise_" + var + ");");

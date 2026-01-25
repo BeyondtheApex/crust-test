@@ -1,9 +1,9 @@
 {
-  "seed": -2895969054756540731,
+  "seed": 4810582829974974674,
   "version": 5,
-  "exportTime": "2026-01-11T06:43:21.290488400Z",
+  "exportTime": "2026-01-25T08:11:13.233912Z",
   "samplesPerFunction": 1000,
-  "successCount": 15,
+  "successCount": 16,
   "totalFunctions": 15,
   "functions": [
     {
@@ -94,6 +94,12 @@
       "name": "veinGap",
       "irBytes": 880,
       "testCases": 3594,
+      "success": true
+    },
+    {
+      "name": "offset",
+      "irBytes": 19096,
+      "testCases": 181,
       "success": true
     }
   ]

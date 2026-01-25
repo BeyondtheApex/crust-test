@@ -371,6 +371,10 @@ namespace crust
       // 合并噪声数据的 IR (用于 Shader 编译和噪声上传)
       std::unique_ptr<generator::DensityIR> m_mergedNoiseIR;
 
+      // 每个 VE IR 在合并 noiseData 中的偏移量
+      // 用于编译各个 IR 函数时的噪声索引映射
+      uint32_t m_veIRNoiseOffsets[IR_COUNT] = {0};
+
 #ifdef CRUST_USE_VULKAN
       // Vulkan 资源
       VkDescriptorSetLayout m_classifyDescSetLayout = VK_NULL_HANDLE;

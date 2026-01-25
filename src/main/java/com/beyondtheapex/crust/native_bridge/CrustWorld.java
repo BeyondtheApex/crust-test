@@ -95,12 +95,9 @@ public class CrustWorld {
      */
     public static long getSectionQueueAddress(int worldId) {
         if (NativeLoader.isNotInitialized()) return 0;
-        try {
-            return CrustNative.crust_getSectionQueueAddress(worldId);
-        } catch (Throwable e) {
-            Crust.LOGGER.error("[CrustWorld] getSectionQueueAddress failed: {}", e.getMessage());
-            return 0;
-        }
+        // TODO: 实现 crust_getSectionQueueAddress
+        Crust.LOGGER.warn("[CrustWorld] getSectionQueueAddress not implemented yet");
+        return 0;
     }
     
     /**
@@ -110,12 +107,9 @@ public class CrustWorld {
      */
     public static long getSectionQueueSize(int worldId) {
         if (NativeLoader.isNotInitialized()) return 0;
-        try {
-            return CrustNative.crust_getSectionQueueSize(worldId);
-        } catch (Throwable e) {
-            Crust.LOGGER.error("[CrustWorld] getSectionQueueSize failed: {}", e.getMessage());
-            return 0;
-        }
+        // TODO: 实现 crust_getSectionQueueSize
+        Crust.LOGGER.warn("[CrustWorld] getSectionQueueSize not implemented yet");
+        return 0;
     }
     
     // ========================================================================

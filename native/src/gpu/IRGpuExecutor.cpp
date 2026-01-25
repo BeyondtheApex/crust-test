@@ -275,12 +275,12 @@ namespace crust
 
       VkDescriptorSetLayout layouts[] = {m_set0Layout, m_set1Layout};
 
-      // Push Constants: 坐标数据 (48 bytes)
-      // ivec4 sectionWorldPos + ivec4 absInt + vec4 absFrac
+      // Push Constants: 坐标数据 (64 bytes)
+      // ivec4 sectionWorldPos + ivec4 absInt + vec4 absFrac + uvec4 outputInfo
       VkPushConstantRange pushRange{};
       pushRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
       pushRange.offset = 0;
-      pushRange.size = 48; // 3 * sizeof(ivec4/vec4)
+      pushRange.size = 64; // 4 * sizeof(ivec4/vec4)
 
       VkPipelineLayoutCreateInfo layoutInfo{};
       layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -923,7 +923,7 @@ namespace crust
     GpuResult IRGpuExecutor::updateCoordParams(int x, int y, int z)
     {
       // 使用 Push Constants 代替 UBO
-      // 结构: ivec4 sectionWorldPos + ivec4 absInt + vec4 absFrac
+      // 结构: ivec4 sectionWorldPos + ivec4 absInt + vec4 absFrac + uvec4 outputInfo
       m_pushConstants.sectionWorldPosX = x;
       m_pushConstants.sectionWorldPosY = y;
       m_pushConstants.sectionWorldPosZ = z;
@@ -939,6 +939,12 @@ namespace crust
       m_pushConstants.absFracY = 0.0f;
       m_pushConstants.absFracZ = 0.0f;
       m_pushConstants.chunkLocalIdx = 0.0f; // Region 内 Chunk 索引 (0-8)
+
+      // 输出信息
+      m_pushConstants.outputSectionIndex = 0; // 单点测试时总是输出到索引 0
+      m_pushConstants.pad1 = 0;
+      m_pushConstants.pad2 = 0;
+      m_pushConstants.pad3 = 0;
 
       return GpuResult::Success;
     }
