@@ -2534,14 +2534,28 @@ namespace crust
                   samplesPerSection);
               if (readResult == GpuResult::Success)
               {
-                // 為這個批次創建一個帶不同後綴的導出文件
-                std::string exportPrefix = "density_results_realir";
+                // 生成帶時間戳的文件名
+                auto densityNow = std::chrono::system_clock::now();
+                auto densityTimeT = std::chrono::system_clock::to_time_t(densityNow);
+                auto densityMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     densityNow.time_since_epoch()) %
+                                 1000;
+                std::tm densityTm;
+                localtime_r(&densityTimeT, &densityTm);
+                char densityTimestamp[64];
+                snprintf(densityTimestamp, sizeof(densityTimestamp), "%04d%02d%02d_%02d%02d%02d_%03d",
+                         densityTm.tm_year + 1900, densityTm.tm_mon + 1, densityTm.tm_mday,
+                         densityTm.tm_hour, densityTm.tm_min, densityTm.tm_sec,
+                         static_cast<int>(densityMs.count()));
+
+                std::string exportPrefix = "density_results_realir_" + std::string(densityTimestamp);
                 std::string txtPath = outputDir + "/" + exportPrefix + ".txt";
                 std::string binPath = outputDir + "/" + exportPrefix + "_data.bin";
 
                 // 文本格式輸出
                 std::ofstream txtFile(txtPath);
                 txtFile << "=== Phase 2 Density Results Export (Real IR) ===" << std::endl;
+                txtFile << "Timestamp: " << densityTimestamp << std::endl;
                 txtFile << "First Chunk: (" << columnBatch[0].chunkX << ", " << columnBatch[0].chunkZ << ")" << std::endl;
                 txtFile << "Section count: " << batchSections << std::endl;
                 txtFile << "Samples per section: " << samplesPerSection << std::endl;
@@ -2623,9 +2637,24 @@ namespace crust
 
                   if (interpReadCount > 0)
                   {
-                    std::string interpPath = outputDir + "/interp_cache_debug.txt";
+                    // 生成帶時間戳的文件名
+                    auto now = std::chrono::system_clock::now();
+                    auto nowTime = std::chrono::system_clock::to_time_t(now);
+                    auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     now.time_since_epoch()) %
+                                 1000;
+                    std::tm nowTm;
+                    localtime_r(&nowTime, &nowTm);
+                    char interpTimestamp[32];
+                    snprintf(interpTimestamp, sizeof(interpTimestamp), "%04d%02d%02d_%02d%02d%02d_%03d",
+                             nowTm.tm_year + 1900, nowTm.tm_mon + 1, nowTm.tm_mday,
+                             nowTm.tm_hour, nowTm.tm_min, nowTm.tm_sec,
+                             static_cast<int>(nowMs.count()));
+
+                    std::string interpPath = outputDir + "/interp_cache_debug_" + interpTimestamp + ".txt";
                     std::ofstream interpFile(interpPath);
                     interpFile << "=== Phase 1 InterpCache Debug Readback ===" << std::endl;
+                    interpFile << "Timestamp: " << interpTimestamp << std::endl;
                     interpFile << std::endl;
 
                     // 輸出布局信息
@@ -2650,19 +2679,31 @@ namespace crust
                       interpFile << "=== Node " << node << " ===" << std::endl;
 
                       // 只分析第一個 Column (columnIdx = 0)
-                      // 布局: [column][node][sliceX][z][y]
+                      // Point-First 布局: [column][point][node]
+                      // 其中 point = sliceX * sliceSize + z * (activeCellCountY + 1) + y
                       uint32_t columnIdx = 0;
-                      uint32_t floatsPerColumn = interpInfo.interpNodeCount * interpInfo.floatsPerNode;
+                      uint32_t pointCount = interpInfo.floatsPerNode; // floatsPerNode 實際是 pointCount
+                      uint32_t floatsPerColumn = pointCount * interpInfo.interpNodeCount;
                       size_t columnOffset = columnIdx * floatsPerColumn;
-                      size_t nodeOffset = node * interpInfo.floatsPerNode;
-                      const float *nodeData = interpCacheBuffer.data() + columnOffset + nodeOffset;
+
+                      // Point-First 布局下，每個節點的數據不是連續的
+                      // 需要遍歷所有點並提取對應節點的值
+                      std::vector<float> nodeValues;
+                      nodeValues.reserve(pointCount);
+                      for (uint32_t pt = 0; pt < pointCount; pt++)
+                      {
+                        size_t offset = columnOffset + pt * interpInfo.interpNodeCount + node;
+                        if (offset < interpCacheBuffer.size())
+                        {
+                          nodeValues.push_back(interpCacheBuffer[offset]);
+                        }
+                      }
 
                       // 統計該節點的數據
                       float minVal = FLT_MAX, maxVal = -FLT_MAX;
                       int zeroCount = 0, nonZeroCount = 0, nanCount = 0, infCount = 0;
-                      for (size_t i = 0; i < interpInfo.floatsPerNode; i++)
+                      for (float val : nodeValues)
                       {
-                        float val = nodeData[i];
                         if (std::isnan(val))
                         {
                           nanCount++;
@@ -2718,6 +2759,36 @@ namespace crust
                       interpFile << std::endl;
                     }
 
+                    // [DEBUG] 輸出原始數據（前 128 個 float，對應前 16 個空間點 × 8 nodes）
+                    interpFile << "=== Raw Data (first 128 floats = 16 points × 8 nodes) ===" << std::endl;
+                    interpFile << "Format: [point:node] value" << std::endl;
+                    for (size_t i = 0; i < 128 && i < interpReadCount; i++)
+                    {
+                      size_t pointIdx = i / 8;
+                      size_t nodeIdx = i % 8;
+                      char buf[32];
+                      snprintf(buf, sizeof(buf), "[%zu:%zu] %+.6f  ", pointIdx, nodeIdx, interpCacheBuffer[i]);
+                      interpFile << buf;
+                      if ((i + 1) % 8 == 0)
+                        interpFile << std::endl; // 每 8 個換行
+                    }
+                    interpFile << std::endl;
+
+                    // [DEBUG] 輸出 point 980 附近的數據（對應 sliceX=4, Z=0, Y=0 的位置）
+                    interpFile << "=== Raw Data around point 980 (sliceX=4, Z=0, Y=0) ===" << std::endl;
+                    for (size_t pt = 975; pt <= 985 && pt * 8 + 7 < interpReadCount; pt++)
+                    {
+                      interpFile << "Point " << pt << ": ";
+                      for (size_t n = 0; n < 8; n++)
+                      {
+                        char buf[16];
+                        snprintf(buf, sizeof(buf), "%+.6f ", interpCacheBuffer[pt * 8 + n]);
+                        interpFile << buf;
+                      }
+                      interpFile << std::endl;
+                    }
+                    interpFile << std::endl;
+
                     interpFile.close();
                     testLog->logf("[DEBUG] InterpCache debug export completed: %s", interpPath.c_str());
                     testLog->logf("[DEBUG] InterpCache: %u nodes, %u floats/node, %zu total floats",
@@ -2725,7 +2796,8 @@ namespace crust
                   }
                 }
 
-                // [NOTE] Aquifer/OreVein SSBO debug readback 已移除
+                // [NOTE] Phase 1 Debug SSBO readback 已移除 (binding 5 已刪除)
+                // Aquifer/OreVein SSBO debug readback 已移除
                 // 新架構中 Phase 3 直接計算這些噪聲，不再使用獨立 SSBO
 
                 // [DEBUG] 讀取 Depth (Climate) 3D 噪聲數據
@@ -2737,9 +2809,24 @@ namespace crust
 
                   if (depthReadCount > 0)
                   {
-                    std::string depthPath = outputDir + "/depth_noise_debug.txt";
+                    // 生成帶時間戳的文件名
+                    auto depthNow = std::chrono::system_clock::now();
+                    auto depthTimeT = std::chrono::system_clock::to_time_t(depthNow);
+                    auto depthMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       depthNow.time_since_epoch()) %
+                                   1000;
+                    std::tm depthTm;
+                    localtime_r(&depthTimeT, &depthTm);
+                    char depthTimestamp[64];
+                    snprintf(depthTimestamp, sizeof(depthTimestamp), "%04d%02d%02d_%02d%02d%02d_%03d",
+                             depthTm.tm_year + 1900, depthTm.tm_mon + 1, depthTm.tm_mday,
+                             depthTm.tm_hour, depthTm.tm_min, depthTm.tm_sec,
+                             static_cast<int>(depthMs.count()));
+
+                    std::string depthPath = outputDir + "/depth_noise_debug_" + depthTimestamp + ".txt";
                     std::ofstream depthFile(depthPath);
                     depthFile << "=== Depth (Climate) 3D Noise Debug Readback ===" << std::endl;
+                    depthFile << "Timestamp: " << depthTimestamp << std::endl;
                     depthFile << "Sections: " << batchSections << std::endl;
                     depthFile << "Samples per section: " << samplesPerSection << std::endl;
                     depthFile << "Total floats read: " << depthReadCount << std::endl;
@@ -2806,9 +2893,24 @@ namespace crust
 
                   if (biomeResult == GpuResult::Success)
                   {
-                    std::string biomePath = outputDir + "/biome_results.txt";
+                    // 生成帶時間戳的文件名
+                    auto biomeNow = std::chrono::system_clock::now();
+                    auto biomeTimeT = std::chrono::system_clock::to_time_t(biomeNow);
+                    auto biomeMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       biomeNow.time_since_epoch()) %
+                                   1000;
+                    std::tm biomeTm;
+                    localtime_r(&biomeTimeT, &biomeTm);
+                    char biomeTimestamp[64];
+                    snprintf(biomeTimestamp, sizeof(biomeTimestamp), "%04d%02d%02d_%02d%02d%02d_%03d",
+                             biomeTm.tm_year + 1900, biomeTm.tm_mon + 1, biomeTm.tm_mday,
+                             biomeTm.tm_hour, biomeTm.tm_min, biomeTm.tm_sec,
+                             static_cast<int>(biomeMs.count()));
+
+                    std::string biomePath = outputDir + "/biome_results_" + biomeTimestamp + ".txt";
                     std::ofstream biomeFile(biomePath);
                     biomeFile << "=== Biome Results Export ===" << std::endl;
+                    biomeFile << "Timestamp: " << biomeTimestamp << std::endl;
                     biomeFile << "Batch size: " << columnBatch.size() << " chunks" << std::endl;
                     biomeFile << "Total sections: " << biomeBatchSections << std::endl;
                     biomeFile << std::endl;

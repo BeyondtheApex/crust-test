@@ -245,14 +245,21 @@ namespace crust
       size_t getCornerOffset(uint32_t nodeIdx, uint32_t columnIdx,
                              uint32_t sliceX, uint32_t cz, uint32_t cy) const
       {
-        // 布局: [column][node][sliceX][z][y]
-        // Shader 使用: columnSlotIdx * interpNodeCount * floatsPerNode + nodeIdx * floatsPerNode + ...
-        uint32_t floatsPerColumn = interpNodeCount * floatsPerNode;
+        // Point-First 布局: [column][point][node]
+        // GPU Shader: baseOutIdx = cornerOutputOffset + localPointIdx * interpNodeCount
+        //             interpData[baseOutIdx + nodeIdx] = value
+        // 其中: localPointIdx = sliceX * sliceSize + cz * (activeCellCountY + 1) + cy
+
+        // 每個 Column 的 float 數量 = pointCount * interpNodeCount
+        // pointCount = floatsPerNode (每個節點處理的空間點數)
+        uint32_t floatsPerColumn = floatsPerNode * interpNodeCount;
         size_t columnOffset = columnIdx * floatsPerColumn;
-        size_t nodeOffset = nodeIdx * floatsPerNode;
-        size_t sliceOffset = sliceX * sliceSize;
-        size_t cornerOffset = cz * (activeCellCountY + 1) + cy;
-        return columnOffset + nodeOffset + sliceOffset + cornerOffset;
+
+        // 計算空間點索引 (與 GPU shader 一致)
+        size_t localPointIdx = sliceX * sliceSize + cz * (activeCellCountY + 1) + cy;
+
+        // Point-First: 每個點的所有節點連續存放
+        return columnOffset + localPointIdx * interpNodeCount + nodeIdx;
       }
     };
 

@@ -2125,7 +2125,8 @@ namespace crust
         {
           GpuResult bufferResult = ResourceSystem::instance().createBuffer(
               interpSsboSize,
-              BufferUsage::StorageBuffer | BufferUsage::HostCached, // 添加 HostCached 以便 CPU 读取
+              BufferUsage::StorageBuffer | BufferUsage::HostCached,
+              // BufferUsage::TransferDst, // TransferDst 用於 vkCmdFillBuffer 清零
               &m_interpCacheSSBO);
 
           if (bufferResult != GpuResult::Success)

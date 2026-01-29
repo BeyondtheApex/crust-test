@@ -100,7 +100,8 @@ namespace crust
       result.columnInfos.reserve(columnCount);
       result.interpPrefixSum.push_back(0); // prefixSum[0] = 0
 
-      uint32_t currentCornerOffset = 0;
+      uint32_t currentSpatialPointOffset = 0; // 空間點累加，用於 prefixSum（GPU 任務查找）
+      uint32_t currentFloatOffset = 0;        // float 累加，用於 cornerOutputOffset（輸出地址）
       uint32_t totalSectionCount = 0;
 
       // ========================================================================
@@ -116,10 +117,10 @@ namespace crust
           // 空任務，但仍需佔位以保持索引一致
           ColumnInterpTask task;
           task.columnIdx = static_cast<uint32_t>(i);
-          task.cornerOutputOffset = currentCornerOffset;
+          task.cornerOutputOffset = currentFloatOffset; // 使用 float 偏移
           task.pointCount = 0;
           result.interpTasks.push_back(task);
-          result.interpPrefixSum.push_back(currentCornerOffset);
+          result.interpPrefixSum.push_back(currentSpatialPointOffset); // 使用空間點偏移
           continue;
         }
 
@@ -175,8 +176,8 @@ namespace crust
         task.sliceSize = sliceSize;
         task.totalSlices = totalSlices;
 
-        task.cornerOutputOffset = currentCornerOffset;
-        task.pointCount = pointCount; // 空間點數 (不含 interpNodeCount)
+        task.cornerOutputOffset = currentFloatOffset; // 使用 float 偏移
+        task.pointCount = pointCount;                 // 空間點數 (不含 interpNodeCount)
         task.interpNodeCount = m_config.interpNodeCount;
 
         task.absIntX = absIntX;
@@ -189,16 +190,17 @@ namespace crust
 
         result.interpTasks.push_back(task);
 
-        // 更新前綴和 - 使用空間點數 (用於 GPU 任務查找)
-        currentCornerOffset += pointCount; // 空間點前綴和
-        result.interpPrefixSum.push_back(currentCornerOffset);
+        // 更新前綴和 - 空間點數用於 GPU 任務查找，float 數用於輸出偏移
+        currentSpatialPointOffset += pointCount;                     // 空間點前綴和
+        currentFloatOffset += pointCount * m_config.interpNodeCount; // float 偏移（實際輸出大小）
+        result.interpPrefixSum.push_back(currentSpatialPointOffset);
 
         // 統計 Section 數量
         totalSectionCount += popcount32(sectionMask);
       }
 
-      result.totalSpatialPoints = currentCornerOffset;                      // 總空間點數 (用於 dispatch)
-      result.totalCorners = currentCornerOffset * m_config.interpNodeCount; // 總輸出 float 數量
+      result.totalSpatialPoints = currentSpatialPointOffset; // 總空間點數 (用於 dispatch)
+      result.totalCorners = currentFloatOffset;              // 總輸出 float 數量
       result.columnCount = static_cast<uint32_t>(columnCount);
 
       // 計算 Indirect Dispatch 參數 - 按空間點數 dispatch，每個線程處理一個位置的所有 node
