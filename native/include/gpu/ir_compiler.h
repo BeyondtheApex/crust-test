@@ -168,9 +168,9 @@ namespace crust
       bool enableAquiferNoiseOutput = true; // 是否输出 Aquifer 噪声 (用于 Phase 3)
       bool enableOreVeinNoiseOutput = true; // 是否输出 OreVein 噪声 (用于 Phase 3)
       bool enableDepthNoiseOutput = false;  // 是否输出 Depth (Climate) 3D 噪声 (调试用)
-      uint32_t aquiferNoiseBinding = 9;     // Aquifer 噪声 SSBO binding (set = 0)
-      uint32_t oreVeinNoiseBinding = 10;    // OreVein 噪声 SSBO binding (set = 0)
-      uint32_t depthNoiseBinding = 11;      // Depth 噪声 SSBO binding (set = 0)
+      uint32_t aquiferNoiseBinding = 10;    // Aquifer 噪声 SSBO binding (set = 0)
+      uint32_t oreVeinNoiseBinding = 11;    // OreVein 噪声 SSBO binding (set = 0)
+      uint32_t depthNoiseBinding = 9;       // Depth 噪声 SSBO binding (set = 0) - 与 SectionGpuExecutor 一致
     };
 
     // ============================================================================
@@ -919,7 +919,7 @@ namespace crust
       void compilePhase2Shader();       // 编译 Phase 2 Shader (密度计算)
 
       // 3D 缓存代码生成辅助
-      std::string emitInterpTrilinearLookup(const InterpolatedNodeInfo &info); // 生成三线性插值代码
+      std::string emitInterpTrilinearLookup(const InterpolatedNodeInfo &info); // 从 InterpCache 直接读取 (采样点对齐)
       std::string emitCacheAllLookup(const CacheAllInCellNodeInfo &info);      // 生成 CacheAllInCell 查找代码
 
       // IR 来源辅助函数

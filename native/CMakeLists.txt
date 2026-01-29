@@ -450,6 +450,8 @@ if(USE_VULKAN AND Vulkan_FOUND)
         # Phase 3: Section Batch Generation Queue (New Design)
         src/gpu/SectionBatchQueue.cpp
         src/gpu/SectionGpuExecutor.cpp
+        # Phase 1 Refactor: Flattened Task Architecture
+        src/gpu/FlatTaskBuilder.cpp
         # Phase 4: Beardifier Buffer Management
         src/gpu/BeardifierBuffer.cpp
     )

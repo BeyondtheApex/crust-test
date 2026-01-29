@@ -1159,121 +1159,325 @@ uint decideBlockType(
     }
 
     /**
-     * @brief 生成 main 函数 (只支持 Region Cache 模式)
+     * @brief 生成 SectionBlockTask GLSL 結構體定義 (扁平化架構)
+     *
+     * 對應 C++ 結構 SectionBlockTask (128 bytes)
+     * 用於 Phase 3 Block Generation 的扁平化任務調度
+     */
+    inline std::string getBlockTaskStructGLSL()
+    {
+      return R"GLSL(
+// ============================================================================
+// SectionBlockTask 結構體 (128 bytes, std430 對齊)
+// ============================================================================
+
+struct SectionBlockTask {
+    // Group 1: 基本任務信息 (16 bytes)
+    uint columnIdx;            // 對應的 Column 索引
+    uint sectionY;             // Section Y 索引 (0-23)
+    uint densitySampleOffset;  // Phase 2 採樣密度輸出偏移 (floats)
+    uint blockOutputOffset;    // Block 輸出 SSBO 偏移 (packed uint32)
+
+    // Group 2: Section 世界坐標 (16 bytes)
+    int sectionWorldX;         // Section 世界坐標 X (方塊)
+    int sectionWorldY;         // Section 世界坐標 Y (方塊)
+    int sectionWorldZ;         // Section 世界坐標 Z (方塊)
+    int taskType;              // SectionTaskType 枚舉值
+
+    // Group 3: 世界參數 (16 bytes)
+    int seaLevel;              // 海平面高度
+    int minWorldY;             // 世界最小 Y
+    int maxWorldY;             // 世界最大 Y
+    int coarseSurfaceY;        // 粗粒度表面 Y
+
+    // Group 4: Chunk 坐標和索引 (16 bytes)
+    int currentChunkX;         // 當前 Chunk X 坐標
+    int currentChunkZ;         // 當前 Chunk Z 坐標
+    uint sectionIndex;         // 批處理中的 Section 索引
+    uint columnSlotIdx;        // Column 在批次中的槽位索引
+
+    // Group 5-6: Region Pool 訪問參數 (48 bytes)
+    int regionSlots[4];        // 4 個 Region Slot 索引 (16 bytes)
+    int regionBaseChunks[8];   // 4 個 Region 的基準 Chunk 坐標 (32 bytes)
+
+    // Group 7: 保留空間 (16 bytes)
+    uint _reserved[4];
+};
+
+)GLSL";
+    }
+
+    /**
+     * @brief 生成 Phase 3 Task SSBO 和 PrefixSum SSBO 綁定 (扁平化架構)
+     *
+     * Set 0 新增綁定:
+     * - binding 6: TaskBuffer (SectionBlockTask[])
+     * - binding 7: PrefixSumBuffer (uint[])
+     */
+    inline std::string getBlockGenTaskSSBOLayoutsGLSL()
+    {
+      return R"GLSL(
+// ============================================================================
+// Phase 3 扁平化任務 SSBO 定義
+// ============================================================================
+
+// Task SSBO (binding 6) - 存儲所有 SectionBlockTask
+layout(std430, set = 0, binding = 6) readonly buffer TaskBuffer {
+    SectionBlockTask tasks[];
+} uTasks;
+
+// PrefixSum SSBO (binding 7) - 存儲方塊數量前綴和及元數據
+layout(std430, set = 0, binding = 7) readonly buffer PrefixSumBuffer {
+    uint taskCount;    // 任務總數 (Section 數量)
+    uint totalBlocks;  // 總方塊數 (用於 Indirect Dispatch)
+    uint prefixSum[];  // prefixSum[taskCount + 1]: [taskIdx] = 前 taskIdx 個任務的累計方塊數
+} uPrefixSum;
+
+)GLSL";
+    }
+
+    /**
+     * @brief 生成 Group-Level 二分查找函數
+     */
+    inline std::string getBlockGenBinarySearchGLSL()
+    {
+      return R"GLSL(
+// ============================================================================
+// Group-Level 二分查找 (查找 globalBlockIdx 對應的任務索引)
+// ============================================================================
+
+// 全局方塊索引到任務索引的二分查找
+// 使用 shared memory 進行 Group-Level 查找
+shared uint s_taskIdx;
+shared uint s_taskStartBlock;
+
+// 二分查找: 找到包含 globalBlockIdx 的任務
+uint binarySearchTaskIndex(uint globalBlockIdx, uint taskCount) {
+    // PrefixSum 布局: prefixSum[i] = 前 i 個任務的累計方塊數
+    // prefixSum[0] = 0
+    // 要找的是最大的 i 使得 prefixSum[i] <= globalBlockIdx
+    
+    uint left = 0u;
+    uint right = taskCount;
+    
+    while (left < right) {
+        uint mid = (left + right + 1u) / 2u;
+        if (uPrefixSum.prefixSum[mid] <= globalBlockIdx) {
+            left = mid;
+        } else {
+            right = mid - 1u;
+        }
+    }
+    
+    return left;
+}
+
+)GLSL";
+    }
+
+    /**
+     * @brief 從 SectionBlockTask 構建 SectionRegionParams
+     *
+     * 將扁平化任務數據轉換為現有的 SectionRegionParams 格式，
+     * 以便與現有的 Aquifer/OreVein 函數兼容
+     *
+     * 注意: SectionRegionParams 使用 ivec4 存儲 Region 參數，
+     * 而 SectionBlockTask 使用 int[4] 和 int[8] 數組
+     */
+    inline std::string getBlockGenTaskToRegionParamsGLSL()
+    {
+      return R"GLSL(
+// ============================================================================
+// 從 SectionBlockTask 構建 SectionRegionParams
+// ============================================================================
+
+SectionRegionParams taskToRegionParams(SectionBlockTask task) {
+    SectionRegionParams params;
+    
+    // Section 世界坐標 (Group 1)
+    params.sectionWorldX = task.sectionWorldX;
+    params.sectionWorldY = task.sectionWorldY;
+    params.sectionWorldZ = task.sectionWorldZ;
+    params.taskType = task.taskType;
+    
+    // 世界參數 (Group 2)
+    params.seaLevel = task.seaLevel;
+    params.minWorldY = task.minWorldY;
+    params.maxWorldY = task.maxWorldY;
+    params.coarseSurfaceY = task.coarseSurfaceY;
+    
+    // Chunk 坐標和索引 (Group 3)
+    params.currentChunkX = task.currentChunkX;
+    params.currentChunkZ = task.currentChunkZ;
+    params.sectionIndex = task.sectionIndex;
+    params.columnSlotIdx = task.columnSlotIdx;
+    
+    // Region Slots (使用 ivec4)
+    params.regionSlots = ivec4(
+        task.regionSlots[0],
+        task.regionSlots[1],
+        task.regionSlots[2],
+        task.regionSlots[3]
+    );
+    
+    // Region Base Chunks (兩個 ivec4)
+    // regionBaseChunks[8]: [0,1]=R0(X,Z), [2,3]=R1(X,Z), [4,5]=R2(X,Z), [6,7]=R3(X,Z)
+    params.regionBaseChunks0 = ivec4(
+        task.regionBaseChunks[0], task.regionBaseChunks[1],  // Region 0 (X, Z)
+        task.regionBaseChunks[2], task.regionBaseChunks[3]   // Region 1 (X, Z)
+    );
+    params.regionBaseChunks1 = ivec4(
+        task.regionBaseChunks[4], task.regionBaseChunks[5],  // Region 2 (X, Z)
+        task.regionBaseChunks[6], task.regionBaseChunks[7]   // Region 3 (X, Z)
+    );
+    
+    return params;
+}
+
+)GLSL";
+    }
+
+    /**
+     * @brief 生成 main 函數 (扁平化架構 - Indirect Dispatch)
+     *
+     * 使用:
+     * - Task SSBO + PrefixSum SSBO
+     * - Group-Level 二分查找
+     * - local_size = 64
      */
     inline std::string getBlockGenMainGLSL(const BlockGenConfig &config)
     {
       std::ostringstream ss;
 
       ss << "// ============================================================================\n";
-      ss << "// Phase 3 Block Generation Main 函数\n";
+      ss << "// Phase 3 Block Generation Main 函數 (扁平化架構)\n";
       ss << "// ============================================================================\n\n";
 
-      // 调试模式常量
-      ss << "// 调试模式: " << config.debugDensityMode << " (0=正常, 1=密度调试)\n";
+      // 調試模式常量
+      ss << "// 調試模式: " << config.debugDensityMode << " (0=正常, 1=密度調試)\n";
       ss << "const uint DEBUG_DENSITY_MODE = " << config.debugDensityMode << "u;\n\n";
 
-      // Region Cache 版本 - 从 UBO 获取 SectionRegionParams
+      // 扁平化版本 - 使用 Indirect Dispatch 和 Group-Level 二分查找
+      // 無 Push Constants - taskCount 從 PrefixSumBuffer 讀取
       ss << R"GLSL(
-// Push Constants (简化 - 只包含 Section 索引)
-layout(push_constant) uniform PushConstants {
-    uint sectionIndex;     // 批处理索引 (用于索引 UBO)
-} uPushConst;
-
-// 注意: SectionRegionParams 和 uSectionParams UBO 已在 region_cache2d_glsl.h 中定义
-
-// WorkGroup: 256 线程，每线程处理 16 个方块
-layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+// WorkGroup: 64 線程 (固定 local_size)
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 void main() {
-    uint tid = gl_LocalInvocationID.x;
-    uint sectionIdx = uPushConst.sectionIndex;
+    // ========================================================================
+    // Step 1: 計算全局方塊索引
+    // ========================================================================
+    uint globalBlockIdx = gl_GlobalInvocationID.x;
     
-    // 从 UBO 获取 SectionRegionParams
-    SectionRegionParams regionParams = uSectionParams.params[sectionIdx];
+    // 從 PrefixSum SSBO 讀取任務數量 (無 Push Constants)
+    uint taskCount = uPrefixSum.taskCount;
     
-    // Section 世界坐标
-    int sectionWorldX = regionParams.sectionWorldX;
-    int sectionWorldY = regionParams.sectionWorldY;
-    int sectionWorldZ = regionParams.sectionWorldZ;
+    // ========================================================================
+    // Step 2: Group-Level 二分查找 (由 thread 0 執行)
+    // ========================================================================
+    if (gl_LocalInvocationID.x == 0u) {
+        s_taskIdx = binarySearchTaskIndex(globalBlockIdx, taskCount);
+        s_taskStartBlock = uPrefixSum.prefixSum[s_taskIdx];
+    }
+    barrier();
     
-    // 每线程处理 16 个方块 (4096 / 256 = 16)
-    uint blocksPerThread = 16u;
-    uint startBlock = tid * blocksPerThread;
+    uint taskIdx = s_taskIdx;
+    uint taskStartBlock = s_taskStartBlock;
     
-    // Density 采样偏移
-    uint densityOffset = sectionIdx * TOTAL_SAMPLE_POINTS;
+    // ========================================================================
+    // Step 3: 邊界檢查
+    // ========================================================================
+    // 確保在當前任務範圍內
+    uint taskEndBlock = uPrefixSum.prefixSum[taskIdx + 1u];
+    if (globalBlockIdx >= taskEndBlock) {
+        return; // 超出當前批次範圍
+    }
     
-    for (uint i = 0u; i < blocksPerThread; i++) {
-        uint blockIdx = startBlock + i;
-        
-        // 解码局部坐标 (Y-Z-X 排列: blockIdx = y*256 + z*16 + x)
-        int localX = int(blockIdx & 15u);
-        int localZ = int((blockIdx >> 4) & 15u);
-        int localY = int((blockIdx >> 8) & 15u);
-        
-        // 世界坐标
-        int worldX = sectionWorldX + localX;
-        int worldY = sectionWorldY + localY;
-        int worldZ = sectionWorldZ + localZ;
-        
-        // 获取插值密度 (使用动态采样精度)
-        float density = getInterpolatedDensity(
-            densityOffset, localX, localY, localZ,
-            CELL_WIDTH, CELL_HEIGHT, POINTS_X, POINTS_Y
+    // ========================================================================
+    // Step 4: 獲取任務數據
+    // ========================================================================
+    SectionBlockTask task = uTasks.tasks[taskIdx];
+    
+    // 計算在當前 Section 內的方塊索引
+    uint localBlockIdx = globalBlockIdx - taskStartBlock;
+    
+    // ========================================================================
+    // Step 5: 解碼方塊坐標
+    // ========================================================================
+    // blockIdx 編碼: (y << 8) | (z << 4) | x (Y-Z-X 排列)
+    int localX = int(localBlockIdx & 15u);
+    int localZ = int((localBlockIdx >> 4) & 15u);
+    int localY = int((localBlockIdx >> 8) & 15u);
+    
+    // 世界坐標
+    int worldX = task.sectionWorldX + localX;
+    int worldY = task.sectionWorldY + localY;
+    int worldZ = task.sectionWorldZ + localZ;
+    
+    // ========================================================================
+    // Step 6: 讀取密度數據並進行三線性插值
+    // ========================================================================
+    uint densityOffset = task.densitySampleOffset;
+    float density = getInterpolatedDensity(
+        densityOffset, localX, localY, localZ,
+        CELL_WIDTH, CELL_HEIGHT, POINTS_X, POINTS_Y
+    );
+    
+    // ========================================================================
+    // Step 7: 構建 SectionRegionParams (用於 Aquifer/OreVein)
+    // ========================================================================
+    SectionRegionParams regionParams = taskToRegionParams(task);
+    
+    // ========================================================================
+    // Step 8: 決策方塊類型
+    // ========================================================================
+    uint blockId;
+    if (DEBUG_DENSITY_MODE == 1u) {
+        // 調試模式 1: 直接把密度值映射為 block ID
+        if (isnan(density) || isinf(density)) {
+            blockId = 3u;  // bedrock 表示異常值
+        } else if (density > 0.0) {
+            blockId = 1u;  // stone (正密度=固體)
+        } else {
+            blockId = 0u;  // air (負密度=空氣)
+        }
+    } else if (DEBUG_DENSITY_MODE == 2u) {
+        // 調試模式 2: 輸出 worldY / 16 作為 block ID
+        blockId = uint(clamp((worldY + 64) / 16, 0, 255));
+    } else if (DEBUG_DENSITY_MODE == 3u) {
+        // 調試模式 3: 輸出 regionSlots[0] 值
+        blockId = uint(task.regionSlots[0] + 100);
+    } else if (DEBUG_DENSITY_MODE == 4u) {
+        // 調試模式 4: 輸出 (blockY > skipSamplingY) ? 1 : 0
+        int skipY = getOrComputeSkipSamplingAboveY(
+            task.currentChunkX, task.currentChunkZ, regionParams
         );
-        
-        // 决策方块类型
-        uint blockId;
-        if (DEBUG_DENSITY_MODE == 1u) {
-            // 调试模式 1: 直接把密度值映射为 block ID
-            // 正密度 = 1 (石头), 负密度 = 0 (空气), NaN/Inf = 3 (bedrock)
-            if (isnan(density) || isinf(density)) {
-                blockId = 3u;  // bedrock 表示异常值
-            } else if (density > 0.0) {
-                blockId = 1u;  // stone (正密度=固体)
-            } else {
-                blockId = 0u;  // air (负密度=空气)
-            }
-        } else if (DEBUG_DENSITY_MODE == 2u) {
-            // 调试模式 2: 输出 worldY / 16 作为 block ID
-            // 用于诊断坐标计算是否正确
-            blockId = uint(clamp((worldY + 64) / 16, 0, 255));
-        } else if (DEBUG_DENSITY_MODE == 3u) {
-            // 调试模式 3: 输出 regionSlots[0] 值
-            blockId = uint(regionParams.regionSlots[0] + 100);
-        } else if (DEBUG_DENSITY_MODE == 4u) {
-            // 调试模式 4: 输出 (blockY > skipSamplingY) ? 1 : 0
-            // 用于确认高空方块是否走 skipSampling 分支
-            int skipY = getOrComputeSkipSamplingAboveY(
-                regionParams.currentChunkX, regionParams.currentChunkZ, regionParams
-            );
-            blockId = (worldY > skipY) ? 1u : 0u;
-        } else if (DEBUG_DENSITY_MODE == 5u) {
-            // 调试模式 5: 直接输出 aquiferResult (不转换为 block ID)
-            // 0=WATER, 1=LAVA, 2=AIR, 3=NONE
-            float modifiedDensity = density;
-            uint aquiferResult = computeAquiferDirect(
-                localX, localY, localZ,
-                worldX, worldY, worldZ,
-                density, regionParams, modifiedDensity
-            );
-            blockId = aquiferResult;  // 直接输出 0-3
-        } else {
-            // 正常模式: 使用完整的方块决策逻辑 (Region Cache)
-            blockId = decideBlockType(sectionIdx, localX, localY, localZ, worldX, worldY, worldZ, density, regionParams);
-        }
-        
-        // 打包写入输出 SSBO
-        uint globalBlockIdx = sectionIdx * 4096u + blockIdx;
-        uint packedIdx = globalBlockIdx >> 1u;
-        uint blockId16 = blockId & 0xFFFFu;
-        
-        if ((globalBlockIdx & 1u) == 0u) {
-            atomicOr(uBlockOutput.blocks[packedIdx], blockId16);
-        } else {
-            atomicOr(uBlockOutput.blocks[packedIdx], blockId16 << 16u);
-        }
+        blockId = (worldY > skipY) ? 1u : 0u;
+    } else if (DEBUG_DENSITY_MODE == 5u) {
+        // 調試模式 5: 直接輸出 aquiferResult
+        float modifiedDensity = density;
+        uint aquiferResult = computeAquiferDirect(
+            localX, localY, localZ,
+            worldX, worldY, worldZ,
+            density, regionParams, modifiedDensity
+        );
+        blockId = aquiferResult;
+    } else {
+        // 正常模式: 使用完整的方塊決策邏輯
+        blockId = decideBlockType(taskIdx, localX, localY, localZ, worldX, worldY, worldZ, density, regionParams);
+    }
+    
+    // ========================================================================
+    // Step 9: 寫入輸出 SSBO (packed uint16 格式)
+    // ========================================================================
+    uint outputOffset = task.blockOutputOffset;
+    uint packedIdx = outputOffset + (localBlockIdx >> 1u);
+    uint blockId16 = blockId & 0xFFFFu;
+    
+    if ((localBlockIdx & 1u) == 0u) {
+        atomicOr(uBlockOutput.blocks[packedIdx], blockId16);
+    } else {
+        atomicOr(uBlockOutput.blocks[packedIdx], blockId16 << 16u);
     }
 }
 
@@ -1282,23 +1486,26 @@ void main() {
     }
 
     /**
-     * @brief 生成完整的 Phase 3 Block Generation Shader
+     * @brief 生成完整的 Phase 3 Block Generation Shader (扁平化架構)
      *
      * 集成:
-     * - 方块 ID 常量
-     * - Set 1 NoiseData SSBO (与 Phase 1/2 共享)
-     * - 噪声采样函数库 (Perlin, NormalNoise)
-     * - 完整 Aquifer 库 (aquifer_glsl.h)
-     * - 完整 OreVein 库 (ore_vein_glsl.h)
+     * - 方塊 ID 常量
+     * - SectionBlockTask 結構體
+     * - Task SSBO 和 PrefixSum SSBO
+     * - Group-Level 二分查找
+     * - Set 1 NoiseData SSBO (與 Phase 1/2 共享)
+     * - 噪聲採樣函數庫 (Perlin, NormalNoise)
+     * - 完整 Aquifer 庫 (aquifer_glsl.h)
+     * - 完整 OreVein 庫 (ore_vein_glsl.h)
      * - Set 0 SSBO 布局
-     * - 三线性插值
-     * - 直接噪声计算函数
-     * - 方块决策逻辑
-     * - main 函数
+     * - 三線性插值
+     * - 直接噪聲計算函數
+     * - 方塊決策邏輯
+     * - main 函數
      *
-     * Phase 3 拥有完整的噪声计算能力，可以访问:
-     * - Set 0: Density/Block/缓存 SSBO
-     * - Set 1: NoiseData (与 Phase 1/2 共享)
+     * Phase 3 擁有完整的噪聲計算能力，可以訪問:
+     * - Set 0: Density/Block/緩存 SSBO + Task SSBO
+     * - Set 1: NoiseData (與 Phase 1/2 共享)
      */
     inline std::string generateBlockGenShader(
         const BlockGenBlockIds &blockIds,
@@ -1306,58 +1513,59 @@ void main() {
     {
       std::ostringstream ss;
 
-      // Shader 头部
+      // Shader 頭部
       ss << "#version 450\n\n";
 
-      // 方块 ID 常量
+      // 方塊 ID 常量
       ss << blockIds.toGLSL();
 
-      // 采样配置常量 (必须在 SSBO 布局和噪声读取函数之前定义)
+      // 採樣配置常量 (必須在 SSBO 布局和噪聲讀取函數之前定義)
       ss << getBlockGenConfigConstantsGLSL(config);
 
-      // Region Cache 2D 库 (总是需要)
+      // SectionBlockTask 結構體 (扁平化架構)
+      ss << getBlockTaskStructGLSL();
+
+      // Region Cache 2D 庫 (總是需要)
       RegionCache2DConfig regionConfig = config.toRegionConfig();
       ss << "// ============================================================================\n";
-      ss << "// Region Cache 2D 库 (来自 region_cache2d_glsl.h)\n";
+      ss << "// Region Cache 2D 庫 (來自 region_cache2d_glsl.h)\n";
       ss << "// ============================================================================\n\n";
       ss << getRegionConstantsGLSL(regionConfig);
-      ss << getRegionSectionUBOGLSL(); // SectionRegionParams 结构体
+      ss << getRegionSectionUBOGLSL(); // SectionRegionParams 結構體
       ss << "\n";
 
-      // Region Pool SSBO 和读取函数 (Set 0, binding 3)
+      // Region Pool SSBO 和讀取函數 (Set 0, binding 3)
       ss << "// ============================================================================\n";
-      ss << "// Region Pool SSBO 和读取函数 (Set 0, binding 3)\n";
+      ss << "// Region Pool SSBO 和讀取函數 (Set 0, binding 3)\n";
       ss << "// ============================================================================\n\n";
-      // 注意: RegionPool 现在是 binding 3，需要修改 region_cache2d_glsl.h
-      // 暂时使用旧的布局
       ss << getRegionSSBOLayoutGLSL(regionConfig);
       ss << "\n";
       ss << getRegionAccessFunctionsGLSL(regionConfig);
       ss << "\n";
 
-      // Set 1 NoiseData SSBO 和访问函数 (与 Phase 1/2 共享)
+      // Set 1 NoiseData SSBO 和訪問函數 (與 Phase 1/2 共享)
       ss << getBlockGenSet1NoiseBindingsGLSL();
       ss << "\n";
 
-      // 噪声采样函数库 (Perlin, NormalNoise)
+      // 噪聲採樣函數庫 (Perlin, NormalNoise)
       ss << getBlockGenNoiseLibraryGLSL();
       ss << "\n";
 
-      // 导入完整的 Aquifer 库 (如果启用)
+      // 導入完整的 Aquifer 庫 (如果啟用)
       if (config.enableAquifer)
       {
         ss << "// ============================================================================\n";
-        ss << "// 完整 Aquifer 库 - Region Cache 版本 (来自 aquifer_glsl.h)\n";
+        ss << "// 完整 Aquifer 庫 - Region Cache 版本 (來自 aquifer_glsl.h)\n";
         ss << "// ============================================================================\n\n";
         ss << getAquiferLibraryGLSLCached();
         ss << "\n";
       }
 
-      // 导入完整的 OreVein 库 (如果启用)
+      // 導入完整的 OreVein 庫 (如果啟用)
       if (config.enableOreVein)
       {
         ss << "// ============================================================================\n";
-        ss << "// 完整 OreVein 库 (来自 ore_vein_glsl.h)\n";
+        ss << "// 完整 OreVein 庫 (來自 ore_vein_glsl.h)\n";
         ss << "// ============================================================================\n\n";
         ss << getOreVeinLibraryGLSL();
         ss << "\n";
@@ -1366,32 +1574,40 @@ void main() {
       // Set 0 SSBO 布局 (Density, BlockOutput, Caches)
       ss << getBlockGenSSBOLayouts(config);
 
-      // 三线性插值核心函数 (用于 Density 插值)
+      // Task SSBO 和 PrefixSum SSBO (扁平化架構)
+      ss << getBlockGenTaskSSBOLayoutsGLSL();
+
+      // 三線性插值核心函數 (用於 Density 插值)
       ss << getBlockGenTrilinearGLSL();
 
-      // 直接噪声计算函数 (使用 Set 1 NoiseData)
+      // 直接噪聲計算函數 (使用 Set 1 NoiseData)
       ss << getBlockGenDirectNoiseComputeGLSL(config);
 
-      // 噪声采样点读取和三线性插值函数 (用于读取 Interpolated 缓存)
+      // 噪聲採樣點讀取和三線性插值函數 (用於讀取 Interpolated 緩存)
       ss << getBlockGenNoiseReadersGLSL(config);
 
-      // Aquifer 包装函数 (如果启用)
-      // 注意: Aquifer 使用直接噪声计算
+      // Group-Level 二分查找函數
+      ss << getBlockGenBinarySearchGLSL();
+
+      // Task 到 RegionParams 轉換函數
+      ss << getBlockGenTaskToRegionParamsGLSL();
+
+      // Aquifer 包裝函數 (如果啟用)
       if (config.enableAquifer)
       {
         ss << getBlockGenAquiferWrapperCachedGLSL(config);
       }
 
-      // OreVein 包装函数 (如果启用)
+      // OreVein 包裝函數 (如果啟用)
       if (config.enableOreVein)
       {
         ss << getBlockGenOreVeinWrapperGLSL(config);
       }
 
-      // 方块决策函数
+      // 方塊決策函數
       ss << getBlockGenDecisionGLSL(config);
 
-      // Main 函数
+      // Main 函數 (扁平化架構)
       ss << getBlockGenMainGLSL(config);
 
       return ss.str();

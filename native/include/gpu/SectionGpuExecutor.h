@@ -53,6 +53,7 @@
 #include "gpu/GpuCache2DPool.h"
 #include "gpu/GpuRegionCache2DPool.h"
 #include "gpu/block_generator_glsl.h"
+#include "gpu/FlatTaskBuilder.h"
 
 #ifdef CRUST_USE_VULKAN
 #include <vulkan/vulkan.h>
@@ -748,10 +749,6 @@ namespace crust
       /// Phase 2 Descriptor Set
       VkDescriptorSet m_phase2Descriptor = VK_NULL_HANDLE;
 
-      /// Phase 1 Interp 使用的 Column 坐标 UBO
-      /// 布局: ivec4 columnWorldPos, ivec4 absPosInt, vec4 absPosFrac
-      GpuBuffer m_phase1ColumnCoordUBO;
-
       /// Phase 2 Density 输出 SSBO (供 Phase 3 读取)
       /// 布局: [sectionIdx * totalSamplePoints + samplePointIdx] = float density
       /// totalSamplePoints = pointsX * pointsY * pointsZ (默认 5*3*5 = 75)
@@ -773,20 +770,22 @@ namespace crust
       GpuBuffer m_coordLutUBO;
 
       // ========================================================================
-      // 3D 缓存资源 (Interpolated / CacheAllInCell)
+      // 3D 缓存资源 (Interpolated / CacheAllInCell) - 扁平化架构
       // ========================================================================
 
       /// Phase 1 Interpolated Shader Module (计算 3D 角点)
       VkShaderModule m_phase1InterpShaderModule = VK_NULL_HANDLE;
 
-      /// Phase 1 Interpolated Pipeline
+      /// Phase 1 Interpolated Pipeline (固定 local_size = 64)
       VkPipeline m_phase1InterpPipeline = VK_NULL_HANDLE;
 
       /// Phase 1 Interp 独立的 Descriptor Set Layout
-      /// Phase 1 Interp bindings:
-      ///   binding 0: InterpConfig UBO
-      ///   binding 1: ColumnCoord UBO (复用 m_phase1ColumnCoordUBO)
-      ///   binding 2: Interpolated SSBO (输出)
+      /// 扁平化架构 bindings:
+      ///   binding 0: TaskBuffer SSBO (ColumnInterpTask[])
+      ///   binding 1: PrefixSumBuffer SSBO (uint32_t[])
+      ///   binding 2: InterpOutput SSBO (float[] 角点输出)
+      ///   binding 3: Cache2DPool SSBO (来自 GpuCache2DPool)
+      ///   binding 4: GlobalConfig UBO (NoiseSettings 等)
       VkDescriptorSetLayout m_phase1InterpSetLayout = VK_NULL_HANDLE;
 
       /// Phase 1 Interp 独立的 Pipeline Layout
@@ -795,15 +794,32 @@ namespace crust
       /// Phase 1 Interp 独立的 Descriptor Set
       VkDescriptorSet m_phase1InterpDescriptor = VK_NULL_HANDLE;
 
-      /// Phase 1 Interp 配置 UBO
-      GpuBuffer m_phase1InterpConfigUBO;
+      /// Phase 1 任务缓冲 SSBO (ColumnInterpTask[])
+      /// 布局: 扁平化的 Column 任务数组，每个任务 80 字节
+      GpuBuffer m_phase1TaskSSBO;
 
-      /// Interpolated 缓存 SSBO
-      /// 布局: [nodeIdx * totalPoints + sliceIdx * sliceSize + cornerIdx]
+      /// Phase 1 前缀和缓冲 SSBO (uint32_t[])
+      /// 布局: prefixSum[i] = 前 i 个 Column 的总角点数
+      GpuBuffer m_phase1PrefixSumSSBO;
+
+      /// Phase 1 Indirect Dispatch 缓冲
+      /// 布局: VkDispatchIndirectCommand (groupCountX, 1, 1)
+      GpuBuffer m_phase1IndirectBuffer;
+
+      /// Phase 1 全局配置 UBO
+      /// 布局: totalCornerCount, taskCount, interpNodeIdx, cellWidth, cellHeight 等
+      GpuBuffer m_phase1GlobalConfigUBO;
+
+      /// Interpolated 缓存 SSBO (输出)
+      /// 布局: [cornerOutputOffset + cornerIdx] = float (连续角点数据)
       GpuBuffer m_interpCacheSSBO;
 
       /// Interpolated 缓存布局信息 (用於 Debug 讀回)
       InterpCacheInfo m_interpCacheInfo;
+
+      /// Column 信息数组 (用于 Phase 2 查找 Interp 数据)
+      /// 布局: ColumnInfo[] 每个 Column 的 cornerOutputOffset 和 yRange
+      GpuBuffer m_columnInfoSSBO;
 
       /// CacheAllInCell 缓存 SSBO
       /// 布局: [nodeIdx * pointsPerCell + cellInternalIdx]
@@ -811,6 +827,42 @@ namespace crust
 
       /// Interpolated 配置 UBO
       GpuBuffer m_interpConfigUBO;
+
+      // ========================================================================
+      // Phase 2 扁平化资源 (SectionDensityTask + Indirect Dispatch)
+      // ========================================================================
+
+      /// Phase 2 Section 任务缓冲 SSBO (SectionDensityTask[])
+      /// 布局: 扁平化的 Section 任务数组，每个任务 32 字节
+      GpuBuffer m_phase2TaskSSBO;
+
+      /// Phase 2 前缀和缓冲 SSBO
+      /// 布局: { taskCount, totalItems, prefixSum[] }
+      GpuBuffer m_phase2PrefixSumSSBO;
+
+      /// Phase 2 Indirect Dispatch 缓冲
+      /// 布局: VkDispatchIndirectCommand (groupCountX, 1, 1)
+      GpuBuffer m_phase2IndirectBuffer;
+
+      /// Phase 2 全局配置 UBO (扁平化版本)
+      /// 布局: cellWidth, cellHeight, totalFloatsPerSlot, fixedNoiseCount 等
+      GpuBuffer m_phase2GlobalConfigUBO;
+
+      /// Phase 2 扁平化 Descriptor Set Layout
+      VkDescriptorSetLayout m_phase2FlatSetLayout = VK_NULL_HANDLE;
+
+      /// Phase 2 扁平化 Pipeline Layout
+      VkPipelineLayout m_phase2FlatPipelineLayout = VK_NULL_HANDLE;
+
+      /// Phase 2 扁平化 Descriptor Set
+      VkDescriptorSet m_phase2FlatDescriptor = VK_NULL_HANDLE;
+
+      // ========================================================================
+      // FlatTaskBuilder 結果 (Phase 1/2/3 任務數據)
+      // ========================================================================
+
+      /// 扁平化任務構建結果 (包含 Phase 1/2/3 所有任務數據)
+      FlatTaskBuildResult m_flatTaskResult;
 
       // ========================================================================
       // Biome BVH 搜索资源 (enableBiomeOutput = true 时使用)
@@ -840,7 +892,7 @@ namespace crust
       bool m_enableDepthNoiseOutput = false;
 
       // ========================================================================
-      // Phase 3 Block Generation 资源 (enableBlockGeneration = true 时使用)
+      // Phase 3 Block Generation 資源 (enableBlockGeneration = true 時使用)
       // ========================================================================
 
       /// Phase 3 Block Generation Shader Module
@@ -849,30 +901,43 @@ namespace crust
       /// Phase 3 Block Generation Pipeline
       VkPipeline m_phase3Pipeline = VK_NULL_HANDLE;
 
-      /// Phase 3 专用 Pipeline Layout (含 Push Constants)
+      /// Phase 3 專用 Pipeline Layout (含 Push Constants)
       VkPipelineLayout m_phase3PipelineLayout = VK_NULL_HANDLE;
 
-      /// Phase 3 专用 Descriptor Set Layout
+      /// Phase 3 專用 Descriptor Set Layout
       VkDescriptorSetLayout m_phase3SetLayout = VK_NULL_HANDLE;
 
-      /// Phase 3 专用 Descriptor Set
+      /// Phase 3 專用 Descriptor Set
       VkDescriptorSet m_phase3Descriptor = VK_NULL_HANDLE;
 
-      /// Block 输出 SSBO (零拷贝到 SectionData.blocks[])
+      /// Block 輸出 SSBO (零拷貝到 SectionData.blocks[])
       /// 布局: [sectionIdx * 4096 + blockIdx] = blockId (uint16_t)
       GpuBuffer m_blockOutputSSBO;
 
-      /// Phase 3 Region 参数 UBO (当 useAquiferRegionCache = true 时使用)
+      /// Phase 3 Region 參數 UBO (保留用於與 SectionRegionParams 兼容)
       /// 布局: SectionRegionParamsGPU[maxSections]
       GpuBuffer m_regionParamsUBO;
 
-      /// Phase 3 方块 ID 配置
+      // ========================================================================
+      // Phase 3 扁平化架構 SSBO (新增)
+      // ========================================================================
+
+      /// Phase 3 Task SSBO (SectionBlockTask[])
+      GpuBuffer m_phase3TaskSSBO;
+
+      /// Phase 3 PrefixSum SSBO (uint32_t[])
+      GpuBuffer m_phase3PrefixSumSSBO;
+
+      /// Phase 3 Indirect Dispatch Buffer
+      GpuBuffer m_phase3IndirectBuffer;
+
+      /// Phase 3 方塊 ID 配置
       BlockGenBlockIds m_blockIds;
 
       /// Phase 3 配置
       BlockGenConfig m_blockGenConfig;
 
-      /// 是否启用 Phase 3 方块生成
+      /// 是否啟用 Phase 3 方塊生成
       bool m_enableBlockGeneration = false;
 
       /// 外部 Region Pool 引用 (由 WorldContext 提供)

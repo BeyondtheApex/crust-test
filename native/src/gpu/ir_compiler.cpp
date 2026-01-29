@@ -680,22 +680,25 @@ namespace crust
             emit("        const uint SKIP_SAMPLING_Y = 16u;"); // 16 Chunks × 1 int32 per Chunk
             emit("        const uint REGION_SLOT_FLOATS = CHUNKS_PER_REGION * FLOATS_PER_CHUNK + (SURFACE_HEIGHTS + 1u) / 2u + SKIP_SAMPLING_Y;");
 
-            // Phase 1 Interp 和 Phase 2 使用不同的变量来获取 region 信息
+            // Phase 1 Interp 和 Phase 2 使用不同的变量来获取 region 信息和坐标
             if (m_inPhase1Interp)
             {
-              // Phase 1 Interp: 从 uColumnCoord 获取
-              emit("        uint regionSlot = uColumnCoord.regionSlotIndex;");
-              emit("        uint chunkLocalIdx = uColumnCoord.chunkLocalIdx;");
+              // Phase 1 Interp (扁平化架构): 从 task 获取, 使用 localPos (方块坐标)
+              emit("        uint regionSlot = task.regionSlotIndex;");
+              emit("        uint chunkLocalIdx = task.chunkLocalIdx;");
+              emit("        uint gridX = (localPos.x / 4u) % 5u;");
+              emit("        uint gridZ = (localPos.z / 4u) % 5u;");
             }
             else
             {
-              // Phase 2: 从 uPush 获取
-              emit("        uint regionSlot = uint(uPush.absInt.w);");
-              emit("        uint chunkLocalIdx = uint(uPush.absFrac.w);");
+              // Phase 2: 从 colInfo 获取, 使用 gridPos (采样网格坐标, 0-4)
+              emit("        uint regionSlot = colInfo.regionSlotIndex;");
+              emit("        uint chunkLocalIdx = colInfo.chunkLocalIdx;");
+              emit("        // Phase 2 扁平化: gridPos.x/z 已经是采样网格坐标 (0 到 pointsX-1)");
+              emit("        uint gridX = gridPos.x;");
+              emit("        uint gridZ = gridPos.z;");
             }
 
-            emit("        uint gridX = (localPos.x / 4u) % 5u;");
-            emit("        uint gridZ = (localPos.z / 4u) % 5u;");
             emit("        uint pointIdx = gridZ * 5u + gridX;");
             emit("        uint offset = regionSlot * REGION_SLOT_FLOATS + chunkLocalIdx * FLOATS_PER_CHUNK + " +
                  std::to_string(slot) + "u * 25u + pointIdx;");
@@ -1472,39 +1475,60 @@ float computeBeardifier(float fx, float fy, float fz) {
       std::ostringstream ss;
 
       // =========================================================================
-      // Set 0: Phase 1 Interp 专用绑定
+      // Set 0: Phase 1 Interp 扁平化任务绑定 (Point-First 布局优化)
+      // 每个线程处理一个空间位置的所有 interpNodeCount 个噪声值
       // =========================================================================
 
       ss << "// =========================================================================\n";
-      ss << "// Set 0: Phase 1 Interp 专用绑定\n";
+      ss << "// Set 0: Phase 1 Interp 扁平化任务绑定 (Point-First 布局)\n";
+      ss << "// 每个线程处理一个空间位置的所有 interpNodeCount 个噪声值\n";
       ss << "// =========================================================================\n\n";
 
-      ss << "// === Set 0, Binding 0: Interp 配置 UBO ===\n";
-      ss << "// 注意: 结构顺序与 Phase 2 InterpLayout UBO 保持一致\n";
-      ss << "layout(std140, set = 0, binding = 0) uniform InterpConfig {\n";
-      ss << "    uint cellCountXZ;       // 16 / cellWidth (X 和 Z 方向相同)\n";
-      ss << "    uint activeCellCountY;  // 有效 Y 区间的 cell 数量 (由 sectionMask 决定)\n";
-      ss << "    uint sliceSize;         // (cellCountXZ + 1) * (activeCellCountY + 1)\n";
-      ss << "    uint totalSlices;       // cellCountXZ + 1 - X 方向的 slice 数量\n";
-      ss << "    uint minCellY;          // Y 区间最小 cell 索引 (用于坐标偏移)\n";
-      ss << "    uint cellWidth;         // 单元格宽度\n";
-      ss << "    uint cellHeight;        // 单元格高度\n";
-      ss << "    uint interpNodeCount;   // Interpolated 节点数量\n";
-      ss << "} uInterpConfig;\n\n";
+      // ColumnInterpTask 结构定义 (80 bytes, 与 FlatTaskStructures.h 一致)
+      ss << "// === ColumnInterpTask 结构 (80 bytes) ===\n";
+      ss << "struct ColumnInterpTask {\n";
+      ss << "    // Group 1: 身份信息 (16 bytes)\n";
+      ss << "    uint columnIdx;\n";
+      ss << "    uint regionSlotIndex;\n";
+      ss << "    uint chunkLocalIdx;\n";
+      ss << "    uint sectionMask;\n";
+      ss << "    // Group 2: Y 区间参数 (16 bytes)\n";
+      ss << "    uint minCellY;\n";
+      ss << "    uint activeCellCountY;\n";
+      ss << "    uint sliceSize;\n";
+      ss << "    uint totalSlices;\n";
+      ss << "    // Group 3: 输出配置 (16 bytes)\n";
+      ss << "    uint cornerOutputOffset;  // 在 Interp SSBO 的起始偏移\n";
+      ss << "    uint pointCount;          // 空间点数 (不含 interpNodeCount)\n";
+      ss << "    uint interpNodeCount;     // 节点数量\n";
+      ss << "    uint _reserved0;\n";
+      ss << "    // Group 4: 高精度坐标 - 整数部分 (16 bytes)\n";
+      ss << "    int absIntX;\n";
+      ss << "    int absIntY;\n";
+      ss << "    int absIntZ;\n";
+      ss << "    int _padInt;\n";
+      ss << "    // Group 5: 高精度坐标 - 小数部分 (16 bytes)\n";
+      ss << "    float absFracX;\n";
+      ss << "    float absFracY;\n";
+      ss << "    float absFracZ;\n";
+      ss << "    float _padFrac;\n";
+      ss << "};\n\n";
 
-      ss << "// === Set 0, Binding 1: Column 坐标 UBO ===\n";
-      ss << "layout(std140, set = 0, binding = 1) uniform ColumnCoord {\n";
-      ss << "    ivec4 columnWorldPos;   // x, minY, z, sectionCount\n";
-      ss << "    ivec4 absPosInt;        // 整数部分\n";
-      ss << "    vec4  absPosFrac;       // 小数部分\n";
-      ss << "    uint  regionSlotIndex;  // Region Pool 槽位索引\n";
-      ss << "    uint  chunkLocalIdx;    // Region 内 Chunk 索引 (0-15)\n";
-      ss << "    uint  _pad0;\n";
-      ss << "    uint  _pad1;\n";
-      ss << "} uColumnCoord;\n\n";
+      ss << "// === Set 0, Binding 0: 任务缓冲区 ===\n";
+      ss << "layout(std430, set = 0, binding = 0) readonly buffer TaskBuffer {\n";
+      ss << "    ColumnInterpTask tasks[];\n";
+      ss << "} uTasks;\n\n";
 
-      ss << "// === Set 0, Binding 2: Interpolated 输出 SSBO ===\n";
-      ss << "// 布局: [nodeIdx * totalPoints + sliceX * sliceSize + z * (activeCellCountY + 1) + y]\n";
+      ss << "// === Set 0, Binding 1: 前缀和缓冲区 ===\n";
+      ss << "layout(std430, set = 0, binding = 1) readonly buffer PrefixSumBuffer {\n";
+      ss << "    uint taskCount;\n";
+      ss << "    uint totalItems;  // 总空间点数 (用于边界检查)\n";
+      ss << "    uint prefixSum[]; // prefixSum[taskCount + 1], 空间点前缀和\n";
+      ss << "} uPrefixSum;\n\n";
+
+      ss << "// === Set 0, Binding 2: Interpolated 输出 SSBO (Point-First 布局) ===\n";
+      ss << "// 布局: [point0_node0, point0_node1, ..., point1_node0, point1_node1, ...]\n";
+      ss << "// 索引: pointIdx * interpNodeCount + nodeIdx\n";
       ss << "layout(std430, set = 0, binding = 2) buffer InterpOutput {\n";
       ss << "    float interpData[];\n";
       ss << "} uInterpOut;\n\n";
@@ -1514,8 +1538,19 @@ float computeBeardifier(float fx, float fy, float fz) {
       ss << "    float cache2dData[];\n";
       ss << "} uCache2D;\n\n";
 
+      ss << "// === Set 0, Binding 4: 全局配置 UBO ===\n";
+      ss << "layout(std140, set = 0, binding = 4) uniform GlobalConfig {\n";
+      ss << "    uint cellWidth;          // Cell 宽度 (4, 8, 12, 16)\n";
+      ss << "    uint cellHeight;         // Cell 高度 (4, 8, 12, 16)\n";
+      ss << "    uint cellCountXZ;        // 16 / cellWidth\n";
+      ss << "    uint interpNodeCount;    // Interpolated 节点数量\n";
+      ss << "    uint totalFloatsPerSlot; // Cache2D: (fixedCount + customCount) * 25\n";
+      ss << "    uint fixedNoiseCount;    // Cache2D 固定噪声数量 (11)\n";
+      ss << "    uint _pad0, _pad1;\n";
+      ss << "} uGlobalConfig;\n\n";
+
       // =========================================================================
-      // Set 1: 共享噪声数据 (与 Phase 1 Cache2D 相同)
+      // Set 1: 共享噪声数据
       // =========================================================================
 
       ss << "// =========================================================================\n";
@@ -1533,7 +1568,7 @@ float computeBeardifier(float fx, float fy, float fz) {
       ss << "    uint _pad0, _pad1, _pad2;\n";
       ss << "};\n\n";
 
-      // NormalNoise 定义结构 (与 emitBindings() 一致: 80 bytes)
+      // NormalNoise 定义结构 (80 bytes)
       ss << "// NormalNoise 定义结构 (80 bytes)\n";
       ss << "struct NormalNoiseDef {\n";
       ss << "    PerlinNoiseDef first;\n";
@@ -1557,7 +1592,6 @@ float computeBeardifier(float fx, float fy, float fz) {
       // 噪声数据访问器函数
       ss << "// === 噪声数据访问器函数 ===\n\n";
 
-      ss << "// 获取 PerlinNoise 定义 (8 uints = 32 bytes)\n";
       ss << "PerlinNoiseDef getPerlinNoiseDef(uint baseIdx) {\n";
       ss << "    PerlinNoiseDef def;\n";
       ss << "    def.octaveOffset = uNoiseData.rawData[baseIdx + 0u];\n";
@@ -1568,11 +1602,9 @@ float computeBeardifier(float fx, float fy, float fz) {
       ss << "    return def;\n";
       ss << "}\n\n";
 
-      ss << "// 获取 NormalNoise 定义 (20 uints = 80 bytes)\n";
       ss << "NormalNoiseDef getNormalNoiseDef(uint noiseIdx) {\n";
-      ss << "    // header 大小是 32 bytes = 8 uints\n";
       ss << "    uint baseOffset = (uNoiseData.defArrayOffset / 4u) - 8u;\n";
-      ss << "    uint idx = baseOffset + noiseIdx * 20u;  // NormalNoiseDef = 80 bytes = 20 uints\n";
+      ss << "    uint idx = baseOffset + noiseIdx * 20u;\n";
       ss << "    NormalNoiseDef def;\n";
       ss << "    def.first = getPerlinNoiseDef(idx);\n";
       ss << "    def.second = getPerlinNoiseDef(idx + 8u);\n";
@@ -1580,14 +1612,12 @@ float computeBeardifier(float fx, float fy, float fz) {
       ss << "    return def;\n";
       ss << "}\n\n";
 
-      ss << "// 获取八度 permutation 表\n";
       ss << "int getOctavePerm(uint octaveIdx, int permIdx) {\n";
       ss << "    uint baseOffset = (uNoiseData.permArrayOffset / 4u) - 8u;\n";
       ss << "    uint octaveBase = baseOffset + octaveIdx * 256u;\n";
       ss << "    return int(uNoiseData.rawData[octaveBase + uint(permIdx & 0xFF)]);\n";
       ss << "}\n\n";
 
-      ss << "// 获取八度原点和振幅\n";
       ss << "vec4 getOctaveData(uint octaveIdx) {\n";
       ss << "    uint baseOffset = (uNoiseData.metaArrayOffset / 4u) - 8u;\n";
       ss << "    uint metaBase = baseOffset + octaveIdx * 4u;\n";
@@ -1602,7 +1632,7 @@ float computeBeardifier(float fx, float fy, float fz) {
       const DensityIR &ir = *m_currentIR;
       if (!ir.blendedNoiseData.empty())
       {
-        ss << "// --- Set 1, Binding 2: BlendedNoise 多八度数据 (SSBO) ---\n";
+        ss << "// --- Set 1, Binding 2: BlendedNoise 数据 ---\n";
         ss << "struct BlendedNoiseOctave {\n";
         ss << "    int perm[512];\n";
         ss << "    float xo, yo, zo;\n";
@@ -1631,7 +1661,7 @@ float computeBeardifier(float fx, float fy, float fz) {
       // 检查是否需要 EndIsland 数据
       if (!ir.endIslandData.empty())
       {
-        ss << "// --- Set 1, Binding 3: EndIsland 数据 (SSBO) ---\n";
+        ss << "// --- Set 1, Binding 3: EndIsland 数据 ---\n";
         ss << "struct EndIslandNoiseData {\n";
         ss << "    int perm[512];\n";
         ss << "    double xo, yo, zo;\n";
@@ -1647,7 +1677,7 @@ float computeBeardifier(float fx, float fy, float fz) {
       // 检查是否需要 PerlinSimplexNoise 数据
       if (!ir.perlinSimplexData.empty())
       {
-        ss << "// --- Set 1, Binding 4: PerlinSimplexNoise 数据 (SSBO) ---\n";
+        ss << "// --- Set 1, Binding 4: PerlinSimplexNoise 数据 ---\n";
         ss << "struct SimplexOctave {\n";
         ss << "    int perm[256];\n";
         ss << "    float xo, yo;\n";
@@ -1765,9 +1795,21 @@ float computeBeardifier(float fx, float fy, float fz) {
 
     void DensityIRCompiler::compilePhase1InterpShader()
     {
-      // Phase 1 Interpolated: 预计算 3D 噪声的角点值
-      // 每个 Column 用 sliceSize 个线程计算一个 slice 的角点
-      // 然后在 Phase 2 中进行三线性插值
+      // ========================================================================
+      // Phase 1 Interpolated: 预计算 3D 噪声的角点值 (扁平化重构版)
+      // ========================================================================
+      //
+      // 核心思想：扁平化 + Group-Level Search
+      // - 所有 Column 的角点扁平化为一维任务流
+      // - 固定工作组大小 (64 线程)
+      // - 工作组级别二分查找任务，线程级别微调
+      // - 每个 Column 可独立计算和返回结果
+      // - 动态 Y 区间：每个 Column 按 sectionMask 计算最小需要的高度范围
+      //
+      // GPU Dispatch: vkCmdDispatchIndirect(indirectBuffer, 0)
+      // - groupCountX = ceil(totalSpatialPoints / 64)
+      // - 每个线程计算一个空间位置的所有 interpNodeCount 个噪声值
+      // ========================================================================
 
       // 使用全局分析结果 (必须在 compile() 之前设置)
       if (!m_cache3dAnalysis || m_cache3dAnalysis->interpEntries.empty())
@@ -1783,14 +1825,18 @@ float computeBeardifier(float fx, float fy, float fz) {
       phase1 << "#version 450\n\n";
 
       phase1 << "// ==========================================\n";
-      phase1 << "// Phase 1 Interpolated Shader: 3D 角点预计算\n";
+      phase1 << "// Phase 1 Interpolated Shader (Point-First 优化版)\n";
+      phase1 << "// 核心特性:\n";
+      phase1 << "//   - 每个线程处理一个空间位置的所有 node\n";
+      phase1 << "//   - 无条件分支，编译期展开所有 node\n";
+      phase1 << "//   - Point-First 内存布局，连续写入\n";
+      phase1 << "//   - 固定工作组大小 (64 线程)\n";
       phase1 << "// ==========================================\n\n";
 
-      // WorkGroup 大小: sliceSize 线程
-      uint32_t sliceSize = m_interpLayout.sliceSize;
-      phase1 << "layout(local_size_x = " << sliceSize << ", local_size_y = 1, local_size_z = 1) in;\n\n";
+      // 固定工作组大小: 64 线程
+      phase1 << "layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;\n\n";
 
-      // === Phase 1 Interp Bindings (与 Phase 1 Cache2D 类似: Set 0 + Set 1) ===
+      // === Phase 1 Interp Bindings (扁平化版本) ===
       phase1 << emitBindingsPhase1Interp();
 
       // 生成噪声库代码
@@ -1808,41 +1854,86 @@ float computeBeardifier(float fx, float fy, float fz) {
         m_code << savedCode.str();
       }
 
+      // === Shared Memory: 工作组级别任务查找 ===
+      phase1 << "// === Shared Memory: 工作组级别任务查找 ===\n";
+      phase1 << "shared uint s_taskID;          // 工作组起始任务 ID\n";
+      phase1 << "shared uint s_taskEndGlobalID; // 当前任务的结束 globalID\n\n";
+
+      // === 二分查找辅助函数 ===
+      phase1 << "// 二分查找: 找到 index 使得 prefixSum[index] <= target < prefixSum[index+1]\n";
+      phase1 << "uint binarySearch(uint target) {\n";
+      phase1 << "    uint left = 0u;\n";
+      phase1 << "    uint right = uPrefixSum.taskCount;\n";
+      phase1 << "    while (left < right) {\n";
+      phase1 << "        uint mid = left + (right - left) / 2u + 1u;\n";
+      phase1 << "        if (uPrefixSum.prefixSum[mid] <= target) {\n";
+      phase1 << "            left = mid;\n";
+      phase1 << "        } else {\n";
+      phase1 << "            right = mid - 1u;\n";
+      phase1 << "        }\n";
+      phase1 << "    }\n";
+      phase1 << "    return left;\n";
+      phase1 << "}\n\n";
+
       // === Main 函数 ===
-      // GPU 布局: [nodeIdx * totalPoints + sliceX * sliceSize + z * (cellCountY + 1) + y]
-      // WorkGroup: columnCount × (cellCountXZ + 1) (X × Y 维度)
-      // - gl_WorkGroupID.x: Column 在批次中的索引
-      // - gl_WorkGroupID.y: X 方向的 slice 索引 (sliceX: 0 到 cellCountXZ)
-      // - gl_LocalInvocationID.x: 角点索引 (z, y 展开，基于 activeCellCountY)
       phase1 << "void main() {\n";
-      phase1 << "    uint cornerIdx = gl_LocalInvocationID.x;  // 角点索引 = z * (activeCellCountY + 1) + y\n";
-      phase1 << "    uint sliceX = gl_WorkGroupID.y;           // X 方向的 slice 索引 (0 到 cellCountXZ)\n";
-      phase1 << "    uint columnSlotIdx = gl_WorkGroupID.x;    // Column 在批次中的索引\n\n";
+      phase1 << "    uint globalID = gl_GlobalInvocationID.x;\n\n";
 
-      phase1 << "    // 从角点索引计算 cell 坐标 (z, y)\n";
-      phase1 << "    // 布局: cornerIdx = z * (activeCellCountY + 1) + y\n";
-      phase1 << "    // y 是相对于 minCellY 的索引，实际 cell Y = minCellY + y\n";
-      phase1 << "    uint cz = cornerIdx / (uInterpConfig.activeCellCountY + 1u);\n";
-      phase1 << "    uint cy = cornerIdx % (uInterpConfig.activeCellCountY + 1u);  // 相对索引\n";
-      phase1 << "    uint cyAbsolute = uInterpConfig.minCellY + cy;                // 绝对 cell Y\n\n";
+      phase1 << "    // 边界检查: 如果超出总空间点数，直接返回\n";
+      phase1 << "    if (globalID >= uPrefixSum.totalItems) return;\n\n";
 
-      phase1 << "    // === 高精度坐标结构 (供 visitor 代码使用) ===\n";
+      phase1 << "    // === Step 1: Group-Level Binary Search ===\n";
+      phase1 << "    // 工作组的第一个线程执行二分查找，结果存入 shared memory\n";
+      phase1 << "    if (gl_LocalInvocationID.x == 0u) {\n";
+      phase1 << "        s_taskID = binarySearch(globalID);\n";
+      phase1 << "        s_taskEndGlobalID = uPrefixSum.prefixSum[s_taskID + 1u];\n";
+      phase1 << "    }\n";
+      phase1 << "    barrier();\n\n";
+
+      phase1 << "    // === Step 2: 跨界处理 ===\n";
+      phase1 << "    // 大多数线程不会进入循环 (任务 pointCount >> 64)\n";
+      phase1 << "    uint myTaskID = s_taskID;\n";
+      phase1 << "    while (myTaskID < uPrefixSum.taskCount && globalID >= uPrefixSum.prefixSum[myTaskID + 1u]) {\n";
+      phase1 << "        myTaskID++;\n";
+      phase1 << "    }\n\n";
+
+      phase1 << "    // === Step 3: 读取任务参数 ===\n";
+      phase1 << "    ColumnInterpTask task = uTasks.tasks[myTaskID];\n";
+      phase1 << "    uint localPointIdx = globalID - uPrefixSum.prefixSum[myTaskID];\n\n";
+
+      phase1 << "    // 跳过空任务 (pointCount == 0)\n";
+      phase1 << "    if (task.pointCount == 0u) return;\n\n";
+
+      phase1 << "    // === Step 4: 解码空间位置坐标 (无 nodeIdx 维度) ===\n";
+      phase1 << "    // localPointIdx 直接是空间索引: [sliceX, cz, cy] 展开\n";
+      phase1 << "    uint sliceX = localPointIdx / task.sliceSize;\n";
+      phase1 << "    uint sliceLocalIdx = localPointIdx % task.sliceSize;\n";
+      phase1 << "    uint cz = sliceLocalIdx / (task.activeCellCountY + 1u);\n";
+      phase1 << "    uint cy = sliceLocalIdx % (task.activeCellCountY + 1u);\n";
+      phase1 << "    uint cyAbsolute = task.minCellY + cy;  // 绝对 cell Y\n\n";
+
+      phase1 << "    // === Step 5: 计算世界坐标 (高精度分割) ===\n";
+      phase1 << "    // 所有 node 共用同一个坐标，只计算一次\n";
       phase1 << "    struct { ivec4 absInt; vec4 absFrac; } uCoord;\n";
-      phase1 << "    uCoord.absInt = uColumnCoord.absPosInt;\n";
-      phase1 << "    uCoord.absFrac = uColumnCoord.absPosFrac;\n";
-      phase1 << "    // localPos 使用 cyAbsolute (绝对 cell Y) 计算实际世界坐标\n";
-      phase1 << "    uvec3 localPos = uvec3(sliceX * uInterpConfig.cellWidth, cyAbsolute * uInterpConfig.cellHeight, cz * uInterpConfig.cellWidth);\n\n";
+      phase1 << "    uCoord.absInt = ivec4(task.absIntX, task.absIntY, task.absIntZ, 0);\n";
+      phase1 << "    uCoord.absFrac = vec4(task.absFracX, task.absFracY, task.absFracZ, 0.0);\n\n";
 
-      phase1 << "    // 计算世界坐标 (使用高精度分割)\n";
-      phase1 << "    float localOffsetX = float(sliceX * uInterpConfig.cellWidth);\n";
-      phase1 << "    float localOffsetY = float(cyAbsolute * uInterpConfig.cellHeight);  // 使用绝对 cell Y\n";
-      phase1 << "    float localOffsetZ = float(cz * uInterpConfig.cellWidth);\n";
+      phase1 << "    float localOffsetX = float(sliceX * uGlobalConfig.cellWidth);\n";
+      phase1 << "    float localOffsetY = float(cyAbsolute * uGlobalConfig.cellHeight);\n";
+      phase1 << "    float localOffsetZ = float(cz * uGlobalConfig.cellWidth);\n";
       phase1 << "    float x = float(uCoord.absInt.x) + uCoord.absFrac.x + localOffsetX;\n";
       phase1 << "    float y = float(uCoord.absInt.y) + uCoord.absFrac.y + localOffsetY;\n";
       phase1 << "    float z = float(uCoord.absInt.z) + uCoord.absFrac.z + localOffsetZ;\n\n";
 
-      // 为每个 Interpolated 节点生成计算代码
-      phase1 << "    // === 计算 Interpolated 噪声角点值 ===\n";
+      phase1 << "    // localPos 供 Cache2D 查找使用\n";
+      phase1 << "    uvec3 localPos = uvec3(sliceX * uGlobalConfig.cellWidth, cyAbsolute * uGlobalConfig.cellHeight, cz * uGlobalConfig.cellWidth);\n";
+      phase1 << "    uint columnSlotIdx = task.columnIdx;  // 用于 Cache2D 查找\n\n";
+
+      // === Step 6: 编译期展开，计算所有 node ===
+      // Point-First 输出布局: interpData[pointIdx * interpNodeCount + nodeSlotIdx]
+      phase1 << "    // === Step 6: 编译期展开，计算所有 " << interpCount << " 个 Interpolated 节点 ===\n";
+      phase1 << "    // Point-First 内存布局: 相邻线程写入相邻的点组\n";
+      phase1 << "    uint baseOutIdx = task.cornerOutputOffset + localPointIdx * " << interpCount << "u;\n\n";
 
       m_code.str("");
       m_code.clear();
@@ -1850,7 +1941,7 @@ float computeBeardifier(float fx, float fy, float fz) {
       m_inPhase2 = false;
       m_inPhase1Interp = true; // 启用 Phase 1 Interp 模式，允许使用 Cache2D 缓存
 
-      // 保存当前 IR 指针，以便在处理不同来源的节点后恢复
+      // 保存当前 IR 指针
       const DensityIR *savedIR = m_currentIR;
       IRType savedIRType = m_currentIRType;
 
@@ -1860,9 +1951,12 @@ float computeBeardifier(float fx, float fy, float fz) {
         // 保存原始噪声偏移
         uint32_t savedNoiseOffset = m_noiseIndexOffset;
 
-        // 使用全局分析结果
-        for (const auto &entry : m_cache3dAnalysis->interpEntries)
+        // 编译期展开: 为每个 Interpolated 节点生成顺序计算代码
+        // 每个线程按顺序计算所有 node，完全没有条件分支
+        for (size_t idx = 0; idx < m_cache3dAnalysis->interpEntries.size(); idx++)
         {
+          const auto &entry = m_cache3dAnalysis->interpEntries[idx];
+
           // 通过 IRType 获取 IR
           const DensityIR *targetIR = getIRForIRType(entry.irType);
           if (!targetIR || entry.nodeIndex >= targetIR->nodes.size())
@@ -1875,32 +1969,32 @@ float computeBeardifier(float fx, float fy, float fz) {
           m_currentIRType = entry.irType;
 
           // 设置噪声索引偏移
-          // 重要: 使用 Section 阶段的噪声偏移 (getPhase1InterpNoiseOffset)
-          // 而不是 VE 阶段的偏移 (cache2dAnalysis->getNoiseOffset)
-          // 因为 Phase 1 Interp 运行时使用的是 Section 阶段合并的噪声数据
           m_noiseIndexOffset = getPhase1InterpNoiseOffset(entry.irType);
 
           const IRNode &interpNode = targetIR->nodes[entry.nodeIndex];
 
-          // 添加来源注释
-          phase1 << "\n    // Interpolated node " << entry.nodeIndex
-                 << " (slot=" << entry.slotIndex
-                 << ", IRType=" << static_cast<int>(entry.irType) << ")\n";
+          // 无条件顺序计算 (编译期展开)
+          phase1 << "    // Node slot " << entry.slotIndex
+                 << " (IRType=" << static_cast<int>(entry.irType) << ")\n";
+          phase1 << "    {\n";
 
           // 递归生成子节点代码
           m_code.str("");
           m_code.clear();
           std::string childVar = visitNode(interpNode.child1);
-          phase1 << m_code.str();
 
-          // 计算 SSBO 输出索引
-          phase1 << "    uint pointsPerColumn_" << entry.slotIndex << " = uInterpConfig.sliceSize * uInterpConfig.totalSlices;\n";
-          phase1 << "    uint outIdx_" << entry.slotIndex << " = "
-                 << "columnSlotIdx * uInterpConfig.interpNodeCount * pointsPerColumn_" << entry.slotIndex << " + "
-                 << entry.slotIndex << "u * pointsPerColumn_" << entry.slotIndex
-                 << " + sliceX * uInterpConfig.sliceSize + cornerIdx;\n";
-          phase1 << "    uInterpOut.interpData[outIdx_" << entry.slotIndex
-                 << "] = " << childVar << ";\n";
+          // 缩进子节点代码
+          std::string childCode = m_code.str();
+          std::istringstream iss(childCode);
+          std::string line;
+          while (std::getline(iss, line))
+          {
+            phase1 << "        " << line << "\n";
+          }
+
+          // Point-First 输出: baseOutIdx + slotIndex
+          phase1 << "        uInterpOut.interpData[baseOutIdx + " << entry.slotIndex << "u] = " << childVar << ";\n";
+          phase1 << "    }\n";
 
           m_nodeVarMap.clear();
         }
@@ -1912,7 +2006,7 @@ float computeBeardifier(float fx, float fy, float fz) {
       // 恢复原来的 IR
       m_currentIR = savedIR;
       m_currentIRType = savedIRType;
-      m_inPhase1Interp = false; // 重置 Phase 1 Interp 模式
+      m_inPhase1Interp = false;
 
       phase1 << "}\n";
 
@@ -1920,16 +2014,27 @@ float computeBeardifier(float fx, float fy, float fz) {
     }
 
     // ============================================================================
-    // 两阶段编译 - Phase 2 Shader
+    // 两阶段编译 - Phase 2 Shader (扁平化架构)
     // ============================================================================
 
     void DensityIRCompiler::compilePhase2Shader()
     {
       // Phase 2: Section 级别计算密度 + 可选的群系计算
-      // 所有 Cache2D 从 SSBO 读取 (不使用共享内存)
+      // 扁平化架构: 固定 64 线程工作组 + Indirect Dispatch
+      // 使用 SectionDensityTask + ColumnInfo
 
-      emitHeader();
-      // 不需要 emitSharedMemoryDecls - 使用 SSBO
+      // 生成 header (固定 local_size = 64)
+      emit("#version 450");
+      emit("");
+      emitComment("===========================================");
+      emitComment("Phase 2 Density Shader (扁平化架构)");
+      emitComment("Generated by crust::gpu::DensityIRCompiler");
+      emitComment("===========================================");
+      emit("");
+      emit("layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;");
+      emit("");
+
+      // 生成绑定
       emitBindingsPhase2();
       emitNoiseLibrary();
 
@@ -1941,9 +2046,6 @@ float computeBeardifier(float fx, float fy, float fz) {
         emitBiomeOutput();
       }
 
-      // 注: Aquifer/OreVein 噪声计算现在直接内联到 emitAquiferOreVeinNoiseOutput() 中
-      // 不再需要生成独立的函数
-
       emitMainFunctionPhase2();
       emitFooter();
     }
@@ -1951,99 +2053,116 @@ float computeBeardifier(float fx, float fy, float fz) {
     void DensityIRCompiler::emitBindingsPhase2()
     {
       emitComment("============================================");
-      emitComment("资源绑定 (Phase 2 - SSBO 缓存)");
+      emitComment("资源绑定 (Phase 2 - 扁平化架构)");
       emitComment("============================================");
       emit("");
 
-      // 标准 bindings
-      emit("// === UBO: 密度配置 ===");
-      emit("layout(std140, binding = 0) uniform DensityConfig {");
-      emit("    uint pointsX;");
-      emit("    uint pointsY;");
-      emit("    uint pointsZ;");
-      emit("    uint totalPoints;");
-      emit("    uint sectionsPerBatch;");
-      emit("    uint cellWidth;");
-      emit("    uint cellHeight;");
-      emit("    uint pad;");
-      emit("} uDensityConfig;");
+      // =========================================================================
+      // 扁平化任务结构定义
+      // =========================================================================
+
+      emit("// === SectionDensityTask 结构 (32 bytes) ===");
+      emit("struct SectionDensityTask {");
+      emit("    uint columnIdx;           // 对应的 Column 索引");
+      emit("    uint sectionY;            // Section Y 索引 (0-23)");
+      emit("    uint densityOutputOffset; // 在 Density SSBO 的偏移");
+      emit("    uint blockCount;          // 该 Section 的 block 数 (通常 4096)");
+      emit("    int sectionWorldX;        // Section 世界坐标 X");
+      emit("    int sectionWorldY;        // Section 世界坐标 Y");
+      emit("    int sectionWorldZ;        // Section 世界坐标 Z");
+      emit("    uint _reserved;           // 保留");
+      emit("};");
       emit("");
 
-      emit("// === Push Constants: 每 Section 更新的坐标数据 (高精度) ===");
-      emit("// 总大小: 64 bytes");
-      emit("layout(push_constant) uniform PushConstants {");
-      emit("    ivec4 sectionWorldPos;    // .xyz = world pos (整数), .w = sectionIndex (编码: 低16位=secY, 高16位=columnSlotIdx)");
-      emit("    ivec4 absInt;             // .xyz = 高精度整数部分, .w = regionSlotIndex (Region Pool)");
-      emit("    vec4  absFrac;            // .xyz = 高精度小数部分, .w = chunkLocalIdx (0-15)");
-      emit("    uvec4 outputInfo;         // .x = outputSectionIndex (输出buffer中的section索引), .yzw = padding");
-      emit("} uPush;");
+      emit("// === ColumnInfo 结构 (48 bytes) ===");
+      emit("struct ColumnInfo {");
+      emit("    // Interp 布局信息 (32 bytes)");
+      emit("    uint cornerOutputOffset;  // Interp SSBO 中的偏移");
+      emit("    uint minCellY;            // 最小 cell Y");
+      emit("    uint activeCellCountY;    // Y 区间 cell 数");
+      emit("    uint sliceSize;           // 单 slice 角点数");
+      emit("    uint totalSlices;         // X 方向 slice 数");
+      emit("    uint interpNodeCount;     // Interpolated 节点数量");
+      emit("    uint cellWidth;           // cell 宽度");
+      emit("    uint cellHeight;          // cell 高度");
+      emit("    // Cache2D Pool 索引 (16 bytes)");
+      emit("    uint regionSlotIndex;     // Cache2D Pool 槽位索引");
+      emit("    uint chunkLocalIdx;       // Region 内 Chunk 索引 (0-15)");
+      emit("    uint _reserved0;          // 保留");
+      emit("    uint _reserved1;          // 保留");
+      emit("};");
       emit("");
 
-      emit("// === SSBO: 密度输出 ===");
-      emit("layout(std430, binding = 2) buffer DensityOutput {");
+      // =========================================================================
+      // Set 0: Phase 2 扁平化任务绑定
+      // =========================================================================
+
+      emit("// === Set 0, Binding 0: Section 任务缓冲区 ===");
+      emit("layout(std430, set = 0, binding = 0) readonly buffer SectionTaskBuffer {");
+      emit("    SectionDensityTask tasks[];");
+      emit("} uSectionTasks;");
+      emit("");
+
+      emit("// === Set 0, Binding 1: 前缀和缓冲区 ===");
+      emit("layout(std430, set = 0, binding = 1) readonly buffer PrefixSumBuffer {");
+      emit("    uint taskCount;");
+      emit("    uint totalItems;  // 总 block 数");
+      emit("    uint prefixSum[]; // prefixSum[taskCount + 1]");
+      emit("} uPrefixSum;");
+      emit("");
+
+      emit("// === Set 0, Binding 2: ColumnInfo 缓冲区 ===");
+      emit("layout(std430, set = 0, binding = 2) readonly buffer ColumnInfoBuffer {");
+      emit("    ColumnInfo columns[];");
+      emit("} uColumnInfo;");
+      emit("");
+
+      emit("// === Set 0, Binding 3: Interpolated 缓存 (来自 Phase 1) ===");
+      emit("layout(std430, set = 0, binding = 3) readonly buffer InterpCache {");
+      emit("    float interpData[];");
+      emit("} uInterpCache;");
+      emit("");
+
+      emit("// === Set 0, Binding 4: Region Cache2D Pool SSBO ===");
+      emit("layout(std430, set = 0, binding = 4) readonly buffer Cache2DData {");
+      emit("    float cache2dData[];");
+      emit("} uCache2D;");
+      emit("");
+
+      emit("// === Set 0, Binding 5: 密度输出 SSBO ===");
+      emit("layout(std430, set = 0, binding = 5) buffer DensityOutput {");
       emit("    float density[];");
       emit("} uOutput;");
       emit("");
 
-      emit("// === SSBO: Cache2D 数据 (来自 Phase 1) ===");
-      emit("layout(std430, binding = 3) readonly buffer Cache2DData {");
-      emit("    float cache2dData[];      // [slotIndex * totalFloatsPerSlot + noiseIndex * 25 + gridIdx]");
-      emit("} uCache2D;");
+      emit("// === Set 0, Binding 6: 全局配置 UBO (std140 对齐) ===");
+      emit("layout(std140, set = 0, binding = 6) uniform GlobalConfig {");
+      emit("    uint cellWidth;           // Cell 宽度 (offset 0)");
+      emit("    uint cellHeight;          // Cell 高度 (offset 4)");
+      emit("    uint cellCountXZ;         // 16 / cellWidth (offset 8)");
+      emit("    uint interpNodeCount;     // Interpolated 节点数量 (offset 12)");
+      emit("    uint pointsX;             // 采样点 X: (16/cellWidth)+1 (offset 16)");
+      emit("    uint pointsY;             // 采样点 Y: (16/cellHeight)+1 (offset 20)");
+      emit("    uint pointsZ;             // 采样点 Z: (16/cellWidth)+1 (offset 24)");
+      emit("    uint totalPoints;         // 总采样点: pointsX*pointsY*pointsZ (offset 28)");
+      emit("    uint totalFloatsPerSlot;  // Cache2D slot 大小 (offset 32)");
+      emit("    uint fixedNoiseCount;     // Cache2D 固定噪声数量 (offset 36)");
+      emit("    uint _pad0, _pad1;        // padding (offset 40, 44)");
+      emit("} uGlobalConfig;");
       emit("");
-
-      emit("// === UBO: Cache2D 布局 (用于 Phase 1 Cache2D 计算) ===");
-      emit("layout(std140, binding = 4) uniform Cache2DLayout {");
-      emit("    uint fixedNoiseCount;     // = 12 (8 标准 + 4 Large Biomes)");
-      emit("    uint customNoiseCount;");
-      emit("    uint totalFloatsPerSlot;");
-      emit("    uint pad;");
-      emit("} uCache2DLayout;");
-      emit("");
-
-      emit("// === UBO: 坐标 LUT ===");
-      emit("layout(std140, binding = 5) uniform CoordLUT {");
-      emit("    uvec4 coords[125];        // 预计算的 localX, localY, localZ, flat index");
-      emit("} uCoordLUT;");
-      emit("");
-
-      // Interpolated 缓存 SSBO (如果有) - 使用全局分析结果
-      bool hasInterpNodes = m_cache3dAnalysis && !m_cache3dAnalysis->interpEntries.empty();
-      if (hasInterpNodes)
-      {
-        emit("// === SSBO: Interpolated 缓存 (3D 角点) ===");
-        emit("layout(std430, binding = 6) readonly buffer InterpCache {");
-        emit("    float interpData[];      // [nodeIdx * totalPoints + sliceIdx * sliceSize + cornerIdx]");
-        emit("} uInterpCache;");
-        emit("");
-
-        // InterpLayout UBO 使用 binding 1 (原 ColumnCoord 移走后空出)
-        emit("// === UBO: Interpolated 布局参数 (动态 Y 区间) ===");
-        emit("layout(std140, binding = 1) uniform InterpLayout {");
-        emit("    uint cellCountXZ;         // 16 / cellWidth");
-        emit("    uint activeCellCountY;    // 有效 Y 区间的 cell 数量");
-        emit("    uint sliceSize;           // (cellCountXZ + 1) * (activeCellCountY + 1)");
-        emit("    uint totalSlices;         // cellCountXZ + 1");
-        emit("    uint minCellY;            // Y 区间最小 cell 索引 (用于坐标偏移)");
-        emit("    uint cellWidth;           // 单元格宽度");
-        emit("    uint cellHeight;          // 单元格高度");
-        emit("    uint interpNodeCount;     // Interpolated 节点数量");
-        emit("} uInterpLayout;");
-        emit("");
-      }
 
       // CacheAllInCell 缓存 SSBO (如果有) - 使用全局分析结果
       bool hasCacheAllNodes = m_cache3dAnalysis && !m_cache3dAnalysis->cacheAllEntries.empty();
       if (hasCacheAllNodes)
       {
-        emit("// === SSBO: CacheAllInCell 缓存 ===");
-        emit("layout(std430, binding = 7) readonly buffer CacheAllInCellData {");
-        emit("    float cacheAllData[];    // [nodeIdx * pointsPerCell + cellInternalIdx]");
+        emit("// === Set 0, Binding 7: CacheAllInCell 缓存 ===");
+        emit("layout(std430, set = 0, binding = 7) readonly buffer CacheAllInCellData {");
+        emit("    float cacheAllData[];");
         emit("} uCacheAllInCell;");
         emit("");
       }
 
       // Depth 噪声输出 SSBO (Phase 2)
-      // 注意: Aquifer/OreVein 噪声已移至 Phase 3 直接计算
       emitDepthNoiseBindings();
 
       // ========================================================================
@@ -2225,54 +2344,103 @@ float computeBeardifier(float fx, float fy, float fz) {
 
     void DensityIRCompiler::emitMainFunctionPhase2()
     {
+      // =========================================================================
+      // Phase 2 輸出採樣網格密度 (不是每個方塊)
+      // Phase 3 會對採樣網格進行三線性插值得到每個方塊的密度
+      //
+      // 採樣網格佈局: Y-Z-X 順序
+      // idx = gridY * pointsZ * pointsX + gridZ * pointsX + gridX
+      // 其中 pointsX = pointsZ = (16/cellWidth) + 1, pointsY = (16/cellHeight) + 1
+      // =========================================================================
+
+      emit("// === Shared Memory (Group-Level Task Lookup) ===");
+      emit("shared uint s_taskID;");
+      emit("shared uint s_taskEndGlobalID;");
+      emit("");
+
+      emit("// === 二分查找函数 ===");
+      emit("uint binarySearchTask(uint globalID) {");
+      emit("    uint lo = 0u;");
+      emit("    uint hi = uPrefixSum.taskCount;");
+      emit("    while (lo < hi) {");
+      emit("        uint mid = (lo + hi) >> 1u;");
+      emit("        if (uPrefixSum.prefixSum[mid + 1u] <= globalID) {");
+      emit("            lo = mid + 1u;");
+      emit("        } else {");
+      emit("            hi = mid;");
+      emit("        }");
+      emit("    }");
+      emit("    return lo;");
+      emit("}");
+      emit("");
+
+      // =========================================================================
+      // Main 函数
+      // =========================================================================
       emit("void main() {");
       emit("    uint localID = gl_LocalInvocationID.x;");
+      emit("    uint globalID = gl_GlobalInvocationID.x;");
       emit("    ");
 
-      emitComment("=== 批处理逻辑 ===");
-      emit("    uint batchSubIndex = localID / uDensityConfig.totalPoints;");
-      emit("    if (batchSubIndex >= uDensityConfig.sectionsPerBatch) return;");
-      emit("    uint pointIndex = localID - batchSubIndex * uDensityConfig.totalPoints;");
-      emit("    if (pointIndex >= uDensityConfig.totalPoints) return;");
+      emitComment("=== 边界检查 ===");
+      emit("    if (globalID >= uPrefixSum.totalItems) return;");
       emit("    ");
 
-      emitComment("=== 坐标计算 (高精度) ===");
-      emit("    uvec4 coordData = uCoordLUT.coords[pointIndex];");
-      emit("    uvec3 localPos = coordData.xyz;");
-      emit("    ");
-      emit("    // 本地偏移 (方块单位)");
-      emit("    float localOffsetX = float(localPos.x * uDensityConfig.cellWidth);");
-      emit("    float localOffsetY = float(localPos.y * uDensityConfig.cellHeight);");
-      emit("    float localOffsetZ = float(localPos.z * uDensityConfig.cellWidth);");
-      emit("    ");
-      emit("    // 世界坐标 (用于非噪声计算，如 YClampedGradient)");
-      emit("    float x = float(uPush.sectionWorldPos.x) + localOffsetX;");
-      emit("    float y = float(uPush.sectionWorldPos.y) + localOffsetY;");
-      emit("    float z = float(uPush.sectionWorldPos.z) + localOffsetZ;");
+      emitComment("=== Group-Level 任务查找 (线程 0 执行二分查找) ===");
+      emit("    if (localID == 0u) {");
+      emit("        uint groupStartGlobalID = gl_WorkGroupID.x * 64u;");
+      emit("        s_taskID = binarySearchTask(groupStartGlobalID);");
+      emit("        s_taskEndGlobalID = uPrefixSum.prefixSum[s_taskID + 1u];");
+      emit("    }");
+      emit("    barrier();");
       emit("    ");
 
-      emitComment("=== 高精度坐标结构 (供噪声采样使用) ===");
-      emit("    // CPU 已将世界坐标分割为 absInt + absFrac");
-      emit("    // 噪声采样使用: (absInt + localOffset) 计算 permutation 索引");
-      emit("    //              absFrac 计算插值小数部分");
-      emit("    struct { ivec4 absInt; vec4 absFrac; } uCoord;");
-      emit("    uCoord.absInt = uPush.absInt;");
-      emit("    uCoord.absFrac = uPush.absFrac;");
-      emit("    ");
-      emit("    // 创建方块单位的 localPos (用于 visitor)");
-      emit("    uvec3 localPosBlocks = uvec3(localPos.x * uDensityConfig.cellWidth,");
-      emit("                                  localPos.y * uDensityConfig.cellHeight,");
-      emit("                                  localPos.z * uDensityConfig.cellWidth);");
-      emit("    // 重新声明 localPos 为方块单位版本（覆盖原始 localPos）");
-      emit("    #define localPos localPosBlocks");
+      emitComment("=== 处理跨任务边界 (大多数线程不会进入循环) ===");
+      emit("    uint myTaskID = s_taskID;");
+      emit("    while (globalID >= uPrefixSum.prefixSum[myTaskID + 1u]) {");
+      emit("        myTaskID++;");
+      emit("    }");
       emit("    ");
 
-      emitComment("=== Region Pool 索引 (Cache2D 读取在 readClimateFromCache2D 中完成) ===");
-      emit("    uint idx2d = coordData.x + coordData.z * 5u;  // 5x5 grid");
-      emit("    // Region Pool 索引已在 readClimateFromCache2D 中从 Push Constants 获取");
+      emitComment("=== 读取任务参数 ===");
+      emit("    SectionDensityTask task = uSectionTasks.tasks[myTaskID];");
+      emit("    ColumnInfo colInfo = uColumnInfo.columns[task.columnIdx];");
+      emit("    ");
+      emit("    // 设置全局变量，供 helper 函数 (如 readClimateFromCache2D) 使用");
+      emit("    g_regionSlotIndex = colInfo.regionSlotIndex;");
+      emit("    g_chunkLocalIdx = colInfo.chunkLocalIdx;");
       emit("    ");
 
-      emitComment("=== 计算密度函数 (Cache2D 从 Region Pool SSBO 读取) ===");
+      emitComment("=== 计算局部采样点索引和网格坐标 ===");
+      emit("    uint localSampleIdx = globalID - uPrefixSum.prefixSum[myTaskID];");
+      emit("    ");
+      emit("    // 采样网格布局: Y-Z-X 顺序 (与 Phase 3 readDensitySample 一致)");
+      emit("    // idx = gridY * pointsZ * pointsX + gridZ * pointsX + gridX");
+      emit("    uint pointsX = uGlobalConfig.pointsX;");
+      emit("    uint pointsZ = uGlobalConfig.pointsZ;");
+      emit("    uvec3 gridPos;");
+      emit("    gridPos.x = localSampleIdx % pointsX;");
+      emit("    gridPos.z = (localSampleIdx / pointsX) % pointsZ;");
+      emit("    gridPos.y = localSampleIdx / (pointsX * pointsZ);");
+      emit("    ");
+
+      emitComment("=== 计算采样点世界坐标 ===");
+      emit("    // 每个 cell 的宽度/高度决定采样点间距");
+      emit("    float x = float(task.sectionWorldX) + float(gridPos.x) * float(uGlobalConfig.cellWidth);");
+      emit("    float y = float(task.sectionWorldY) + float(gridPos.y) * float(uGlobalConfig.cellHeight);");
+      emit("    float z = float(task.sectionWorldZ) + float(gridPos.z) * float(uGlobalConfig.cellWidth);");
+      emit("    ");
+
+      emitComment("=== Interp/Cache2D 参数 (从 ColumnInfo 读取) ===");
+      emit("    uint sectionIdx = task.sectionY;");
+      emit("    ");
+
+      emitComment("=== Cache2D 索引计算 ===");
+      emit("    // 采样点网格坐标直接对应 5x5 grid 的 2D 索引");
+      emit("    uint idx2d = gridPos.x + gridPos.z * pointsX;");
+      emit("    ");
+
+      emitComment("=== 计算密度函数 ===");
 
       // 标记 Phase 2 模式
       m_inPhase2 = true;
@@ -2289,82 +2457,36 @@ float computeBeardifier(float fx, float fy, float fz) {
       std::string resultVar = visitNode(rootIdx);
 
       emit("    ");
-      emitComment("=== 输出密度 ===");
-      // 使用 Push Constants 中的 outputSectionIndex 来确定输出位置
-      // 这样每个 section 单独 dispatch 时也能正确写入
-      emit("    uint outIdx = uPush.outputInfo.x * uDensityConfig.totalPoints + pointIndex;");
-
-      // 调试模式: 输出 InterpCache 原始值 (使用全局分析结果)
-      bool hasInterpForDebug = m_cache3dAnalysis && !m_cache3dAnalysis->interpEntries.empty();
-      GPU_LOG_INFO("[IRCompiler] debugOutputInterpCacheRaw={}, hasInterpNodes={}",
-                   m_config.debugOutputInterpCacheRaw, hasInterpForDebug);
-      if (m_config.debugOutputInterpCacheRaw && hasInterpForDebug)
-      {
-        emit("    // DEBUG: 输出 InterpCache 原始值 (slot 0, noise000)");
-        emit("    uint dbgPackedIdx = uint(uPush.sectionWorldPos.w);");
-        emit("    uint dbgSectionIdx = dbgPackedIdx & 0xFFFFu;");
-        emit("    uint dbgColumnSlotIdx = dbgPackedIdx >> 16u;");
-        emit("    uint dbgColumnY = uint(localPos.y) + dbgSectionIdx * 16u;");
-        emit("    uint dbgCellX = uint(localPos.x) / uInterpLayout.cellWidth;");
-        emit("    uint dbgCellY = dbgColumnY / uInterpLayout.cellHeight;");
-        emit("    uint dbgCellZ = uint(localPos.z) / uInterpLayout.cellWidth;");
-        emit("    uint dbgRelCellY = dbgCellY - uInterpLayout.minCellY;");
-        emit("    uint dbgPointsPerColumn = uInterpLayout.sliceSize * uInterpLayout.totalSlices;");
-        emit("    uint dbgColumnBase = dbgColumnSlotIdx * uInterpLayout.interpNodeCount * dbgPointsPerColumn;");
-        emit("    uint dbgNodeBase = dbgColumnBase + 0u * dbgPointsPerColumn;"); // slot 0
-        emit("    uint dbgCornerInSlice = dbgCellZ * (uInterpLayout.activeCellCountY + 1u) + dbgRelCellY;");
-        emit("    uint dbgIdx = dbgNodeBase + dbgCellX * uInterpLayout.sliceSize + dbgCornerInSlice;");
-        emit("    float dbgRawValue = uInterpCache.interpData[dbgIdx];");
-        emit("    // 输出 debug 信息到前几个点");
-        emit("    if (pointIndex == 0u) {");
-        emit("        uOutput.density[outIdx] = float(dbgIdx);  // 输出索引");
-        emit("    } else if (pointIndex == 1u) {");
-        emit("        uOutput.density[outIdx] = float(dbgSectionIdx);  // sectionIdx");
-        emit("    } else if (pointIndex == 2u) {");
-        emit("        uOutput.density[outIdx] = float(dbgColumnY);  // columnY");
-        emit("    } else if (pointIndex == 3u) {");
-        emit("        uOutput.density[outIdx] = float(dbgRelCellY);  // relCellY");
-        emit("    } else if (pointIndex == 4u) {");
-        emit("        uOutput.density[outIdx] = float(uInterpLayout.minCellY);  // minCellY");
-        emit("    } else if (pointIndex == 5u) {");
-        emit("        uOutput.density[outIdx] = float(uInterpLayout.activeCellCountY);  // activeCellCountY");
-        emit("    } else {");
-        emit("        uOutput.density[outIdx] = dbgRawValue;  // 原始 InterpCache 值");
-        emit("    }");
-      }
-      else
-      {
-        emit("    uOutput.density[outIdx] = " + resultVar + ";");
-      }
+      emitComment("=== 输出采样点密度 ===");
+      emit("    // 扁平化架构: 使用任务的 densityOutputOffset + localSampleIdx");
+      emit("    uint outIdx = task.densityOutputOffset + localSampleIdx;");
+      emit("    uOutput.density[outIdx] = " + resultVar + ";");
 
       // Depth 噪声输出 (Phase 2)
-      // 注意: Aquifer/OreVein 噪声已移至 Phase 3 直接计算 (per-block 精度)
       if (m_config.enableDepthNoiseOutput)
       {
         emit("    ");
         emitDepthNoiseOutput();
       }
 
-      // 如果启用群系输出，在密度计算后计算群系
+      // 群系计算 (如果启用)
+      // 注意: 采样网格模式下，群系计算需要特殊处理
+      // 每个 Section 有 64 个 quart (4×4×4)，但采样点数可能不是 64
       if (m_config.enableBiomeOutput)
       {
         emit("    ");
-        emitComment("=== 群系计算 (仅前 64 个线程) ===");
-        emitComment("每个 Section 有 64 个 quart (4×4×4)");
-        emitComment("pointIndex 0-63 对应 quart (0,0,0) 到 (3,3,3)");
-        emit("    if (pointIndex < 64u) {");
-        emit("        // 计算 quart 坐标 (相对于 Section)");
-        emit("        uint qLocalX = pointIndex & 3u;");
-        emit("        uint qLocalY = (pointIndex >> 4u) & 3u;");
-        emit("        uint qLocalZ = (pointIndex >> 2u) & 3u;");
+        emitComment("=== 群系计算 (仅前 64 个采样点执行) ===");
+        emit("    if (localSampleIdx < 64u) {");
+        emit("        // 计算 quart 坐标");
+        emit("        uint qLocalX = localSampleIdx & 3u;");
+        emit("        uint qLocalY = (localSampleIdx >> 4u) & 3u;");
+        emit("        uint qLocalZ = (localSampleIdx >> 2u) & 3u;");
         emit("        ");
-        emit("        // 转换为世界 quart 坐标");
-        emit("        int qx = (uPush.sectionWorldPos.x >> 2) + int(qLocalX);");
-        emit("        int qy = (uPush.sectionWorldPos.y >> 2) + int(qLocalY);");
-        emit("        int qz = (uPush.sectionWorldPos.z >> 2) + int(qLocalZ);");
+        emit("        int qx = (task.sectionWorldX >> 2) + int(qLocalX);");
+        emit("        int qy = (task.sectionWorldY >> 2) + int(qLocalY);");
+        emit("        int qz = (task.sectionWorldZ >> 2) + int(qLocalZ);");
         emit("        ");
-        emit("        // 计算并写入群系");
-        emit("        computeAndWriteBiome(uPush.outputInfo.x, qx, qy, qz);");
+        emit("        computeAndWriteBiome(myTaskID, qx, qy, qz);");
         emit("    }");
       }
 
@@ -2377,101 +2499,36 @@ float computeBeardifier(float fx, float fy, float fz) {
 
     std::string DensityIRCompiler::emitInterpTrilinearLookup(const InterpolatedNodeInfo &info)
     {
-      // 生成三线性插值代码 (与 Java 版 NoiseInterpolator 一致)
+      // 从 InterpCache 直接读取 (Phase 2 采样网格与 InterpCache 对齐，无需插值)
       //
-      // GPU 缓存布局: [nodeIdx * totalPoints + sliceX * sliceSize + z * (activeCellCountY + 1) + (y - minCellY)]
-      // - sliceX: X 方向的 cell 边界索引 (0 到 cellCountXZ)
-      // - z: Z 方向的 cell 边界索引 (0 到 cellCountXZ)
-      // - y: Y 方向的 cell 边界索引 (相对于 minCellY，0 到 activeCellCountY)
+      // Phase 2 采样网格与 InterpCache 角点完全对齐:
+      // - gridPos.x/y/z 是采样网格坐标 (0 到 pointsX-1, 0 到 pointsY-1, 0 到 pointsZ-1)
+      // - InterpCache 角点数 = pointsX × pointsY × pointsZ (相同分辨率)
+      // - 因此采样点总是在角点位置，frac = 0.0
       //
-      // Java 版 NoiseInterpolator 角点命名约定:
-      // - noise000: slice0[z][y]       = (x=cellX,   z=cellZ,   y=cellY)
-      // - noise001: slice0[z+1][y]     = (x=cellX,   z=cellZ+1, y=cellY)
-      // - noise010: slice0[z][y+1]     = (x=cellX,   z=cellZ,   y=cellY+1)
-      // - noise011: slice0[z+1][y+1]   = (x=cellX,   z=cellZ+1, y=cellY+1)
-      // - noise100: slice1[z][y]       = (x=cellX+1, z=cellZ,   y=cellY)
-      // - noise101: slice1[z+1][y]     = (x=cellX+1, z=cellZ+1, y=cellY)
-      // - noise110: slice1[z][y+1]     = (x=cellX+1, z=cellZ,   y=cellY+1)
-      // - noise111: slice1[z+1][y+1]   = (x=cellX+1, z=cellZ+1, y=cellY+1)
-      //
-      // Java 版插值顺序: Y → X → Z (与 Mth.lerp3 的参数顺序一致)
+      // Point-First 内存布局:
+      // interpData[cornerOutputOffset + pointInColumn * interpNodeCount + slotIndex]
+      // - pointInColumn = sliceX * sliceSize + z * (activeCellCountY + 1) + relCellY
 
       std::string resultVar = newTempVar();
 
-      emitComment("Interpolated 三线性插值 (node=" + std::to_string(info.nodeIndex) +
+      emitComment("InterpCache 直接读取 (node=" + std::to_string(info.nodeIndex) +
                   ", slot=" + std::to_string(info.slotIndex) + ")");
 
       uint32_t nodeSlotIndex = info.slotIndex;
 
-      // 计算 cell 坐标 - 使用动态 UBO 参数
-      // 注意: localPos 是 Section 内部坐标 (0-15)，需要转换为 Column 内部坐标
-      emit("    // localPos.y 是 Section 内部坐标，需要加上 Section 偏移得到 Column 内部坐标");
-      emit("    // sectionWorldPos.w 编码: 低 16 位 = sectionIndex, 高 16 位 = columnSlotIdx");
-      emit("    uint packedIdx_" + resultVar + " = uint(uPush.sectionWorldPos.w);");
-      emit("    uint sectionIdx_" + resultVar + " = packedIdx_" + resultVar + " & 0xFFFFu;");
-      emit("    uint columnSlotIdx_" + resultVar + " = packedIdx_" + resultVar + " >> 16u;");
-      emit("    uint columnY_" + resultVar + " = uint(localPos.y) + sectionIdx_" + resultVar + " * 16u;");
-      emit("    ");
-      emit("    // 计算 cell 坐标和内部小数偏移 (使用动态 InterpLayout UBO)");
-      emit("    uint cellX_" + resultVar + " = uint(localPos.x) / uInterpLayout.cellWidth;");
-      emit("    uint cellY_" + resultVar + " = columnY_" + resultVar + " / uInterpLayout.cellHeight;");
-      emit("    uint cellZ_" + resultVar + " = uint(localPos.z) / uInterpLayout.cellWidth;");
+      // 采样网格坐标直接对应 InterpCache 的角点索引
+      emit("    uint cellX_" + resultVar + " = gridPos.x;");
+      emit("    uint cellZ_" + resultVar + " = gridPos.z;");
+      emit("    // Column 内 Y 坐标: sectionIdx * (16/cellHeight) + gridPos.y");
+      emit("    uint cellY_" + resultVar + " = sectionIdx * (16u / colInfo.cellHeight) + gridPos.y;");
+      emit("    uint relCellY_" + resultVar + " = cellY_" + resultVar + " - colInfo.minCellY;");
 
-      emit("    float fracX_" + resultVar + " = fract(float(localPos.x) / float(uInterpLayout.cellWidth));");
-      emit("    float fracY_" + resultVar + " = fract(float(columnY_" + resultVar + ") / float(uInterpLayout.cellHeight));");
-      emit("    float fracZ_" + resultVar + " = fract(float(localPos.z) / float(uInterpLayout.cellWidth));");
-
-      // 计算相对于 minCellY 的偏移
-      emit("    ");
-      emit("    // 计算相对 Y 索引 (相对于 minCellY)");
-      emit("    uint relCellY_" + resultVar + " = cellY_" + resultVar + " - uInterpLayout.minCellY;");
-
-      // 读取 8 个角点 - 使用动态参数，包含 columnSlotIdx 偏移
-      emit("    ");
-      emit("    // 读取 8 个角点值 (使用动态 sliceSize 和 activeCellCountY)");
-      emit("    // 布局: [columnSlotIdx * interpNodeCount * pointsPerColumn + nodeIdx * pointsPerColumn + ...]");
-      emit("    uint pointsPerColumn_" + resultVar + " = uInterpLayout.sliceSize * uInterpLayout.totalSlices;");
-      emit("    uint columnBase_" + resultVar + " = columnSlotIdx_" + resultVar + " * uInterpLayout.interpNodeCount * pointsPerColumn_" + resultVar + ";");
-      emit("    uint nodeBase_" + resultVar + " = columnBase_" + resultVar + " + " + std::to_string(nodeSlotIndex) + "u * pointsPerColumn_" + resultVar + ";");
-
-      // cornerInSlice = z * (activeCellCountY + 1) + relCellY
-      emit("    uint cornerInSlice_" + resultVar + " = cellZ_" + resultVar + " * (uInterpLayout.activeCellCountY + 1u) + relCellY_" + resultVar + ";");
-
-      // 角点读取 - 使用动态参数
-      // noise000: sliceX=cellX, z=cellZ, y=relCellY
-      emit("    float noise000_" + resultVar + " = uInterpCache.interpData[nodeBase_" + resultVar + " + cellX_" + resultVar + " * uInterpLayout.sliceSize + cornerInSlice_" + resultVar + "];");
-      // noise001: sliceX=cellX, z=cellZ+1, y=relCellY
-      emit("    float noise001_" + resultVar + " = uInterpCache.interpData[nodeBase_" + resultVar + " + cellX_" + resultVar + " * uInterpLayout.sliceSize + (cellZ_" + resultVar + " + 1u) * (uInterpLayout.activeCellCountY + 1u) + relCellY_" + resultVar + "];");
-      // noise010: sliceX=cellX, z=cellZ, y=relCellY+1
-      emit("    float noise010_" + resultVar + " = uInterpCache.interpData[nodeBase_" + resultVar + " + cellX_" + resultVar + " * uInterpLayout.sliceSize + cornerInSlice_" + resultVar + " + 1u];");
-      // noise011: sliceX=cellX, z=cellZ+1, y=relCellY+1
-      emit("    float noise011_" + resultVar + " = uInterpCache.interpData[nodeBase_" + resultVar + " + cellX_" + resultVar + " * uInterpLayout.sliceSize + (cellZ_" + resultVar + " + 1u) * (uInterpLayout.activeCellCountY + 1u) + relCellY_" + resultVar + " + 1u];");
-
-      // noise100: sliceX=cellX+1, z=cellZ, y=relCellY
-      emit("    float noise100_" + resultVar + " = uInterpCache.interpData[nodeBase_" + resultVar + " + (cellX_" + resultVar + " + 1u) * uInterpLayout.sliceSize + cornerInSlice_" + resultVar + "];");
-      // noise101: sliceX=cellX+1, z=cellZ+1, y=relCellY
-      emit("    float noise101_" + resultVar + " = uInterpCache.interpData[nodeBase_" + resultVar + " + (cellX_" + resultVar + " + 1u) * uInterpLayout.sliceSize + (cellZ_" + resultVar + " + 1u) * (uInterpLayout.activeCellCountY + 1u) + relCellY_" + resultVar + "];");
-      // noise110: sliceX=cellX+1, z=cellZ, y=relCellY+1
-      emit("    float noise110_" + resultVar + " = uInterpCache.interpData[nodeBase_" + resultVar + " + (cellX_" + resultVar + " + 1u) * uInterpLayout.sliceSize + cornerInSlice_" + resultVar + " + 1u];");
-      // noise111: sliceX=cellX+1, z=cellZ+1, y=relCellY+1
-      emit("    float noise111_" + resultVar + " = uInterpCache.interpData[nodeBase_" + resultVar + " + (cellX_" + resultVar + " + 1u) * uInterpLayout.sliceSize + (cellZ_" + resultVar + " + 1u) * (uInterpLayout.activeCellCountY + 1u) + relCellY_" + resultVar + " + 1u];");
-
-      // 三线性插值 (与 Java 版 Mth.lerp3 顺序一致: Y → X → Z)
-      emit("    ");
-      emit("    // 三线性插值 (Java 版顺序: Y → X → Z)");
-
-      // Step 1: 对 Y 方向插值 (frac = fracY)
-      emit("    float lerpY00_" + resultVar + " = mix(noise000_" + resultVar + ", noise010_" + resultVar + ", fracY_" + resultVar + ");"); // x=0, z=0
-      emit("    float lerpY10_" + resultVar + " = mix(noise100_" + resultVar + ", noise110_" + resultVar + ", fracY_" + resultVar + ");"); // x=1, z=0
-      emit("    float lerpY01_" + resultVar + " = mix(noise001_" + resultVar + ", noise011_" + resultVar + ", fracY_" + resultVar + ");"); // x=0, z=1
-      emit("    float lerpY11_" + resultVar + " = mix(noise101_" + resultVar + ", noise111_" + resultVar + ", fracY_" + resultVar + ");"); // x=1, z=1
-
-      // Step 2: 对 X 方向插值 (frac = fracX)
-      emit("    float lerpYX0_" + resultVar + " = mix(lerpY00_" + resultVar + ", lerpY10_" + resultVar + ", fracX_" + resultVar + ");"); // z=0
-      emit("    float lerpYX1_" + resultVar + " = mix(lerpY01_" + resultVar + ", lerpY11_" + resultVar + ", fracX_" + resultVar + ");"); // z=1
-
-      // Step 3: 对 Z 方向插值 (frac = fracZ)
-      emit("    float " + resultVar + " = mix(lerpYX0_" + resultVar + ", lerpYX1_" + resultVar + ", fracZ_" + resultVar + ");");
+      // Point-First 内存布局: pointInColumn * interpNodeCount + slotIndex
+      emit("    // Point-First 布局: interpData[cornerOutputOffset + pointInColumn * interpNodeCount + slotIndex]");
+      emit("    uint cornerInSlice_" + resultVar + " = cellZ_" + resultVar + " * (colInfo.activeCellCountY + 1u) + relCellY_" + resultVar + ";");
+      emit("    uint pointInColumn_" + resultVar + " = cellX_" + resultVar + " * colInfo.sliceSize + cornerInSlice_" + resultVar + ";");
+      emit("    float " + resultVar + " = uInterpCache.interpData[colInfo.cornerOutputOffset + pointInColumn_" + resultVar + " * colInfo.interpNodeCount + " + std::to_string(nodeSlotIndex) + "u];");
 
       return resultVar;
     }
@@ -2975,6 +3032,10 @@ float computeBeardifier(float fx, float fy, float fz) {
       emit("");
 
       // 从 Region Pool Cache2D SSBO 读取的辅助函数
+      emit("// 全局变量: 由 main 函数设置，供 helper 函数使用");
+      emit("uint g_regionSlotIndex;   // 当前 Region Pool 槽位索引");
+      emit("uint g_chunkLocalIdx;     // Region 内 Chunk 索引 (0-15)");
+      emit("");
       emit("// 从 Region Pool Cache2D SSBO 读取 2D 缓存的 Climate 参数");
       emit("// 使用 Region Pool 布局: regionSlot * REGION_SLOT_FLOATS + chunkLocalIdx * FLOATS_PER_CHUNK + noiseIdx * 25 + pointIdx");
       emit("// Quart 坐标 (4 blocks = 1 quart)");
@@ -2999,9 +3060,9 @@ float computeBeardifier(float fx, float fy, float fz) {
       emit("    const uint SKIP_SAMPLING_Y_PER_REGION = 16u;   // 16 Chunks × 1 int32");
       emit("    const uint REGION_SLOT_FLOATS = CHUNKS_PER_REGION * FLOATS_PER_CHUNK + (SURFACE_HEIGHTS_PER_REGION + 1u) / 2u + SKIP_SAMPLING_Y_PER_REGION;");
       emit("    ");
-      emit("    // 从 Push Constants 获取 Region Pool 索引");
-      emit("    uint regionSlot = uint(uPush.absInt.w);");
-      emit("    uint chunkLocalIdx = uint(uPush.absFrac.w);  // 0-15: Region 内的 Chunk 索引");
+      emit("    // 使用全局变量 (由 main 函数设置)");
+      emit("    uint regionSlot = g_regionSlotIndex;");
+      emit("    uint chunkLocalIdx = g_chunkLocalIdx;  // 0-15: Region 内的 Chunk 索引");
       emit("    ");
       emit("    // 计算 Region Pool 偏移");
       emit("    uint offset = regionSlot * REGION_SLOT_FLOATS + chunkLocalIdx * FLOATS_PER_CHUNK + noiseIdx * 25u + pointIdx;");
@@ -3220,9 +3281,10 @@ float computeBeardifier(float fx, float fy, float fz) {
       m_nodeVarMap = savedNodeVarMap;
 
       emit("    ");
-      emit("    // 写入 Depth 噪声到 SSBO");
-      emit("    uint depthBase = uPush.outputInfo.x * uDensityConfig.totalPoints;");
-      emit("    uDepthNoise.depthNoise[depthBase + pointIndex] = depthN;");
+      emit("    // 写入 Depth 噪声到 SSBO (扁平化架构)");
+      emit("    uint depthBase = task.densityOutputOffset;");
+      emit("    uDepthNoise.depthNoise[depthBase + localSampleIdx] = depthN;");
+      ;
 
       // 恢复噪声偏移量
       m_noiseIndexOffset = savedNoiseOffset;

@@ -35,12 +35,13 @@ namespace crust
     enum class BufferUsage : uint32_t
     {
       // 存储类型
-      StorageBuffer = 1 << 0, // SSBO，Compute shader 读写
-      UniformBuffer = 1 << 1, // UBO，只读常量
+      StorageBuffer = 1 << 0,  // SSBO，Compute shader 读写
+      UniformBuffer = 1 << 1,  // UBO，只读常量
+      IndirectBuffer = 1 << 2, // Indirect dispatch/draw buffer
 
       // 传输相关
-      TransferSrc = 1 << 2, // 传输源
-      TransferDst = 1 << 3, // 传输目标
+      TransferSrc = 1 << 3, // 传输源
+      TransferDst = 1 << 4, // 传输目标
 
       // 常用组合
       DeviceLocal = 1 << 8, // 设备本地（高性能）
@@ -280,6 +281,19 @@ namespace crust
       {
         return createBuffer(size,
                             BufferUsage::UniformBuffer | BufferUsage::TransferDst | BufferUsage::HostVisible,
+                            outBuffer);
+      }
+
+      /**
+       * @brief 创建 Indirect Dispatch/Draw Buffer (可从 Host 更新)
+       * @param size Buffer 大小
+       * @param outBuffer 输出 Buffer
+       * @return 操作结果
+       */
+      GpuResult createIndirectBuffer(VkDeviceSize size, GpuBuffer *outBuffer)
+      {
+        return createBuffer(size,
+                            BufferUsage::IndirectBuffer | BufferUsage::TransferDst | BufferUsage::HostVisible,
                             outBuffer);
       }
 
