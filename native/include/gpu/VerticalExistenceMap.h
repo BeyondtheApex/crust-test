@@ -115,9 +115,9 @@ namespace crust
 
     /**
      * @struct Cache2DGrid
-     * @brief 2D 噪声采样网格缓存 (1200 bytes)
+     * @brief 2D 噪声采样网格缓存 (1104 bytes, alignas(16))
      *
-     * 存储 VE 阶段预计算的 12 个 2D 噪声,每个噪声 5×5=25 个采样点。
+     * 存储 VE 阶段预计算的 11 个 2D 噪声,每个噪声 5×5=25 个采样点。
      * 同一列的所有 Section 共享此缓存,避免重复计算。
      *
      * 采样网格对应 density 采样点 (cellWidth=4):
@@ -126,8 +126,8 @@ namespace crust
      * - 总计: 25 个 2D 采样点
      *
      * 噪声类型:
-     * - 0-7: 标准 Overworld 噪声
-     * - 8-11: Large Biomes 变体 (firstOctave = -2, 放大 4 倍)
+     * - 0-6: 标准 Overworld 噪声 (7 个)
+     * - 7-10: Large Biomes 变体 (firstOctave = -2, 放大 4 倍)
      *
      * 数据流: VE(GPU) → Cache2DGrid(CPU) → GPU Pool → Section Shader
      */
@@ -139,17 +139,17 @@ namespace crust
       static constexpr uint32_t POINTS_2D = POINTS_X * POINTS_Z; // 25
 
       /// 噪声类型数量
-      static constexpr uint32_t NUM_STANDARD_NOISES = 8;                             ///< 标准噪声数量
+      static constexpr uint32_t NUM_STANDARD_NOISES = 7;                             ///< 标准噪声数量
       static constexpr uint32_t NUM_LARGE_NOISES = 4;                                ///< Large Biomes 噪声数量
-      static constexpr uint32_t NUM_NOISES = NUM_STANDARD_NOISES + NUM_LARGE_NOISES; // 12
+      static constexpr uint32_t NUM_NOISES = NUM_STANDARD_NOISES + NUM_LARGE_NOISES; // 11
 
       /// 总数据大小 (bytes)
-      static constexpr size_t DATA_SIZE = NUM_NOISES * POINTS_2D * sizeof(float); // 1200
+      static constexpr size_t DATA_SIZE = NUM_NOISES * POINTS_2D * sizeof(float); // 1100
 
       /// 噪声类型索引
       enum NoiseIndex : uint32_t
       {
-        // 标准 Overworld 噪声 (0-7)
+        // 标准 Overworld 噪声 (0-6, 7 个 2D 噪声)
         TEMPERATURE = 0,     ///< 温度 (2D, 用于群系)
         HUMIDITY = 1,        ///< 湿度 (2D, 用于群系)
         CONTINENTALNESS = 2, ///< 大陆性 (2D, 用于群系+地形)
@@ -157,13 +157,12 @@ namespace crust
         RIDGES = 4,          ///< 山脊 (2D, = weirdness, 用于群系)
         SHIFT_X = 5,         ///< 偏移 X (2D, 用于噪声坐标偏移)
         SHIFT_Z = 6,         ///< 偏移 Z (2D, 用于噪声坐标偏移)
-        OFFSET = 7,          ///< 地形偏移 (2D, depth 的 2D 部分)
 
-        // Large Biomes 变体 (8-11, firstOctave = -2)
-        TEMPERATURE_LARGE = 8,      ///< 温度 (Large Biomes)
-        HUMIDITY_LARGE = 9,         ///< 湿度 (Large Biomes)
-        CONTINENTALNESS_LARGE = 10, ///< 大陆性 (Large Biomes)
-        EROSION_LARGE = 11,         ///< 侵蚀 (Large Biomes)
+        // Large Biomes 变体 (7-10, firstOctave = -2)
+        TEMPERATURE_LARGE = 7,     ///< 温度 (Large Biomes)
+        HUMIDITY_LARGE = 8,        ///< 湿度 (Large Biomes)
+        CONTINENTALNESS_LARGE = 9, ///< 大陆性 (Large Biomes)
+        EROSION_LARGE = 10,        ///< 侵蚀 (Large Biomes)
       };
 
       /// 噪声数据: [noiseIndex][pointIndex]
@@ -205,7 +204,7 @@ namespace crust
       }
     };
 
-    static_assert(sizeof(Cache2DGrid) == 1200, "Cache2DGrid must be 1200 bytes (12 noises × 25 points × 4 bytes)");
+    static_assert(sizeof(Cache2DGrid) == 1104, "Cache2DGrid must be 1104 bytes (11 noises × 25 points × 4 bytes, aligned to 16)");
 
     // ============================================================================
     // 完整的垂直存在性数据 (每 Chunk)
@@ -217,25 +216,25 @@ namespace crust
      *
      * VE 阶段输出,包含:
      * - 轻量化 VE 结果 (表面信息等)
-     * - 2D 噪声缓存 (8 种噪声 × 25 采样点)
+     * - 2D 噪声缓存 (7 种噪声 × 25 采样点)
      *
      * 数据流: VE(GPU) → VerticalExistenceData → ChunkColumn → Section 生成
      *
-     * 大小: 864 bytes (16 + 800 + 8 对齐到 64)
+     * 大小: 1184 bytes (16 + 1100 + 8 对齐到 64)
      */
     struct alignas(64) VerticalExistenceData
     {
       /// 轻量化 VE 结果 (16 bytes) - 表面信息
       LightweightVEResult lightweightResult;
 
-      /// 2D 噪声缓存 (1200 bytes) - 预计算的 12 种 2D 噪声 (8 标准 + 4 Large Biomes)
+      /// 2D 噪声缓存 (1104 bytes) - 预计算的 11 种 2D 噪声 (7 标准 + 4 Large Biomes)
       Cache2DGrid cache2dGrid;
 
       /// 是否已计算
       bool computed = false;
 
-      /// 填充到 64 字节边界 (16 + 1200 + 1 = 1217, 对齐到 1280)
-      uint8_t _padding[63];
+      /// 填充到 64 字节边界 (16 + 1104 + 1 = 1121, 对齐到 1152)
+      uint8_t _padding[31];
 
       /// 清空所有数据
       void clear()
@@ -246,7 +245,7 @@ namespace crust
       }
     };
 
-    static_assert(sizeof(VerticalExistenceData) == 1280, "VerticalExistenceData should be 1280 bytes");
+    static_assert(sizeof(VerticalExistenceData) == 1152, "VerticalExistenceData should be 1152 bytes");
 
   } // namespace gpu
 } // namespace crust

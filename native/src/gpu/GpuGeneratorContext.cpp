@@ -142,7 +142,7 @@ namespace crust
 
       // 7. 创建 Region Cache2D Pool
       // 配置: 32 个 Region Slot, 足够覆盖多个批次
-      // 默认 8 个标准噪声类型 (erosion, depth, continentalness, etc.)
+      // 默认 7 个标准噪声类型 (temperature, humidity, continentalness, erosion, ridges, shiftX, shiftZ)
       m_regionCache2dPool = std::make_unique<GpuRegionCache2DPool>();
       if (!m_regionCache2dPool->initialize(32, 0))
       { // 32 slots, 0 custom noises

@@ -24,6 +24,7 @@
 #include "gpu/GpuCache2DPool.h"
 #include "gpu/GpuRegionCache2DPool.h"
 #include "gpu/VerticalExistenceMap.h"
+#include "gpu/IRCacheAnalyzer.h"
 #include "generator/density_ir.h"
 #include "Logger.h"
 
@@ -520,7 +521,7 @@ namespace crust
           crustResult.surfaceSectionY = lightResult.surfaceSectionY;
           crustResult.flags = lightResult.flags;
           crustResult.erosion = veData.cache2dGrid.get(gpu::Cache2DGrid::EROSION, 2, 2);
-          crustResult.depth = veData.cache2dGrid.get(gpu::Cache2DGrid::OFFSET, 2, 2);
+          crustResult.depth = 0.0f; // depth 是 3D 函数，无法在 2D VE 阶段缓存
           crustResult.reserved = 0;
 
           pushVEResult(crustResult);
@@ -695,32 +696,65 @@ namespace crust
 
     try
     {
+      // 1. 创建并运行 IRCacheAnalyzer (分析所有 VE IR)
+      cacheAnalyzer_ = std::make_unique<gpu::IRCacheAnalyzer>();
+
+      // 构建 IRSet 用于分析
+      // veIRs_ 索引现在与 IRType 枚举直接对应 (0-15)
+      // 这是因为我们更新了 IRType 枚举以匹配 Java VEIRType
+      gpu::IRSet irSet;
+
+      for (size_t i = 0; i < VE_IR_COUNT && i < static_cast<size_t>(gpu::IRType::FinalDensity); ++i)
+      {
+        if (veIRs_[i])
+        {
+          irSet.set(static_cast<gpu::IRType>(i), veIRs_[i].get());
+        }
+      }
+      // 添加主密度 IR (如果有)
+      if (densityIR_)
+      {
+        irSet.set(gpu::IRType::FinalDensity, densityIR_.get());
+      }
+
+      // 运行分析
+      cacheAnalyzer_->analyze(irSet);
+
+      LOG_INFO(LOG_CAT, "IRCacheAnalyzer completed: %u custom Cache2D entries",
+               static_cast<uint32_t>(cacheAnalyzer_->getCache2DResult().customEntries.size()));
+
+      // 2. 创建 VE Executor
       veGpuExecutor_ = std::make_unique<gpu::VerticalExistenceGpuExecutor>();
 
-      // 配置 VE 执行器
+      // 3. 设置缓存分析结果 (必须在 initialize() 之前)
+      veGpuExecutor_->setCacheAnalysis(&cacheAnalyzer_->getCache2DResult(), irSet);
+
+      // 4. 配置 VE 执行器
       gpu::VerticalExistenceExecutorConfig config;
       config.minWorldY = -64; // 1.18+ 默认
       config.maxWorldY = 320; // 1.18+ 默认
       config.seaLevel = 63;
       config.maxBatchSize = 64;
 
-      // 收集 VE IR 指针
+      // 5. 收集 VE IR 指针
       const generator::DensityIR *veIRs[gpu::VerticalExistenceGpuExecutor::IR_COUNT];
       for (size_t i = 0; i < VE_IR_COUNT; ++i)
       {
         veIRs[i] = veIRs_[i].get();
       }
 
+      // 6. 初始化 VE Executor
       auto result = veGpuExecutor_->initialize(veIRs, config);
       if (result != gpu::GpuResult::Success)
       {
         LOG_ERROR(LOG_CAT, "VE GPU Executor initialization failed: %d",
                   static_cast<int>(result));
         veGpuExecutor_.reset();
+        cacheAnalyzer_.reset();
         return false;
       }
 
-      // 初始化 Region Cache2D Pool (新 Region 模式)
+      // 7. 初始化 Region Cache2D Pool (新 Region 模式)
       // 从 VE Executor 获取自定义噪声数量
       uint32_t customNoiseCount = veGpuExecutor_->getCustomCache2DCount();
       regionCache2DPool_ = std::make_unique<gpu::GpuRegionCache2DPool>();
@@ -729,12 +763,13 @@ namespace crust
         LOG_ERROR(LOG_CAT, "Failed to initialize GpuRegionCache2DPool for world %d", worldId_);
         regionCache2DPool_.reset();
         veGpuExecutor_.reset();
+        cacheAnalyzer_.reset();
         return false;
       }
       LOG_INFO(LOG_CAT, "GpuRegionCache2DPool initialized for world %d (capacity=%u, customNoises=%u)",
                worldId_, gpu::REGION_POOL_DEFAULT_CAPACITY, customNoiseCount);
 
-      // 绑定 Region Pool 到 VE Executor
+      // 8. 绑定 Region Pool 到 VE Executor
       veGpuExecutor_->setRegionCache2DPool(regionCache2DPool_.get());
 
       veGpuExecutorInitialized_ = true;
@@ -745,6 +780,7 @@ namespace crust
     {
       LOG_ERROR(LOG_CAT, "Exception initializing VE GPU Executor: %s", e.what());
       veGpuExecutor_.reset();
+      cacheAnalyzer_.reset();
       return false;
     }
   }
@@ -766,8 +802,36 @@ namespace crust
 
     try
     {
-      // 1. 首先初始化 SectionGpuExecutor (编译 IR 以获取 customCache2dCount)
+      // 确保 VE Executor 已初始化 (提供 IRCacheAnalyzer)
+      if (!veGpuExecutorInitialized_ || !cacheAnalyzer_)
+      {
+        LOG_ERROR(LOG_CAT, "VE GPU Executor must be initialized first (provides IRCacheAnalyzer)");
+        return false;
+      }
+
+      // 1. 创建 SectionGpuExecutor
       sectionGpuExecutor_ = std::make_unique<gpu::SectionGpuExecutor>();
+
+      // 设置 Aquifer/OreVein IR (如果有) - 必须在 setCacheAnalysis 之前
+      // VE IR 索引: 9=lava, 10=floodedness, 11=barrier, 12=fluidSpread
+      //            13=veinToggle, 14=veinRidged, 15=veinGap
+      const generator::DensityIR *aquiferIRs[4] = {
+          veIRs_[11].get(), // barrier (IR 11)
+          veIRs_[10].get(), // floodedness (IR 10)
+          veIRs_[12].get(), // fluidSpread (IR 12)
+          veIRs_[9].get()   // lava (IR 9)
+      };
+      const generator::DensityIR *oreVeinIRs[3] = {
+          veIRs_[13].get(), // veinToggle (IR 13)
+          veIRs_[14].get(), // veinRidged (IR 14)
+          veIRs_[15].get()  // veinGap (IR 15)
+      };
+      sectionGpuExecutor_->setAquiferOreVeinIRs(aquiferIRs, oreVeinIRs);
+
+      // 2. 设置 IRCacheAnalyzer (必须在 initialize 之前！)
+      // 这确保 Section 阶段使用与 VE 相同的数据合并顺序
+      sectionGpuExecutor_->setCacheAnalysis(cacheAnalyzer_.get());
+      LOG_INFO(LOG_CAT, "IRCacheAnalyzer bound to SectionGpuExecutor (unified data merging)");
 
       // 配置 Section 执行器
       gpu::SectionGpuExecutorConfig config;
@@ -779,6 +843,7 @@ namespace crust
       config.densityCellHeight = 8;
       config.biomeSampleStep = 4;
 
+      // 3. 初始化 SectionGpuExecutor
       auto result = sectionGpuExecutor_->initialize(*densityIR_, config);
       if (result != gpu::GpuResult::Success)
       {
@@ -788,7 +853,7 @@ namespace crust
         return false;
       }
 
-      // 2. 从编译结果获取自定义噪声数量，创建 GpuCache2DPool
+      // 4. 从编译结果获取自定义噪声数量，创建 GpuCache2DPool
       uint32_t customNoiseCount = sectionGpuExecutor_->getCustomCache2DCount();
       if (!cache2DPool_)
       {
@@ -804,25 +869,16 @@ namespace crust
                  worldId_, gpu::CACHE2D_POOL_DEFAULT_CAPACITY, customNoiseCount);
       }
 
-      // 3. 设置 Cache2DPool 给 SectionGpuExecutor
+      // 5. 设置 Cache2DPool 给 SectionGpuExecutor
       sectionGpuExecutor_->setCache2DPool(cache2DPool_.get());
       LOG_INFO(LOG_CAT, "Cache2DPool bound to SectionGpuExecutor for world %d", worldId_);
 
-      // 设置 Aquifer/OreVein IR (如果有)
-      // VE IR 索引: 9=lava, 10=floodedness, 11=barrier, 12=fluidSpread
-      //            13=veinToggle, 14=veinRidged, 15=veinGap
-      const generator::DensityIR *aquiferIRs[4] = {
-          veIRs_[11].get(), // barrier (IR 11)
-          veIRs_[10].get(), // floodedness (IR 10)
-          veIRs_[12].get(), // fluidSpread (IR 12)
-          veIRs_[9].get()   // lava (IR 9)
-      };
-      const generator::DensityIR *oreVeinIRs[3] = {
-          veIRs_[13].get(), // veinToggle (IR 13)
-          veIRs_[14].get(), // veinRidged (IR 14)
-          veIRs_[15].get()  // veinGap (IR 15)
-      };
-      sectionGpuExecutor_->setAquiferOreVeinIRs(aquiferIRs, oreVeinIRs);
+      // 6. 设置 Region Cache2D Pool 给 SectionGpuExecutor (用于 Phase1 Interp 读取 VE 预计算的数据)
+      if (regionCache2DPool_)
+      {
+        sectionGpuExecutor_->setRegionCache2DPool(regionCache2DPool_.get());
+        LOG_INFO(LOG_CAT, "RegionCache2DPool bound to SectionGpuExecutor for Phase1 Interp");
+      }
 
       // 初始化 Section 批处理队列 (新设计)
       sectionBatchQueue_ = std::make_unique<gpu::SectionBatchQueue>(worldId_, 512);
@@ -888,24 +944,25 @@ namespace crust
       return false;
     }
 
-    // IR 名称数组 (与 CrustVEIRType 对应)
+    // IR 名称数组 (与 Java CrustWorld.VEIRType 对应)
+    // 注意: 这必须与 Java 端的 VEIRType 枚举顺序完全一致！
     static const char *irNames[] = {
-        "temperature",     // 0
-        "humidity",        // 1
-        "continentalness", // 2
-        "erosion",         // 3
-        "ridges",          // 4
-        "shift_x",         // 5
-        "shift_z",         // 6
-        "offset",          // 7
-        "initialDensity",  // 8
-        "lavaNoise",       // 9
-        "floodedness",     // 10
-        "barrierNoise",    // 11
-        "fluidSpread",     // 12
-        "veinToggle",      // 13
-        "veinRidged",      // 14
-        "veinGap"          // 15
+        "temperature",             // 0: TEMPERATURE
+        "humidity",                // 1: HUMIDITY (= vegetation)
+        "continentalness",         // 2: CONTINENTALNESS
+        "erosion",                 // 3: EROSION
+        "ridges",                  // 4: RIDGES
+        "shift_x",                 // 5: SHIFT_X
+        "shift_z",                 // 6: SHIFT_Z
+        "preliminarySurfaceLevel", // 7: INITIAL_DENSITY (实际是 preliminarySurfaceLevel)
+        "lavaNoise",               // 8: LAVA_NOISE
+        "floodedness",             // 9: FLOODEDNESS
+        "barrierNoise",            // 10: BARRIER_NOISE
+        "fluidSpread",             // 11: FLUID_SPREAD
+        "veinToggle",              // 12: VEIN_TOGGLE
+        "veinRidged",              // 13: VEIN_RIDGED
+        "veinGap",                 // 14: VEIN_GAP
+        "finalDensity"             // 15: FINAL_DENSITY
     };
     const char *irName = (irType >= 0 && irType < 16) ? irNames[irType] : "unknown";
 

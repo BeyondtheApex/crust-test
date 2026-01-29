@@ -331,12 +331,17 @@ namespace crust
 
     /**
      * 获取 VE 预计算的 depth 值（Chunk 中心点）
-     * @return depth 值（从 OFFSET 噪声读取）
+     *
+     * 注意: depth 是 3D 函数 (包含 yClampedGradient)，无法在 2D VE 阶段正确计算。
+     * 此函数保留以保持 API 兼容性，但始终返回 0.0f。
+     * Deep Dark 检测应依赖 isDeepDarkRegion() 或在 Section 生成时进行。
+     *
+     * @return 始终返回 0.0f (已弃用)
      */
     float getVEDepth() const
     {
-      // 从 cache2dGrid_ 读取中心点 (2,2) 的 OFFSET 噪声
-      return cache2dGrid_.get(gpu::Cache2DGrid::OFFSET, 2, 2);
+      // depth 是 3D 函数，无法在 2D VE 阶段缓存
+      return 0.0f;
     }
 
     /**
@@ -753,12 +758,12 @@ namespace crust
     //     使用 veResult_.isValid() 判断是否已计算
     gpu::LightweightVEResult veResult_; // 16 bytes
 
-    // 7.5 2D 噪声采样网格缓存 (1200 bytes)
-    //     存储 VE 阶段预计算的 12 个 2D 噪声的 5×5 采样网格
-    //     包含 8 种标准噪声 + 4 种 Large Biomes 噪声
+    // 7.5 2D 噪声采样网格缓存 (1104 bytes)
+    //     存储 VE 阶段预计算的 11 个 2D 噪声的 5×5 采样网格
+    //     包含 7 种标准噪声 + 4 种 Large Biomes 噪声
     //     同一列的所有 Section 共享此缓存
     //     用于 GPU Section 生成时避免重复计算 2D 噪声
-    gpu::Cache2DGrid cache2dGrid_; // 1200 bytes
+    gpu::Cache2DGrid cache2dGrid_; // 1104 bytes (alignas(16))
 
     // 7.6 GPU 缓存槽位 (-1 表示未分配)
     //     当 Section 生成时,如果 gpuCacheSlot_ != -1,直接使用

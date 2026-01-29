@@ -173,7 +173,7 @@ public class DirectNbtSerializer {
     // ========================================================================
     
     private void writeCompoundContent(CompoundTag tag) {
-        for (String key : tag.getAllKeys()) {
+        for (String key : tag.keySet()) {  // MC 1.21.11: getAllKeys() -> keySet()
             Tag child = tag.get(key);
             if (child != null) {
                 writeNamedTag(key, child);
@@ -191,14 +191,14 @@ public class DirectNbtSerializer {
     
     private void writeTagPayload(Tag tag) {
         switch (tag) {
-            case ByteTag bt -> writeByte(bt.getAsByte());
-            case ShortTag st -> writeShort(st.getAsShort());
-            case IntTag it -> writeInt(it.getAsInt());
-            case LongTag lt -> writeLong(lt.getAsLong());
-            case FloatTag ft -> writeFloat(ft.getAsFloat());
-            case DoubleTag dt -> writeDouble(dt.getAsDouble());
+            case ByteTag bt -> writeByte(bt.byteValue());  // MC 1.21.11: getAsByte() -> byteValue()
+            case ShortTag st -> writeShort(st.shortValue());  // MC 1.21.11: getAsShort() -> shortValue()
+            case IntTag it -> writeInt(it.intValue());  // MC 1.21.11: getAsInt() -> intValue()
+            case LongTag lt -> writeLong(lt.longValue());  // MC 1.21.11: getAsLong() -> longValue()
+            case FloatTag ft -> writeFloat(ft.floatValue());  // MC 1.21.11: getAsFloat() -> floatValue()
+            case DoubleTag dt -> writeDouble(dt.doubleValue());  // MC 1.21.11: getAsDouble() -> doubleValue()
             case ByteArrayTag bat -> writeByteArray(bat);
-            case StringTag strt -> writeString(strt.getAsString());
+            case StringTag strt -> writeString(strt.value());  // MC 1.21.11: record accessor
             case ListTag listt -> writeList(listt);
             case CompoundTag ct -> writeCompoundContent(ct);
             case IntArrayTag iat -> writeIntArray(iat);
@@ -277,7 +277,7 @@ public class DirectNbtSerializer {
             case FloatTag ignored -> 4;
             case DoubleTag ignored -> 8;
             case ByteArrayTag bat -> 4 + bat.size();
-            case StringTag st -> 2 + st.getAsString().getBytes(StandardCharsets.UTF_8).length;
+            case StringTag st -> 2 + st.value().getBytes(StandardCharsets.UTF_8).length;  // MC 1.21.11: record accessor
             case ListTag lt -> {
                 int size = 5;  // type + length
                 for (Tag t : lt) {
@@ -287,7 +287,7 @@ public class DirectNbtSerializer {
             }
             case CompoundTag ct -> {
                 int size = 1;  // TAG_END
-                for (String key : ct.getAllKeys()) {
+                for (String key : ct.keySet()) {  // MC 1.21.11: getAllKeys() -> keySet()
                     Tag child = ct.get(key);
                     if (child != null) {
                         size += 3 + key.getBytes(StandardCharsets.UTF_8).length + estimateTagSize(child);

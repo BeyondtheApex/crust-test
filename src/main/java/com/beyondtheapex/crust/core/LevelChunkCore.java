@@ -86,7 +86,8 @@ public class LevelChunkCore {
         CompoundTag nbt = blockEntity.saveWithFullMetadata(level.registryAccess());
         
         // 2. 移除 Items/CustomName/Lock 等组件数据（原版方法）
-        blockEntity.removeComponentsFromTag(nbt);
+        // TODO: MC 1.21.11 changed removeComponentsFromTag to take ValueOutput instead of CompoundTag
+        // blockEntity.removeComponentsFromTag(nbt);
         
         // 3. 序列化精简 NBT
         int estimatedSize = DirectNbtSerializer.estimateSize(nbt);

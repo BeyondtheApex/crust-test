@@ -88,8 +88,9 @@ namespace crust
       m_initialized = true;
       GPU_LOG_INFO("[RegionCache2DPool] Initialized: {} slots × {} bytes/slot (8+{} noises), total {:.2f} MB",
                    capacity, m_slotSize, m_customNoiseCount, bufferSize / (1024.0 * 1024.0));
-      GPU_LOG_INFO("[RegionCache2DPool]   Per-region: {} Chunks × {} floats/Chunk + {} surfaceHeights",
-                   CHUNKS_PER_REGION, calcChunkCache2DFloats(m_customNoiseCount), SURFACE_HEIGHTS_PER_REGION);
+      GPU_LOG_INFO("[RegionCache2DPool]   Per-region: {} Chunks × {} floats/Chunk + {} surfaceHeights + {} skipSamplingY",
+                   CHUNKS_PER_REGION, calcChunkCache2DFloats(m_customNoiseCount),
+                   SURFACE_HEIGHTS_PER_REGION, SKIP_SAMPLING_Y_PER_REGION);
 
       return true;
     }
@@ -154,6 +155,9 @@ namespace crust
       // 设置槽位信息
       SlotInfo &info = m_slots[slot];
       info.pos = regionPos;
+
+      // 初始化 skipSamplingAboveY 为 UNCOMPUTED
+      initSlotSkipSamplingY(slot);
 
       // 添加到 LRU 队列
       m_lruQueue.push_front(slot);
@@ -238,6 +242,66 @@ namespace crust
         return nullptr;
       }
       return static_cast<char *>(m_mappedData) + slot * m_slotSize;
+    }
+
+    // ============================================================================
+    // skipSamplingAboveY 操作
+    // ============================================================================
+
+    void GpuRegionCache2DPool::initSlotSkipSamplingY(uint32_t slot)
+    {
+      if (!m_initialized || slot >= m_capacity || !m_mappedData)
+      {
+        return;
+      }
+
+      // 获取 skipSamplingAboveY 数组在 Slot 内的起始地址
+      char *slotBase = static_cast<char *>(m_mappedData) + slot * m_slotSize;
+      int32_t *skipYArray = reinterpret_cast<int32_t *>(slotBase + getSkipSamplingYOffset());
+
+      // 将所有 16 个值设为 UNCOMPUTED
+      for (uint32_t i = 0; i < SKIP_SAMPLING_Y_PER_REGION; ++i)
+      {
+        skipYArray[i] = SKIP_SAMPLING_Y_UNCOMPUTED;
+      }
+    }
+
+    int32_t GpuRegionCache2DPool::getChunkSkipSamplingY(uint32_t slot, int32_t localX, int32_t localZ) const
+    {
+      if (!m_initialized || slot >= m_capacity || !m_mappedData)
+      {
+        return SKIP_SAMPLING_Y_UNCOMPUTED;
+      }
+
+      if (localX < 0 || localX >= REGION_SIZE || localZ < 0 || localZ >= REGION_SIZE)
+      {
+        return SKIP_SAMPLING_Y_UNCOMPUTED;
+      }
+
+      const char *slotBase = static_cast<const char *>(m_mappedData) + slot * m_slotSize;
+      const int32_t *skipYArray = reinterpret_cast<const int32_t *>(slotBase + calcSkipSamplingYOffset(m_customNoiseCount));
+      uint32_t chunkIdx = localZ * REGION_SIZE + localX;
+
+      return skipYArray[chunkIdx];
+    }
+
+    void GpuRegionCache2DPool::setChunkSkipSamplingY(uint32_t slot, int32_t localX, int32_t localZ, int32_t value)
+    {
+      if (!m_initialized || slot >= m_capacity || !m_mappedData)
+      {
+        return;
+      }
+
+      if (localX < 0 || localX >= REGION_SIZE || localZ < 0 || localZ >= REGION_SIZE)
+      {
+        return;
+      }
+
+      char *slotBase = static_cast<char *>(m_mappedData) + slot * m_slotSize;
+      int32_t *skipYArray = reinterpret_cast<int32_t *>(slotBase + calcSkipSamplingYOffset(m_customNoiseCount));
+      uint32_t chunkIdx = localZ * REGION_SIZE + localX;
+
+      skipYArray[chunkIdx] = value;
     }
 
   } // namespace gpu

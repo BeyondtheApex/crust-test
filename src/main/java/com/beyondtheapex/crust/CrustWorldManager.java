@@ -145,7 +145,7 @@ public class CrustWorldManager {
         }
         
         LOGGER.info("[Crust] Registered world: {} -> worldId={} (client={})", 
-            level.dimension().location(), worldId, isClient);
+            level.dimension().identifier(), worldId, isClient);
         
         return worldId;
     }
@@ -160,16 +160,16 @@ public class CrustWorldManager {
                 net.minecraft.world.level.storage.LevelResource.ROOT);
             Path dimensionPath = level.dimension() == Level.OVERWORLD 
                 ? worldPath 
-                : worldPath.resolve(level.dimension().location().getNamespace())
-                          .resolve(level.dimension().location().getPath());
+                : worldPath.resolve(level.dimension().identifier().getNamespace())
+                          .resolve(level.dimension().identifier().getPath());
             Path regionPath = dimensionPath.resolve("crust");
             
             // 确保目录存在
             java.nio.file.Files.createDirectories(regionPath);
             
             // 获取 Y 范围 (section 坐标)
-            int minSectionY = level.getMinSection();
-            int maxSectionY = level.getMaxSection() - 1;  // getMaxSection 返回 exclusive
+            int minSectionY = level.getMinSectionY();
+            int maxSectionY = level.getMaxSectionY();  // getMaxSectionY 返回 inclusive
             
             CrustRegionManager manager = new CrustRegionManager(
                 regionPath.toString(), 
@@ -238,7 +238,7 @@ public class CrustWorldManager {
             
             CrustWorld.destroyWorld(worldId);
             LOGGER.info("[Crust] Unregistered world: {} (worldId={})", 
-                level.dimension().location(), worldId);
+                level.dimension().identifier(), worldId);
         }
     }
     

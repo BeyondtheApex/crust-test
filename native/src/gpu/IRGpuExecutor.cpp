@@ -558,8 +558,8 @@ namespace crust
       }
 
       // 上传 Cache2DLayout UBO (Host Visible)
-      // 使用 12 个内置噪声 (8 标准 + 4 Large Biomes) 与 Region Pool 布局匹配
-      uint32_t cache2dLayout[4] = {12, 0, 300, 0}; // fixedNoiseCount=12, customNoiseCount=0, totalFloatsPerSlot=300, pad
+      // 使用 11 个内置噪声 (7 标准 + 4 Large Biomes) 与 Region Pool 布局匹配
+      uint32_t cache2dLayout[4] = {11, 0, 275, 0}; // fixedNoiseCount=11, customNoiseCount=0, totalFloatsPerSlot=275, pad
       void *mappedCache2DLayout = resourceSystem.mapBuffer(m_cache2DLayoutUBO);
       if (mappedCache2DLayout)
       {
@@ -938,7 +938,7 @@ namespace crust
       m_pushConstants.absFracX = 0.0f;
       m_pushConstants.absFracY = 0.0f;
       m_pushConstants.absFracZ = 0.0f;
-      m_pushConstants.chunkLocalIdx = 0.0f; // Region 内 Chunk 索引 (0-8)
+      m_pushConstants.chunkLocalIdx = 0.0f; // Region 内 Chunk 索引 (0-15)
 
       // 输出信息
       m_pushConstants.outputSectionIndex = 0; // 单点测试时总是输出到索引 0

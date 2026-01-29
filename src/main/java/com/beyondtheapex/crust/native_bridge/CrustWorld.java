@@ -168,14 +168,14 @@ public class CrustWorld {
     /**
      * VE IR 类型枚举 - 与 C++ 端 CrustVEIRType 对应
      * 
-     * 8 个 2D 噪声用于 Cache2DGrid:
-     * - TEMPERATURE(0) ~ OFFSET(7)
+     * 7 个 2D 噪声用于 Cache2DGrid:
+     * - TEMPERATURE(0) ~ SHIFT_Z(6)
      * 
      * 3 个其他 IR:
-     * - INITIAL_DENSITY(8), LAVA_NOISE(9), FLOODEDNESS(10)
+     * - INITIAL_DENSITY(7), LAVA_NOISE(8), FLOODEDNESS(9)
      */
     public enum VEIRType {
-        // 2D 噪声 (0-7, 与 Cache2DGrid::NoiseIndex 对应)
+        // 2D 噪声 (0-6, 与 Cache2DGrid::NoiseIndex 对应)
         TEMPERATURE(0),
         HUMIDITY(1),           // = vegetation
         CONTINENTALNESS(2),
@@ -183,17 +183,16 @@ public class CrustWorld {
         RIDGES(4),
         SHIFT_X(5),
         SHIFT_Z(6),
-        OFFSET(7),             // = depth 的 2D 部分
-        // 其他 IR (8+)
-        INITIAL_DENSITY(8),
-        LAVA_NOISE(9),
-        FLOODEDNESS(10);
+        // 其他 IR (7+)
+        INITIAL_DENSITY(7),
+        LAVA_NOISE(8),
+        FLOODEDNESS(9);
         
         public final int value;
         VEIRType(int value) { this.value = value; }
         
-        public static final int COUNT = 11;
-        public static final int COUNT_2D = 8;
+        public static final int COUNT = 10;
+        public static final int COUNT_2D = 7;
     }
     
     /**

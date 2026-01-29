@@ -156,14 +156,14 @@ namespace crust
       /**
        * @brief 初始化 (使用完整的 VE IR 数组)
        * @param ir 编译后的主密度函数 IR (用于 Section 生成)
-       * @param veIRs VE 专用 IR 数组，包含 VerticalExistenceGpuExecutor::IR_COUNT (11) 个 IR:
-       *   - [0-7]: 8 个 2D 噪声 (TEMPERATURE, HUMIDITY, CONTINENTALNESS, EROSION, RIDGES, SHIFT_X, SHIFT_Z, OFFSET)
-       *   - [8]: initialDensity (3D, 用于表面高度估算)
-       *   - [9]: lavaNoise (保留)
-       *   - [10]: floodedness (保留)
+       * @param veIRs VE 专用 IR 数组，包含 VerticalExistenceGpuExecutor::IR_COUNT (10) 个 IR:
+       *   - [0-6]: 7 个 2D 噪声 (TEMPERATURE, HUMIDITY, CONTINENTALNESS, EROSION, RIDGES, SHIFT_X, SHIFT_Z)
+       *   - [7]: initialDensity (3D, 用于表面高度估算)
+       *   - [8]: lavaNoise (保留)
+       *   - [9]: floodedness (保留)
        * @return 操作结果
        */
-      GpuResult initialize(const generator::DensityIR &ir, const generator::DensityIR *veIRs[11]);
+      GpuResult initialize(const generator::DensityIR &ir, const generator::DensityIR *veIRs[10]);
 
       /**
        * @brief 关闭并释放资源

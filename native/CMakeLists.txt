@@ -433,6 +433,7 @@ if(USE_VULKAN AND Vulkan_FOUND)
         src/gpu/ir_plugin.cpp
         src/gpu/sampling_config.cpp
         src/gpu/gpu_data_packer.cpp
+        src/gpu/IRCacheAnalyzer.cpp
         src/gpu/IRGpuExecutor.cpp
         src/gpu/PerlinSimplexGpuExecutor.cpp
         src/gpu/biome_bvh.cpp

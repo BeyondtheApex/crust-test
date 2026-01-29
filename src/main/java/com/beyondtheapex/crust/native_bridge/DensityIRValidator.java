@@ -6,7 +6,7 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
@@ -1452,7 +1452,8 @@ public class DensityIRValidator {
         validateFunctionComprehensive("erosion", router.erosion());
         validateFunctionComprehensive("depth", router.depth());
         validateFunctionComprehensive("ridges", router.ridges());
-        validateFunctionComprehensive("initialDensityWithoutJaggedness", router.initialDensityWithoutJaggedness());
+        // MC 1.21.11: initialDensityWithoutJaggedness -> preliminarySurfaceLevel
+        validateFunctionComprehensive("preliminarySurfaceLevel", router.preliminarySurfaceLevel());
         validateFunctionComprehensive("finalDensity", router.finalDensity());
         validateFunctionComprehensive("veinToggle", router.veinToggle());
         validateFunctionComprehensive("veinRidged", router.veinRidged());
@@ -1699,7 +1700,8 @@ public class DensityIRValidator {
         
         try {
             // 获取 RandomState 以创建 PerlinSimplexNoise
-            var overworldKey = ResourceKey.create(Registries.DIMENSION, ResourceLocation.withDefaultNamespace("overworld"));
+            // MC 1.21.11: ResourceLocation -> Identifier
+            var overworldKey = ResourceKey.create(Registries.DIMENSION, Identifier.withDefaultNamespace("overworld"));
             var level = server.getLevel(overworldKey);
             if (level == null) {
                 LOGGER.warn("  Overworld not found, skipping PerlinSimplexNoise test");
@@ -2082,7 +2084,8 @@ public class DensityIRValidator {
                 }
                 
                 // 获取 biome 注册表
-                Registry<Biome> biomeRegistry = level.registryAccess().registryOrThrow(Registries.BIOME);
+                // MC 1.21.11: registryOrThrow -> lookupOrThrow
+                Registry<Biome> biomeRegistry = level.registryAccess().lookupOrThrow(Registries.BIOME);
                 
                 // 获取 ParameterList 用于查找 biome
                 Climate.ParameterList<Holder<Biome>> parameterList = 

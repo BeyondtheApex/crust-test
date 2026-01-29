@@ -6,21 +6,21 @@
  * 设计原理
  * =============================================================================
  *
- * 使用 Region (3×3 Chunk) 为单位管理 2D 噪声和表面高度数据:
+ * 使用 Region (4×4 Chunk) 为单位管理 2D 噪声和表面高度数据:
  *
  * 1. **Region 定义**:
- *    - 1 Region = 3×3 = 9 Chunks (对齐到世界网格)
- *    - regionX = floorDiv(chunkX, 3)
- *    - regionZ = floorDiv(chunkZ, 3)
+ *    - 1 Region = 4×4 = 16 Chunks (对齐到世界网格)
+ *    - regionX = floorDiv(chunkX, 4)
+ *    - regionZ = floorDiv(chunkZ, 4)
  *
  * 2. **Slot 内容** (每 Region):
- *    - 9 Chunks × (8+N) 噪声 × 25 采样点 = 7,200+ bytes
- *    - 9 Chunks × 16 表面高度 (4×4 QuartPos) = 576 bytes (int16)
+ *    - 16 Chunks × (7+N) 噪声 × 25 采样点 = 11,200+ bytes
+ *    - 16 Chunks × 16 表面高度 (4×4 QuartPos) = 512 bytes (int16)
  *
  * 3. **优势**:
- *    - Section 生成最多需要 4 个 Region Slot
+ *    - Aquifer dx∈[-3,+1] 访问范围只需最多 2×2=4 个 Region Slot
  *    - 邻居数据查找是简单数组索引
- *    - VE 一次处理 9 Chunks，高效批处理
+ *    - VE 一次处理 16 Chunks，高效批处理
  *
  * =============================================================================
  * GPU 内存布局
@@ -28,8 +28,8 @@
  *
  * RegionSlot (SSBO):
  * ┌─────────────────────────────────────────────────────────────────────┐
- * │ Chunk[0,0] Cache2D │ Chunk[1,0] │ ... │ Chunk[2,2] │ SurfaceHeights │
- * │   (8+N)×25 floats  │            │     │            │  9×16 int16    │
+ * │ Chunk[0,0] Cache2D │ Chunk[1,0] │ ... │ Chunk[3,3] │ SurfaceHeights │
+ * │   (7+N)×25 floats  │            │     │            │  16×16 int16   │
  * └─────────────────────────────────────────────────────────────────────┘
  *
  * =============================================================================
@@ -59,28 +59,29 @@ namespace crust
     // Region 常量
     // ============================================================================
 
-    /// Region 边长 (3 Chunks)
-    constexpr int32_t REGION_SIZE = 3;
+    /// Region 边长 (4 Chunks)
+    /// 改为 4 以支持 Aquifer dx∈[-3,+1] 的访问范围，最多只需 2×2=4 个 regions
+    constexpr int32_t REGION_SIZE = 4;
 
-    /// Region 内 Chunk 数量 (3×3 = 9)
+    /// Region 内 Chunk 数量 (4×4 = 16)
     constexpr uint32_t CHUNKS_PER_REGION = REGION_SIZE * REGION_SIZE;
 
     /// 每 Chunk 的表面高度采样点 (4×4 QuartPos)
     constexpr uint32_t SURFACE_HEIGHTS_PER_CHUNK = 16;
 
-    /// Region 内总表面高度数 (9 × 16 = 144)
+    /// Region 内总表面高度数 (16 × 16 = 256)
     constexpr uint32_t SURFACE_HEIGHTS_PER_REGION = CHUNKS_PER_REGION * SURFACE_HEIGHTS_PER_CHUNK;
 
-    /// 默认 Region 池容量 (512 Regions = 4608 Chunks)
+    /// 默认 Region 池容量 (512 Regions = 8192 Chunks)
     constexpr uint32_t REGION_POOL_DEFAULT_CAPACITY = 512;
 
-    /// 标准 2D 噪声数量 (8: temperature, humidity, continentalness, erosion, ridges, shift_x, shift_z, offset)
-    constexpr uint32_t REGION_CACHE2D_STANDARD_NOISE_COUNT = 8;
+    /// 标准 2D 噪声数量 (7: temperature, humidity, continentalness, erosion, ridges, shift_x, shift_z)
+    constexpr uint32_t REGION_CACHE2D_STANDARD_NOISE_COUNT = 7;
 
     /// Large Biomes 2D 噪声数量 (4: temperature_large, humidity_large, continentalness_large, erosion_large)
     constexpr uint32_t REGION_CACHE2D_LARGE_NOISE_COUNT = 4;
 
-    /// 内置 2D 噪声总数 (12 = 8 标准 + 4 Large Biomes)
+    /// 内置 2D 噪声总数 (11 = 7 标准 + 4 Large Biomes)
     constexpr uint32_t REGION_CACHE2D_BUILTIN_NOISE_COUNT = REGION_CACHE2D_STANDARD_NOISE_COUNT + REGION_CACHE2D_LARGE_NOISE_COUNT;
 
     /// 每噪声采样点数 (5×5 = 25)
@@ -88,6 +89,15 @@ namespace crust
 
     /// 无效 Region Slot
     constexpr uint32_t REGION_INVALID_SLOT = 0xFFFFFFFF;
+
+    /// 每 Chunk 的 skipSamplingAboveY 数据大小 (1 int32_t)
+    constexpr uint32_t SKIP_SAMPLING_Y_PER_CHUNK = 1;
+
+    /// Region 内 skipSamplingAboveY 总数 (16 int32_t)
+    constexpr uint32_t SKIP_SAMPLING_Y_PER_REGION = CHUNKS_PER_REGION * SKIP_SAMPLING_Y_PER_CHUNK;
+
+    /// skipSamplingAboveY 未计算标志值 (INT32_MIN)
+    constexpr int32_t SKIP_SAMPLING_Y_UNCOMPUTED = INT32_MIN;
 
     // ============================================================================
     // Region 坐标
@@ -168,10 +178,10 @@ namespace crust
       int32_t coarseSurfaceY; ///< 粗粒度表面 Y (从 VE 获取)
 
       // Chunk 坐标 (16 bytes)
-      int32_t currentChunkX; ///< 当前 Chunk X 坐标
-      int32_t currentChunkZ; ///< 当前 Chunk Z 坐标
-      uint32_t sectionIndex; ///< 批处理中的 Section 索引
-      uint32_t _pad0;        ///< 对齐
+      int32_t currentChunkX;  ///< 当前 Chunk X 坐标
+      int32_t currentChunkZ;  ///< 当前 Chunk Z 坐标
+      uint32_t sectionIndex;  ///< 批处理中的 Section 索引
+      uint32_t columnSlotIdx; ///< Column 在批次中的槽位索引 (用於 Interp Cache 讀取)
 
       // Region Pool 访问参数 (48 bytes)
       int32_t regionSlots[4];      ///< 4 个 Region Slot 索引, -1 表示无效
@@ -195,19 +205,29 @@ namespace crust
     // ============================================================================
 
     /// 计算单个 Chunk 的 Cache2D 数据大小 (floats)
-    /// 包含 12 个内置噪声 (8 标准 + 4 Large Biomes) + 自定义噪声
+    /// 包含 11 个内置噪声 (7 标准 + 4 Large Biomes) + 自定义噪声
     inline constexpr uint32_t calcChunkCache2DFloats(uint32_t customNoiseCount)
     {
       return (REGION_CACHE2D_BUILTIN_NOISE_COUNT + customNoiseCount) * REGION_CACHE2D_POINTS_PER_NOISE;
     }
 
     /// 计算 Region Slot 大小 (bytes)
-    /// = 9 Chunks × (12+N) × 25 floats × 4 + 144 × 2 bytes (表面高度)
+    /// = 16 Chunks × (11+N) × 25 floats × 4 + 256 × 2 bytes (表面高度) + 16 × 4 bytes (skipSamplingAboveY)
     inline constexpr size_t calcRegionSlotSize(uint32_t customNoiseCount)
     {
       size_t cache2dSize = CHUNKS_PER_REGION * calcChunkCache2DFloats(customNoiseCount) * sizeof(float);
       size_t surfaceHeightSize = SURFACE_HEIGHTS_PER_REGION * sizeof(int16_t);
+      size_t skipSamplingYSize = SKIP_SAMPLING_Y_PER_REGION * sizeof(int32_t);
       // 对齐到 4 bytes
+      return ((cache2dSize + surfaceHeightSize + skipSamplingYSize + 3) / 4) * 4;
+    }
+
+    /// 计算 skipSamplingAboveY 在 Slot 内的起始偏移 (bytes)
+    inline constexpr size_t calcSkipSamplingYOffset(uint32_t customNoiseCount)
+    {
+      size_t cache2dSize = CHUNKS_PER_REGION * calcChunkCache2DFloats(customNoiseCount) * sizeof(float);
+      size_t surfaceHeightSize = SURFACE_HEIGHTS_PER_REGION * sizeof(int16_t);
+      // 对齐到 4 bytes (因为 skipSamplingAboveY 是 int32_t)
       return ((cache2dSize + surfaceHeightSize + 3) / 4) * 4;
     }
 
@@ -328,6 +348,28 @@ namespace crust
         return CHUNKS_PER_REGION * calcChunkCache2DFloats(m_customNoiseCount) * 2 // bytes→int16
                + chunkIdx * SURFACE_HEIGHTS_PER_CHUNK;
       }
+
+      /// 获取 skipSamplingAboveY 在 Region Slot 内的偏移 (bytes)
+      size_t getSkipSamplingYOffset() const
+      {
+        return calcSkipSamplingYOffset(m_customNoiseCount);
+      }
+
+      /// 获取特定 Chunk 的 skipSamplingAboveY 偏移 (bytes)
+      size_t getChunkSkipSamplingYOffset(int32_t localX, int32_t localZ) const
+      {
+        uint32_t chunkIdx = localZ * REGION_SIZE + localX;
+        return calcSkipSamplingYOffset(m_customNoiseCount) + chunkIdx * sizeof(int32_t);
+      }
+
+      /// 初始化 Slot 的 skipSamplingAboveY 数据 (设为 UNCOMPUTED)
+      void initSlotSkipSamplingY(uint32_t slot);
+
+      /// 获取指定 Chunk 的 skipSamplingAboveY 值 (CPU 端)
+      int32_t getChunkSkipSamplingY(uint32_t slot, int32_t localX, int32_t localZ) const;
+
+      /// 设置指定 Chunk 的 skipSamplingAboveY 值 (CPU 端，用于调试)
+      void setChunkSkipSamplingY(uint32_t slot, int32_t localX, int32_t localZ, int32_t value);
 
     private:
       // 槽位信息

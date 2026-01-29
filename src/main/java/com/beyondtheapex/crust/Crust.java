@@ -188,7 +188,7 @@ public class Crust {
             // 注意: 即使 opacity == 0，也需要注册透明方块
             // 因为 C++ 端的默认 opacity 是 15（完全不透明）
             int emission = state.getLightEmission();
-            int opacity = state.getLightBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+            int opacity = state.getLightBlock();  // MC 1.21.11: getLightBlock() no longer requires parameters
             // 跳过 stateId=0（空气），C++ 已初始化
             // 对于其他方块，只要有发光或 opacity < 15，就需要注册
             if (stateId != 0 && (emission > 0 || opacity < 15)) {

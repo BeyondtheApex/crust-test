@@ -18,6 +18,7 @@
 #include "gpu/VerticalExistenceMap.h"
 #include "gpu/vertical_existence_config.h"
 #include "gpu/ResourceSystem.h" // For GpuBuffer
+#include "gpu/IRCacheAnalyzer.h"
 
 #ifdef CRUST_USE_VULKAN
 #include <vulkan/vulkan.h>
@@ -46,10 +47,10 @@ namespace crust
     // Region 常量 (与 GpuRegionCache2DPool.h 保持一致)
     // ============================================================================
 
-    /// Region 边长 (3 Chunks)
-    constexpr int32_t VE_REGION_SIZE = 3;
+    /// Region 边长 (4 Chunks)
+    constexpr int32_t VE_REGION_SIZE = 4;
 
-    /// Region 内 Chunk 数量 (3×3 = 9)
+    /// Region 内 Chunk 数量 (4×4 = 16)
     constexpr uint32_t VE_CHUNKS_PER_REGION = VE_REGION_SIZE * VE_REGION_SIZE;
 
     /// 每 Chunk 的表面高度采样点 (4×4 QuartPos)
@@ -92,14 +93,14 @@ namespace crust
 
     /**
      * @struct VerticalExistenceRequest
-     * @brief VE 请求 - Region 模式 (一次处理 3×3 = 9 Chunks)
+     * @brief VE 请求 - Region 模式 (一次处理 4×4 = 16 Chunks)
      *
-     * Region 坐标 = floorDiv(chunkX/Z, 3)
-     * 一个 Region 包含 9 个 Chunk，对齐到 3 的倍数边界
+     * Region 坐标 = floorDiv(chunkX/Z, 4)
+     * 一个 Region 包含 16 个 Chunk，对齐到 4 的倍数边界
      */
     struct VerticalExistenceRequest
     {
-      /// Region 坐标 (regionX = floorDiv(chunkX, 3))
+      /// Region 坐标 (regionX = floorDiv(chunkX, 4))
       int32_t regionX;
       int32_t regionZ;
 
@@ -107,8 +108,8 @@ namespace crust
       /// VE 会直接写入 Cache2D 和表面高度到此 slot
       int32_t regionSlot;
 
-      /// 9 个 Chunk 的输出数据指针 (由调用者分配)
-      /// 布局: outputs[localZ * 3 + localX], localX/Z ∈ [0,2]
+      /// 16 个 Chunk 的输出数据指针 (由调用者分配)
+      /// 布局: outputs[localZ * 4 + localX], localX/Z ∈ [0,3]
       VerticalExistenceData *outputs[VE_CHUNKS_PER_REGION];
 
       /// 从 Chunk 坐标创建 Region 请求
@@ -158,7 +159,7 @@ namespace crust
      * @brief GPU 垂直存在性扫描执行器 (Region 模式)
      *
      * 每次处理一个 Region (3×3 = 9 Chunks):
-     * - 计算 9 Chunks 的 Cache2D (8+N 噪声 × 25 采样点)
+     * - 计算 9 Chunks 的 Cache2D (7+N 噪声 × 25 采样点)
      * - 计算 9 Chunks 的表面高度 (4×4 QuartPos = 16 个)
      *
      * 生命周期：
@@ -170,7 +171,7 @@ namespace crust
     class VerticalExistenceGpuExecutor
     {
     public:
-      /// VE IR 类型索引 - 8 个 2D 噪声 + 3 个其他
+      /// VE IR 类型索引 - 7 个 2D 噪声 + 3 个其他
       /// 2D 噪声 (用于 Cache2DGrid, 与 NoiseTypeHint 对应)
       static constexpr int IR_TEMPERATURE = 0;     ///< 温度 (2D)
       static constexpr int IR_HUMIDITY = 1;        ///< 湿度/vegetation (2D)
@@ -179,14 +180,13 @@ namespace crust
       static constexpr int IR_RIDGES = 4;          ///< 山脊/weirdness (2D)
       static constexpr int IR_SHIFT_X = 5;         ///< 偏移 X (2D)
       static constexpr int IR_SHIFT_Z = 6;         ///< 偏移 Z (2D)
-      static constexpr int IR_OFFSET = 7;          ///< 地形偏移/depth (2D)
       /// 其他 IR
-      static constexpr int IR_INITIAL_DENSITY = 8; ///< 用于表面高度估算 (3D)
-      static constexpr int IR_LAVA_NOISE = 9;      ///< 熔岩噪声 (保留)
-      static constexpr int IR_FLOODEDNESS = 10;    ///< 淹没度 (保留)
-      static constexpr int IR_COUNT = 11;
+      static constexpr int IR_PRELIMINARY_SURFACE_LEVEL = 7; ///< 表面高度 (2D, 包含 FindTopSurface)
+      static constexpr int IR_LAVA_NOISE = 8;                ///< 熔岩噪声 (保留)
+      static constexpr int IR_FLOODEDNESS = 9;               ///< 淹没度 (保留)
+      static constexpr int IR_COUNT = 10;
       /// 标准 2D 噪声数量 (用于 Cache2DGrid 标准部分)
-      static constexpr int IR_2D_COUNT = 8;
+      static constexpr int IR_2D_COUNT = 7;
 
       VerticalExistenceGpuExecutor() = default;
       ~VerticalExistenceGpuExecutor();
@@ -197,11 +197,11 @@ namespace crust
 
       /**
        * 初始化执行器 (使用多个 VE 专用 IR)
-       * @param veIRs VE 专用 IR 数组，包含 IR_COUNT (11) 个 IR:
-       *   - [0-7]: 8 个 2D 噪声 (TEMPERATURE, HUMIDITY, CONTINENTALNESS, EROSION, RIDGES, SHIFT_X, SHIFT_Z, OFFSET)
-       *   - [8]: initialDensity (3D, 用于表面高度估算)
-       *   - [9]: lavaNoise (保留)
-       *   - [10]: floodedness (保留)
+       * @param veIRs VE 专用 IR 数组，包含 IR_COUNT (10) 个 IR:
+       *   - [0-6]: 7 个 2D 噪声 (TEMPERATURE, HUMIDITY, CONTINENTALNESS, EROSION, RIDGES, SHIFT_X, SHIFT_Z)
+       *   - [7]: preliminarySurfaceLevel (2D, 包含 FindTopSurface, 用于精确表面高度计算)
+       *   - [8]: lavaNoise (保留)
+       *   - [9]: floodedness (保留)
        * @param config 配置参数
        * @return 成功返回 Success
        */
@@ -212,7 +212,7 @@ namespace crust
        * 执行 Region VE (一次处理 3×3 = 9 Chunks)
        *
        * 计算:
-       * - 9 Chunks 的 Cache2D (8+N 噪声 × 25 采样点)
+       * - 9 Chunks 的 Cache2D (7+N 噪声 × 25 采样点)
        * - 9 Chunks 的表面高度 (4×4 QuartPos = 16 个)
        *
        * @param requests Region 请求数组
@@ -235,18 +235,16 @@ namespace crust
       void setRegionCache2DPool(GpuRegionCache2DPool *pool);
 
       /**
-       * 设置自定义 Cache2D 噪声 IR
-       * 这些 IR 将在 VE 阶段计算并存入 Region Pool 的扩展区域
-       * 必须在 initialize() 之前调用
-       * @param customIRs 自定义 IR 数组
-       * @param count 数量 (无限制，根据数据包实际使用的 FlatCache/Cache2D 节点数)
+       * 设置缓存分析结果 (必须在 initialize() 之前调用)
+       * @param analysis 全局缓存分析结果 (生命周期必须长于 VE Executor)
+       * @param irSet IR 集合 (用于获取源 IR 编译子树)
        */
-      void setCustomCache2DIRs(const generator::DensityIR *customIRs[], size_t count);
+      void setCacheAnalysis(const Cache2DAnalysisResult *analysis, const IRSet &irSet);
 
       /**
-       * 获取自定义 Cache2D 噪声数量
+       * 获取自定义 Cache2D 噪声数量 (从分析结果)
        */
-      uint32_t getCustomCache2DCount() const { return m_customCache2DCount; }
+      uint32_t getCustomCache2DCount() const;
 
       /**
        * 同步等待所有操作完成
@@ -339,8 +337,15 @@ namespace crust
       /**
        * 合并所有 VE IR 的噪声数据到一个统一的 IR
        * 返回的 IR 包含所有噪声数据，用于 Shader 编译
+       * 后备方法: 仅合并 VE IR
        */
       std::unique_ptr<generator::DensityIR> createMergedNoiseIR();
+
+      /**
+       * 从 IRSet 合并所有 IR 的噪声数据
+       * 使用分析器设置的 m_irSet，合并所有相关 IR
+       */
+      std::unique_ptr<generator::DensityIR> createMergedNoiseIRFromAnalysis();
 
       // ========================================================================
       // Shader 代码生成
@@ -364,9 +369,9 @@ namespace crust
       // VE 专用 IR 存储
       const generator::DensityIR *m_veIRs[IR_COUNT] = {nullptr};
 
-      // 自定义 Cache2D IR 存储 (动态数量，根据数据包实际使用)
-      std::vector<const generator::DensityIR *> m_customCache2DIRs;
-      uint32_t m_customCache2DCount = 0; // 实际自定义噪声数量
+      // 缓存分析结果 (全局统一分析)
+      const Cache2DAnalysisResult *m_cache2dAnalysis = nullptr;
+      IRSet m_irSet; // IR 集合副本 (用于编译子树)
 
       // 合并噪声数据的 IR (用于 Shader 编译和噪声上传)
       std::unique_ptr<generator::DensityIR> m_mergedNoiseIR;

@@ -1,9 +1,9 @@
 {
-  "seed": 4810582829974974674,
+  "seed": -2928141749306900572,
   "version": 5,
-  "exportTime": "2026-01-25T08:11:13.233912Z",
+  "exportTime": "2026-01-28T14:14:44.115205Z",
   "samplesPerFunction": 1000,
-  "successCount": 16,
+  "successCount": 15,
   "totalFunctions": 15,
   "functions": [
     {
@@ -67,8 +67,8 @@
       "success": true
     },
     {
-      "name": "initialDensityWithoutJaggedness",
-      "irBytes": 42368,
+      "name": "preliminarySurfaceLevel",
+      "irBytes": 43040,
       "testCases": 3594,
       "success": true
     },
@@ -94,12 +94,6 @@
       "name": "veinGap",
       "irBytes": 880,
       "testCases": 3594,
-      "success": true
-    },
-    {
-      "name": "offset",
-      "irBytes": 19096,
-      "testCases": 181,
       "success": true
     }
   ]

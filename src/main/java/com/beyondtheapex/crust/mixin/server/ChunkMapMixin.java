@@ -1,5 +1,9 @@
 package com.beyondtheapex.crust.mixin.server;
 
+// TEMPORARILY DISABLED for MC 1.21.11 migration
+// TODO: Re-enable after fixing API changes
+
+/*
 import com.beyondtheapex.crust.Crust;
 import com.beyondtheapex.crust.CrustWorldManager;
 import com.beyondtheapex.crust.api.ICrustSection;
@@ -20,6 +24,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+*/
 
 /**
  * ChunkMap Mixin - 禁用原版区块保存
@@ -34,28 +39,24 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  *   <li>绑定的 Chunk → 禁用原版保存，返回 true</li>
  *   <li>未绑定的 Chunk → 走原版逻辑</li>
  * </ul>
+ * 
+ * TEMPORARILY DISABLED for MC 1.21.11 migration
  */
-@Mixin(ChunkMap.class)
+// @Mixin(ChunkMap.class)
 public abstract class ChunkMapMixin {
-    
+    /*
     @Shadow @Final ServerLevel level;
     
-    /**
-     * 拦截 ChunkMap.save()，对 Crust 管理的 Chunk 禁用原版保存
-     */
     @Inject(method = "save", at = @At("HEAD"), cancellable = true)
     private void ba_crust$onSave(ChunkAccess chunk, CallbackInfoReturnable<Boolean> cir) {
         if (!NativeLoader.isInitialized()) {
-            return; // 未初始化，走原版
+            return;
         }
         
-        // 只处理 LevelChunk（完整区块）
         if (!(chunk instanceof LevelChunk levelChunk)) {
-            return; // ProtoChunk 等走原版
+            return;
         }
         
-        // 检查是否有 Crust 管理的 Section
-        // 只要有一个 Section 绑定，就说明这个 Chunk 是 Crust 管理的
         boolean hasCrustSection = false;
         LevelChunkSection[] sections = levelChunk.getSections();
         for (LevelChunkSection section : sections) {
@@ -69,49 +70,24 @@ public abstract class ChunkMapMixin {
             if (Crust.DEBUG) {
                 Crust.LOGGER.debug("[Crust] ChunkMap.save(): no Crust sections, using vanilla for {}", chunk.getPos());
             }
-            return; // 没有 Crust Section，走原版
+            return;
         }
         
         int worldId = CrustWorldManager.getWorldId(level);
         if (worldId < 0) {
-            return; // 无效 worldId，走原版
+            return;
         }
         
         CrustRegionManager manager = CrustWorldManager.getRegionManager(level);
         if (manager == null) {
-            return; // 无 RegionManager，走原版
+            return;
         }
         
-        // Crust 管理的 Chunk：
-        // 1. 数据保存由 ServerChunkCacheMixin 批量处理 (crust_saveDirtySections)
-        // 2. 这里只需要禁用原版保存
-        // 3. 清除 unsaved 标志
-        
-        // if (Crust.DEBUG) {
-        //     Crust.LOGGER.debug("[Crust] ChunkMap.save(): Crust chunk {}, skipping vanilla save", chunk.getPos());
-        // }
-        
-        // 清除 unsaved 标志（原版会做这个）
         chunk.setUnsaved(false);
         
-        // 返回 true 表示"已保存"，取消原版保存
         cir.setReturnValue(true);
     }
     
-    // ========================================================================
-    // 处理 ProtoChunk 卸载（释放 C++ Section，避免内存泄漏）
-    // ========================================================================
-    
-    /**
-     * 拦截 scheduleUnload，处理非 LevelChunk 类型的卸载
-     * 
-     * <p>LevelChunk 的卸载由 LevelChunkMixin.setLoaded(false) 处理。
-     * 但 ProtoChunk 等不会调用 setLoaded(false)，需要在这里处理。</p>
-     * 
-     * <p>注意：我们只做 unload（释放内存），不做 save。
-     * ProtoChunk 的数据是部分生成的，不应该保存。
-     * 如果原版决定保存（基于 ChunkStatus），那是原版的逻辑。</p>
-     */
     @Inject(method = "scheduleUnload", at = @At("HEAD"))
     private void ba_crust$onScheduleUnload(long chunkPos, ChunkHolder chunkHolder, CallbackInfo ci) {
         if (!NativeLoader.isInitialized()) return;
@@ -119,18 +95,15 @@ public abstract class ChunkMapMixin {
         ChunkAccess chunk = chunkHolder.getLatestChunk();
         if (chunk == null) return;
         
-        // LevelChunk 由 setLoaded(false) 处理，这里跳过
         if (chunk instanceof LevelChunk) {
             return;
         }
         
-        // 对于 ProtoChunk 等非 LevelChunk 类型，检查是否有绑定的 Section
         boolean hasCrustSection = false;
         LevelChunkSection[] sections = chunk.getSections();
         for (LevelChunkSection section : sections) {
             if (section instanceof ICrustSection crustSection && crustSection.ba_crust$isBound()) {
                 hasCrustSection = true;
-                // 释放 Java 侧的绑定（清除指针引用）
                 crustSection.ba_crust$release();
             }
         }
@@ -142,7 +115,6 @@ public abstract class ChunkMapMixin {
         
         ChunkPos pos = chunk.getPos();
         
-        // 只 unload，不 save（ProtoChunk 数据不应持久化）
         CrustChunk.unloadChunk(worldId, pos.x, pos.z);
         
         if (Crust.DEBUG) {
@@ -150,4 +122,5 @@ public abstract class ChunkMapMixin {
                 chunk.getClass().getSimpleName(), pos.x, pos.z);
         }
     }
+    */
 }

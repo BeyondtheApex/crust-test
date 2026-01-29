@@ -44,8 +44,8 @@ public class FlatLevelSourceCore {
         
         int chunkX = chunk.getPos().x;
         int chunkZ = chunk.getPos().z;
-        int minSection = chunk.getMinSection();
-        int maxSection = chunk.getMaxSection() - 1;
+        int minSection = chunk.getMinSectionY();
+        int maxSection = chunk.getMaxSectionY();
         
         int blocksGenerated = CrustGenerator.generateChunk(worldId, chunkX, chunkZ, 0, minSection, maxSection);
         

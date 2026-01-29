@@ -159,7 +159,7 @@ public class RegionDumper {
         Path outputFile = dumpDir.resolve(fileName);
         
         // 获取世界 ID
-        ServerLevel level = player.serverLevel();
+        ServerLevel level = player.level();  // MC 1.21.11: serverLevel() -> level()
         int worldId = CrustWorldManager.getWorldId(level);
         if (worldId < 0) {
             return "§c当前世界未在 Crust 中注册";

@@ -96,13 +96,13 @@ namespace crust
     constexpr size_t NEEDS_GENERATION_MASK_SIZE = BITMASK_LONGS * sizeof(uint64_t); // 32
     constexpr size_t COMPLETED_MASK_SIZE = BITMASK_LONGS * sizeof(uint64_t);        // 32
     constexpr size_t VE_RESULT_SIZE = 16;                                           // 16 (LightweightVEResult)
-    constexpr size_t CACHE2D_GRID_SIZE = 1200;                                      // 1200 (Cache2DGrid: 12 noises × 25 points × 4 bytes)
+    constexpr size_t CACHE2D_GRID_SIZE = 1104;                                      // 1104 (Cache2DGrid: 11 noises × 25 points × 4 bytes, alignas(16))
     constexpr size_t GPU_CACHE_SLOT_SIZE = 4;                                       // 4 (int32_t)
-    // PHASE_A 布局: surfaceY(256) + needsGen(32) + completed(32) + veResult(16) + cache2d(1200) + gpuSlot(4) + padding(60) = 1600
+    // PHASE_A 布局: surfaceY(256) + needsGen(32) + completed(32) + veResult(16) + cache2d(1104) + gpuSlot(4) + padding(28) = 1472
     // padding 是为了让 sectionStatus_ 对齐到 64 字节
     constexpr size_t PHASE_A_TOTAL_SIZE = SURFACE_SECTION_Y_SIZE + NEEDS_GENERATION_MASK_SIZE +
                                           COMPLETED_MASK_SIZE + VE_RESULT_SIZE +
-                                          CACHE2D_GRID_SIZE + GPU_CACHE_SLOT_SIZE + 60; // 256 + 32 + 32 + 16 + 1200 + 4 + 60 = 1600
+                                          CACHE2D_GRID_SIZE + GPU_CACHE_SLOT_SIZE + 28; // 256 + 32 + 32 + 16 + 1104 + 4 + 28 = 1472
 
     // Section 状态缓存 (调度器专用)
     constexpr size_t SECTION_STATUS_SIZE = 256 * sizeof(uint8_t); // 256
@@ -119,11 +119,11 @@ namespace crust
     constexpr size_t HEADER_SIZE_ALIGNED = ((HEADER_SIZE_RAW + ALIGNMENT - 1) / ALIGNMENT) * ALIGNMENT; // 1152
 
     // 总大小 (包含 Phase A 元数据 + Section 状态缓存)
-    // 1152 + 2048 + 1600 + 256 = 5056
+    // 1152 + 2048 + 1472 + 256 = 4928
     constexpr size_t TOTAL_SIZE = HEADER_SIZE_ALIGNED + HEIGHTMAP_SIZE + PHASE_A_TOTAL_SIZE + SECTION_STATUS_SIZE;
 
     // 最终槽大小 (64B 对齐)
-    constexpr size_t SLOT_SIZE = ((TOTAL_SIZE + ALIGNMENT - 1) / ALIGNMENT) * ALIGNMENT; // 5056
+    constexpr size_t SLOT_SIZE = ((TOTAL_SIZE + ALIGNMENT - 1) / ALIGNMENT) * ALIGNMENT; // 4928
   }
 
   // ============================================================================

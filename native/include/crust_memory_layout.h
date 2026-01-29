@@ -52,18 +52,18 @@
 // │ Offset 3488: completedMask_[4]          32 bytes (uint64_t)     │
 // │ Offset 3520: veResult_                  16 bytes (LightweightVE)│
 // │              包含 surfaceY, erosion, depth, flags               │
-// │ Offset 3536: cache2dGrid_            1200 bytes (Cache2DGrid)   │
-// │              12 种 2D 噪声 × 25 采样点 (8 标准 + 4 Large Biomes) │
-// │ Offset 4736: gpuCacheSlot_              4 bytes (int32_t)       │
-// │ Offset 4740: [padding]                 60 bytes (对齐到 4800)   │
+// │ Offset 3536: cache2dGrid_            1104 bytes (Cache2DGrid)   │
+// │              11 种 2D 噪声 × 25 采样点 (7 标准 + 4 Large Biomes) │
+// │ Offset 4640: gpuCacheSlot_              4 bytes (int32_t)       │
+// │ Offset 4644: [padding]                 28 bytes (对齐到 4672)   │
 // ├─────────────────────────────────────────────────────────────────┤
-// │ Offset 4800: sectionStatus_[256]       256 bytes (调度器缓存)   │
+// │ Offset 4672: sectionStatus_[256]       256 bytes (调度器缓存)   │
 // │              每字节 = GenerationStatus，索引 = sectionY + 128   │
 // │              Java 调度器通过 FFM 直接读取，连续内存高效扫描     │
 // └─────────────────────────────────────────────────────────────────┘
 
 // ChunkColumn 总大小
-#define CRUST_COLUMN_SIZE 5056
+#define CRUST_COLUMN_SIZE 4928
 
 // World 指针 (FFM 不应访问)
 #define CRUST_COLUMN_OFFSET_WORLD 0 // World* (8 bytes, FFM skip)
@@ -107,20 +107,20 @@
 #define CRUST_COLUMN_OFFSET_VE_RESULT 3520 // LightweightVEResult (16 bytes)
 #define CRUST_COLUMN_VE_RESULT_SIZE 16     // sizeof(LightweightVEResult)
 
-// Cache2D 网格 (1200 bytes) - VE 预计算的 12 种 2D 噪声的 5×5 采样
-// 包含 8 种标准噪声 + 4 种 Large Biomes 噪声
+// Cache2D 网格 (1104 bytes) - VE 预计算的 11 种 2D 噪声的 5×5 采样
+// 包含 7 种标准噪声 + 4 种 Large Biomes 噪声
 // veResult_(3520) + 16 = 3536
-#define CRUST_COLUMN_OFFSET_CACHE2D_GRID 3536 // Cache2DGrid (1200 bytes)
-#define CRUST_COLUMN_CACHE2D_GRID_SIZE 1200   // sizeof(Cache2DGrid)
+#define CRUST_COLUMN_OFFSET_CACHE2D_GRID 3536 // Cache2DGrid (1104 bytes)
+#define CRUST_COLUMN_CACHE2D_GRID_SIZE 1104   // sizeof(Cache2DGrid), alignas(16)
 
 // GPU 缓存槽位 (4 bytes)
-// cache2dGrid_(3536) + 1200 = 4736
-#define CRUST_COLUMN_OFFSET_GPU_CACHE_SLOT 4736 // int32_t (4 bytes)
+// cache2dGrid_(3536) + 1104 = 4640
+#define CRUST_COLUMN_OFFSET_GPU_CACHE_SLOT 4640 // int32_t (4 bytes)
 
 // Section 状态缓存区域 (调度器专用)
 // Java 调度器可通过 FFM 直接读取此连续数组
-// gpuCacheSlot_(4736) + 4 = 4740，alignas(64) 对齐到 4800
-#define CRUST_COLUMN_OFFSET_SECTION_STATUS 4800 // uint8_t[256], 256 bytes
+// gpuCacheSlot_(4640) + 4 = 4644，alignas(64) 对齐到 4672
+#define CRUST_COLUMN_OFFSET_SECTION_STATUS 4672 // uint8_t[256], 256 bytes
 #define CRUST_COLUMN_SECTION_STATUS_COUNT 256   // 每个 Section 一个字节
 
 // ============================================================================

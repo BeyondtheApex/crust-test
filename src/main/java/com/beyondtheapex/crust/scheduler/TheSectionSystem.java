@@ -101,7 +101,7 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
         this.schedulerThread.start();
         
         Crust.LOGGER.info("[Crust] TheSectionSystem created for world {} (id={})", 
-            level.dimension().location(), worldId);
+            level.dimension().identifier(), worldId);
     }
     
     /**
@@ -153,9 +153,9 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
     /**
      * 初始化 VE 阶段所需的 DensityFunction IR
      * 
-     * 序列化并传输以下 11 个 DensityFunction 到 Native 端：
+     * 序列化并传输以下 10 个 DensityFunction 到 Native 端：
      * 
-     * 8 个 2D 噪声 (用于 Cache2DGrid):
+     * 7 个 2D 噪声 (用于 Cache2DGrid):
      * 1. temperature - 温度
      * 2. vegetation (humidity) - 湿度
      * 3. continents (continentalness) - 大陆性
@@ -163,15 +163,14 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
      * 5. ridges - 山脊
      * 6. shift_x - 偏移 X (从 temperature 的 ShiftedNoise 结构中提取)
      * 7. shift_z - 偏移 Z (从 temperature 的 ShiftedNoise 结构中提取)
-     * 8. depth (offset) - 地形偏移
      * 
      * 注: shift_x/z 在标准 Minecraft 中输出为 0 (SHIFT 噪声的 amplitudes 为 [0.0])，
      *     但数据包可以修改 worldgen/noise/shift.json 来提供非零偏移。
      * 
      * 3 个其他 IR:
-     * 9. initialDensityWithoutJaggedness - 用于表面高度估算 (3D)
-     * 10. lavaNoise - 熔岩噪声
-     * 11. fluidLevelFloodednessNoise - 淹没度
+     * 8. preliminarySurfaceLevel - 用于表面高度估算 (3D, 使用 FindTopSurface)
+     * 9. lavaNoise - 熔岩噪声
+     * 10. fluidLevelFloodednessNoise - 淹没度
      */
     private void initVEDensityIRs() {
         try {
@@ -191,7 +190,7 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
             NoiseRouter router = randomState.router();
             DensityFunctionSerializer serializer = new DensityFunctionSerializer();
             
-            // ========== 8 个 2D 噪声 (用于 Cache2DGrid) ==========
+            // ========== 7 个 2D 噪声 (用于 Cache2DGrid) ==========
             serializeAndSendVEIR(serializer, CrustWorld.VEIRType.TEMPERATURE, 
                                   router.temperature(), "temperature");
             serializeAndSendVEIR(serializer, CrustWorld.VEIRType.HUMIDITY, 
@@ -221,12 +220,9 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
                                       DensityFunctions.zero(), "shift_z (zero fallback)");
             }
             
-            serializeAndSendVEIR(serializer, CrustWorld.VEIRType.OFFSET, 
-                                  router.depth(), "offset/depth");
-            
             // ========== 3 个其他 IR ==========
             serializeAndSendVEIR(serializer, CrustWorld.VEIRType.INITIAL_DENSITY, 
-                                  router.initialDensityWithoutJaggedness(), "initialDensity");
+                                  router.preliminarySurfaceLevel(), "preliminarySurfaceLevel");
             serializeAndSendVEIR(serializer, CrustWorld.VEIRType.LAVA_NOISE, 
                                   router.lavaNoise(), "lavaNoise");
             serializeAndSendVEIR(serializer, CrustWorld.VEIRType.FLOODEDNESS, 
@@ -739,7 +735,7 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
      */
     public void shutdown() {
         Crust.LOGGER.info("[Crust] TheSectionSystem shutting down for world {}", 
-            level.dimension().location());
+            level.dimension().identifier());
         
         // 先关闭调度线程
         schedulerThread.shutdown();

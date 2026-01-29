@@ -283,16 +283,17 @@ public class AuxValueStrategy {
     
     private static void applyPotionId(ItemStack stack, int potionId) {
         if (potionId > 0) {
-            var potion = BuiltInRegistries.POTION.getHolder(potionId);
-            if (potion.isPresent()) {
-                stack.set(DataComponents.POTION_CONTENTS, new PotionContents(potion.get()));
+            var potion = BuiltInRegistries.POTION.byId(potionId);  // MC 1.21.11: get by ID
+            if (potion != null) {
+                var holder = BuiltInRegistries.POTION.wrapAsHolder(potion);  // Wrap as Holder
+                stack.set(DataComponents.POTION_CONTENTS, new PotionContents(holder));
             }
         }
     }
     
     private static void applyDyedColor(ItemStack stack, int rgb) {
         if (rgb != 0) {
-            stack.set(DataComponents.DYED_COLOR, new DyedItemColor(rgb, true));
+            stack.set(DataComponents.DYED_COLOR, new DyedItemColor(rgb));  // MC 1.21.11: DyedItemColor only takes rgb
         }
     }
     

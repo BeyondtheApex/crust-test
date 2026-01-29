@@ -62,7 +62,8 @@ public class VanillaGeneratorBridge {
                 level.getChunkSource().getGeneratorState(),
                 level.structureManager(),
                 chunk,
-                structureManager
+                structureManager,
+                level.dimension()  // MC 1.21.11: Added ResourceKey<Level> parameter
             );
         }
         level.onStructureStartsAvailable(chunk);
@@ -151,8 +152,8 @@ public class VanillaGeneratorBridge {
             randomState,
             level.getBiomeManager(),
             level.structureManager().forWorldGenRegion(region),
-            chunk,
-            GenerationStep.Carving.AIR
+            chunk
+            // MC 1.21.11: Removed GenerationStep.Carving parameter
         );
     }
     

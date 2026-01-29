@@ -48,6 +48,7 @@
 #include "gpu/GpuCommon.h"
 #include "gpu/SectionBatchQueue.h"
 #include "gpu/SectionBatchSSBO.h"
+#include "gpu/IRCacheAnalyzer.h"
 #include "gpu/ResourceSystem.h"
 #include "gpu/GpuCache2DPool.h"
 #include "gpu/GpuRegionCache2DPool.h"
@@ -203,6 +204,58 @@ namespace crust
     };
 
     // ============================================================================
+    // Phase 1 Interp 調試輸出布局
+    // ============================================================================
+
+    /**
+     * @struct InterpCacheInfo
+     * @brief Phase 1 Interp 緩存的元數據信息
+     *
+     * 用於正確解析從 GPU 讀回的 InterpCache 數據。
+     * 布局: [node][column][sliceX][z][y] -> float
+     */
+    struct InterpCacheInfo
+    {
+      // 基本布局參數
+      uint32_t cellCountXZ = 4; // 水平方向的 cell 數量 (cellCountXZ = 16 / cellWidth)
+      uint32_t cellWidth = 4;   // 單元格寬度 (原版 = 4)
+      uint32_t cellHeight = 8;  // 單元格高度 (原版 = 8)
+
+      // 動態 Y 區間參數
+      uint32_t minCellY = 0;         // 有效 Y 區間的最小 cell 索引
+      uint32_t activeCellCountY = 0; // 有效 Y 區間的 cell 數量
+
+      // 計算後的布局參數
+      uint32_t totalSlices = 0;     // X 方向的 slice 數量 (cellCountXZ + 1)
+      uint32_t sliceSize = 0;       // 單個 X slice 的角點數 ((cellCountXZ + 1) * (activeCellCountY + 1))
+      uint32_t floatsPerNode = 0;   // 每個節點的 float 數量 (sliceSize * totalSlices)
+      uint32_t interpNodeCount = 0; // Interpolated 節點數量
+
+      // SSBO 信息
+      size_t ssboSize = 0;     // SSBO 總大小 (bytes)
+      uint32_t maxColumns = 0; // 最大 Column 數量
+
+      /// 獲取角點在 SSBO 中的偏移 (float 索引)
+      /// @param nodeIdx Interpolated 節點索引 (0 到 interpNodeCount-1)
+      /// @param columnIdx Column 索引 (0 到 maxColumns-1)
+      /// @param sliceX X 方向的 slice 索引 (0 到 totalSlices-1)
+      /// @param cz Z 方向的 cell 邊界索引 (0 到 cellCountXZ)
+      /// @param cy Y 方向的 cell 邊界索引 (0 到 activeCellCountY)
+      size_t getCornerOffset(uint32_t nodeIdx, uint32_t columnIdx,
+                             uint32_t sliceX, uint32_t cz, uint32_t cy) const
+      {
+        // 布局: [column][node][sliceX][z][y]
+        // Shader 使用: columnSlotIdx * interpNodeCount * floatsPerNode + nodeIdx * floatsPerNode + ...
+        uint32_t floatsPerColumn = interpNodeCount * floatsPerNode;
+        size_t columnOffset = columnIdx * floatsPerColumn;
+        size_t nodeOffset = nodeIdx * floatsPerNode;
+        size_t sliceOffset = sliceX * sliceSize;
+        size_t cornerOffset = cz * (activeCellCountY + 1) + cy;
+        return columnOffset + nodeOffset + sliceOffset + cornerOffset;
+      }
+    };
+
+    // ============================================================================
     // GPU SSBO 输出布局
     // ============================================================================
 
@@ -296,8 +349,14 @@ namespace crust
 
       /**
        * 同步等待所有操作完成
+       * @return GpuResult::Success 如果成功，否则返回错误码
        */
-      void waitIdle();
+      GpuResult waitIdle();
+
+      /**
+       * 检查设备是否丢失
+       */
+      bool isDeviceLost() const { return m_deviceLost; }
 
       /**
        * 释放所有资源
@@ -330,10 +389,7 @@ namespace crust
        * VE 计算的 Cache2D 和表面高度存储在此池中
        * @param pool Region 池指针，调用者负责生命周期管理
        */
-      void setRegionCache2DPool(GpuRegionCache2DPool *pool)
-      {
-        m_regionCache2dPool = pool;
-      }
+      void setRegionCache2DPool(GpuRegionCache2DPool *pool);
 
       /**
        * 获取 Region Cache2D 池
@@ -359,6 +415,34 @@ namespace crust
        */
       void setAquiferOreVeinIRs(const generator::DensityIR *aquiferIRs[4],
                                 const generator::DensityIR *oreVeinIRs[3]);
+
+      /**
+       * 设置 Climate (群系计算) IR
+       *
+       * 6 个 Climate 参数 IR，用于群系 BVH 搜索。
+       * 只需传入需要 IR 评估的参数 (如 depth)，
+       * 使用 Cache2D 的参数可设为 nullptr。
+       *
+       * @param climateIRs 6 个 Climate IR 指针 (按 ClimateParam 顺序):
+       *                   [0] temperature - 通常使用 Cache2D
+       *                   [1] humidity    - 通常使用 Cache2D
+       *                   [2] continentalness - 通常使用 Cache2D
+       *                   [3] erosion     - 通常使用 Cache2D
+       *                   [4] depth       - 3D, 需要完整 IR
+       *                   [5] weirdness   - 通常使用 Cache2D
+       *                   nullptr 表示该参数使用 Cache2D
+       */
+      void setClimateIRs(const generator::DensityIR *climateIRs[6]);
+
+      /**
+       * 设置全局缓存分析结果
+       *
+       * 用于 IR 编译时查找 FlatCache/Cache2D 节点的正确 slot。
+       * 必须在 initialize() 之后、enableTwoPhaseDispatch() 之前调用。
+       *
+       * @param analyzer 已完成分析的 IRCacheAnalyzer
+       */
+      void setCacheAnalysis(const IRCacheAnalyzer *analyzer);
 
       /**
        * 设置 initialDensityWithoutJaggedness IR
@@ -461,6 +545,22 @@ namespace crust
           size_t samplesPerSection = 75);
 
       /**
+       * [DEBUG] 读回 Depth (Climate) 3D 噪声输出数据
+       *
+       * 布局: [sectionIdx][pointIdx]
+       * - pointIdx: 0..totalPoints-1 (默认 75)
+       *
+       * @param sectionCount 要读取的 Section 数量
+       * @param outData 输出缓冲区，大小为 sectionCount * samplesPerSection
+       * @param samplesPerSection 每个 Section 的采样点数量 (默认 75)
+       * @return 实际读取的 float 数量，失败返回 0
+       */
+      size_t debugReadbackDepthNoise(
+          size_t sectionCount,
+          float *outData,
+          size_t samplesPerSection = 75);
+
+      /**
        * [DEBUG] 读回 Phase 1 Interp 输出数据 (Interpolated Cache)
        *
        * @param outData 输出缓冲区
@@ -468,6 +568,15 @@ namespace crust
        * @return 实际读取的 float 数量，失败返回 0
        */
       size_t debugReadbackInterpCache(float *outData, size_t maxFloats);
+
+      /**
+       * [DEBUG] 獲取 InterpCache 的元數據信息
+       *
+       * 返回布局信息，用於正確解析 debugReadbackInterpCache 返回的數據。
+       *
+       * @return InterpCacheInfo 結構，如果未初始化則所有字段為 0
+       */
+      InterpCacheInfo getInterpCacheInfo() const;
 
     private:
       // ========================================================================
@@ -478,6 +587,14 @@ namespace crust
       GpuResult createPipelineLayouts();
       GpuResult createBuffers();
       GpuResult uploadNoiseData(const generator::DensityIR &ir);
+      GpuResult initializeBiomeResources(const generator::DensityIR &ir);
+
+      /**
+       * 创建合并的噪声 IR (包含所有 IR 的噪声数据)
+       * @param mainIR 主密度 IR
+       * @return 合并后的 IR (仅噪声数据有效)
+       */
+      std::unique_ptr<generator::DensityIR> createMergedNoiseIR(const generator::DensityIR &mainIR);
 
       /**
        * 上传 Biome BVH 数据到 GPU
@@ -534,6 +651,7 @@ namespace crust
 
 #ifdef CRUST_USE_VULKAN
       bool m_initialized = false;
+      bool m_deviceLost = false; // GPU 设备丢失状态标志
       SectionGpuExecutorConfig m_config;
 
       // Descriptor 布局 (2-Set 设计)
@@ -575,7 +693,7 @@ namespace crust
       GpuRegionCache2DPool *m_regionCache2dPool = nullptr;
 
       // ========================================================================
-      // Aquifer/OreVein 噪声 IR (Phase 2 噪声计算)
+      // Aquifer/OreVein/Climate 噪声 IR (Phase 2 噪声计算)
       // ========================================================================
 
       /// 4 个 Aquifer 噪声 IR: barrier(0), floodedness(1), fluidSpread(2), lava(3)
@@ -584,8 +702,24 @@ namespace crust
       /// 3 个 OreVein 噪声 IR: veinToggle(0), veinRidged(1), veinGap(2)
       const generator::DensityIR *m_oreVeinNoiseIRs[3] = {nullptr};
 
+      /// 6 个 Climate 噪声 IR: temp(0), humid(1), cont(2), erosion(3), depth(4), weird(5)
+      /// 注意: depth(4) 是 3D 函数，需要完整 IR 评估；其他通常使用 Cache2D
+      const generator::DensityIR *m_climateIRs[6] = {nullptr};
+
+      /// 全局缓存分析结果 (用于编译时查找 slot)
+      const IRCacheAnalyzer *m_cacheAnalyzer = nullptr;
+
       /// initialDensityWithoutJaggedness IR (Aquifer 表面高度计算需要)
       const generator::DensityIR *m_initialDensityIR = nullptr;
+
+      /// 合并后的噪声 IR (包含所有 IR 的噪声数据)
+      std::unique_ptr<generator::DensityIR> m_mergedNoiseIR;
+
+      /// 各 IR 在合并 noiseData 中的偏移
+      uint32_t m_mainIRNoiseOffset = 0;
+      uint32_t m_aquiferIRNoiseOffsets[4] = {0};
+      uint32_t m_oreVeinIRNoiseOffsets[3] = {0};
+      uint32_t m_climateIRNoiseOffsets[6] = {0};
 
       // ========================================================================
       // 两阶段调度资源
@@ -668,6 +802,9 @@ namespace crust
       /// 布局: [nodeIdx * totalPoints + sliceIdx * sliceSize + cornerIdx]
       GpuBuffer m_interpCacheSSBO;
 
+      /// Interpolated 缓存布局信息 (用於 Debug 讀回)
+      InterpCacheInfo m_interpCacheInfo;
+
       /// CacheAllInCell 缓存 SSBO
       /// 布局: [nodeIdx * pointsPerCell + cellInternalIdx]
       GpuBuffer m_cacheAllInCellSSBO;
@@ -691,22 +828,16 @@ namespace crust
       bool m_enableBiomeOutput = false;
 
       // ========================================================================
-      // Aquifer/OreVein 噪声输出资源 (Phase 2 噪声计算)
+      // Depth 噪声输出资源 (Phase 2 噪声计算)
+      // NOTE: Aquifer/OreVein SSBO 已移除，Phase 3 直接计算这些噪声
       // ========================================================================
 
-      /// Aquifer 噪声输出 SSBO
-      /// 布局: [sectionIdx * totalPoints * 4 + noiseType * totalPoints + pointIdx]
-      /// noiseType: 0=barrier, 1=floodedness, 2=fluidSpread, 3=lava
-      GpuBuffer m_aquiferNoiseSSBO;
+      /// Depth (Climate) 3D 噪声输出 SSBO
+      /// 布局: [sectionIdx * totalPoints + pointIdx]
+      GpuBuffer m_depthNoiseSSBO;
 
-      /// OreVein 噪声输出 SSBO
-      /// 布局: [sectionIdx * totalPoints * 3 + noiseType * totalPoints + pointIdx]
-      /// noiseType: 0=veinToggle, 1=veinRidged, 2=veinGap
-      GpuBuffer m_oreVeinNoiseSSBO;
-
-      /// 是否启用 Aquifer/OreVein 噪声输出
-      bool m_enableAquiferNoiseOutput = false;
-      bool m_enableOreVeinNoiseOutput = false;
+      /// 是否启用 Depth 噪声输出
+      bool m_enableDepthNoiseOutput = false;
 
       // ========================================================================
       // Phase 3 Block Generation 资源 (enableBlockGeneration = true 时使用)

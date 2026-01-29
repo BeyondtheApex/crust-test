@@ -12,18 +12,22 @@ import org.spongepowered.asm.mixin.gen.Invoker;
 
 /**
  * Mixin accessor for MultiNoiseBiomeSource to access private members.
+ * 
+ * MC 1.21.11:
+ * - Field: parameters (Either<ParameterList, Holder<MultiNoiseBiomeSourceParameterList>>)
+ * - Method: parameters() (private, returns resolved ParameterList)
  */
 @Mixin(MultiNoiseBiomeSource.class)
 public interface MultiNoiseBiomeSourceAccessor {
 
     /**
-     * Access the private parameters field.
+     * Access the private parameters field (raw Either type).
      */
     @Accessor("parameters")
     Either<Climate.ParameterList<Holder<Biome>>, Holder<MultiNoiseBiomeSourceParameterList>> getParametersField();
 
     /**
-     * Invoke the private parameters() method.
+     * Invoke the private parameters() method to get the resolved ParameterList.
      */
     @Invoker("parameters")
     Climate.ParameterList<Holder<Biome>> invokeParameters();

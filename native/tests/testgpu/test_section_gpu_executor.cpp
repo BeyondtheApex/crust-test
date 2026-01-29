@@ -28,6 +28,7 @@
 #include "gpu/VerticalExistenceGpuExecutor.h"
 #include "gpu/GpuRegionCache2DPool.h"
 #include "gpu/ir_compiler.h"
+#include "gpu/IRCacheAnalyzer.h"
 #include "gpu/block_generator_glsl.h"
 #include "section/Section.h"
 #include "generator/density_ir.h"
@@ -39,8 +40,8 @@
 #include <cstring>
 #include <chrono>
 #include <map>
-#include <map>
 #include <array>
+#include <iomanip>
 #include "Logger.h"
 
 namespace fs = std::filesystem;
@@ -303,18 +304,20 @@ namespace crust
           txtFile << "Chunks per Region: " << VE_CHUNKS_PER_REGION << std::endl;
           txtFile << std::endl;
 
-          // 噪聲名稱
+          // 噪聲名稱 (11 種 = 7 標準 + 4 Large Biomes，與 Cache2DGrid 對應)
           const char *noiseNames[] = {
               "Temperature", "Humidity", "Continentalness", "Erosion",
-              "Ridges", "Shift_X", "Shift_Z", "Offset"};
+              "Ridges", "Shift_X", "Shift_Z",
+              "Temperature_Large", "Humidity_Large", "Continentalness_Large", "Erosion_Large"};
+          constexpr int NUM_NOISES = 11; // Cache2DGrid::NUM_NOISES
 
           for (uint32_t chunkIdx = 0; chunkIdx < VE_CHUNKS_PER_REGION; chunkIdx++)
           {
             const auto &data = outputData[chunkIdx];
-            int32_t localChunkX = static_cast<int32_t>(chunkIdx % 3) - 1; // -1, 0, 1
-            int32_t localChunkZ = static_cast<int32_t>(chunkIdx / 3) - 1; // -1, 0, 1
-            int32_t chunkX = regionX * 2 + localChunkX;
-            int32_t chunkZ = regionZ * 2 + localChunkZ;
+            int32_t localChunkX = static_cast<int32_t>(chunkIdx % VE_REGION_SIZE);
+            int32_t localChunkZ = static_cast<int32_t>(chunkIdx / VE_REGION_SIZE);
+            int32_t chunkX = regionX * VE_REGION_SIZE + localChunkX;
+            int32_t chunkZ = regionZ * VE_REGION_SIZE + localChunkZ;
 
             txtFile << "--- Chunk " << chunkIdx << " (" << chunkX << ", " << chunkZ << ") ---" << std::endl;
             txtFile << "  Computed: " << (data.computed ? "Yes" : "No") << std::endl;
@@ -323,8 +326,8 @@ namespace crust
             txtFile << "  Flags: 0x" << std::hex << static_cast<int>(data.lightweightResult.flags) << std::dec << std::endl;
 
             // 輸出每個噪聲的 5x5 網格統計
-            txtFile << "  Cache2D Grid (8 noises × 25 points):" << std::endl;
-            for (int noiseIdx = 0; noiseIdx < 8; noiseIdx++)
+            txtFile << "  Cache2D Grid (" << NUM_NOISES << " noises × 25 points):" << std::endl;
+            for (int noiseIdx = 0; noiseIdx < NUM_NOISES; noiseIdx++)
             {
               float minVal = FLT_MAX, maxVal = -FLT_MAX, sum = 0;
               for (int p = 0; p < 25; p++)
@@ -369,6 +372,200 @@ namespace crust
           binFile.close();
 
           testLog->logf("Exported VE results: %s, %s", txtPath.c_str(), binPath.c_str());
+        }
+
+        /**
+         * @brief 導出 Region Pool 中的 Cache2D 和 Surface Heights 數據 (用於調試)
+         *
+         * 這會讀取 GPU Region Pool 的實際內容，驗證 VE 階段是否正確寫入數據。
+         *
+         * 輸出格式:
+         * - region_pool_cache2d.txt: Cache2D 數據 (所有噪聲點)
+         * - region_pool_heights.txt: Surface Heights 數據
+         *
+         * @param regionPool GPU Region Pool
+         * @param slot 要導出的 Slot 索引
+         * @param regionX Region X 座標
+         * @param regionZ Region Z 座標
+         * @param filePrefix 文件名前綴 (可選)
+         */
+        void exportRegionPoolData(GpuRegionCache2DPool &regionPool,
+                                  uint32_t slot,
+                                  int32_t regionX,
+                                  int32_t regionZ,
+                                  const std::string &filePrefix = "region_pool")
+        {
+          // 獲取 Slot 的 CPU 映射指針
+          void *slotPtr = regionPool.getSlotMappedPtr(slot);
+          if (!slotPtr)
+          {
+            testLog->logf("ERROR: Failed to get mapped pointer for slot %u", slot);
+            return;
+          }
+
+          uint32_t customNoiseCount = regionPool.getCustomNoiseCount();
+          size_t slotSize = regionPool.getSlotSize();
+
+          // 計算數據佈局參數
+          // 每 Chunk 的 Cache2D floats = (7標準 + 4Large + customNoiseCount) × 25
+          constexpr uint32_t BUILTIN_NOISE_COUNT = 11; // 7 標準 + 4 Large Biomes
+          uint32_t noisesPerChunk = BUILTIN_NOISE_COUNT + customNoiseCount;
+          uint32_t floatsPerChunk = noisesPerChunk * 25;                       // noisesPerChunk × 25 points
+          uint32_t cache2dTotalFloats = VE_CHUNKS_PER_REGION * floatsPerChunk; // 16 chunks
+          uint32_t surfaceHeightsOffset = cache2dTotalFloats * sizeof(float);  // bytes
+
+          float *cache2dData = static_cast<float *>(slotPtr);
+
+          // 噪聲名稱
+          const char *noiseNames[] = {
+              "Temperature", "Humidity", "Continentalness", "Erosion",
+              "Ridges", "Shift_X", "Shift_Z",
+              "Temperature_Large", "Humidity_Large", "Continentalness_Large", "Erosion_Large"};
+
+          // ========================================
+          // 導出 Cache2D 數據
+          // ========================================
+          std::string cache2dPath = outputDir + "/" + filePrefix + "_cache2d.txt";
+          std::ofstream cache2dFile(cache2dPath);
+          cache2dFile << "=== Region Pool Cache2D Data ===" << std::endl;
+          cache2dFile << "Region: (" << regionX << ", " << regionZ << ")" << std::endl;
+          cache2dFile << "Slot: " << slot << std::endl;
+          cache2dFile << "Slot Size: " << slotSize << " bytes" << std::endl;
+          cache2dFile << "Noises per Chunk: " << noisesPerChunk << " (11 builtin + " << customNoiseCount << " custom)" << std::endl;
+          cache2dFile << "Floats per Chunk: " << floatsPerChunk << std::endl;
+          cache2dFile << std::endl;
+
+          for (uint32_t chunkIdx = 0; chunkIdx < VE_CHUNKS_PER_REGION; chunkIdx++)
+          {
+            int32_t localChunkX = static_cast<int32_t>(chunkIdx % VE_REGION_SIZE);
+            int32_t localChunkZ = static_cast<int32_t>(chunkIdx / VE_REGION_SIZE);
+            int32_t chunkX = regionX * VE_REGION_SIZE + localChunkX;
+            int32_t chunkZ = regionZ * VE_REGION_SIZE + localChunkZ;
+
+            cache2dFile << "--- Chunk " << chunkIdx << " (" << chunkX << ", " << chunkZ << ") ---" << std::endl;
+
+            float *chunkData = cache2dData + chunkIdx * floatsPerChunk;
+
+            for (uint32_t noiseIdx = 0; noiseIdx < noisesPerChunk; noiseIdx++)
+            {
+              float *noiseData = chunkData + noiseIdx * 25;
+
+              // 計算統計
+              float minVal = FLT_MAX, maxVal = -FLT_MAX, sum = 0;
+              int nonZeroCount = 0;
+              for (int p = 0; p < 25; p++)
+              {
+                float val = noiseData[p];
+                minVal = std::min(minVal, val);
+                maxVal = std::max(maxVal, val);
+                sum += val;
+                if (val != 0.0f)
+                  nonZeroCount++;
+              }
+              float avg = sum / 25.0f;
+
+              const char *noiseName = (noiseIdx < 11) ? noiseNames[noiseIdx] : "Custom";
+              cache2dFile << "  [" << noiseIdx << "] " << noiseName
+                          << ": min=" << minVal << ", max=" << maxVal
+                          << ", avg=" << avg << ", nonZero=" << nonZeroCount << "/25" << std::endl;
+
+              // 輸出完整的 5x5 網格
+              cache2dFile << "      Grid:" << std::endl;
+              for (int pz = 0; pz < 5; pz++)
+              {
+                cache2dFile << "      ";
+                for (int px = 0; px < 5; px++)
+                {
+                  float val = noiseData[pz * 5 + px];
+                  char buf[16];
+                  snprintf(buf, sizeof(buf), "%9.5f ", val);
+                  cache2dFile << buf;
+                }
+                cache2dFile << std::endl;
+              }
+            }
+            cache2dFile << std::endl;
+          }
+          cache2dFile.close();
+
+          // ========================================
+          // 導出 Surface Heights 數據
+          // ========================================
+          // GPU 打包格式: 每個 float 存儲兩個 int16 (使用 uintBitsToFloat)
+          // 偏移量轉換為 float 數量
+          std::string heightsPath = outputDir + "/" + filePrefix + "_heights.txt";
+          std::ofstream heightsFile(heightsPath);
+          heightsFile << "=== Region Pool Surface Heights ===" << std::endl;
+          heightsFile << "Region: (" << regionX << ", " << regionZ << ")" << std::endl;
+          heightsFile << "Slot: " << slot << std::endl;
+          heightsFile << "Surface Heights Offset: " << surfaceHeightsOffset << " bytes" << std::endl;
+          heightsFile << "Format: Packed uint32 as float, each containing 2x int16 (low|high)" << std::endl;
+          heightsFile << std::endl;
+
+          // Surface Heights 基址 (float 指針，因為 GPU 用 uintBitsToFloat 寫入)
+          float *surfaceHeightsFloats = reinterpret_cast<float *>(
+              static_cast<uint8_t *>(slotPtr) + surfaceHeightsOffset);
+
+          for (uint32_t chunkIdx = 0; chunkIdx < VE_CHUNKS_PER_REGION; chunkIdx++)
+          {
+            int32_t localChunkX = static_cast<int32_t>(chunkIdx % VE_REGION_SIZE);
+            int32_t localChunkZ = static_cast<int32_t>(chunkIdx / VE_REGION_SIZE);
+            int32_t chunkX = regionX * VE_REGION_SIZE + localChunkX;
+            int32_t chunkZ = regionZ * VE_REGION_SIZE + localChunkZ;
+
+            heightsFile << "--- Chunk " << chunkIdx << " (" << chunkX << ", " << chunkZ << ") ---" << std::endl;
+
+            // 每個 chunk 有 16 個 heights，每個 float 存 2 個，所以 8 floats per chunk
+            float *chunkHeightsFloats = surfaceHeightsFloats + chunkIdx * 8;
+
+            // 解包高度值
+            int16_t heights[16];
+            for (int i = 0; i < 8; i++)
+            {
+              uint32_t packed = *reinterpret_cast<uint32_t *>(&chunkHeightsFloats[i]);
+              // 低 16 位: h0, 高 16 位: h1
+              // GPU 打包: h16_0 = (h0 + 32768), h16_1 = (h1 + 32768)
+              // 解包: h = h16 - 32768
+              int32_t h16_0 = packed & 0xFFFF;
+              int32_t h16_1 = (packed >> 16) & 0xFFFF;
+              heights[i * 2] = static_cast<int16_t>(h16_0 - 32768);
+              heights[i * 2 + 1] = static_cast<int16_t>(h16_1 - 32768);
+            }
+
+            // 計算統計
+            int16_t minH = INT16_MAX, maxH = INT16_MIN;
+            int32_t sumH = 0;
+            for (int p = 0; p < 16; p++)
+            {
+              int16_t h = heights[p];
+              minH = std::min(minH, h);
+              maxH = std::max(maxH, h);
+              sumH += h;
+            }
+            float avgH = sumH / 16.0f;
+
+            heightsFile << "  Height range: " << minH << " ~ " << maxH
+                        << ", avg: " << avgH << std::endl;
+
+            // 輸出完整的 4x4 網格 (QuartPos)
+            heightsFile << "  4x4 QuartPos Grid:" << std::endl;
+            for (int qz = 0; qz < 4; qz++)
+            {
+              heightsFile << "    ";
+              for (int qx = 0; qx < 4; qx++)
+              {
+                int16_t h = heights[qz * 4 + qx];
+                char buf[12];
+                snprintf(buf, sizeof(buf), "%5d ", h);
+                heightsFile << buf;
+              }
+              heightsFile << std::endl;
+            }
+            heightsFile << std::endl;
+          }
+          heightsFile.close();
+
+          testLog->logf("Exported Region Pool data: %s, %s", cache2dPath.c_str(), heightsPath.c_str());
         }
 
         /**
@@ -631,6 +828,9 @@ namespace crust
             case IRNodeType::Reference:
               typeName = "Reference";
               break;
+            case IRNodeType::FindTopSurface:
+              typeName = "FindTopSurface";
+              break;
             default:
               break;
             }
@@ -735,7 +935,7 @@ namespace crust
         VEIRSet createSimpleVEIRs()
         {
           VEIRSet set;
-          // 8 个 2D 噪声
+          // 7 个 2D 噪声
           set.irs[0] = createConstantDensityIR(0.5); // TEMPERATURE
           set.irs[1] = createConstantDensityIR(0.3); // HUMIDITY
           set.irs[2] = createConstantDensityIR(0.8); // CONTINENTALNESS
@@ -743,19 +943,18 @@ namespace crust
           set.irs[4] = createConstantDensityIR(0.6); // RIDGES
           set.irs[5] = createConstantDensityIR(0.0); // SHIFT_X
           set.irs[6] = createConstantDensityIR(0.0); // SHIFT_Z
-          set.irs[7] = createConstantDensityIR(0.0); // OFFSET
           // initialDensity
-          set.irs[8] = createSimpleDensityIR();
+          set.irs[7] = createSimpleDensityIR();
           // 保留
-          set.irs[9] = createConstantDensityIR(0.0);  // lavaNoise
-          set.irs[10] = createConstantDensityIR(0.0); // floodedness
+          set.irs[8] = createConstantDensityIR(0.0); // lavaNoise
+          set.irs[9] = createConstantDensityIR(0.0); // floodedness
           return set;
         }
 
         /**
          * @brief 从真实导出的 IR 文件加载 VE IR 集合
          *
-         * IR 索引对应 VEIRType:
+         * IR 索引对应 VerticalExistenceGpuExecutor 定义:
          * - [0]: TEMPERATURE (temperature.bin)
          * - [1]: HUMIDITY (vegetation.bin)
          * - [2]: CONTINENTALNESS (continents.bin)
@@ -763,10 +962,9 @@ namespace crust
          * - [4]: RIDGES (ridges.bin)
          * - [5]: SHIFT_X (shift_x 通常为 0)
          * - [6]: SHIFT_Z (shift_z 通常为 0)
-         * - [7]: OFFSET (depth.bin 中的 offset 部分)
-         * - [8]: INITIAL_DENSITY (initialDensityWithoutJaggedness.bin)
-         * - [9]: LAVA_NOISE (lavaNoise.bin)
-         * - [10]: FLOODEDNESS (fluidLevelFloodednessNoise.bin)
+         * - [7]: PRELIMINARY_SURFACE_LEVEL (preliminarySurfaceLevel.bin, 包含 FindTopSurface)
+         * - [8]: LAVA_NOISE (lavaNoise.bin, 保留未使用)
+         * - [9]: FLOODEDNESS (fluidLevelFloodednessNoise.bin, 保留未使用)
          *
          * @return VEIRSet，如果加载失败则对应的 IR 为 nullptr
          */
@@ -802,29 +1000,85 @@ namespace crust
           set.irs[6] = createConstantDensityIR(0.0);
           testLog->logf("Created SHIFT_Z IR (constant 0)");
 
-          // [7] OFFSET (纯 2D 函数，不含 yClampedGradient)
-          // 注意: 使用 "offset" 而不是 "depth"
-          // depth = yClampedGradient + offset，不能直接用于 Cache2D
-          set.irs[7] = loadDensityIR("offset");
+          // [7] PRELIMINARY_SURFACE_LEVEL (表面高度计算，包含 FindTopSurface)
+          set.irs[7] = loadDensityIR("preliminarySurfaceLevel");
           if (!set.irs[7])
           {
-            // 如果 offset.bin 不存在，尝试从 depth 中提取（临时兼容）
-            testLog->log("WARNING: offset.bin not found, using depth as fallback (may produce incorrect results)");
-            set.irs[7] = loadDensityIR("depth");
+            // 如果 preliminarySurfaceLevel.bin 不存在，尝试旧名称
+            testLog->log("WARNING: preliminarySurfaceLevel.bin not found, trying offset as fallback");
+            set.irs[7] = loadDensityIR("offset");
           }
-          testLog->logf("Loaded OFFSET IR: %s", set.irs[7] ? "OK" : "FAILED");
+          testLog->logf("Loaded PRELIMINARY_SURFACE_LEVEL IR: %s", set.irs[7] ? "OK" : "FAILED");
 
-          // [8] INITIAL_DENSITY
-          set.irs[8] = loadDensityIR("initialDensityWithoutJaggedness");
-          testLog->logf("Loaded INITIAL_DENSITY IR: %s", set.irs[8] ? "OK" : "FAILED");
+          // 分析 preliminarySurfaceLevel IR 的节点类型
+          if (set.irs[7])
+          {
+            const auto &ir = *set.irs[7];
+            testLog->logf("  preliminarySurfaceLevel IR: %zu nodes, %zu splines, root=%u",
+                          ir.nodes.size(), ir.splines.size(), ir.rootIndex);
 
-          // [9] LAVA_NOISE
-          set.irs[9] = loadDensityIR("lavaNoise");
-          testLog->logf("Loaded LAVA_NOISE IR: %s", set.irs[9] ? "OK" : "FAILED");
+            // 统计节点类型
+            std::map<IRNodeType, int> typeCounts;
+            for (const auto &node : ir.nodes)
+            {
+              typeCounts[node.type]++;
+            }
+            testLog->log("  Node types:");
+            for (const auto &pair : typeCounts)
+            {
+              const char *typeName = "Unknown";
+              switch (pair.first)
+              {
+              case IRNodeType::Constant:
+                typeName = "Constant";
+                break;
+              case IRNodeType::YClampedGradient:
+                typeName = "YClampedGradient";
+                break;
+              case IRNodeType::Spline:
+                typeName = "Spline";
+                break;
+              case IRNodeType::Cache2D:
+                typeName = "Cache2D";
+                break;
+              case IRNodeType::Noise:
+                typeName = "Noise";
+                break;
+              case IRNodeType::Add:
+                typeName = "Add";
+                break;
+              case IRNodeType::Mul:
+                typeName = "Mul";
+                break;
+              case IRNodeType::Max:
+                typeName = "Max";
+                break;
+              case IRNodeType::Min:
+                typeName = "Min";
+                break;
+              default:
+                typeName = "Other";
+                break;
+              }
+              testLog->logf("    %s: %d", typeName, pair.second);
+            }
+          }
 
-          // [10] FLOODEDNESS
-          set.irs[10] = loadDensityIR("fluidLevelFloodednessNoise");
-          testLog->logf("Loaded FLOODEDNESS IR: %s", set.irs[10] ? "OK" : "FAILED");
+          // [8] LAVA_NOISE (保留，目前未使用)
+          set.irs[8] = loadDensityIR("lavaNoise");
+          if (!set.irs[8])
+          {
+            set.irs[8] = createConstantDensityIR(0.0); // fallback
+          }
+          testLog->logf("Loaded LAVA_NOISE IR: %s", set.irs[8] ? "OK" : "fallback");
+
+          // [9] FLOODEDNESS (保留，目前未使用)
+          set.irs[9] = loadDensityIR("fluidLevelFloodednessNoise");
+          if (!set.irs[9])
+          {
+            set.irs[9] = createConstantDensityIR(0.0); // fallback
+          }
+          testLog->logf("Loaded FLOODEDNESS IR: %s", set.irs[9] ? "OK" : "fallback");
 
           // 统计加载结果
           int loadedCount = 0;
@@ -1258,6 +1512,15 @@ namespace crust
           testLog->log("OreVein disabled (no IR files)");
         }
 
+        // ========================================================================
+        // 加载 Climate IR (群系计算需要 depth IR)
+        // ========================================================================
+        // Climate 参数: temp, humid, cont, erosion, depth, weird
+        // 其中 depth 是 3D 函数，需要完整 IR；其他使用 Cache2D
+        std::unique_ptr<DensityIR> depthIR = loadDensityIR("depth");
+        testLog->logf("Climate IR loaded: depth=%d (nodes=%zu)",
+                      depthIR ? 1 : 0, depthIR ? depthIR->nodes.size() : 0);
+
         // 初始化执行器
         SectionGpuExecutor executor;
 
@@ -1275,6 +1538,22 @@ namespace crust
               veinGapIR.get()};
           executor.setAquiferOreVeinIRs(aquiferIRs, oreVeinIRs);
           testLog->log("Aquifer/OreVein IRs set successfully");
+        }
+
+        // 设置 Climate IR (必须在 initialize 之前)
+        // 只设置 depth (index 4)，其他参数使用 Cache2D
+        if (depthIR)
+        {
+          const DensityIR *climateIRs[6] = {
+              nullptr,       // temperature - Cache2D
+              nullptr,       // humidity - Cache2D
+              nullptr,       // continentalness - Cache2D
+              nullptr,       // erosion - Cache2D
+              depthIR.get(), // depth - 3D IR
+              nullptr        // weirdness - Cache2D
+          };
+          executor.setClimateIRs(climateIRs);
+          testLog->log("Climate IR (depth) set successfully");
         }
 
         // ========================================================================
@@ -1743,10 +2022,16 @@ namespace crust
 
         // BiomeSearchTree
         std::string biomeTreePath = exportDir + "/biomeSearchTree.bin";
+        testLog->logf("Loading BiomeSearchTree from: %s", biomeTreePath.c_str());
         auto biomeTree = loadBiomeSearchTree(biomeTreePath);
         if (!biomeTree.entries.empty())
         {
           densityIR->biomeSearchTree = std::move(biomeTree);
+          testLog->logf("Loaded BiomeSearchTree: %zu entries", densityIR->biomeSearchTree.entries.size());
+        }
+        else
+        {
+          testLog->log("Warning: BiomeSearchTree not found or empty");
         }
 
         // Aquifer IRs
@@ -1762,10 +2047,14 @@ namespace crust
         auto veinGapIR = loadDensityIR("veinGap");
         bool hasOreVein = veinToggleIR && veinRidgedIR && veinGapIR;
 
-        testLog->logf("Aquifer: %s, OreVein: %s, Biome: %s",
+        // Climate IR (depth 是 3D 函数, 需要完整 IR)
+        auto depthIR = loadDensityIR("depth");
+
+        testLog->logf("Aquifer: %s, OreVein: %s, Biome: %s, Depth: %s",
                       hasAquifer ? "YES" : "NO",
                       hasOreVein ? "YES" : "NO",
-                      !densityIR->biomeSearchTree.entries.empty() ? "YES" : "NO");
+                      !densityIR->biomeSearchTree.entries.empty() ? "YES" : "NO",
+                      depthIR ? "YES" : "NO");
 
         // ========================================================================
         // Step 2: 初始化执行器
@@ -1773,17 +2062,59 @@ namespace crust
         testLog->log("");
         testLog->log("[Step 2] Initializing executors...");
 
-        // VE Executor
+        // ========================================================================
+        // 首先: 创建 IRCacheAnalyzer 进行全局缓存分析
+        // (必须在 VE 初始化之前, 因为 VE 需要知道自定义 Cache2D)
+        // ========================================================================
+        IRCacheAnalyzer cacheAnalyzer;
+        IRSet irSet{};
+        // 设置 VE IRs (0-9)
+        for (int i = 0; i < 10; ++i)
+        {
+          if (veIRs[i])
+          {
+            irSet.set(static_cast<IRType>(i), veIRs[i]);
+          }
+        }
+        // 设置主密度 IR (FinalDensity)
+        irSet.set(IRType::FinalDensity, densityIR.get());
+        // 设置 Depth IR (3D Climate 函数)
+        if (depthIR)
+        {
+          irSet.set(IRType::Depth, depthIR.get());
+        }
+        // 设置 Aquifer/OreVein IRs
+        if (hasAquifer)
+        {
+          irSet.set(IRType::BarrierNoise, barrierIR.get());
+          irSet.set(IRType::Floodedness, floodednessIR.get());
+          irSet.set(IRType::FluidSpread, fluidSpreadIR.get());
+          irSet.set(IRType::LavaNoise, lavaIR.get());
+        }
+        if (hasOreVein)
+        {
+          irSet.set(IRType::VeinToggle, veinToggleIR.get());
+          irSet.set(IRType::VeinRidged, veinRidgedIR.get());
+          irSet.set(IRType::VeinGap, veinGapIR.get());
+        }
+        bool analyzeOk = cacheAnalyzer.analyze(irSet);
+        ASSERT_TRUE(analyzeOk) << "Failed to analyze IR caches";
+        testLog->logf("Cache analysis complete: %u custom Cache2D entries",
+                      cacheAnalyzer.getCustomCache2DCount());
+
+        // VE Executor (设置缓存分析后初始化)
         VerticalExistenceGpuExecutor veExecutor;
+        veExecutor.setCacheAnalysis(&cacheAnalyzer.getCache2DResult(), cacheAnalyzer.getIRSet());
         VerticalExistenceExecutorConfig veConfig;
         veConfig.minWorldY = -64;
         veConfig.maxWorldY = 320;
         veConfig.seaLevel = 63;
         ASSERT_EQ(veExecutor.initialize(veIRs, veConfig), GpuResult::Success);
 
-        // Region Pool
+        // Region Pool (需要知道自定义 Cache2D 数量)
+        uint32_t customCache2dCount = cacheAnalyzer.getCustomCache2DCount();
         GpuRegionCache2DPool regionPool;
-        ASSERT_TRUE(regionPool.initialize(REGION_POOL_CAPACITY));
+        ASSERT_TRUE(regionPool.initialize(REGION_POOL_CAPACITY, customCache2dCount));
         veExecutor.setRegionCache2DPool(&regionPool);
 
         // Section Executor
@@ -1805,22 +2136,47 @@ namespace crust
         // 启用 Aquifer 以生成完整地形 (含流体)
         config.enableAquifer = true;
         config.enableOreVein = true;
-        // 调试模式: 0=正常, 1=密度调试, 2=worldY 调试 (输出 (worldY+64)/16)
-        config.debugDensityMode = 0;
+        // 启用 Biome 输出 (如果有 BiomeSearchTree)
+        config.enableBiomeOutput = !densityIR->biomeSearchTree.entries.empty();
+        testLog->logf("[DEBUG] config.enableBiomeOutput = %s (entries=%zu)",
+                      config.enableBiomeOutput ? "true" : "false",
+                      densityIR->biomeSearchTree.entries.size());
+        // 调试模式: 0=正常, 1=密度调试, 2=worldY, 3=skipSamplingY(raw), 4=worldY>skipY, 5=aquiferResult
+        config.debugDensityMode = 0; // 正常模式
         config.customCache2dCount = cache2dCount;
         config.interpolatedNodeCount = interpCount;
         config.cacheAllInCellNodeCount = cacheAllCount;
 
+        testLog->logf("Climate Depth IR nodes: %zu", depthIR ? depthIR->nodes.size() : 0);
+
         SectionGpuExecutor sectionExecutor;
+        // 设置缓存分析器 (必须在 initialize 之前调用)
+        sectionExecutor.setCacheAnalysis(&cacheAnalyzer);
+        // 设置 Region Cache2D Pool (必须在 initialize 之前调用，用于 Phase 1 Interp 的 Cache2D 绑定)
+        sectionExecutor.setRegionCache2DPool(&regionPool);
+        sectionExecutor.setRegionPool(&regionPool);
         if (hasAquifer || hasOreVein)
         {
           const DensityIR *aquiferIRs[4] = {barrierIR.get(), floodednessIR.get(), fluidSpreadIR.get(), lavaIR.get()};
           const DensityIR *oreVeinIRs[3] = {veinToggleIR.get(), veinRidgedIR.get(), veinGapIR.get()};
           sectionExecutor.setAquiferOreVeinIRs(aquiferIRs, oreVeinIRs);
         }
+        // 设置 Climate IR (必须在 initialize 之前调用)
+        // 只设置 depth (index 4)，其他参数使用 Cache2D
+        if (depthIR)
+        {
+          const DensityIR *climateIRs[6] = {
+              nullptr,       // temperature - Cache2D
+              nullptr,       // humidity - Cache2D
+              nullptr,       // continentalness - Cache2D
+              nullptr,       // erosion - Cache2D
+              depthIR.get(), // depth - 3D IR
+              nullptr        // weirdness - Cache2D
+          };
+          sectionExecutor.setClimateIRs(climateIRs);
+          testLog->log("Climate IR (depth) set successfully");
+        }
         ASSERT_EQ(sectionExecutor.initialize(*densityIR, config), GpuResult::Success);
-        sectionExecutor.setRegionCache2DPool(&regionPool);
-        sectionExecutor.setRegionPool(&regionPool);
 
         // Block IDs
         BlockGenBlockIds blockIds;
@@ -1835,6 +2191,12 @@ namespace crust
         blockIds.deepslateY = 0;
         blockIds.minWorldY = -64;
         blockIds.worldSeed = 12345;
+        // Aquifer positionalRandomFactory 種子 (使用 tools/calc_aquifer_seed.py 計算)
+        // worldSeed=12345 時的正確值
+        blockIds.factorySeedLoX = 3715554674u;
+        blockIds.factorySeedLoY = 4161122456u;
+        blockIds.factorySeedHiX = 2918338317u;
+        blockIds.factorySeedHiY = 4245247115u;
         sectionExecutor.setBlockIds(blockIds);
         sectionExecutor.enableBlockGeneration();
 
@@ -1987,9 +2349,18 @@ namespace crust
             int32_t regionZ = static_cast<int32_t>(firstKey & 0xFFFFFFFF);
             const auto &outputData = firstRegionIt->second;
 
-            // 導出
+            // 導出 VE Output Buffer 中的結果
             exportVEResults(outputData, regionX, regionZ, "ve_results_realir");
             testLog->logf("Exported VE results for region (%d, %d)", regionX, regionZ);
+
+            // 導出 Region Pool 中的 Cache2D 和 Surface Heights 數據
+            auto slotIt = regionSlotMap.find(firstKey);
+            if (slotIt != regionSlotMap.end())
+            {
+              uint32_t slot = slotIt->second;
+              exportRegionPoolData(regionPool, slot, regionX, regionZ, "region_pool_realir");
+              testLog->logf("Exported Region Pool data for slot %u", slot);
+            }
           }
         }
 
@@ -2006,6 +2377,7 @@ namespace crust
         size_t totalSections = 0;
         size_t totalChunks = 0;
         uint64_t totalNonAirBlocks = 0;
+        bool abortDueToDeviceLost = false; // 设备丢失标志
 
         auto sectionStartTime = std::chrono::high_resolution_clock::now();
 
@@ -2013,7 +2385,7 @@ namespace crust
         std::vector<ChunkColumnTaskGroup> columnBatch;
         columnBatch.reserve(SECTION_BATCH_SIZE);
 
-        for (size_t chunkIdx = 0; chunkIdx < allChunks.size(); chunkIdx++)
+        for (size_t chunkIdx = 0; chunkIdx < allChunks.size() && !abortDueToDeviceLost; chunkIdx++)
         {
           const auto &chunk = allChunks[chunkIdx];
           RegionPos rp = RegionPos::fromChunk(chunk.x, chunk.z);
@@ -2034,6 +2406,12 @@ namespace crust
 
           const LightweightVEResult &veResult = veIt->second[localIdx].lightweightResult;
 
+          // 获取 Region Pool slot (用于 Cache2D 读取)
+          auto slotIt = regionSlotMap.find(key);
+          int32_t regionSlot = (slotIt != regionSlotMap.end())
+                                   ? static_cast<int32_t>(slotIt->second)
+                                   : -1;
+
           // 创建 ChunkColumnTaskGroup
           ChunkColumnTaskGroup column;
           std::memset(&column, 0, sizeof(column));
@@ -2041,6 +2419,7 @@ namespace crust
           column.chunkZ = chunk.z;
           column.sectionMask = 0x00FFFFFF; // 所有 24 个 Section
           column.veData = veResult;
+          column.veData.cache2dSlot = regionSlot; // 设置 Region Pool slot，用于 Cache2D 读取
 
           for (int s = 0; s < 24; s++)
           {
@@ -2057,11 +2436,21 @@ namespace crust
             // 执行批次
             GpuResult result = sectionExecutor.executeBatch(
                 columnBatch.data(), columnBatch.size(), outputBuffer.data(), 0);
-            sectionExecutor.waitIdle();
+            GpuResult waitResult = sectionExecutor.waitIdle();
 
-            if (result != GpuResult::Success)
+            if (result != GpuResult::Success || waitResult != GpuResult::Success)
             {
-              testLog->logf("Section batch failed at chunk %zu", chunkIdx);
+              testLog->logf("Section batch failed at chunk %zu (exec=%d, wait=%d)",
+                            chunkIdx, static_cast<int>(result), static_cast<int>(waitResult));
+
+              // 如果是设备丢失，立即停止
+              if (result == GpuResult::ErrorDeviceLost || waitResult == GpuResult::ErrorDeviceLost)
+              {
+                testLog->log("GPU device lost - aborting test");
+                abortDueToDeviceLost = true;
+                columnBatch.clear();
+                break;
+              }
             }
 
             // 诊断: 第一批输出详细分析
@@ -2221,49 +2610,278 @@ namespace crust
 
                 testLog->logf("[DEBUG] Density export completed: %s", txtPath.c_str());
 
-                // [DEBUG] 也讀取 InterpCache 來驗證 Phase 1 Interp 執行
-                std::vector<float> interpCacheBuffer(4096); // 只讀取前 4096 個 floats
-                size_t interpReadCount = sectionExecutor.debugReadbackInterpCache(
-                    interpCacheBuffer.data(), interpCacheBuffer.size());
-                if (interpReadCount > 0)
+                // [DEBUG] 讀取 InterpCache 來驗證 Phase 1 Interp 執行
+                // 使用新的 getInterpCacheInfo API 獲取布局信息
+                auto interpInfo = sectionExecutor.getInterpCacheInfo();
+                if (interpInfo.ssboSize > 0)
                 {
-                  std::string interpPath = outputDir + "/interp_cache_debug.txt";
-                  std::ofstream interpFile(interpPath);
-                  interpFile << "=== InterpCache Debug Readback ===" << std::endl;
-                  interpFile << "Read " << interpReadCount << " floats" << std::endl;
-                  interpFile << std::endl;
+                  // 讀取完整的 InterpCache
+                  size_t totalFloats = interpInfo.ssboSize / sizeof(float);
+                  std::vector<float> interpCacheBuffer(totalFloats);
+                  size_t interpReadCount = sectionExecutor.debugReadbackInterpCache(
+                      interpCacheBuffer.data(), interpCacheBuffer.size());
 
-                  // 統計
-                  float minVal = FLT_MAX, maxVal = -FLT_MAX;
-                  int zeroCount = 0, nonZeroCount = 0;
-                  for (size_t i = 0; i < interpReadCount; i++)
+                  if (interpReadCount > 0)
                   {
-                    float val = interpCacheBuffer[i];
-                    minVal = std::min(minVal, val);
-                    maxVal = std::max(maxVal, val);
-                    if (val == 0.0f)
-                      zeroCount++;
-                    else
-                      nonZeroCount++;
-                  }
-                  interpFile << "Statistics:" << std::endl;
-                  interpFile << "  Min: " << minVal << ", Max: " << maxVal << std::endl;
-                  interpFile << "  Zero: " << zeroCount << ", Non-zero: " << nonZeroCount << std::endl;
-                  interpFile << std::endl;
+                    std::string interpPath = outputDir + "/interp_cache_debug.txt";
+                    std::ofstream interpFile(interpPath);
+                    interpFile << "=== Phase 1 InterpCache Debug Readback ===" << std::endl;
+                    interpFile << std::endl;
 
-                  // 輸出前 256 個值
-                  interpFile << "First 256 values:" << std::endl;
-                  for (size_t i = 0; i < std::min(interpReadCount, size_t(256)); i++)
-                  {
-                    if (i > 0 && i % 16 == 0)
+                    // 輸出布局信息
+                    interpFile << "Layout Info:" << std::endl;
+                    interpFile << "  cellCountXZ: " << interpInfo.cellCountXZ << std::endl;
+                    interpFile << "  cellWidth: " << interpInfo.cellWidth << std::endl;
+                    interpFile << "  cellHeight: " << interpInfo.cellHeight << std::endl;
+                    interpFile << "  minCellY: " << interpInfo.minCellY << std::endl;
+                    interpFile << "  activeCellCountY: " << interpInfo.activeCellCountY << std::endl;
+                    interpFile << "  totalSlices: " << interpInfo.totalSlices << std::endl;
+                    interpFile << "  sliceSize: " << interpInfo.sliceSize << std::endl;
+                    interpFile << "  floatsPerNode: " << interpInfo.floatsPerNode << std::endl;
+                    interpFile << "  interpNodeCount: " << interpInfo.interpNodeCount << std::endl;
+                    interpFile << "  maxColumns: " << interpInfo.maxColumns << std::endl;
+                    interpFile << "  ssboSize: " << interpInfo.ssboSize << " bytes" << std::endl;
+                    interpFile << "  Read " << interpReadCount << " floats" << std::endl;
+                    interpFile << std::endl;
+
+                    // 分析每個節點的數據
+                    for (uint32_t node = 0; node < interpInfo.interpNodeCount; node++)
+                    {
+                      interpFile << "=== Node " << node << " ===" << std::endl;
+
+                      // 只分析第一個 Column (columnIdx = 0)
+                      // 布局: [column][node][sliceX][z][y]
+                      uint32_t columnIdx = 0;
+                      uint32_t floatsPerColumn = interpInfo.interpNodeCount * interpInfo.floatsPerNode;
+                      size_t columnOffset = columnIdx * floatsPerColumn;
+                      size_t nodeOffset = node * interpInfo.floatsPerNode;
+                      const float *nodeData = interpCacheBuffer.data() + columnOffset + nodeOffset;
+
+                      // 統計該節點的數據
+                      float minVal = FLT_MAX, maxVal = -FLT_MAX;
+                      int zeroCount = 0, nonZeroCount = 0, nanCount = 0, infCount = 0;
+                      for (size_t i = 0; i < interpInfo.floatsPerNode; i++)
+                      {
+                        float val = nodeData[i];
+                        if (std::isnan(val))
+                        {
+                          nanCount++;
+                          continue;
+                        }
+                        if (std::isinf(val))
+                        {
+                          infCount++;
+                          continue;
+                        }
+                        minVal = std::min(minVal, val);
+                        maxVal = std::max(maxVal, val);
+                        if (val == 0.0f)
+                          zeroCount++;
+                        else
+                          nonZeroCount++;
+                      }
+
+                      interpFile << "  Statistics (Column 0):" << std::endl;
+                      interpFile << "    Min: " << minVal << ", Max: " << maxVal << std::endl;
+                      interpFile << "    Zero: " << zeroCount << ", Non-zero: " << nonZeroCount << std::endl;
+                      interpFile << "    NaN: " << nanCount << ", Inf: " << infCount << std::endl;
+
+                      // 輸出采樣點 (Y=0, Z=0, 所有 X slices)
+                      interpFile << "  Sample (Y=0, Z=0, all X slices):" << std::endl;
+                      interpFile << "    ";
+                      for (uint32_t sliceX = 0; sliceX < interpInfo.totalSlices; sliceX++)
+                      {
+                        size_t offset = interpInfo.getCornerOffset(node, columnIdx, sliceX, 0, 0);
+                        if (offset < interpReadCount)
+                        {
+                          char buf[16];
+                          snprintf(buf, sizeof(buf), "%8.4f ", interpCacheBuffer[offset]);
+                          interpFile << buf;
+                        }
+                      }
                       interpFile << std::endl;
-                    char buf[16];
-                    snprintf(buf, sizeof(buf), "%8.4f ", interpCacheBuffer[i]);
-                    interpFile << buf;
+
+                      // 輸出采樣點 (X=0, Z=0, 所有 Y cells)
+                      interpFile << "  Sample (X=0, Z=0, all Y cells):" << std::endl;
+                      interpFile << "    ";
+                      for (uint32_t cy = 0; cy <= interpInfo.activeCellCountY && cy < 10; cy++)
+                      {
+                        size_t offset = interpInfo.getCornerOffset(node, columnIdx, 0, 0, cy);
+                        if (offset < interpReadCount)
+                        {
+                          char buf[16];
+                          snprintf(buf, sizeof(buf), "%8.4f ", interpCacheBuffer[offset]);
+                          interpFile << buf;
+                        }
+                      }
+                      interpFile << std::endl;
+                      interpFile << std::endl;
+                    }
+
+                    interpFile.close();
+                    testLog->logf("[DEBUG] InterpCache debug export completed: %s", interpPath.c_str());
+                    testLog->logf("[DEBUG] InterpCache: %u nodes, %u floats/node, %zu total floats",
+                                  interpInfo.interpNodeCount, interpInfo.floatsPerNode, interpReadCount);
                   }
-                  interpFile << std::endl;
-                  interpFile.close();
-                  testLog->logf("[DEBUG] InterpCache debug export completed: %s", interpPath.c_str());
+                }
+
+                // [NOTE] Aquifer/OreVein SSBO debug readback 已移除
+                // 新架構中 Phase 3 直接計算這些噪聲，不再使用獨立 SSBO
+
+                // [DEBUG] 讀取 Depth (Climate) 3D 噪聲數據
+                if (depthIR)
+                {
+                  std::vector<float> depthBuffer(batchSections * samplesPerSection);
+                  size_t depthReadCount = sectionExecutor.debugReadbackDepthNoise(
+                      batchSections, depthBuffer.data(), samplesPerSection);
+
+                  if (depthReadCount > 0)
+                  {
+                    std::string depthPath = outputDir + "/depth_noise_debug.txt";
+                    std::ofstream depthFile(depthPath);
+                    depthFile << "=== Depth (Climate) 3D Noise Debug Readback ===" << std::endl;
+                    depthFile << "Sections: " << batchSections << std::endl;
+                    depthFile << "Samples per section: " << samplesPerSection << std::endl;
+                    depthFile << "Total floats read: " << depthReadCount << std::endl;
+                    depthFile << std::endl;
+
+                    // 輸出前幾個 Section 的數據
+                    for (size_t secIdx = 0; secIdx < std::min(batchSections, size_t(4)); secIdx++)
+                    {
+                      depthFile << "--- Section " << secIdx << " ---" << std::endl;
+                      const float *noiseData = depthBuffer.data() + secIdx * samplesPerSection;
+
+                      // 統計
+                      float minVal = FLT_MAX, maxVal = -FLT_MAX;
+                      for (size_t i = 0; i < samplesPerSection; i++)
+                      {
+                        minVal = std::min(minVal, noiseData[i]);
+                        maxVal = std::max(maxVal, noiseData[i]);
+                      }
+
+                      depthFile << "  depth: min=" << minVal << ", max=" << maxVal << std::endl;
+
+                      // 按 Y 層輸出 (佈局: Y-Z-X, index = y*25 + z*5 + x)
+                      // CoordLUT 生成順序: for y { for z { for x } }
+                      for (int yLayer = 0; yLayer < 3; yLayer++)
+                      {
+                        int baseY = -64 + static_cast<int>(secIdx) * 16;
+                        int actualY = baseY + yLayer * 8;
+                        depthFile << "    Y=" << actualY << " (layer " << yLayer << "): ";
+                        for (int x = 0; x < 5; x++)
+                        {
+                          // Y-Z-X 順序: index = y * (pointsZ * pointsX) + z * pointsX + x
+                          // 對於 5x3x5: index = y * 25 + z * 5 + x
+                          size_t idx = yLayer * 25 + 0 * 5 + x; // z=0
+                          char buf[16];
+                          snprintf(buf, sizeof(buf), "%.4f ", noiseData[idx]);
+                          depthFile << buf;
+                        }
+                        depthFile << std::endl;
+                      }
+                      depthFile << std::endl;
+                    }
+                    depthFile.close();
+                    testLog->logf("[DEBUG] Depth noise export completed: %s", depthPath.c_str());
+                  }
+                }
+
+                // 導出 Biome 數據 (如果啟用)
+                if (sectionExecutor.isBiomeOutputEnabled())
+                {
+                  testLog->log("[DEBUG] Exporting biome results for first batch...");
+                  size_t biomeBatchSections = columnBatch.size() * 24;
+
+                  // 每個 Section 64 個 quart (4x4x4)
+                  // 輸出: palette[16] + indices[64] + paletteSize
+                  std::vector<uint16_t> biomePalettes(biomeBatchSections * 16);
+                  std::vector<uint8_t> biomeIndices(biomeBatchSections * 64);
+                  std::vector<uint16_t> biomePaletteSizes(biomeBatchSections);
+
+                  GpuResult biomeResult = sectionExecutor.readbackBiomeResults(
+                      biomeBatchSections,
+                      biomePalettes.data(),
+                      biomeIndices.data(),
+                      biomePaletteSizes.data());
+
+                  if (biomeResult == GpuResult::Success)
+                  {
+                    std::string biomePath = outputDir + "/biome_results.txt";
+                    std::ofstream biomeFile(biomePath);
+                    biomeFile << "=== Biome Results Export ===" << std::endl;
+                    biomeFile << "Batch size: " << columnBatch.size() << " chunks" << std::endl;
+                    biomeFile << "Total sections: " << biomeBatchSections << std::endl;
+                    biomeFile << std::endl;
+
+                    // 輸出所有區塊的 biome 信息
+                    size_t maxChunksToOutput = std::min(columnBatch.size(), size_t(16)); // 最多輸出 16 個區塊
+                    for (size_t chunkIdx = 0; chunkIdx < maxChunksToOutput; chunkIdx++)
+                    {
+                      int32_t chunkX = columnBatch[chunkIdx].chunkX;
+                      int32_t chunkZ = columnBatch[chunkIdx].chunkZ;
+                      biomeFile << "========================================" << std::endl;
+                      biomeFile << "Chunk [" << chunkIdx << "]: (" << chunkX << ", " << chunkZ << ")" << std::endl;
+                      biomeFile << "========================================" << std::endl;
+
+                      // 每個區塊的統計
+                      std::map<uint16_t, int> chunkBiomeCounts;
+
+                      for (size_t localSecIdx = 0; localSecIdx < 24; localSecIdx++)
+                      {
+                        size_t secIdx = chunkIdx * 24 + localSecIdx;
+                        int32_t worldYMin = -64 + static_cast<int32_t>(localSecIdx * 16);
+                        uint16_t paletteSize = biomePaletteSizes[secIdx];
+                        const uint16_t *palette = biomePalettes.data() + secIdx * 16;
+                        const uint8_t *indices = biomeIndices.data() + secIdx * 64;
+
+                        biomeFile << "  Section " << localSecIdx << " (Y=" << worldYMin << "~" << (worldYMin + 15) << "): ";
+                        biomeFile << "Palette[";
+                        for (int i = 0; i < paletteSize && i < 16; i++)
+                        {
+                          if (i > 0)
+                            biomeFile << ",";
+                          biomeFile << palette[i];
+                        }
+                        biomeFile << "] ";
+
+                        // 統計每個 biome 的出現次數
+                        std::map<uint16_t, int> biomeCounts;
+                        for (int i = 0; i < 64; i++)
+                        {
+                          uint8_t idx = indices[i];
+                          if (idx < paletteSize)
+                          {
+                            biomeCounts[palette[idx]]++;
+                            chunkBiomeCounts[palette[idx]]++;
+                          }
+                        }
+                        for (const auto &pair : biomeCounts)
+                        {
+                          biomeFile << "id" << pair.first << ":" << pair.second << " ";
+                        }
+                        biomeFile << std::endl;
+                      }
+
+                      // 輸出整個區塊的 biome 統計
+                      biomeFile << "  --- Chunk Summary ---" << std::endl;
+                      biomeFile << "  Total biome quarts: " << 24 * 64 << std::endl;
+                      biomeFile << "  Distribution: ";
+                      for (const auto &pair : chunkBiomeCounts)
+                      {
+                        double percentage = 100.0 * pair.second / (24.0 * 64.0);
+                        biomeFile << "id" << pair.first << ":" << pair.second << "(" << std::fixed << std::setprecision(1) << percentage << "%) ";
+                      }
+                      biomeFile << std::endl
+                                << std::endl;
+                    }
+
+                    biomeFile.close();
+                    testLog->logf("[DEBUG] Biome results export completed: %s", biomePath.c_str());
+                  }
+                  else
+                  {
+                    testLog->logf("[DEBUG] Failed to readback biome results: %d", static_cast<int>(biomeResult));
+                  }
                 }
               }
               else

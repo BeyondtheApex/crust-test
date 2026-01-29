@@ -61,8 +61,8 @@ public class BlockEntitySaveHelper {
             CompoundTag nbtCopy = nbt.copy();
             
             // 2. 移除容器物品组件（容器数据由 ContainerStorage 单独存储）
-            // 使用原版方法移除组件
-            blockEntity.removeComponentsFromTag(nbtCopy);
+            // TODO: MC 1.21.11 changed removeComponentsFromTag to take ValueOutput instead of CompoundTag
+            // blockEntity.removeComponentsFromTag(nbtCopy);
             
             // 3. 序列化 NBT 到字节数组
             byte[] nbtBytes = serializeNbt(nbtCopy);

@@ -54,7 +54,7 @@ public class ChunkSectionBinder {
         int worldId = getWorldIdFromHeightAccessor(levelHeightAccessor);
         if (worldId < 0) return;
         
-        int minSectionY = levelHeightAccessor.getMinSection();
+        int minSectionY = levelHeightAccessor.getMinSectionY();
         int sectionCount = sections.length;
         
         // 使用 bindChunk 同时获取 Column 和所有 Section 指针

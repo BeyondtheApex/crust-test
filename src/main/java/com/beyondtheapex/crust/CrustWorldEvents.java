@@ -40,7 +40,7 @@ public class CrustWorldEvents {
             // 客户端使用原版逻辑，不需要 C++ 核心
             if (!(level instanceof ServerLevel)) {
                 LOGGER.debug("[Crust] Skipping client world registration: {}", 
-                    level.dimension().location());
+                    level.dimension().identifier());
                 return;
             }
             
@@ -48,7 +48,7 @@ public class CrustWorldEvents {
             int worldId = CrustWorldManager.registerWorld(level);
             if (worldId >= 0) {
                 LOGGER.info("[Crust] World {} registered as worldId={}",
-                    level.dimension().location(), worldId);
+                    level.dimension().identifier(), worldId);
                 
                 // 首次世界加载时启动 IPC 服务线程
                 if (!ipcServiceStarted) {
@@ -73,7 +73,7 @@ public class CrustWorldEvents {
             
             CrustWorldManager.unregisterWorld(level);
             LOGGER.info("[Crust] World {} unregistered (was worldId={})",
-                level.dimension().location(), worldId);
+                level.dimension().identifier(), worldId);
         }
     }
     

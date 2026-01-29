@@ -151,13 +151,53 @@ namespace crust
       bool enableOreVein = true;
       bool useAquiferRegionCache = true; // 使用 Region Cache 的 Aquifer (需要 region_cache2d_glsl.h)
 
-      // SSBO Binding 索引
-      uint32_t densityInputBinding = 1; // Density 采样点输入
-      uint32_t aquiferNoiseBinding = 2; // Aquifer 噪声输入 (4 channels: barrier,floodedness,fluidSpread,lava)
-      uint32_t oreVeinNoiseBinding = 3; // OreVein 噪声输入 (3 channels)
-      uint32_t erosionDepthBinding = 4; // [已弃用] Erosion/Depth 现在从 RegionPool Cache2D 读取
-      uint32_t blockOutputBinding = 5;  // Block ID 输出
-      uint32_t regionPoolBinding = 6;   // Region Cache2D Pool (必须启用,包含 erosion/depth)
+      // Set 0 SSBO Binding 索引 (新布局)
+      // binding 0: SectionParams UBO (由 region_cache2d_glsl.h 定义)
+      // binding 1: DensityBuffer
+      // binding 2: BlockOutputBuffer
+      // binding 3: RegionPool SSBO
+      // binding 4: Interpolated Cache SSBO
+      // binding 5: CacheAllInCell SSBO
+      uint32_t densityInputBinding = 1;
+      uint32_t blockOutputBinding = 2;
+      uint32_t regionPoolBinding = 3;
+      uint32_t interpCacheBinding = 4;
+      uint32_t cacheAllInCellBinding = 5;
+
+      // Set 1: NoiseData (与 Phase 1/2 共享，binding 0)
+
+      // ============================================================================
+      // 噪声索引配置 (来自 IR 分析器的通用化逻辑)
+      // ============================================================================
+      // 对于每个噪声，根据 IR 是否包含 Interpolated 节点来决定数据源：
+      // - UseInterpCache = true: 从 Interpolated Cache 读取 (Index 是 InterpCache slot)
+      // - UseInterpCache = false: 使用 NormalNoise 直接计算 (Index 是噪声数组索引)
+
+      // OreVein 噪声
+      uint32_t veinToggleCacheIdx = 0;      // 索引 (InterpCache slot 或 NormalNoise index)
+      uint32_t veinRidgedCacheIdx = 1;      // 索引
+      uint32_t veinGapNoiseIdx = 0;         // 索引
+      bool veinToggleUseInterpCache = true; // veinToggle 是否从 InterpCache 读取
+      bool veinRidgedUseInterpCache = true; // veinRidged 是否从 InterpCache 读取
+      bool veinGapUseInterpCache = false;   // veinGap 是否从 InterpCache 读取
+
+      // Aquifer 噪声 (4 个噪声，每个可能来自 InterpCache 或 NormalNoise)
+      uint32_t aquiferBarrierNoiseIdx = 0;
+      uint32_t aquiferFloodednessNoiseIdx = 0;
+      uint32_t aquiferSpreadNoiseIdx = 0;
+      uint32_t aquiferLavaNoiseIdx = 0;
+      bool aquiferBarrierUseInterpCache = false;
+      bool aquiferFloodednessUseInterpCache = false;
+      bool aquiferSpreadUseInterpCache = false;
+      bool aquiferLavaUseInterpCache = false;
+
+      // Interpolated Cache 布局参数 (Phase 3 從 Phase 1 讀取)
+      uint32_t interpSliceSize = 245;       // 每层角点数 ((cellCountXZ + 1) * (activeCellCountY + 1))
+      uint32_t interpTotalCorners = 0;      // 总角点数 (sliceSize * totalSlices)
+      uint32_t interpActiveCellCountY = 48; // 有效 Y 区间的 cell 数量
+      uint32_t interpMinCellY = 0;          // 有效 Y 区间的最小 cell 索引
+      uint32_t interpNodeCount = 0;         // Interp 節點數量 (IR 中的 Interpolated 節點數)
+      uint32_t interpTotalSlices = 5;       // X 方向 slice 數 (cellCountXZ + 1)
 
       // Region Cache 配置 (仅当 useAquiferRegionCache = true 时使用)
       uint32_t regionCustomNoiseCount = 0; // 自定义噪声数量 (除标准 8 个之外)
@@ -232,230 +272,480 @@ namespace crust
     }
 
     /**
-     * @brief 生成 SSBO 布局定义
+     * @brief 生成 Set 1 NoiseData SSBO 布局和访问函数
      *
-     * 所有输入噪声 SSBO 使用采样点布局 (不是 per-block)
-     * 布局: [sectionIdx * numChannels * totalSamplePoints + channel * totalSamplePoints + pointIdx]
+     * 与 Phase 1/2 使用相同的 Set 1 布局，提供完整的噪声计算能力
+     */
+    inline std::string getBlockGenSet1NoiseBindingsGLSL()
+    {
+      std::ostringstream ss;
+
+      ss << "// ============================================================================\n";
+      ss << "// Set 1 噪声数据 SSBO (与 Phase 1/2 共享)\n";
+      ss << "// ============================================================================\n\n";
+
+      // PerlinNoise 定义结构
+      ss << "struct PerlinNoiseDef {\n";
+      ss << "    uint octaveOffset;\n";
+      ss << "    uint octaveCount;\n";
+      ss << "    int firstOctave;\n";
+      ss << "    float lowestFreqInputFactor;\n";
+      ss << "    float lowestFreqValueFactor;\n";
+      ss << "};\n\n";
+
+      // NormalNoise 定义结构
+      ss << "struct NormalNoiseDef {\n";
+      ss << "    PerlinNoiseDef first;\n";
+      ss << "    PerlinNoiseDef second;\n";
+      ss << "    float valueFactor;\n";
+      ss << "};\n\n";
+
+      // NoiseData SSBO (Set 1, binding 0)
+      ss << "layout(std430, set = 1, binding = 0) buffer NoiseData {\n";
+      ss << "    uint normalNoiseCount;\n";
+      ss << "    uint octaveCount;\n";
+      ss << "    uint defArrayOffset;\n";
+      ss << "    uint metaArrayOffset;\n";
+      ss << "    uint permArrayOffset;\n";
+      ss << "    uint _pad[3];\n";
+      ss << "    uint rawData[];\n";
+      ss << "} uNoiseData;\n\n";
+
+      // NoiseData 访问函数
+      ss << "PerlinNoiseDef getPerlinNoiseDef(uint baseIdx) {\n";
+      ss << "    PerlinNoiseDef def;\n";
+      ss << "    def.octaveOffset = uNoiseData.rawData[baseIdx + 0u];\n";
+      ss << "    def.octaveCount = uNoiseData.rawData[baseIdx + 1u];\n";
+      ss << "    def.firstOctave = int(uNoiseData.rawData[baseIdx + 2u]);\n";
+      ss << "    def.lowestFreqInputFactor = uintBitsToFloat(uNoiseData.rawData[baseIdx + 3u]);\n";
+      ss << "    def.lowestFreqValueFactor = uintBitsToFloat(uNoiseData.rawData[baseIdx + 4u]);\n";
+      ss << "    return def;\n";
+      ss << "}\n\n";
+
+      ss << "NormalNoiseDef getNormalNoiseDef(uint noiseIdx) {\n";
+      ss << "    uint baseOffset = (uNoiseData.defArrayOffset / 4u) - 8u;\n";
+      ss << "    uint idx = baseOffset + noiseIdx * 20u;\n";
+      ss << "    NormalNoiseDef def;\n";
+      ss << "    def.first = getPerlinNoiseDef(idx);\n";
+      ss << "    def.second = getPerlinNoiseDef(idx + 8u);\n";
+      ss << "    def.valueFactor = uintBitsToFloat(uNoiseData.rawData[idx + 16u]);\n";
+      ss << "    return def;\n";
+      ss << "}\n\n";
+
+      ss << "int getOctavePerm(uint octaveIdx, int permIdx) {\n";
+      ss << "    uint baseOffset = (uNoiseData.permArrayOffset / 4u) - 8u;\n";
+      ss << "    uint octaveBase = baseOffset + octaveIdx * 256u;\n";
+      ss << "    return int(uNoiseData.rawData[octaveBase + uint(permIdx & 0xFF)]);\n";
+      ss << "}\n\n";
+
+      ss << "vec4 getOctaveData(uint octaveIdx) {\n";
+      ss << "    uint baseOffset = (uNoiseData.metaArrayOffset / 4u) - 8u;\n";
+      ss << "    uint metaBase = baseOffset + octaveIdx * 4u;\n";
+      ss << "    float xo = uintBitsToFloat(uNoiseData.rawData[metaBase + 0u]);\n";
+      ss << "    float yo = uintBitsToFloat(uNoiseData.rawData[metaBase + 1u]);\n";
+      ss << "    float zo = uintBitsToFloat(uNoiseData.rawData[metaBase + 2u]);\n";
+      ss << "    float amplitude = uintBitsToFloat(uNoiseData.rawData[metaBase + 3u]);\n";
+      ss << "    return vec4(xo, yo, zo, amplitude);\n";
+      ss << "}\n\n";
+
+      return ss.str();
+    }
+
+    /**
+     * @brief 生成噪声采样函数库 (Perlin, NormalNoise)
+     */
+    inline std::string getBlockGenNoiseLibraryGLSL()
+    {
+      return R"GLSL(
+// ============================================================================
+// 噪声采样函数库
+// ============================================================================
+
+const float PERLIN_ROUND_OFF = 3.3554432e7;
+
+float perlinWrap(float value) {
+    return value - floor(value / PERLIN_ROUND_OFF + 0.5) * PERLIN_ROUND_OFF;
+}
+
+float fade(float t) {
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
+float noiseLerp(float a, float b, float t) {
+    return mix(a, b, t);
+}
+
+float grad(int hash, float x, float y, float z) {
+    int h = hash & 15;
+    float u = (h < 8) ? x : y;
+    float v = (h < 4) ? y : ((h == 12 || h == 14) ? x : z);
+    return (((h & 1) == 0) ? u : -u) + (((h & 2) == 0) ? v : -v);
+}
+
+float sampleOctave(uint octaveIdx, float inX, float inY, float inZ) {
+    vec4 octaveData = getOctaveData(octaveIdx);
+    
+    float x = inX + octaveData.x;
+    float y = inY + octaveData.y;
+    float z = inZ + octaveData.z;
+    
+    int ix = int(floor(x)) & 255;
+    int iy = int(floor(y)) & 255;
+    int iz = int(floor(z)) & 255;
+    float fx = x - floor(x);
+    float fy = y - floor(y);
+    float fz = z - floor(z);
+    
+    float u = fade(fx);
+    float v = fade(fy);
+    float w = fade(fz);
+    
+    int A  = (getOctavePerm(octaveIdx, ix) + iy) & 255;
+    int AA = (getOctavePerm(octaveIdx, A) + iz) & 255;
+    int AB = (getOctavePerm(octaveIdx, (A + 1) & 255) + iz) & 255;
+    int B  = (getOctavePerm(octaveIdx, (ix + 1) & 255) + iy) & 255;
+    int BA = (getOctavePerm(octaveIdx, B) + iz) & 255;
+    int BB = (getOctavePerm(octaveIdx, (B + 1) & 255) + iz) & 255;
+    
+    float g000 = grad(getOctavePerm(octaveIdx, AA),           fx,       fy,       fz);
+    float g100 = grad(getOctavePerm(octaveIdx, BA),           fx - 1.0, fy,       fz);
+    float g010 = grad(getOctavePerm(octaveIdx, AB),           fx,       fy - 1.0, fz);
+    float g110 = grad(getOctavePerm(octaveIdx, BB),           fx - 1.0, fy - 1.0, fz);
+    float g001 = grad(getOctavePerm(octaveIdx, (AA + 1) & 255), fx,       fy,       fz - 1.0);
+    float g101 = grad(getOctavePerm(octaveIdx, (BA + 1) & 255), fx - 1.0, fy,       fz - 1.0);
+    float g011 = grad(getOctavePerm(octaveIdx, (AB + 1) & 255), fx,       fy - 1.0, fz - 1.0);
+    float g111 = grad(getOctavePerm(octaveIdx, (BB + 1) & 255), fx - 1.0, fy - 1.0, fz - 1.0);
+    
+    float x00 = noiseLerp(g000, g100, u);
+    float x10 = noiseLerp(g010, g110, u);
+    float x01 = noiseLerp(g001, g101, u);
+    float x11 = noiseLerp(g011, g111, u);
+    
+    float y0 = noiseLerp(x00, x10, v);
+    float y1 = noiseLerp(x01, x11, v);
+    
+    return noiseLerp(y0, y1, w);
+}
+
+float samplePerlinNoise(PerlinNoiseDef def, float x, float y, float z) {
+    float result = 0.0;
+    float inputFactor = def.lowestFreqInputFactor;
+    float valueFactor = def.lowestFreqValueFactor;
+    
+    for (uint i = 0u; i < def.octaveCount; i++) {
+        uint octaveIdx = def.octaveOffset + i;
+        vec4 octaveData = getOctaveData(octaveIdx);
+        float amplitude = octaveData.w;
+        
+        if (amplitude != 0.0) {
+            float octaveVal = sampleOctave(octaveIdx, 
+                                           perlinWrap(x * inputFactor), 
+                                           perlinWrap(y * inputFactor), 
+                                           perlinWrap(z * inputFactor));
+            result += amplitude * valueFactor * octaveVal;
+        }
+        
+        inputFactor *= 2.0;
+        valueFactor *= 0.5;
+    }
+    
+    return result;
+}
+
+const float NORMAL_NOISE_INPUT_FACTOR = 1.0181268882175227;
+
+float sampleNormalNoise(uint noiseIdx, float x, float y, float z) {
+    NormalNoiseDef def = getNormalNoiseDef(noiseIdx);
+    
+    float firstVal = samplePerlinNoise(def.first, x, y, z);
+    float secondVal = samplePerlinNoise(def.second,
+                                        x * NORMAL_NOISE_INPUT_FACTOR,
+                                        y * NORMAL_NOISE_INPUT_FACTOR,
+                                        z * NORMAL_NOISE_INPUT_FACTOR);
+    
+    return (firstVal + secondVal) * def.valueFactor;
+}
+
+)GLSL";
+    }
+
+    /**
+     * @brief 生成 Set 0 SSBO 布局定义 (新布局)
+     *
+     * Set 0 bindings:
+     * - binding 0: SectionParams UBO
+     * - binding 1: DensityBuffer
+     * - binding 2: BlockOutputBuffer
+     * - binding 3: RegionPool SSBO
+     * - binding 4: Interpolated Cache SSBO
+     * - binding 5: CacheAllInCell SSBO
      */
     inline std::string getBlockGenSSBOLayouts(const BlockGenConfig &config)
     {
       std::ostringstream ss;
 
       ss << "// ============================================================================\n";
-      ss << "// SSBO 布局定义\n";
-      ss << "// 所有输入噪声使用采样点布局，Phase 3 内部进行三线性插值\n";
+      ss << "// Set 0 SSBO 布局定义\n";
       ss << "// ============================================================================\n\n";
 
-      // Density 输入 SSBO
-      ss << "layout(set = 0, binding = " << config.densityInputBinding << ") readonly buffer DensityBuffer {\n";
+      // Density 输入 SSBO (binding 1)
+      ss << "layout(set = 0, binding = 1) readonly buffer DensityBuffer {\n";
       ss << "    // 布局: [sectionIdx * TOTAL_SAMPLE_POINTS + pointIdx]\n";
       ss << "    float samples[];\n";
       ss << "} uDensity;\n\n";
 
-      // Aquifer 噪声输入 SSBO (4 channels, 采样点布局)
-      if (config.enableAquifer)
-      {
-        ss << "layout(set = 0, binding = " << config.aquiferNoiseBinding << ") readonly buffer AquiferNoiseBuffer {\n";
-        ss << "    // 布局: [sectionIdx * 4 * TOTAL_SAMPLE_POINTS + noiseType * TOTAL_SAMPLE_POINTS + pointIdx]\n";
-        ss << "    // noiseType: 0=barrier, 1=floodedness, 2=fluidSpread, 3=lava\n";
-        ss << "    float values[];\n";
-        ss << "} uAquiferNoise;\n\n";
-
-        // 注意: Erosion 和 Depth 从 RegionPool Cache2D 读取 (它们是 2D 噪声)
-        // - Erosion: 2D Cache2D, 索引 EROSION = 3
-        // - Depth = YClampedGradient + Offset, Offset 在 Cache2D 索引 OFFSET = 7
-        // 不再使用独立的 ErosionDepth SSBO
-      }
-
-      // OreVein 噪声输入 SSBO (3 channels, 采样点布局)
-      if (config.enableOreVein)
-      {
-        ss << "layout(set = 0, binding = " << config.oreVeinNoiseBinding << ") readonly buffer OreVeinNoiseBuffer {\n";
-        ss << "    // 布局: [sectionIdx * 3 * TOTAL_SAMPLE_POINTS + noiseType * TOTAL_SAMPLE_POINTS + pointIdx]\n";
-        ss << "    // noiseType: 0=veinToggle, 1=veinRidged, 2=veinGap\n";
-        ss << "    float values[];\n";
-        ss << "} uOreVeinNoise;\n\n";
-      }
-
-      // Block 输出 SSBO (需要 CPU 端转换为 uint16)
-      ss << "layout(set = 0, binding = " << config.blockOutputBinding << ") writeonly buffer BlockOutputBuffer {\n";
+      // Block 输出 SSBO (binding 2)
+      ss << "layout(set = 0, binding = 2) writeonly buffer BlockOutputBuffer {\n";
       ss << "    // 布局: [sectionIdx * 4096 + blockIdx]\n";
       ss << "    // blockIdx: (y << 8) | (z << 4) | x (Y-Z-X 排列)\n";
-      ss << "    // 使用 uint 避免 16-bit storage 扩展要求\n";
       ss << "    uint blocks[];\n";
       ss << "} uBlockOutput;\n\n";
+
+      // Interpolated Cache SSBO (binding 4)
+      ss << "layout(set = 0, binding = 4) readonly buffer InterpCacheBuffer {\n";
+      ss << "    // Phase 1 角点缓存输出\n";
+      ss << "    // 布局: [nodeIdx * totalCorners + sliceIdx * sliceSize + cornerIdx]\n";
+      ss << "    float corners[];\n";
+      ss << "} uInterpCache;\n\n";
+
+      // CacheAllInCell SSBO (binding 5)
+      ss << "layout(set = 0, binding = 5) readonly buffer CacheAllInCellBuffer {\n";
+      ss << "    // CacheAllInCell 缓存\n";
+      ss << "    float values[];\n";
+      ss << "} uCacheAllInCell;\n\n";
 
       return ss.str();
     }
 
     /**
-     * @brief 生成噪声读取辅助函数 (基于采样点的三线性插值)
+     * @brief 生成 Aquifer/OreVein 直接噪声计算函数
      *
-     * 所有噪声使用与 Density 相同的采样点布局和三线性插值
+     * 使用 Set 1 的 NoiseData 直接计算 Aquifer 和 OreVein 噪声
+     * 替代从 Phase 2 SSBO 读取插值的旧方法
+     */
+    inline std::string getBlockGenDirectNoiseComputeGLSL(const BlockGenConfig &config)
+    {
+      std::ostringstream ss;
+
+      ss << "// ============================================================================\n";
+      ss << "// 直接噪声计算函数 (使用 Set 1 NoiseData)\n";
+      ss << "// ============================================================================\n\n";
+
+      if (config.enableAquifer)
+      {
+        // Aquifer 需要的 4 个噪声 (noiseIdx 需要从配置获取，暂时硬编码)
+        ss << R"GLSL(
+// Aquifer 噪声计算 (直接从 NoiseData 采样)
+// 噪声索引需要从 IR 配置中获取
+
+// 计算 Aquifer barrier 噪声 (yScale = 0.5)
+float computeAquiferBarrier(float worldX, float worldY, float worldZ, uint noiseIdx) {
+    return sampleNormalNoise(noiseIdx, worldX, worldY * 0.5, worldZ);
+}
+
+// 计算 Aquifer floodedness 噪声 (yScale = 0.67)
+float computeAquiferFloodedness(float worldX, float worldY, float worldZ, uint noiseIdx) {
+    return sampleNormalNoise(noiseIdx, worldX, worldY * 0.67, worldZ);
+}
+
+// 计算 Aquifer fluidSpread 噪声 (yScale = 0.7142857142857143)
+float computeAquiferFluidSpread(float worldX, float worldY, float worldZ, uint noiseIdx) {
+    return sampleNormalNoise(noiseIdx, worldX, worldY * 0.7142857142857143, worldZ);
+}
+
+// 计算 Aquifer lava 噪声 (yScale = 1.0)
+float computeAquiferLava(float worldX, float worldY, float worldZ, uint noiseIdx) {
+    return sampleNormalNoise(noiseIdx, worldX, worldY, worldZ);
+}
+
+)GLSL";
+      }
+
+      if (config.enableOreVein)
+      {
+        ss << R"GLSL(
+// OreVein 噪声计算 (直接从 NoiseData 采样)
+// 用于没有 Interpolated 节点的情况
+
+// veinToggle 噪声 (纯 NormalNoise 版本)
+float computeOreVeinToggle(float worldX, float worldY, float worldZ, uint noiseIdx) {
+    return sampleNormalNoise(noiseIdx, worldX, worldY, worldZ);
+}
+
+// veinRidged 噪声 (纯 NormalNoise 版本)
+float computeOreVeinRidged(float worldX, float worldY, float worldZ, uint noiseIdx) {
+    return sampleNormalNoise(noiseIdx, worldX, worldY, worldZ);
+}
+
+// veinGap 噪声
+float computeOreVeinGap(float worldX, float worldY, float worldZ, uint noiseIdx) {
+    return sampleNormalNoise(noiseIdx, worldX, worldY, worldZ);
+}
+
+)GLSL";
+      }
+
+      return ss.str();
+    }
+
+    /**
+     * @brief 生成缓存读取函数
+     *
+     * 用于读取:
+     * - Erosion 从 RegionPool Cache2D (2D 噪声)
+     * - Depth 直接计算 (3D 函数)
+     * - Interpolated Cache 角点数据 (用于包含 Interpolated 节点的 DensityFunction)
      */
     inline std::string getBlockGenNoiseReadersGLSL(const BlockGenConfig &config)
     {
       std::ostringstream ss;
 
       ss << "// ============================================================================\n";
-      ss << "// 噪声采样点读取函数\n";
-      ss << "// 所有噪声与 Density 使用相同的采样精度和布局\n";
+      ss << "// 缓存读取函数\n";
       ss << "// ============================================================================\n\n";
 
+      // Erosion 和 Depth 读取 (Aquifer 需要)
       if (config.enableAquifer)
       {
         ss << R"GLSL(
-// 从采样点网格读取 Aquifer 噪声 (用于三线性插值)
-// 布局: Y-Z-X 顺序 (与 Phase 2 写入一致)
-float readAquiferSample(uint sectionOffset, uint noiseType, uint gridX, uint gridY, uint gridZ) {
-    // noiseType: 0=barrier, 1=floodedness, 2=fluidSpread, 3=lava
-    // idx = gridY * POINTS_Z * POINTS_X + gridZ * POINTS_X + gridX
-    uint pointIdx = gridY * POINTS_Z * POINTS_X + gridZ * POINTS_X + gridX;
-    return uAquiferNoise.values[sectionOffset * 4u + noiseType * TOTAL_SAMPLE_POINTS + pointIdx];
-}
-
-// 对 Aquifer 噪声进行三线性插值
-float getInterpolatedAquiferNoise(uint sectionOffset, uint noiseType, int localX, int localY, int localZ) {
-    uint cellX = uint(localX) / CELL_WIDTH;
-    uint cellY = uint(localY) / CELL_HEIGHT;
-    uint cellZ = uint(localZ) / CELL_WIDTH;
-    
-    float tx = float(uint(localX) % CELL_WIDTH) / float(CELL_WIDTH);
-    float ty = float(uint(localY) % CELL_HEIGHT) / float(CELL_HEIGHT);
-    float tz = float(uint(localZ) % CELL_WIDTH) / float(CELL_WIDTH);
-    
-    float c000 = readAquiferSample(sectionOffset, noiseType, cellX,     cellY,     cellZ);
-    float c100 = readAquiferSample(sectionOffset, noiseType, cellX + 1, cellY,     cellZ);
-    float c010 = readAquiferSample(sectionOffset, noiseType, cellX,     cellY + 1, cellZ);
-    float c110 = readAquiferSample(sectionOffset, noiseType, cellX + 1, cellY + 1, cellZ);
-    float c001 = readAquiferSample(sectionOffset, noiseType, cellX,     cellY,     cellZ + 1);
-    float c101 = readAquiferSample(sectionOffset, noiseType, cellX + 1, cellY,     cellZ + 1);
-    float c011 = readAquiferSample(sectionOffset, noiseType, cellX,     cellY + 1, cellZ + 1);
-    float c111 = readAquiferSample(sectionOffset, noiseType, cellX + 1, cellY + 1, cellZ + 1);
-    
-    return trilinear(c000, c100, c010, c110, c001, c101, c011, c111, vec3(tx, ty, tz));
-}
-
 // ============================================================================
-// Erosion 和 Depth 从 RegionPool Cache2D 读取 (它们是 2D 噪声!)
+// Erosion 从 RegionPool Cache2D 读取 (2D 噪声)
+// Depth 是 3D 函数，直接计算 (不能 2D 缓存)
 // ============================================================================
-// Cache2DGrid 索引:
-//   EROSION = 3  (2D, 直接从 Cache2D 读取)
-//   OFFSET = 7   (2D, depth = yClampedGradient + offset)
 
 // 从 RegionPool 读取 Erosion (2D 噪声, Y 无关)
-// worldX, worldZ: 世界方块坐标
-// 返回: erosion 值
 float getErosionFromRegionCache(int worldX, int worldZ, SectionRegionParams p) {
-    // 计算 chunk 坐标和 QuartPos 索引
     int chunkX = floorDivInt(worldX, 16);
     int chunkZ = floorDivInt(worldZ, 16);
     
-    // 计算 chunk 内的采样点索引 (5x5 grid, 对应 0,4,8,12,16 方块坐标)
-    // 使用双线性插值
     int localX = worldX - chunkX * 16;
     int localZ = worldZ - chunkZ * 16;
     
-    // 采样点索引 (每 4 块一个采样点)
     uint px0 = uint(localX) / 4u;
     uint pz0 = uint(localZ) / 4u;
     uint px1 = min(px0 + 1u, 4u);
     uint pz1 = min(pz0 + 1u, 4u);
     
-    // 插值权重
     float tx = float(localX % 4) / 4.0;
     float tz = float(localZ % 4) / 4.0;
     
-    // 读取 4 个角点
     float e00 = readRegionCache2D(chunkX, chunkZ, 3u, px0, pz0, p);  // EROSION = 3
     float e10 = readRegionCache2D(chunkX, chunkZ, 3u, px1, pz0, p);
     float e01 = readRegionCache2D(chunkX, chunkZ, 3u, px0, pz1, p);
     float e11 = readRegionCache2D(chunkX, chunkZ, 3u, px1, pz1, p);
     
-    // 双线性插值
     float ex0 = mix(e00, e10, tx);
     float ex1 = mix(e01, e11, tx);
     return mix(ex0, ex1, tz);
 }
 
-// 从 RegionPool 读取 Depth (= YClampedGradient + Offset)
-// worldX, worldY, worldZ: 世界方块坐标
-// 返回: depth 值
+// 计算 Depth (3D 函数，直接计算)
 float getDepthFromRegionCache(int worldX, int worldY, int worldZ, SectionRegionParams p) {
-    // 计算 chunk 坐标
-    int chunkX = floorDivInt(worldX, 16);
-    int chunkZ = floorDivInt(worldZ, 16);
-    
-    // 计算 chunk 内的采样点索引
-    int localX = worldX - chunkX * 16;
-    int localZ = worldZ - chunkZ * 16;
-    
-    // 采样点索引
-    uint px0 = uint(localX) / 4u;
-    uint pz0 = uint(localZ) / 4u;
-    uint px1 = min(px0 + 1u, 4u);
-    uint pz1 = min(pz0 + 1u, 4u);
-    
-    // 插值权重
-    float tx = float(localX % 4) / 4.0;
-    float tz = float(localZ % 4) / 4.0;
-    
-    // 读取 offset 的 4 个角点 (OFFSET = 7)
-    float o00 = readRegionCache2D(chunkX, chunkZ, 7u, px0, pz0, p);
-    float o10 = readRegionCache2D(chunkX, chunkZ, 7u, px1, pz0, p);
-    float o01 = readRegionCache2D(chunkX, chunkZ, 7u, px0, pz1, p);
-    float o11 = readRegionCache2D(chunkX, chunkZ, 7u, px1, pz1, p);
-    
-    // 双线性插值 offset
-    float ox0 = mix(o00, o10, tx);
-    float ox1 = mix(o01, o11, tx);
-    float offset = mix(ox0, ox1, tz);
-    
-    // 计算 YClampedGradient(-64, 320, 1.5, -1.5)
-    float gradient = mix(1.5, -1.5, clamp((float(worldY) - (-64.0)) / (320.0 - (-64.0)), 0.0, 1.0));
-    
-    return gradient + offset;
+    // Minecraft 1.21 depth = yClampedGradient(-64, 320, 2.5, -2.5)
+    float gradient = mix(2.5, -2.5, clamp((float(worldY) - (-64.0)) / (320.0 - (-64.0)), 0.0, 1.0));
+    return gradient;
 }
 
 )GLSL";
       }
 
-      if (config.enableOreVein)
-      {
-        ss << R"GLSL(
-// 从采样点网格读取 OreVein 噪声 (用于三线性插值)
-// 布局: Y-Z-X 顺序 (与 Phase 2 写入一致)
-float readOreVeinSample(uint sectionOffset, uint noiseType, uint gridX, uint gridY, uint gridZ) {
-    // noiseType: 0=veinToggle, 1=veinRidged, 2=veinGap
-    // idx = gridY * POINTS_Z * POINTS_X + gridZ * POINTS_X + gridX
-    uint pointIdx = gridY * POINTS_Z * POINTS_X + gridZ * POINTS_X + gridX;
-    return uOreVeinNoise.values[sectionOffset * 3u + noiseType * TOTAL_SAMPLE_POINTS + pointIdx];
+      // Interpolated Cache 读取函数 (用于从 Phase 1 角点缓存读取)
+      // 使用编译时常量 + regionParams 中的动态参数
+      ss << R"GLSL(
+// ============================================================================
+// Interpolated Cache 读取函数 (从 Phase 1 角点缓存读取)
+// ============================================================================
+
+// Phase 1 布局: [columnSlot * interpNodeCount * pointsPerColumn + nodeIdx * pointsPerColumn + sliceX * sliceSize + cornerInSlice]
+// - columnSlot: Column 在批次中的槽位索引 (从 regionParams.columnSlotIdx 获取)
+// - nodeIdx: Interpolated 节点索引
+// - sliceX: X 方向的 slice 索引 (0 到 cellCountXZ)
+// - cornerInSlice: z * (activeCellCountY + 1) + relCellY
+
+// 从 Interpolated Cache 读取角点值 (使用预计算的基地址)
+float readInterpCornerDirect(uint nodeBase, uint sliceX, uint cornerInSlice, uint sliceSize) {
+    uint offset = nodeBase + sliceX * sliceSize + cornerInSlice;
+    return uInterpCache.corners[offset];
 }
 
-// 对 OreVein 噪声进行三线性插值
-float getInterpolatedOreVeinNoise(uint sectionOffset, uint noiseType, int localX, int localY, int localZ) {
+)GLSL";
+
+      // 生成 Interp 布局编译时常量
+      ss << "// Interp Cache 布局常量 (编译时)\n";
+      ss << "const uint INTERP_SLICE_SIZE = " << config.interpSliceSize << "u;\n";
+      ss << "const uint INTERP_ACTIVE_CELL_COUNT_Y = " << config.interpActiveCellCountY << "u;\n";
+      ss << "const uint INTERP_MIN_CELL_Y = " << config.interpMinCellY << "u;\n";
+      ss << "const uint INTERP_NODE_COUNT = " << config.interpNodeCount << "u;\n";
+      ss << "const uint INTERP_TOTAL_SLICES = " << config.interpTotalSlices << "u;\n";
+      ss << "const uint INTERP_POINTS_PER_COLUMN = INTERP_SLICE_SIZE * INTERP_TOTAL_SLICES;\n";
+      ss << "\n";
+
+      ss << R"GLSL(
+// 对 Interpolated 节点进行三线性插值
+// 使用 Phase 1 计算的角点缓存
+//
+// 参数:
+//   nodeIdx: 缓存节点索引
+//   localX, localY, localZ: section 内局部坐标 (0-15)
+//   regionParams: 从 UBO 获取的 Section 参数 (包含 columnSlotIdx, sectionWorldY 等)
+//
+// 注意: 这个函数需要从 Section 内部坐标转换到 Column 级别坐标
+float getInterpolatedFromCache(
+    uint nodeIdx,
+    int localX, int localY, int localZ,
+    SectionRegionParams regionParams
+) {
+    // 1. 从 regionParams 获取动态参数
+    uint columnSlotIdx = regionParams.columnSlotIdx;
+    
+    // 计算 Section 在 Column 中的索引 (从 sectionWorldY 推导)
+    // sectionWorldY 是 Section 底部的世界 Y 坐标
+    // sectionInColumn = (sectionWorldY - minWorldY) / 16
+    int minWorldY = regionParams.minWorldY;
+    uint sectionInColumn = uint((regionParams.sectionWorldY - minWorldY) / 16);
+    
+    // 2. 将 Section 内部 Y 转换为 Column 级别 Y
+    uint columnY = uint(localY) + sectionInColumn * 16u;
+    
+    // 3. 计算 cell 坐标
     uint cellX = uint(localX) / CELL_WIDTH;
-    uint cellY = uint(localY) / CELL_HEIGHT;
+    uint cellY = columnY / CELL_HEIGHT;        // 基于 Column 级别的 Y
     uint cellZ = uint(localZ) / CELL_WIDTH;
     
+    // 4. 计算插值权重
     float tx = float(uint(localX) % CELL_WIDTH) / float(CELL_WIDTH);
-    float ty = float(uint(localY) % CELL_HEIGHT) / float(CELL_HEIGHT);
+    float ty = float(columnY % CELL_HEIGHT) / float(CELL_HEIGHT);  // 基于 Column Y
     float tz = float(uint(localZ) % CELL_WIDTH) / float(CELL_WIDTH);
     
-    float c000 = readOreVeinSample(sectionOffset, noiseType, cellX,     cellY,     cellZ);
-    float c100 = readOreVeinSample(sectionOffset, noiseType, cellX + 1, cellY,     cellZ);
-    float c010 = readOreVeinSample(sectionOffset, noiseType, cellX,     cellY + 1, cellZ);
-    float c110 = readOreVeinSample(sectionOffset, noiseType, cellX + 1, cellY + 1, cellZ);
-    float c001 = readOreVeinSample(sectionOffset, noiseType, cellX,     cellY,     cellZ + 1);
-    float c101 = readOreVeinSample(sectionOffset, noiseType, cellX + 1, cellY,     cellZ + 1);
-    float c011 = readOreVeinSample(sectionOffset, noiseType, cellX,     cellY + 1, cellZ + 1);
-    float c111 = readOreVeinSample(sectionOffset, noiseType, cellX + 1, cellY + 1, cellZ + 1);
+    // 5. 计算相对 Y 索引 (相对于 minCellY)
+    uint relCellY = cellY - INTERP_MIN_CELL_Y;
     
-    return trilinear(c000, c100, c010, c110, c001, c101, c011, c111, vec3(tx, ty, tz));
+    // 6. 计算节点基地址
+    uint nodeBase = columnSlotIdx * INTERP_NODE_COUNT * INTERP_POINTS_PER_COLUMN + nodeIdx * INTERP_POINTS_PER_COLUMN;
+    
+    // 7. 计算 cornerInSlice
+    // 布局: cornerInSlice = z * (activeCellCountY + 1) + relCellY
+    uint activeCellCountYPlus1 = INTERP_ACTIVE_CELL_COUNT_Y + 1u;
+    uint corner00 = cellZ * activeCellCountYPlus1 + relCellY;       // (z, y)
+    uint corner01 = cellZ * activeCellCountYPlus1 + (relCellY + 1u); // (z, y+1)
+    uint corner10 = (cellZ + 1u) * activeCellCountYPlus1 + relCellY; // (z+1, y)
+    uint corner11 = (cellZ + 1u) * activeCellCountYPlus1 + (relCellY + 1u); // (z+1, y+1)
+    
+    // 8. 读取 8 个角点
+    float noise000 = readInterpCornerDirect(nodeBase, cellX,      corner00, INTERP_SLICE_SIZE); // (x=0, y=0, z=0)
+    float noise001 = readInterpCornerDirect(nodeBase, cellX,      corner10, INTERP_SLICE_SIZE); // (x=0, y=0, z=1)
+    float noise010 = readInterpCornerDirect(nodeBase, cellX,      corner01, INTERP_SLICE_SIZE); // (x=0, y=1, z=0)
+    float noise011 = readInterpCornerDirect(nodeBase, cellX,      corner11, INTERP_SLICE_SIZE); // (x=0, y=1, z=1)
+    float noise100 = readInterpCornerDirect(nodeBase, cellX + 1u, corner00, INTERP_SLICE_SIZE); // (x=1, y=0, z=0)
+    float noise101 = readInterpCornerDirect(nodeBase, cellX + 1u, corner10, INTERP_SLICE_SIZE); // (x=1, y=0, z=1)
+    float noise110 = readInterpCornerDirect(nodeBase, cellX + 1u, corner01, INTERP_SLICE_SIZE); // (x=1, y=1, z=0)
+    float noise111 = readInterpCornerDirect(nodeBase, cellX + 1u, corner11, INTERP_SLICE_SIZE); // (x=1, y=1, z=1)
+    
+    // 9. 三线性插值 (X → Y → Z 顺序)
+    return trilinear(noise000, noise100, noise010, noise110, noise001, noise101, noise011, noise111, vec3(tx, ty, tz));
 }
 
 )GLSL";
-      }
 
       return ss.str();
     }
@@ -532,25 +822,70 @@ float getInterpolatedDensity(uint sectionOffset, int localX, int localY, int loc
     /**
      * @brief 生成 OreVein 包装函数
      *
-     * 使用三线性插值读取噪声值，调用完整的 computeOreVein() 函数
-     * 噪声数据来自 Phase 2 采样点，需要插值到每个方块位置
+     * 通用化逻辑：根据配置决定每个噪声的数据源
+     * - UseInterpCache = true: 从 Interpolated Cache 读取
+     * - UseInterpCache = false: 使用 NormalNoise 直接计算
      */
-    inline std::string getBlockGenOreVeinWrapperGLSL()
+    inline std::string getBlockGenOreVeinWrapperGLSL(const BlockGenConfig &config)
     {
-      return R"GLSL(
+      std::ostringstream ss;
+      ss << R"GLSL(
 // ============================================================================
-// OreVein 包装函数 (使用三线性插值)
+// OreVein 包装函数 (通用化模式)
+// 每个噪声根据配置决定从 InterpCache 读取还是直接计算
 // ============================================================================
 
-// 从 SSBO 读取噪声 (三线性插值) 并调用完整的 OreVein 计算
-// 返回: VEIN_NONE, VEIN_COPPER_ORE, VEIN_COPPER_RAW, VEIN_GRANITE, 
-//       VEIN_IRON_ORE, VEIN_IRON_RAW, VEIN_TUFF
-uint computeOreVeinFromSSBO(uint sectionIdx, int localX, int localY, int localZ, int worldX, int worldY, int worldZ) {
-    // 从 SSBO 读取预计算的噪声值 (三线性插值)
-    float veinToggle = getInterpolatedOreVeinNoise(sectionIdx, 0u, localX, localY, localZ);
-    float veinRidged = getInterpolatedOreVeinNoise(sectionIdx, 1u, localX, localY, localZ);
-    float veinGap = getInterpolatedOreVeinNoise(sectionIdx, 2u, localX, localY, localZ);
-    
+// 计算 OreVein，根据配置动态选择数据源
+uint computeOreVeinFromCache(
+    int localX, int localY, int localZ,
+    int worldX, int worldY, int worldZ,
+    SectionRegionParams regionParams
+) {
+)GLSL";
+
+      // 添加噪声索引定义
+      ss << "    // 噪声索引 (InterpCache slot 或 NormalNoise index)\n";
+      ss << "    const uint VEIN_TOGGLE_IDX = " << config.veinToggleCacheIdx << "u;\n";
+      ss << "    const uint VEIN_RIDGED_IDX = " << config.veinRidgedCacheIdx << "u;\n";
+      ss << "    const uint VEIN_GAP_IDX = " << config.veinGapNoiseIdx << "u;\n\n";
+
+      // veinToggle: 根据配置选择数据源
+      if (config.veinToggleUseInterpCache)
+      {
+        ss << "    // veinToggle: 从 Interpolated Cache 读取 (IR 包含 Interpolated 节点)\n";
+        ss << "    float veinToggle = getInterpolatedFromCache(VEIN_TOGGLE_IDX, localX, localY, localZ, regionParams);\n\n";
+      }
+      else
+      {
+        ss << "    // veinToggle: 直接计算 (纯 NormalNoise)\n";
+        ss << "    float veinToggle = computeOreVeinToggle(float(worldX), float(worldY), float(worldZ), VEIN_TOGGLE_IDX);\n\n";
+      }
+
+      // veinRidged: 根据配置选择数据源
+      if (config.veinRidgedUseInterpCache)
+      {
+        ss << "    // veinRidged: 从 Interpolated Cache 读取 (IR 包含 Interpolated 节点)\n";
+        ss << "    float veinRidged = getInterpolatedFromCache(VEIN_RIDGED_IDX, localX, localY, localZ, regionParams);\n\n";
+      }
+      else
+      {
+        ss << "    // veinRidged: 直接计算 (纯 NormalNoise)\n";
+        ss << "    float veinRidged = computeOreVeinRidged(float(worldX), float(worldY), float(worldZ), VEIN_RIDGED_IDX);\n\n";
+      }
+
+      // veinGap: 根据配置选择数据源
+      if (config.veinGapUseInterpCache)
+      {
+        ss << "    // veinGap: 从 Interpolated Cache 读取 (IR 包含 Interpolated 节点)\n";
+        ss << "    float veinGap = getInterpolatedFromCache(VEIN_GAP_IDX, localX, localY, localZ, regionParams);\n\n";
+      }
+      else
+      {
+        ss << "    // veinGap: 直接计算 (纯 NormalNoise, per-block 精度)\n";
+        ss << "    float veinGap = computeOreVeinGap(float(worldX), float(worldY), float(worldZ), VEIN_GAP_IDX);\n\n";
+      }
+
+      ss << R"GLSL(
     // 调用完整的 OreVein 计算函数 (来自 ore_vein_glsl.h)
     return computeOreVein(worldX, worldY, worldZ, veinToggle, veinRidged, veinGap, BLOCK_GEN_WORLD_SEED);
 }
@@ -569,22 +904,26 @@ uint oreVeinToBlockId(uint veinResult) {
 }
 
 )GLSL";
+      return ss.str();
     }
 
     /**
-     * @brief 生成 Aquifer 包装函数 (使用 Region Cache)
+     * @brief 生成 Aquifer 包装函数 (通用化版本)
      *
-     * 使用 Region Pool 中的预计算表面高度，避免 13 点实时计算
-     * 需要包含 region_cache2d_glsl.h 生成的代码
+     * 通用化逻辑：根据配置决定每个噪声的数据源
+     * - UseInterpCache = true: 从 Interpolated Cache 读取
+     * - UseInterpCache = false: 使用 NormalNoise 直接计算
      *
-     * 注意: Aquifer 必须使用 Region Cache，因为 erosion/depth 是 2D 噪声，
-     *       需要从 RegionPool Cache2D 读取
+     * erosion 是 2D 噪声 -> 从 RegionPool Cache2D 读取
+     * depth 是 3D 函数 -> 直接计算
      */
-    inline std::string getBlockGenAquiferWrapperCachedGLSL()
+    inline std::string getBlockGenAquiferWrapperCachedGLSL(const BlockGenConfig &config)
     {
-      return R"GLSL(
+      std::ostringstream ss;
+      ss << R"GLSL(
 // ============================================================================
-// Aquifer 包装函数 (使用 Region Cache)
+// Aquifer 包装函数 (通用化版本)
+// 每个噪声根据配置决定从 InterpCache 读取还是直接计算
 // ============================================================================
 
 // Aquifer 结果转方块 ID
@@ -596,31 +935,76 @@ uint aquiferResultToBlockId(uint aquiferResult) {
     }
 }
 
-// 从 SSBO 读取噪声 (三线性插值) 并调用 Aquifer 计算
-// 使用 Region Cache 的表面高度缓存
-// 返回: 0=保持原密度, FLUID_WATER=水, FLUID_LAVA=岩浆
-// modifiedDensity: 输出参数，可能被修改的密度值
-// regionParams: Region 参数 (包含 4 个 Region slot 信息)
-// 返回: 0=保持原密度, FLUID_WATER=水, FLUID_LAVA=岩浆
-// modifiedDensity: 输出参数，可能被修改的密度值
-// regionParams: Region 参数 (包含 4 个 Region slot 信息)
-uint computeAquiferFromSSBOCached(
-    uint sectionIdx,
+// 计算 Aquifer，根据配置动态选择数据源
+uint computeAquiferDirect(
     int localX, int localY, int localZ,
     int worldX, int worldY, int worldZ,
     float density,
     SectionRegionParams regionParams,
     out float modifiedDensity
 ) {
-    // 从 SSBO 读取预计算的噪声值 (三线性插值)
-    float barrierNoise = getInterpolatedAquiferNoise(sectionIdx, 0u, localX, localY, localZ);
-    float floodednessNoise = getInterpolatedAquiferNoise(sectionIdx, 1u, localX, localY, localZ);
-    float spreadNoise = getInterpolatedAquiferNoise(sectionIdx, 2u, localX, localY, localZ);
-    float lavaNoise = getInterpolatedAquiferNoise(sectionIdx, 3u, localX, localY, localZ);
-    
-    // 从 RegionPool Cache2D 读取 erosion 和 depth (它们是 2D 噪声!)
-    // 不再使用 getInterpolatedErosion/getInterpolatedDepth
+)GLSL";
+
+      // 添加噪声索引定义
+      ss << "    // 噪声索引 (InterpCache slot 或 NormalNoise index)\n";
+      ss << "    const uint AQUIFER_BARRIER_IDX = " << config.aquiferBarrierNoiseIdx << "u;\n";
+      ss << "    const uint AQUIFER_FLOODEDNESS_IDX = " << config.aquiferFloodednessNoiseIdx << "u;\n";
+      ss << "    const uint AQUIFER_SPREAD_IDX = " << config.aquiferSpreadNoiseIdx << "u;\n";
+      ss << "    const uint AQUIFER_LAVA_IDX = " << config.aquiferLavaNoiseIdx << "u;\n\n";
+
+      // barrierNoise: 根据配置选择数据源
+      if (config.aquiferBarrierUseInterpCache)
+      {
+        ss << "    // barrierNoise: 从 Interpolated Cache 读取 (IR 包含 Interpolated 节点)\n";
+        ss << "    float barrierNoise = getInterpolatedFromCache(AQUIFER_BARRIER_IDX, localX, localY, localZ, regionParams);\n\n";
+      }
+      else
+      {
+        ss << "    // barrierNoise: 直接计算 (纯 NormalNoise, per-block 精度)\n";
+        ss << "    float barrierNoise = computeAquiferBarrier(float(worldX), float(worldY), float(worldZ), AQUIFER_BARRIER_IDX);\n\n";
+      }
+
+      // floodednessNoise: 根据配置选择数据源
+      if (config.aquiferFloodednessUseInterpCache)
+      {
+        ss << "    // floodednessNoise: 从 Interpolated Cache 读取 (IR 包含 Interpolated 节点)\n";
+        ss << "    float floodednessNoise = getInterpolatedFromCache(AQUIFER_FLOODEDNESS_IDX, localX, localY, localZ, regionParams);\n\n";
+      }
+      else
+      {
+        ss << "    // floodednessNoise: 直接计算 (纯 NormalNoise, per-block 精度)\n";
+        ss << "    float floodednessNoise = computeAquiferFloodedness(float(worldX), float(worldY), float(worldZ), AQUIFER_FLOODEDNESS_IDX);\n\n";
+      }
+
+      // spreadNoise: 根据配置选择数据源
+      if (config.aquiferSpreadUseInterpCache)
+      {
+        ss << "    // spreadNoise: 从 Interpolated Cache 读取 (IR 包含 Interpolated 节点)\n";
+        ss << "    float spreadNoise = getInterpolatedFromCache(AQUIFER_SPREAD_IDX, localX, localY, localZ, regionParams);\n\n";
+      }
+      else
+      {
+        ss << "    // spreadNoise: 直接计算 (纯 NormalNoise, per-block 精度)\n";
+        ss << "    float spreadNoise = computeAquiferFluidSpread(float(worldX), float(worldY), float(worldZ), AQUIFER_SPREAD_IDX);\n\n";
+      }
+
+      // lavaNoise: 根据配置选择数据源
+      if (config.aquiferLavaUseInterpCache)
+      {
+        ss << "    // lavaNoise: 从 Interpolated Cache 读取 (IR 包含 Interpolated 节点)\n";
+        ss << "    float lavaNoise = getInterpolatedFromCache(AQUIFER_LAVA_IDX, localX, localY, localZ, regionParams);\n\n";
+      }
+      else
+      {
+        ss << "    // lavaNoise: 直接计算 (纯 NormalNoise, per-block 精度)\n";
+        ss << "    float lavaNoise = computeAquiferLava(float(worldX), float(worldY), float(worldZ), AQUIFER_LAVA_IDX);\n\n";
+      }
+
+      ss << R"GLSL(
+    // 从 RegionPool Cache2D 读取 erosion (2D 噪声!)
     float erosion = getErosionFromRegionCache(worldX, worldZ, regionParams);
+    
+    // 直接计算 depth (3D 函数)
     float depth = getDepthFromRegionCache(worldX, worldY, worldZ, regionParams);
     
     // 调用使用 Region Cache 的 Aquifer 计算函数
@@ -636,23 +1020,28 @@ uint computeAquiferFromSSBOCached(
 }
 
 )GLSL";
+      return ss.str();
     }
 
     /**
-     * @brief 生成统一方块决策函数 (使用 Region Cache 版本)
+     * @brief 生成统一方块决策函数 (直接噪声计算版本)
      *
-     * 只支持 Region Cache 模式 (useAquiferRegionCache = true)
+     * Aquifer 噪声直接计算 (per-block 精度)
+     * OreVein: veinToggle/veinRidged 从缓存读取, veinGap 直接计算
      */
     inline std::string getBlockGenDecisionGLSL(const BlockGenConfig &config)
     {
       std::ostringstream ss;
 
+      // 注意: Interp Cache 布局常量已在 getRegionCache2DWithInterpReadGLSL 中定义
+      // INTERP_SLICE_SIZE, INTERP_ACTIVE_CELL_COUNT_Y, INTERP_MIN_CELL_Y, INTERP_NODE_COUNT, INTERP_TOTAL_SLICES
+
       if (config.enableAquifer)
       {
-        // 使用 Region Cache 的版本 - 需要 SectionRegionParams 参数
+        // 使用直接计算的版本 - 需要 SectionRegionParams 参数
         ss << R"GLSL(
 // ============================================================================
-// 统一方块决策函数 (使用 Region Cache Aquifer)
+// 统一方块决策函数 (直接噪声计算版本)
 // ============================================================================
 
 uint decideBlockType(
@@ -663,12 +1052,11 @@ uint decideBlockType(
     SectionRegionParams regionParams
 ) {
     // ========================================
-    // 首先调用 Aquifer 判断 (使用 Region Cache)
+    // 首先调用 Aquifer 判断 (直接计算噪声, per-block 精度)
     // Aquifer 可能修改密度值 (水下洞穴等)
     // ========================================
     float modifiedDensity = density;
-    uint aquiferResult = computeAquiferFromSSBOCached(
-        sectionIdx,
+    uint aquiferResult = computeAquiferDirect(
         localX, localY, localZ,
         worldX, worldY, worldZ,
         density, regionParams, modifiedDensity
@@ -678,14 +1066,17 @@ uint decideBlockType(
     // - FLUID_NONE (3): 保持原密度，继续判断固体/空气
     // - FLUID_WATER (0): 填充水
     // - FLUID_LAVA (1): 填充岩浆
-    // - FLUID_AIR (2): 填充空气
+    // - FLUID_AIR (2): 填充空气 (高空 skipSamplingAboveY 优化)
     if (aquiferResult == FLUID_WATER) {
         return BLOCK_ID_WATER;
     }
     if (aquiferResult == FLUID_LAVA) {
         return BLOCK_ID_LAVA;
     }
-    // FLUID_NONE 或其他值: 使用修改后的密度继续判断
+    if (aquiferResult == FLUID_AIR) {
+        return BLOCK_ID_AIR;
+    }
+    // FLUID_NONE: 使用修改后的密度继续判断
     
     // 使用 Aquifer 修改后的密度继续判断
     density = modifiedDensity;
@@ -721,8 +1112,12 @@ uint decideBlockType(
       if (config.enableOreVein)
       {
         ss << R"GLSL(
-        // 检查矿脉 (使用三线性插值的噪声)
-        uint oreResult = computeOreVeinFromSSBO(sectionIdx, localX, localY, localZ, worldX, worldY, worldZ);
+        // 检查矿脉 (veinToggle/veinRidged 从缓存, veinGap 直接计算)
+        uint oreResult = computeOreVeinFromCache(
+            localX, localY, localZ,
+            worldX, worldY, worldZ,
+            regionParams
+        );
         if (oreResult != VEIN_NONE) {
             return oreVeinToBlockId(oreResult);
         }
@@ -844,6 +1239,26 @@ void main() {
             // 调试模式 2: 输出 worldY / 16 作为 block ID
             // 用于诊断坐标计算是否正确
             blockId = uint(clamp((worldY + 64) / 16, 0, 255));
+        } else if (DEBUG_DENSITY_MODE == 3u) {
+            // 调试模式 3: 输出 regionSlots[0] 值
+            blockId = uint(regionParams.regionSlots[0] + 100);
+        } else if (DEBUG_DENSITY_MODE == 4u) {
+            // 调试模式 4: 输出 (blockY > skipSamplingY) ? 1 : 0
+            // 用于确认高空方块是否走 skipSampling 分支
+            int skipY = getOrComputeSkipSamplingAboveY(
+                regionParams.currentChunkX, regionParams.currentChunkZ, regionParams
+            );
+            blockId = (worldY > skipY) ? 1u : 0u;
+        } else if (DEBUG_DENSITY_MODE == 5u) {
+            // 调试模式 5: 直接输出 aquiferResult (不转换为 block ID)
+            // 0=WATER, 1=LAVA, 2=AIR, 3=NONE
+            float modifiedDensity = density;
+            uint aquiferResult = computeAquiferDirect(
+                localX, localY, localZ,
+                worldX, worldY, worldZ,
+                density, regionParams, modifiedDensity
+            );
+            blockId = aquiferResult;  // 直接输出 0-3
         } else {
             // 正常模式: 使用完整的方块决策逻辑 (Region Cache)
             blockId = decideBlockType(sectionIdx, localX, localY, localZ, worldX, worldY, worldZ, density, regionParams);
@@ -871,15 +1286,19 @@ void main() {
      *
      * 集成:
      * - 方块 ID 常量
+     * - Set 1 NoiseData SSBO (与 Phase 1/2 共享)
+     * - 噪声采样函数库 (Perlin, NormalNoise)
      * - 完整 Aquifer 库 (aquifer_glsl.h)
      * - 完整 OreVein 库 (ore_vein_glsl.h)
-     * - SSBO 布局
-     * - 噪声读取函数
+     * - Set 0 SSBO 布局
      * - 三线性插值
+     * - 直接噪声计算函数
      * - 方块决策逻辑
      * - main 函数
      *
-     * 只支持 Region Cache 模式
+     * Phase 3 拥有完整的噪声计算能力，可以访问:
+     * - Set 0: Density/Block/缓存 SSBO
+     * - Set 1: NoiseData (与 Phase 1/2 共享)
      */
     inline std::string generateBlockGenShader(
         const BlockGenBlockIds &blockIds,
@@ -905,13 +1324,23 @@ void main() {
       ss << getRegionSectionUBOGLSL(); // SectionRegionParams 结构体
       ss << "\n";
 
-      // Region Pool SSBO 和读取函数
+      // Region Pool SSBO 和读取函数 (Set 0, binding 3)
       ss << "// ============================================================================\n";
-      ss << "// Region Pool SSBO 和读取函数\n";
+      ss << "// Region Pool SSBO 和读取函数 (Set 0, binding 3)\n";
       ss << "// ============================================================================\n\n";
+      // 注意: RegionPool 现在是 binding 3，需要修改 region_cache2d_glsl.h
+      // 暂时使用旧的布局
       ss << getRegionSSBOLayoutGLSL(regionConfig);
       ss << "\n";
       ss << getRegionAccessFunctionsGLSL(regionConfig);
+      ss << "\n";
+
+      // Set 1 NoiseData SSBO 和访问函数 (与 Phase 1/2 共享)
+      ss << getBlockGenSet1NoiseBindingsGLSL();
+      ss << "\n";
+
+      // 噪声采样函数库 (Perlin, NormalNoise)
+      ss << getBlockGenNoiseLibraryGLSL();
       ss << "\n";
 
       // 导入完整的 Aquifer 库 (如果启用)
@@ -934,26 +1363,29 @@ void main() {
         ss << "\n";
       }
 
-      // SSBO 布局
+      // Set 0 SSBO 布局 (Density, BlockOutput, Caches)
       ss << getBlockGenSSBOLayouts(config);
 
-      // 三线性插值核心函数 (必须在噪声读取函数之前，因为它们会调用 trilinear())
+      // 三线性插值核心函数 (用于 Density 插值)
       ss << getBlockGenTrilinearGLSL();
 
-      // 噪声采样点读取和三线性插值函数
+      // 直接噪声计算函数 (使用 Set 1 NoiseData)
+      ss << getBlockGenDirectNoiseComputeGLSL(config);
+
+      // 噪声采样点读取和三线性插值函数 (用于读取 Interpolated 缓存)
       ss << getBlockGenNoiseReadersGLSL(config);
 
       // Aquifer 包装函数 (如果启用)
-      // 注意: Aquifer 必须使用 Region Cache (在 SectionGpuExecutor 中强制)
+      // 注意: Aquifer 使用直接噪声计算
       if (config.enableAquifer)
       {
-        ss << getBlockGenAquiferWrapperCachedGLSL();
+        ss << getBlockGenAquiferWrapperCachedGLSL(config);
       }
 
       // OreVein 包装函数 (如果启用)
       if (config.enableOreVein)
       {
-        ss << getBlockGenOreVeinWrapperGLSL();
+        ss << getBlockGenOreVeinWrapperGLSL(config);
       }
 
       // 方块决策函数

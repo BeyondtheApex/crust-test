@@ -387,7 +387,7 @@ public class CrustCommand {
         }
         
         // 获取世界ID
-        ServerLevel serverLevel = player.serverLevel();
+        ServerLevel serverLevel = player.level();  // MC 1.21.11: serverLevel() -> level()
         int worldId = CrustWorldManager.getWorldId(serverLevel);
         if (worldId < 0) {
             source.sendSystemMessage(Component.literal("§c[Crust] 当前世界未注册"));

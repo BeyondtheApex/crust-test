@@ -129,13 +129,24 @@ CORE_CONSTANTS = """
 #define CRUST_COLUMN_OFFSET_VE_RESULT         3520   /* LightweightVEResult, 16 bytes */
 #define CRUST_COLUMN_VE_RESULT_SIZE             16   /* sizeof(LightweightVEResult) */
 
+/* VE 计算完成标志偏移 (在 veResult_ 内) */
+#define CRUST_COLUMN_OFFSET_VE_COMPUTED       3528   /* veResult_.computed (bool) */
+#define CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED  3528   /* 别名, 已弃用 */
+
+/* Cache2DGrid (1104 bytes, alignas(16), 11 种噪声 × 25 采样点) */
+#define CRUST_COLUMN_OFFSET_CACHE2D_GRID      3536   /* Cache2DGrid, 1104 bytes */
+#define CRUST_COLUMN_CACHE2D_GRID_SIZE        1104   /* 包含 alignas(16) 填充 */
+
+/* GPU 缓存槽位索引 */
+#define CRUST_COLUMN_OFFSET_GPU_CACHE_SLOT    4640   /* int32_t */
+
 /* Section 状态缓存区域 (调度器专用) */
 /* Java 调度器可通过 FFM 直接读取此连续数组，避免指针追逐 */
-#define CRUST_COLUMN_OFFSET_SECTION_STATUS    3584   /* uint8_t[256], 256 bytes, alignas(64) */
+#define CRUST_COLUMN_OFFSET_SECTION_STATUS    4672   /* uint8_t[256], 256 bytes */
 #define CRUST_COLUMN_SECTION_STATUS_COUNT      256   /* 每个 Section 一个字节 */
 
-/* ChunkColumn 总大小 (64字节对齐) */
-#define CRUST_COLUMN_SIZE                     3840   /* 包含 sectionHandles_ 和 sectionStatus_ */
+/* ChunkColumn 总大小 (包含 cache2dGrid_ 和 sectionStatus_) */
+#define CRUST_COLUMN_SIZE                     4928
 
 /* Bitmask 操作辅助常量 */
 #define CRUST_BITMASK_LONGS                      4
@@ -190,8 +201,8 @@ HEADER_TEMPLATE = """/**
 
 def extract_c_content(cpp_content: str) -> str:
     """从 C++ 头文件内容中提取 C 兼容部分"""
-    
-    lines = cpp_content.split('\n')
+
+    lines = cpp_content.split("\n")
     output_lines = []
     in_extern_c = False
     in_enum = False
@@ -199,145 +210,148 @@ def extract_c_content(cpp_content: str) -> str:
     in_function_decl = False  # 跟踪多行函数声明
     skip_block = False
     skip_until_endif = False
-    
+
     for i, line in enumerate(lines):
         stripped = line.strip()
-        
+
         # 跳过 include crust_core.h
         if '#include "crust_core.h"' in line:
             continue
-        
+
         # 跳过 #ifndef CRUST_API_H 等头部保护
-        if stripped.startswith('#ifndef CRUST_API_H') or stripped.startswith('#define CRUST_API_H'):
+        if stripped.startswith("#ifndef CRUST_API_H") or stripped.startswith(
+            "#define CRUST_API_H"
+        ):
             continue
-        if stripped == '#endif // CRUST_API_H':
+        if stripped == "#endif // CRUST_API_H":
             continue
-        
+
         # 检测 extern "C" 块
         if 'extern "C"' in line:
             in_extern_c = True
             continue
-        
+
         # 检测 #ifdef __cplusplus ... #endif 块
-        if stripped == '#ifdef __cplusplus':
+        if stripped == "#ifdef __cplusplus":
             skip_until_endif = True
             continue
         if skip_until_endif:
-            if stripped == '#endif':
+            if stripped == "#endif":
                 skip_until_endif = False
             continue
-        
+
         # 跳过 constexpr (在 namespace 外)
-        if stripped.startswith('constexpr'):
+        if stripped.startswith("constexpr"):
             continue
-        
+
         # 跳过 namespace
-        if stripped.startswith('namespace'):
+        if stripped.startswith("namespace"):
             skip_block = True
             continue
         if skip_block:
-            if stripped == '}':
+            if stripped == "}":
                 skip_block = False
             continue
-        
+
         # 跳过纯 C++ 构造
-        if 'class ' in stripped or 'template' in stripped:
+        if "class " in stripped or "template" in stripped:
             continue
-        
+
         # 跟踪多行函数声明
         if in_function_decl:
             output_lines.append(line)
-            if stripped.endswith(';'):
+            if stripped.endswith(";"):
                 in_function_decl = False
             continue
-        
+
         # 检测 enum/struct 开始
-        if 'typedef enum' in line or ('enum ' in stripped and not stripped.startswith('//')):
+        if "typedef enum" in line or (
+            "enum " in stripped and not stripped.startswith("//")
+        ):
             in_enum = True
-        if 'typedef struct' in line or ('struct ' in stripped and '{' in stripped):
+        if "typedef struct" in line or ("struct " in stripped and "{" in stripped):
             in_struct = True
-        
+
         # 保留 enum/struct 内容
         if in_enum or in_struct:
             output_lines.append(line)
-            if stripped.endswith(';') and ('}' in line):
+            if stripped.endswith(";") and ("}" in line):
                 in_enum = False
                 in_struct = False
             continue
-        
+
         # 检测多行函数声明开始
-        if stripped.startswith('CRUST_API') and not stripped.endswith(';'):
+        if stripped.startswith("CRUST_API") and not stripped.endswith(";"):
             output_lines.append(line)
             in_function_decl = True
             continue
-        
+
         # 保留 typedef, CRUST_API 函数, 宏定义, 注释
-        if (stripped.startswith('typedef') or 
-            stripped.startswith('CRUST_API') or
-            stripped.startswith('#define') or
-            stripped.startswith('#pragma') or
-            stripped.startswith('//') or
-            stripped.startswith('/*') or
-            stripped.startswith('*') or
-            stripped.startswith('*/') or
-            stripped == ''):
+        if (
+            stripped.startswith("typedef")
+            or stripped.startswith("CRUST_API")
+            or stripped.startswith("#define")
+            or stripped.startswith("#pragma")
+            or stripped.startswith("//")
+            or stripped.startswith("/*")
+            or stripped.startswith("*")
+            or stripped.startswith("*/")
+            or stripped == ""
+        ):
             output_lines.append(line)
-    
-    return '\n'.join(output_lines)
+
+    return "\n".join(output_lines)
 
 
 def expand_includes(content: str, base_dir: Path) -> str:
     """递归展开 #include 指令，只处理本地头文件"""
     include_pattern = re.compile(r'#include\s+"([^"]+)"')
-    
+
     def replace_include(match):
         include_path = match.group(1)
         # 跳过 crust_core.h (已处理)
-        if include_path == 'crust_core.h':
-            return ''
-        
+        if include_path == "crust_core.h":
+            return ""
+
         full_path = base_dir / include_path
         if full_path.exists():
             print(f"  展开 include: {include_path}")
-            with open(full_path, 'r', encoding='utf-8') as f:
+            with open(full_path, "r", encoding="utf-8") as f:
                 return f.read()
         return match.group(0)  # 保留原始 include
-    
+
     return include_pattern.sub(replace_include, content)
 
 
 def main():
     print(f"Reading: {INPUT_FILE}")
-    
-    with open(INPUT_FILE, 'r', encoding='utf-8') as f:
+
+    with open(INPUT_FILE, "r", encoding="utf-8") as f:
         cpp_content = f.read()
-    
+
     # 展开本地 include
     include_dir = SCRIPT_DIR / "include"
     cpp_content = expand_includes(cpp_content, include_dir)
-    
+
     # 提取 C 内容
     c_content = extract_c_content(cpp_content)
-    
+
     # 生成最终文件
-    output = HEADER_TEMPLATE.format(
-        constants=CORE_CONSTANTS,
-        content=c_content
-    )
-    
+    output = HEADER_TEMPLATE.format(constants=CORE_CONSTANTS, content=c_content)
+
     # 清理多余空行
-    output = re.sub(r'\n{3,}', '\n\n', output)
-    
+    output = re.sub(r"\n{3,}", "\n\n", output)
+
     print(f"Writing: {OUTPUT_FILE}")
-    with open(OUTPUT_FILE, 'w', encoding='utf-8') as f:
+    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
         f.write(output)
-    
+
     print("Done!")
-    
+
     # 统计
-    func_count = len(re.findall(r'CRUST_API\s+\w+', output))
+    func_count = len(re.findall(r"CRUST_API\s+\w+", output))
     print(f"Extracted {func_count} CRUST_API functions/types")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

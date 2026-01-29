@@ -77,9 +77,12 @@ public class DensityFunctionSerializer {
     private static final byte NODE_BEARDIFIER = 50;
     private static final byte NODE_REFERENCE = 51;
     
+    // === Surface Height (MC 1.21.11+) ===
+    private static final byte NODE_FIND_TOP_SURFACE = 60;
+    
     // NoiseTypeHint constants for Cache2D/FlatCache nodes
     // These allow the shader to read from pre-computed SSBO instead of Phase 1 computation
-    // Standard Overworld noises (0-7)
+    // Standard Overworld noises (0-6, 7 个 2D 噪声)
     private static final byte NOISE_HINT_TEMPERATURE = 0;
     private static final byte NOISE_HINT_HUMIDITY = 1;      // vegetation
     private static final byte NOISE_HINT_CONTINENTALNESS = 2;
@@ -87,12 +90,11 @@ public class DensityFunctionSerializer {
     private static final byte NOISE_HINT_RIDGES = 4;
     private static final byte NOISE_HINT_SHIFT_X = 5;
     private static final byte NOISE_HINT_SHIFT_Z = 6;
-    private static final byte NOISE_HINT_OFFSET = 7;
-    // Large Biomes noises (8-11, firstOctave = -2)
-    private static final byte NOISE_HINT_TEMPERATURE_LARGE = 8;
-    private static final byte NOISE_HINT_HUMIDITY_LARGE = 9;
-    private static final byte NOISE_HINT_CONTINENTALNESS_LARGE = 10;
-    private static final byte NOISE_HINT_EROSION_LARGE = 11;
+    // Large Biomes noises (7-10, firstOctave = -2)
+    private static final byte NOISE_HINT_TEMPERATURE_LARGE = 7;
+    private static final byte NOISE_HINT_HUMIDITY_LARGE = 8;
+    private static final byte NOISE_HINT_CONTINENTALNESS_LARGE = 9;
+    private static final byte NOISE_HINT_EROSION_LARGE = 10;
     // Unknown
     private static final byte NOISE_HINT_UNKNOWN = (byte)255;
     
@@ -262,7 +264,7 @@ public class DensityFunctionSerializer {
      * This method should be called before serializing any DensityFunction that
      * may reference NoiseRouter fields (e.g., finalDensity, temperature, etc.).
      * 
-     * The analysis walks the NoiseRouter's 8 relevant 2D noise fields and marks
+     * The analysis walks the NoiseRouter's 7 relevant 2D noise fields and marks
      * any Cache2D/FlatCache nodes with their semantic type. This allows the GPU
      * compiler to read pre-computed values from the Cache2D SSBO instead of
      * recomputing them.
@@ -272,7 +274,7 @@ public class DensityFunctionSerializer {
     public void analyzeNoiseRouter(NoiseRouter router) {
         noiseRouterSemantics.clear();
         
-        // Mark the 8 known 2D noise types from NoiseRouter
+        // Mark the 7 known 2D noise types from NoiseRouter
         // These correspond to Cache2DGrid::NoiseIndex in C++
         markNoiseRouterField(router.temperature(), NOISE_HINT_TEMPERATURE);
         markNoiseRouterField(router.vegetation(), NOISE_HINT_HUMIDITY);
@@ -550,7 +552,8 @@ public class DensityFunctionSerializer {
         result.put("erosion", serialize(router.erosion()));
         result.put("depth", serialize(router.depth()));
         result.put("ridges", serialize(router.ridges()));
-        result.put("initial_density", serialize(router.initialDensityWithoutJaggedness()));
+        // MC 1.21.11: initialDensityWithoutJaggedness -> preliminarySurfaceLevel
+        result.put("preliminary_surface_level", serialize(router.preliminarySurfaceLevel()));
         result.put("final_density", serialize(router.finalDensity()));
         result.put("vein_toggle", serialize(router.veinToggle()));
         result.put("vein_ridged", serialize(router.veinRidged()));
@@ -799,6 +802,18 @@ public class DensityFunctionSerializer {
             // BlendedNoise - complex 3D terrain noise with three PerlinNoise components
             node.type = NODE_BLENDED_NOISE;
             node.noiseIndex = addBlendedNoise(bn);
+        }
+        else if (func instanceof DensityFunctions.FindTopSurface fts) {
+            // FindTopSurface (MC 1.21.11+): search for first Y where density > 0
+            // density = function to evaluate
+            // upperBound = function that computes starting Y
+            // lowerBound = minimum Y (int)
+            // cellHeight = step size (int)
+            node.type = NODE_FIND_TOP_SURFACE;
+            node.child1 = serializeNode(fts.density());
+            node.child2 = serializeNode(fts.upperBound());
+            node.findTopSurfaceLowerBound = fts.lowerBound();
+            node.findTopSurfaceCellHeight = fts.cellHeight();
         }
         else {
             // Unknown type - treat as constant 0
@@ -1280,6 +1295,10 @@ public class DensityFunctionSerializer {
         byte weirdMapperType;
         int splineIndex = -1;
         
+        // FindTopSurface (MC 1.21.11+)
+        int findTopSurfaceLowerBound;
+        int findTopSurfaceCellHeight;
+        
         void writeTo(ByteBuffer buf) {
             int startPos = buf.position();
             
@@ -1359,6 +1378,15 @@ public class DensityFunctionSerializer {
                     // Write endIslandIndex (stored in noiseIndex field)
                     buf.putInt(noiseIndex);
                     buf.putInt(0); // padding
+                    buf.putLong(0);
+                    buf.putLong(0);
+                    break;
+                    
+                case NODE_FIND_TOP_SURFACE:
+                    // FindTopSurface: lowerBound (int32), cellHeight (int32), padding
+                    // child1 = density, child2 = upperBound (already written above)
+                    buf.putInt(findTopSurfaceLowerBound);
+                    buf.putInt(findTopSurfaceCellHeight);
                     buf.putLong(0);
                     buf.putLong(0);
                     break;
@@ -1758,7 +1786,8 @@ public class DensityFunctionSerializer {
             // Fall back to path-based matching
             var keyOpt = hh.function().unwrapKey();
             if (keyOpt.isPresent()) {
-                String path = keyOpt.get().location().getPath();
+                // MC 1.21.11: location() -> identifier()
+                String path = keyOpt.get().identifier().getPath();
                 return matchPathToNoiseHint(path);
             }
             // If no key, check the inner value
@@ -1793,12 +1822,11 @@ public class DensityFunctionSerializer {
         if (path.equals("overworld/continents")) return NOISE_HINT_CONTINENTALNESS;
         if (path.equals("overworld/erosion")) return NOISE_HINT_EROSION;
         if (path.equals("overworld/ridges")) return NOISE_HINT_RIDGES;
-        if (path.equals("overworld/offset")) return NOISE_HINT_OFFSET;
+        // Note: overworld/offset is not used as a 2D cache noise (depth is 3D)
         
-        // Check for large biomes variants (use dedicated indices 8-11)
+        // Check for large biomes variants (use dedicated indices 7-10)
         if (path.equals("overworld_large_biomes/continents")) return NOISE_HINT_CONTINENTALNESS_LARGE;
         if (path.equals("overworld_large_biomes/erosion")) return NOISE_HINT_EROSION_LARGE;
-        if (path.equals("overworld_large_biomes/offset")) return NOISE_HINT_OFFSET;  // offset is still the same
         // Large biomes temperature/vegetation are implied through shiftedNoise2d with LARGE noise
         
         // Check for noise_router paths (standard)

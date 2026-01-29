@@ -4,7 +4,7 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
@@ -143,7 +143,8 @@ public class DensityIRExporter {
         successCount += exportFunction("erosion", router.erosion(), exportDir, progressCallback) ? 1 : 0;
         successCount += exportFunction("depth", router.depth(), exportDir, progressCallback) ? 1 : 0;
         successCount += exportFunction("ridges", router.ridges(), exportDir, progressCallback) ? 1 : 0;
-        successCount += exportFunction("initialDensityWithoutJaggedness", router.initialDensityWithoutJaggedness(), exportDir, progressCallback) ? 1 : 0;
+        // MC 1.21.11: initialDensityWithoutJaggedness -> preliminarySurfaceLevel
+        successCount += exportFunction("preliminarySurfaceLevel", router.preliminarySurfaceLevel(), exportDir, progressCallback) ? 1 : 0;
         successCount += exportFunction("finalDensity", router.finalDensity(), exportDir, progressCallback) ? 1 : 0;
         successCount += exportFunction("veinToggle", router.veinToggle(), exportDir, progressCallback) ? 1 : 0;
         successCount += exportFunction("veinRidged", router.veinRidged(), exportDir, progressCallback) ? 1 : 0;
@@ -393,8 +394,8 @@ public class DensityIRExporter {
             // 获取 Climate.ParameterList (通过 mixin accessor 访问私有方法)
             Climate.ParameterList<Holder<Biome>> parameterList = ((MultiNoiseBiomeSourceAccessor)(Object)mnbs).invokeParameters();
             
-            // 获取 Biome 注册表 (使用 registryOrThrow 而不是 lookupOrThrow)
-            Registry<Biome> biomeRegistry = level.registryAccess().registryOrThrow(Registries.BIOME);
+            // MC 1.21.11: registryOrThrow -> lookupOrThrow
+            Registry<Biome> biomeRegistry = level.registryAccess().lookupOrThrow(Registries.BIOME);
             
             // 创建导出目录
             Path exportDir = Path.of(EXPORT_DIR);
@@ -478,7 +479,8 @@ public class DensityIRExporter {
         
         for (var entry : biomeRegistry.entrySet()) {
             int id = biomeRegistry.getId(entry.getValue());
-            String name = entry.getKey().location().toString();
+            // MC 1.21.11: location() -> identifier()
+            String name = entry.getKey().identifier().toString();
             sb.append(id).append(",").append(name).append("\n");
         }
         

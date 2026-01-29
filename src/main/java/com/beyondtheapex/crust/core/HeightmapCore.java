@@ -85,7 +85,7 @@ public class HeightmapCore {
         
         int height = CrustHeightmap.getHeight(worldId, worldX, worldZ, toCppType());
         
-        int minBuildHeight = chunk.getMinBuildHeight();
+        int minBuildHeight = chunk.getMinY();  // MC 1.21.11: getMinBuildHeight() -> getMinY()
         if (height < minBuildHeight) {
             height = minBuildHeight;
         }

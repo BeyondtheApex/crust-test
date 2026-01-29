@@ -17,6 +17,7 @@
 
 #include "generator/density_ir.h"
 #include "gpu/GpuCommon.h"
+#include "gpu/IRCacheAnalyzer.h"
 #include <string>
 #include <sstream>
 #include <vector>
@@ -163,11 +164,13 @@ namespace crust
       uint32_t biomeOutputBindingIndex = 8; // biome 输出 SSBO 绑定索引
       uint32_t bvhStackSize = 32;           // BVH 搜索栈大小
 
-      // === Aquifer/OreVein 噪声输出配置 ===
+      // === Aquifer/OreVein/Depth 噪声输出配置 ===
       bool enableAquiferNoiseOutput = true; // 是否输出 Aquifer 噪声 (用于 Phase 3)
       bool enableOreVeinNoiseOutput = true; // 是否输出 OreVein 噪声 (用于 Phase 3)
+      bool enableDepthNoiseOutput = false;  // 是否输出 Depth (Climate) 3D 噪声 (调试用)
       uint32_t aquiferNoiseBinding = 9;     // Aquifer 噪声 SSBO binding (set = 0)
       uint32_t oreVeinNoiseBinding = 10;    // OreVein 噪声 SSBO binding (set = 0)
+      uint32_t depthNoiseBinding = 11;      // Depth 噪声 SSBO binding (set = 0)
     };
 
     // ============================================================================
@@ -183,15 +186,15 @@ namespace crust
      *   - Large Biomes 噪声 (8-11): temperature_large, humidity_large, continentalness_large, erosion_large
      *
      * 内存布局: [Slot 0][Slot 1]...[Slot M]
-     * 每个 Slot: [固定 12×25 floats][自定义 N×25 floats]
+     * 每个 Slot: [固定 11×25 floats][自定义 N×25 floats]
      */
     struct Cache2DExtendedLayout
     {
-      static constexpr uint32_t STANDARD_NOISE_COUNT = 8;                     // 标准 Overworld 噪声数量
+      static constexpr uint32_t STANDARD_NOISE_COUNT = 7;                     // 标准 Overworld 噪声数量
       static constexpr uint32_t LARGE_BIOMES_NOISE_COUNT = 4;                 // Large Biomes 噪声数量
-      static constexpr uint32_t FIXED_NOISE_COUNT = 12;                       // 总内置噪声数量 (8 + 4)
+      static constexpr uint32_t FIXED_NOISE_COUNT = 11;                       // 总内置噪声数量 (7 + 4)
       static constexpr uint32_t POINTS_2D = 25;                               // 5×5 采样点
-      static constexpr uint32_t FIXED_STRIDE = FIXED_NOISE_COUNT * POINTS_2D; // = 300
+      static constexpr uint32_t FIXED_STRIDE = FIXED_NOISE_COUNT * POINTS_2D; // = 275
 
       uint32_t customNoiseCount = 0;      // 自定义噪声数量 (编译时确定)
       uint32_t customStride = 0;          // customNoiseCount × 25
@@ -596,14 +599,14 @@ namespace crust
      * - Phase 2: 每 Section 一个 WorkGroup，从 SSBO 读取 Cache2D，计算密度
      *
      * SSBO 布局: [Slot][NoiseType][Point2D]
-     * - 已知类型 (0-7): VE 阶段上传，或 Phase 1 计算
-     * - 自定义类型 (8+): Phase 1 计算
+     * - 已知类型 (0-6): VE 阶段上传，或 Phase 1 计算
+     * - 自定义类型 (7+): Phase 1 计算
      */
     struct Cache2DNodeInfo
     {
       uint32_t nodeIndex;                     // 节点在 IR 中的索引
       generator::IRNodeType cacheType;        // FlatCache 或 Cache2D
-      generator::NoiseTypeHint noiseTypeHint; // 0-7 = 已知类型, 255 = 自定义类型
+      generator::NoiseTypeHint noiseTypeHint; // 0-6 = 已知类型, 255 = 自定义类型
 
       // 传统模式: 共享内存槽位 (仅 UNKNOWN 类型需要)
       uint32_t sharedMemSlot; // 0xFFFFFFFF 表示不需要
@@ -618,7 +621,7 @@ namespace crust
       }
 
       /// 获取在 SSBO 中的噪声索引 (用于访问)
-      /// 已知类型: 0-7, 自定义类型: 8 + customSlotIndex
+      /// 已知类型: 0-6, 自定义类型: 11 + customSlotIndex
       uint32_t getSSBONoiseIndex() const
       {
         if (isKnownType())
@@ -636,14 +639,20 @@ namespace crust
      */
     enum class IRSource : uint8_t
     {
-      Main = 0,     ///< 主 density IR (finalDensity)
-      Aquifer0 = 1, ///< Aquifer barrier noise
-      Aquifer1 = 2, ///< Aquifer floodedness noise
-      Aquifer2 = 3, ///< Aquifer fluidSpread noise
-      Aquifer3 = 4, ///< Aquifer lava noise
-      OreVein0 = 5, ///< OreVein veinToggle
-      OreVein1 = 6, ///< OreVein veinRidged
-      OreVein2 = 7  ///< OreVein veinGap
+      Main = 0,      ///< 主 density IR (finalDensity)
+      Aquifer0 = 1,  ///< Aquifer barrier noise
+      Aquifer1 = 2,  ///< Aquifer floodedness noise
+      Aquifer2 = 3,  ///< Aquifer fluidSpread noise
+      Aquifer3 = 4,  ///< Aquifer lava noise
+      OreVein0 = 5,  ///< OreVein veinToggle
+      OreVein1 = 6,  ///< OreVein veinRidged
+      OreVein2 = 7,  ///< OreVein veinGap
+      Climate0 = 8,  ///< Climate temperature (通常使用 Cache2D)
+      Climate1 = 9,  ///< Climate humidity (通常使用 Cache2D)
+      Climate2 = 10, ///< Climate continentalness (通常使用 Cache2D)
+      Climate3 = 11, ///< Climate erosion (通常使用 Cache2D)
+      Climate4 = 12, ///< Climate depth (3D, 需要完整 IR)
+      Climate5 = 13  ///< Climate weirdness (通常使用 Cache2D)
     };
 
     /**
@@ -727,6 +736,21 @@ namespace crust
                                                  uint32_t noiseIndexOffset = 0);
 
       /**
+       * @brief 编译 IR 的指定子树到密度函数
+       *
+       * 从指定的节点开始编译子树（而不是从 rootIndex）。
+       * 适用于编译 Cache2D 子节点等场景。
+       *
+       * @param ir DensityIR 对象
+       * @param subtreeRootIndex 子树根节点索引 (替代 ir.rootIndex)
+       * @param noiseIndexOffset 噪声索引偏移量
+       * @return 编译结果
+       */
+      IRCompileResult compileDensityFunctionBodyFromSubtree(const generator::DensityIR &ir,
+                                                            uint32_t subtreeRootIndex,
+                                                            uint32_t noiseIndexOffset = 0);
+
+      /**
        * @brief 设置 Climate IR 数据 (6 个参数)
        *
        * 在调用 compile() 之前设置，用于生成群系计算代码。
@@ -737,6 +761,22 @@ namespace crust
        *                   nullptr 表示该参数使用 Cache2D
        */
       void setClimateIRs(const generator::DensityIR *climateIRs[6]);
+
+      /**
+       * @brief 设置全局缓存分析结果
+       *
+       * 在调用 compile() 之前设置。编译时会使用此分析结果来查找
+       * FlatCache/Cache2D/Interpolated/CacheAllInCell 节点对应的 slot。
+       *
+       * @param cache2dAnalysis Cache2D 分析结果指针 (由调用者管理生命周期)
+       * @param cache3dAnalysis Cache3D 分析结果指针 (由调用者管理生命周期)
+       * @param irSet 所有 IR 的指针集合 (用于 Phase 1 shader 生成)
+       * @param currentIRType 当前正在编译的 IR 类型
+       */
+      void setCacheAnalysis(const Cache2DAnalysisResult *cache2dAnalysis,
+                            const Cache3DAnalysisResult *cache3dAnalysis,
+                            const IRSet *irSet,
+                            IRType currentIRType);
 
       /**
        * @brief 设置 Aquifer/OreVein 噪声 IR 数据
@@ -751,6 +791,36 @@ namespace crust
        */
       void setAquiferOreVeinIRs(const generator::DensityIR *aquiferIRs[4],
                                 const generator::DensityIR *oreVeinIRs[3]);
+
+      /**
+       * @brief 设置 Aquifer/OreVein IR 的噪声偏移量
+       *
+       * 当使用 SectionGpuExecutor 的合并 IR 模式时，需要设置每个 IR 的噪声偏移量。
+       * 这些偏移量用于在编译时将 IR 内部的噪声索引转换为全局索引。
+       *
+       * @param aquiferOffsets 4 个 Aquifer IR 的噪声偏移量
+       * @param oreVeinOffsets 3 个 OreVein IR 的噪声偏移量
+       */
+      void setAquiferOreVeinNoiseOffsets(const uint32_t aquiferOffsets[4],
+                                         const uint32_t oreVeinOffsets[3]);
+
+      /**
+       * @brief 设置 Climate (包括 depth) 噪声偏移量
+       *
+       * @param climateOffsets 6 个 Climate IR 的噪声偏移量 (主要用于 depth, index 4)
+       */
+      void setClimateNoiseOffsets(const uint32_t climateOffsets[6]);
+
+      /**
+       * @brief 获取 Phase 1 Interp 阶段指定 IRType 的噪声偏移量
+       *
+       * Phase 1 Interp 需要为来自不同 IR 的 Interpolated 节点设置正确的噪声偏移。
+       * 这个方法根据 IRType 返回 Section 阶段合并数据中的噪声偏移量。
+       *
+       * @param irType IR 类型
+       * @return 噪声偏移量 (Section 阶段合并数据中的索引)
+       */
+      uint32_t getPhase1InterpNoiseOffset(IRType irType) const;
 
       /**
        * @brief 获取/设置配置
@@ -787,15 +857,16 @@ namespace crust
       const generator::DensityIR *m_currentIR = nullptr;
       const generator::DensityIR *m_mainIR = nullptr; // 保存主 IR 引用（用于多 IR 处理）
 
-      // === 2D 缓存状态 (FlatCache/Cache2D) ===
-      std::vector<Cache2DNodeInfo> m_cache2dNodes; // 所有 FlatCache/Cache2D 节点
-      Cache2DExtendedLayout m_cache2dLayout;       // Cache2D SSBO 布局
+      // === 全局缓存分析结果 (由 IRCacheAnalyzer 提供) ===
+      const Cache2DAnalysisResult *m_cache2dAnalysis = nullptr;
+      const Cache3DAnalysisResult *m_cache3dAnalysis = nullptr;
+      const IRSet *m_irSet = nullptr; // 所有 IR 的指针集合
+      IRType m_currentIRType = IRType::FinalDensity;
 
-      // === 3D 缓存状态 (Interpolated/CacheAllInCell) ===
-      std::vector<InterpolatedNodeInfo> m_interpNodes;     // 所有 Interpolated 节点
-      InterpolatedCacheLayout m_interpLayout;              // Interpolated SSBO 布局
-      std::vector<CacheAllInCellNodeInfo> m_cacheAllNodes; // 所有 CacheAllInCell 节点
-      CacheAllInCellLayout m_cacheAllLayout;               // CacheAllInCell SSBO 布局
+      // === 缓存布局 (从分析结果初始化) ===
+      Cache2DExtendedLayout m_cache2dLayout;  // Cache2D SSBO 布局
+      InterpolatedCacheLayout m_interpLayout; // Interpolated SSBO 布局
+      CacheAllInCellLayout m_cacheAllLayout;  // CacheAllInCell SSBO 布局
 
       // === Climate IR 数据 ===
       const generator::DensityIR *m_climateIRs[6] = {nullptr}; // 6 个 climate 参数的 IR
@@ -806,12 +877,17 @@ namespace crust
       const generator::DensityIR *m_aquiferNoiseIRs[4] = {nullptr};
       // 3 个 OreVein 噪声 IR: veinToggle(0), veinRidged(1), veinGap(2)
       const generator::DensityIR *m_oreVeinNoiseIRs[3] = {nullptr};
+      // 噪声偏移量 (用于将 IR 内部索引转换为全局索引)
+      uint32_t m_aquiferNoiseOffsets[4] = {0};
+      uint32_t m_oreVeinNoiseOffsets[3] = {0};
+      uint32_t m_climateNoiseOffsets[6] = {0}; // Climate 噪声偏移 (主要用于 depth, index 4)
 
       // === Aquifer/OreVein 噪声输出状态 ===
       AquiferOreVeinNoiseConfig m_aquiferOreVeinConfig; // Aquifer/OreVein 配置
 
       // === 编译阶段状态 ===
-      bool m_inPhase2 = false; // 当前是否在 Phase 2 (密度计算阶段)
+      bool m_inPhase2 = false;       // 当前是否在 Phase 2 (密度计算阶段)
+      bool m_inPhase1Interp = false; // 当前是否在 Phase 1 Interp (3D 角点预计算阶段)
 
       // Beardifier 状态
       bool m_hasBeardifier = false; // IR 中是否包含 Beardifier 节点
@@ -831,21 +907,11 @@ namespace crust
       std::string emitBindingsPhase1();       // Phase 1 Cache2D 专用 bindings (返回字符串)
       std::string emitBindingsPhase1Interp(); // Phase 1 Interp 专用 bindings (返回字符串)
       void emitBindingsPhase2();              // Phase 2 专用 bindings
-      void emitSharedMemoryDecls();           // [传统模式] 共享内存声明
       void emitNoiseLibrary();
-      bool needsNoiseLibrary() const; // 检查 IR 是否需要噪声库
-      void emitMainFunction();
+      bool needsNoiseLibrary() const;       // 检查 IR 是否需要噪声库
       std::string emitMainFunctionPhase1(); // Phase 1 main 函数 (返回字符串)
       void emitMainFunctionPhase2();        // Phase 2 main 函数
       void emitFooter();
-
-      // 缓存节点分析
-      void analyzeCache2DNodes(); // 分析并收集 Cache2D 节点
-      void analyzeCacheNodes();   // 分析并收集所有缓存节点 (2D + 3D)
-      void analyzeIRCacheNodes(const generator::DensityIR &ir, IRSource source,
-                               uint32_t &interpSlotIndex, uint32_t &cacheAllSlotIndex); // 分析单个 IR 的缓存节点
-      void emitPhase1Code();                                                            // [传统模式] 生成 Phase 1 (2D 预计算) 代码
-      void emitPhase2Code();                                                            // [传统模式] 生成 Phase 2 (3D 计算) 代码
 
       // 两阶段编译
       void compilePhase1Shader();       // 编译 Phase 1 Shader (2D 缓存)
@@ -859,15 +925,17 @@ namespace crust
       // IR 来源辅助函数
       IRSource getCurrentIRSource() const;                               // 获取当前 IR 的来源标识
       const generator::DensityIR *getIRForSource(IRSource source) const; // 根据来源获取 IR 指针
+      const generator::DensityIR *getIRForIRType(IRType irType) const;   // 根据 IRType 获取 IR 指针
 
       // Climate 和 Biome 代码生成
       void emitClimateCalculations(); // 生成 Climate 6 参数计算代码
       void emitBiomeBVHSearch();      // 生成 BVH 搜索代码
       void emitBiomeOutput();         // 生成 biome 输出写入代码
 
-      // Aquifer/OreVein 噪声输出代码生成
-      void emitAquiferOreVeinNoiseBindings(); // 生成 Aquifer/OreVein SSBO 绑定
-      void emitAquiferOreVeinNoiseOutput();   // 生成噪声输出写入代码
+      // Depth 噪声输出代码生成 (Phase 2)
+      // 注意: Aquifer/OreVein 噪声已移至 Phase 3 直接计算 (per-block 精度)
+      void emitDepthNoiseBindings(); // 生成 Depth SSBO 绑定
+      void emitDepthNoiseOutput();   // 生成 Depth 噪声输出写入代码
 
       /**
        * @brief 访问并编译一个节点
@@ -895,7 +963,8 @@ namespace crust
       std::string visitEndIsland(const generator::IRNode &node);
       std::string visitReference(const generator::IRNode &node);
       std::string visitBlendDensity(const generator::IRNode &node);
-      std::string visitBeardifier(const generator::IRNode &node); // Beardifier 支持
+      std::string visitBeardifier(const generator::IRNode &node);                       // Beardifier 支持
+      std::string visitFindTopSurface(const generator::IRNode &node, uint32_t nodeIdx); // 表面搜索 (MC 1.21.11+)
 
       // 辅助方法
       std::string newTempVar();

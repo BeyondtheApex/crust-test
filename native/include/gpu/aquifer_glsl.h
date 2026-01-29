@@ -508,10 +508,13 @@ int aquiferGridZ(int z) {
 // 距离相似度计算
 // ============================================================================
 
-// 比较两个距离，返回 0.0-1.0 的相似度
-// 1.0 表示距离相等，越小表示越不同
+// 比较两个距离，返回相似度
+// Java 原版: return 1.0 - (secondDistance - firstDistance) / 25.0;
+// 注意: 没有使用 abs()! 这是故意的设计:
+// - 当 dist1 < dist2 时, similarity < 1.0
+// - 当 dist1 > dist2 时, similarity > 1.0 (可能会大于 1.0!)
 float aquiferSimilarity(int dist1, int dist2) {
-    return 1.0 - float(abs(dist2 - dist1)) / 25.0;
+    return 1.0 - float(dist2 - dist1) / 25.0;  // 与 Java 一致，不使用 abs()
 }
 
 // ============================================================================
@@ -1043,6 +1046,7 @@ FluidStatus getOrComputeAquiferStatusCached(
 
 // Aquifer 主函数 (使用 Region Cache 版本)
 // 与 computeAquiferBlock 相同，但使用预计算的表面高度缓存
+// 包含 skipSamplingAboveY 优化：当 blockY 高于阈值时跳过完整采样
 uint computeAquiferBlockCached(
     int blockX, int blockY, int blockZ,
     float density,
@@ -1065,6 +1069,17 @@ uint computeAquiferBlockCached(
     }
     
     FluidStatus globalStatus = getGlobalFluidStatus(blockX, blockY, blockZ);
+    
+    // ========================================================================
+    // skipSamplingAboveY 优化 (来自 Java 原版 Aquifer.java line 175)
+    // 当 blockY 高于阈值时，跳过完整的 Aquifer 采样，直接使用全局流体状态
+    // ========================================================================
+    int skipSamplingY = getOrComputeSkipSamplingAboveY(
+        regionParams.currentChunkX, regionParams.currentChunkZ, regionParams
+    );
+    if (blockY > skipSamplingY) {
+        return fluidStatusAt(globalStatus, blockY);
+    }
     
     if (fluidStatusAt(globalStatus, blockY) == FLUID_LAVA) {
         return FLUID_LAVA;

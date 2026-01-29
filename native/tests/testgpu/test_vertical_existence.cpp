@@ -131,13 +131,13 @@ namespace crust
         }
 
         /**
-         * 创建 VE 所需的 11 个 IR 数组
+         * 创建 VE 所需的 10 个 IR 数组
          *
          * IR 索引:
-         * - [0-7]: 8 个 2D 噪声 (TEMPERATURE, HUMIDITY, CONTINENTALNESS, EROSION, RIDGES, SHIFT_X, SHIFT_Z, OFFSET)
-         * - [8]: initialDensity (3D, 用于表面高度估算)
-         * - [9]: lavaNoise (保留)
-         * - [10]: floodedness (保留)
+         * - [0-6]: 7 个 2D 噪声 (TEMPERATURE, HUMIDITY, CONTINENTALNESS, EROSION, RIDGES, SHIFT_X, SHIFT_Z)
+         * - [7]: initialDensity (3D, 用于表面高度估算)
+         * - [8]: lavaNoise (保留)
+         * - [9]: floodedness (保留)
          */
         struct VEIRSet
         {
@@ -158,7 +158,7 @@ namespace crust
         {
           VEIRSet set;
 
-          // 8 个 2D 噪声：返回不同的常量值
+          // 7 个 2D 噪声：返回不同的常量值
           // TEMPERATURE = 0
           set.irs[0] = createConstantDensityIR(0.5);
           // HUMIDITY = 1
@@ -173,17 +173,15 @@ namespace crust
           set.irs[5] = createConstantDensityIR(0.0);
           // SHIFT_Z = 6
           set.irs[6] = createConstantDensityIR(0.0);
-          // OFFSET = 7
-          set.irs[7] = createConstantDensityIR(0.0);
 
-          // initialDensity = 8 (使用 y < 64 的简单密度)
-          set.irs[8] = createSimpleDensityIR();
+          // initialDensity = 7 (使用 y < 64 的简单密度)
+          set.irs[7] = createSimpleDensityIR();
 
-          // lavaNoise = 9 (保留，返回 0)
+          // lavaNoise = 8 (保留，返回 0)
+          set.irs[8] = createConstantDensityIR(0.0);
+
+          // floodedness = 9 (保留，返回 0)
           set.irs[9] = createConstantDensityIR(0.0);
-
-          // floodedness = 10 (保留，返回 0)
-          set.irs[10] = createConstantDensityIR(0.0);
 
           return set;
         }
@@ -373,7 +371,7 @@ namespace crust
         std::cout << "Distance: " << ((char *)chunk6Data - (char *)chunk5Data) << " bytes\n";
         std::cout << "===================\n";
 
-        // 期望值 (12 个噪声: 8 标准 + 4 Large Biomes)
+        // 期望值 (11 个噪声: 7 标准 + 4 Large Biomes)
         // Large Biomes 噪声使用与标准噪声相同的常数 IR, 预期值也相同
         const float expectedValues[] = {
             0.5f, // TEMPERATURE
@@ -383,8 +381,7 @@ namespace crust
             0.6f, // RIDGES
             0.0f, // SHIFT_X
             0.0f, // SHIFT_Z
-            0.0f, // OFFSET
-            // Large Biomes (8-11): 常数 IR 返回 0
+            // Large Biomes (7-10): 常数 IR 返回 0
             0.0f, // LARGE_TEMPERATURE
             0.0f, // LARGE_HUMIDITY
             0.0f, // LARGE_CONTINENTALNESS
