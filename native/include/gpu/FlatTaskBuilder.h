@@ -69,6 +69,12 @@ namespace crust
       uint32_t totalCorners = 0;                 ///< 總輸出 float 數 = totalSpatialPoints × interpNodeCount
       IndirectDispatchCommand interpDispatch;    ///< Indirect Dispatch 參數 (基於 totalSpatialPoints)
 
+      // Phase 1.5 Biome 任務
+      std::vector<BiomeSectionTask> biomeTasks; ///< Biome Section 任務數組
+      std::vector<uint32_t> biomePrefixSum;     ///< Biome 前綴和
+      uint32_t totalBiomeQuarts = 0;            ///< 總 quart 數 (每 Section 64)
+      IndirectDispatchCommand biomeDispatch;    ///< Indirect Dispatch 參數
+
       // Phase 2 Density 任務
       std::vector<SectionDensityTask> densityTasks; ///< Section 密度任務數組
       std::vector<ColumnInfo> columnInfos;          ///< Column 信息數組 (Phase 2 查找用)

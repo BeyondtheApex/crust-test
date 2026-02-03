@@ -1,0 +1,14 @@
+{
+	"required": true,
+	"package": "com.beyondtheapex.crust.mixin.server",
+	"compatibilityLevel": "JAVA_21",
+	"minVersion": "0.8",
+	"mixins": [
+		"MultiNoiseBiomeSourceAccessor",
+		"XoroshiroPositionalRandomFactoryAccessor"
+	],
+	"client": [],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
 namespace crust
 {
@@ -33,14 +34,65 @@ namespace crust
     /// Phase 2 Density 固定工作組大小
     constexpr uint32_t PHASE2_DENSITY_LOCAL_SIZE = 64;
 
-    /// ColumnInterpTask 結構大小 (80 bytes)
-    constexpr size_t COLUMN_INTERP_TASK_SIZE = 80;
+    /// ColumnInterpTask 結構大小 (64 bytes) - 優化後移除 RegionSlotParams
+    constexpr size_t COLUMN_INTERP_TASK_SIZE = 64;
 
-    /// ColumnInfo 結構大小 (48 bytes)
-    constexpr size_t COLUMN_INFO_SIZE = 48;
+    /// ColumnInfo 結構大小 (96 bytes)
+    constexpr size_t COLUMN_INFO_SIZE = 96;
 
     /// SectionDensityTask 結構大小 (32 bytes)
     constexpr size_t SECTION_DENSITY_TASK_SIZE = 32;
+
+    // ============================================================================
+    // 統一 Region Slot 參數結構 (Phase 1/2/3 共用)
+    // ============================================================================
+
+    /**
+     * @struct RegionSlotParams
+     * @brief 統一的 Region Slot 訪問參數 (48 bytes, std430 對齊)
+     *
+     * 這個結構包含訪問 Region Cache2D Pool 所需的所有參數：
+     * - currentChunkX/Z: 當前 Chunk 坐標
+     * - regionSlots: 4 個 Region Slot 索引 (-1 表示無效)
+     * - regionBaseChunks: 4 個 Region 的基準 Chunk 坐標 [i*2]=X, [i*2+1]=Z
+     *
+     * Phase 1 (Interp), Phase 2 (Density), Phase 3 (Block) 都使用這個結構
+     * 進行跨 Region 邊界的 Cache2D 讀取。
+     */
+    struct alignas(16) RegionSlotParams
+    {
+      // ========================================================================
+      // 當前 Chunk 坐標 (16 bytes)
+      // ========================================================================
+      int32_t currentChunkX; ///< 當前 Chunk X 坐標
+      int32_t currentChunkZ; ///< 當前 Chunk Z 坐標
+      int32_t _pad0;         ///< padding for ivec4 alignment
+      int32_t _pad1;         ///< padding for ivec4 alignment
+
+      // ========================================================================
+      // Region Slot 索引 (16 bytes) - ivec4
+      // ========================================================================
+      int32_t regionSlots[4]; ///< 4 個 Region Slot 索引, -1 表示無效
+
+      // ========================================================================
+      // Region 基準 Chunk 坐標 (32 bytes) - 2 × ivec4
+      // ========================================================================
+      int32_t regionBaseChunks[8]; ///< 4 個 Region 的基準 Chunk 坐標
+                                   ///< [0]=R0.X, [1]=R0.Z, [2]=R1.X, [3]=R1.Z
+                                   ///< [4]=R2.X, [5]=R2.Z, [6]=R3.X, [7]=R3.Z
+
+      RegionSlotParams()
+      {
+        std::memset(this, 0, sizeof(*this));
+        for (int i = 0; i < 4; ++i)
+        {
+          regionSlots[i] = -1;
+        }
+      }
+    };
+
+    static_assert(sizeof(RegionSlotParams) == 64, "RegionSlotParams must be 64 bytes");
+    static_assert(alignof(RegionSlotParams) == 16, "RegionSlotParams must be 16-byte aligned");
 
     // ============================================================================
     // Phase 1 Interp 任務結構
@@ -48,56 +100,51 @@ namespace crust
 
     /**
      * @struct ColumnInterpTask
-     * @brief Column Interpolated 角點計算任務 (80 bytes, std430 對齊)
+     * @brief Column Interpolated 角點計算任務 (64 bytes, std430 對齊)
      *
      * 用於描述一個 Column 的 Interpolated 角點計算任務。
      * 結構按 16 bytes 對齊以滿足 GPU SSBO 要求。
      *
-     * 布局: 5 × 16 bytes = 80 bytes
+     * 優化: RegionSlotParams 通過 columnIdx 從 ColumnInfo SSBO 讀取，
+     * 避免重複存儲 64 bytes 的 Region 參數。
+     *
+     * 布局: 64 bytes (4 × 16B groups)
      */
     struct alignas(16) ColumnInterpTask
     {
       // ========================================================================
-      // Group 1: 身份信息 (16 bytes)
+      // Group 1: 身份和 Y 區間 (16 bytes)
       // ========================================================================
-      uint32_t columnIdx;       ///< 在輸出結果中的索引 (0 到 columnCount-1)
-      uint32_t regionSlotIndex; ///< Cache2D Pool 槽位索引
-      uint32_t chunkLocalIdx;   ///< Region 內 Chunk 索引 (0-15)
-      uint32_t sectionMask;     ///< 需要生成的 Section 位圖
-
-      // ========================================================================
-      // Group 2: Y 區間參數 (16 bytes)
-      // ========================================================================
+      uint32_t columnIdx;        ///< Column 索引 (用於訪問 ColumnInfo.regionParams)
+      uint32_t sectionMask;      ///< 需要生成的 Section 位圖
       uint32_t minCellY;         ///< 最小 cell Y 索引 (由 sectionMask 計算)
       uint32_t activeCellCountY; ///< Y 區間的 cell 數量
-      uint32_t sliceSize;        ///< 單 slice 角點數 = (cellCountXZ+1) × (activeCellCountY+1)
-      uint32_t totalSlices;      ///< X 方向 slice 數 = cellCountXZ + 1
 
       // ========================================================================
-      // Group 3: 輸出配置 (16 bytes)
+      // Group 2: Slice 參數 (16 bytes)
       // ========================================================================
+      uint32_t sliceSize;          ///< 單 slice 角點數 = (cellCountXZ+1) × (activeCellCountY+1)
+      uint32_t totalSlices;        ///< X 方向 slice 數 = cellCountXZ + 1
       uint32_t cornerOutputOffset; ///< 在 Interp SSBO 的起始偏移 (floats)
-      uint32_t pointCount;         ///< 該 Column 的空間點數 = sliceSize × totalSlices (不含 interpNodeCount)
-      uint32_t interpNodeCount;    ///< Interpolated 節點數量
-      uint32_t _reserved0;         ///< padding
+      uint32_t pointCount;         ///< 該 Column 的空間點數 = sliceSize × totalSlices
+
+      // ========================================================================
+      // Group 3: 節點信息 (16 bytes)
+      // ========================================================================
+      uint32_t interpNodeCount; ///< Interpolated 節點數量
+      uint32_t _reserved0;      ///< padding
+      uint32_t _reserved1;      ///< padding
+      uint32_t _reserved2;      ///< padding
       // 注意: 實際輸出大小 = pointCount × interpNodeCount
       // 記憶體佈局 (Point-First): [point0_node0, point0_node1, ..., point1_node0, ...]
 
       // ========================================================================
-      // Group 4: 高精度坐標 - 整數部分 (16 bytes, ivec4)
+      // Group 4: 高精度坐標 (16 bytes) - 整數部分 (ivec4)
       // ========================================================================
       int32_t absIntX; ///< 高精度坐標 - 整數部分 X
       int32_t absIntY; ///< 高精度坐標 - 整數部分 Y
       int32_t absIntZ; ///< 高精度坐標 - 整數部分 Z
       int32_t _padInt; ///< ivec4 padding
-
-      // ========================================================================
-      // Group 5: 高精度坐標 - 小數部分 (16 bytes, vec4)
-      // ========================================================================
-      float absFracX; ///< 高精度坐標 - 小數部分 X
-      float absFracY; ///< 高精度坐標 - 小數部分 Y
-      float absFracZ; ///< 高精度坐標 - 小數部分 Z
-      float _padFrac; ///< vec4 padding
 
       ColumnInterpTask()
       {
@@ -105,7 +152,7 @@ namespace crust
       }
     };
 
-    static_assert(sizeof(ColumnInterpTask) == 80, "ColumnInterpTask must be 80 bytes");
+    static_assert(sizeof(ColumnInterpTask) == 64, "ColumnInterpTask must be 64 bytes");
     static_assert(alignof(ColumnInterpTask) == 16, "ColumnInterpTask must be 16-byte aligned");
 
     // ============================================================================
@@ -150,12 +197,14 @@ namespace crust
 
     /**
      * @struct ColumnInfo
-     * @brief Column Interp 佈局信息 (48 bytes)
+     * @brief Column Interp 佈局信息 (96 bytes)
      *
      * Phase 2 需要知道每個 Column 的 Interp 緩存佈局，用於三線性插值讀取。
-     * 還包含 Cache2D Pool 索引信息，用於讀取 Y-Invariant 緩存。
+     * 使用統一的 RegionSlotParams 支持跨 Region 邊界的 Cache2D 讀取。
+     *
+     * 布局: 32 bytes (Interp info) + 64 bytes (RegionSlotParams) = 96 bytes
      */
-    struct alignas(8) ColumnInfo
+    struct alignas(16) ColumnInfo
     {
       // ========================================================================
       // Interp 佈局信息 (32 bytes)
@@ -171,12 +220,9 @@ namespace crust
       uint32_t cellHeight;      ///< cell 高度
 
       // ========================================================================
-      // Cache2D Pool 索引 (16 bytes)
+      // Region Slot 訪問參數 (64 bytes) - 統一結構
       // ========================================================================
-      uint32_t regionSlotIndex; ///< Cache2D Pool 槽位索引
-      uint32_t chunkLocalIdx;   ///< Region 內 Chunk 索引 (0-15)
-      uint32_t _reserved0;      ///< 保留
-      uint32_t _reserved1;      ///< 保留
+      RegionSlotParams regionParams; ///< 統一的 Region Slot 參數
 
       ColumnInfo()
       {
@@ -184,7 +230,7 @@ namespace crust
       }
     };
 
-    static_assert(sizeof(ColumnInfo) == 48, "ColumnInfo must be 48 bytes");
+    static_assert(sizeof(ColumnInfo) == 96, "ColumnInfo must be 96 bytes");
 
     // ============================================================================
     // PrefixSum Buffer 結構
@@ -245,24 +291,27 @@ namespace crust
 
     // 注: BLOCKS_PER_SECTION 已在 SectionBatchQueue.h 中定義
 
-    /// SectionBlockTask 結構大小 (128 bytes)
-    constexpr size_t SECTION_BLOCK_TASK_SIZE = 128;
+    /// SectionBlockTask 結構大小 (64 bytes) - 優化後移除 RegionSlotParams
+    constexpr size_t SECTION_BLOCK_TASK_SIZE = 64;
 
     /**
      * @struct SectionBlockTask
-     * @brief Section 方塊生成任務 (128 bytes, std430 對齊)
+     * @brief Section 方塊生成任務 (64 bytes, std430 對齊)
      *
      * 用於 Phase 3 Block Generation 的扁平化任務調度。
-     * 包含 Aquifer、OreVein 等計算所需的 Region 信息。
+     * 從 Phase 2.5 Aquifer Grid 讀取預計算的 FluidStatus。
      *
-     * 布局: 8 × 16 bytes = 128 bytes
+     * 優化: RegionSlotParams 通過 columnIdx 從 ColumnInfo SSBO 讀取，
+     * 避免重複存儲 64 bytes 的 Region 參數。
+     *
+     * 布局: 64 bytes (4 × 16B groups)
      */
     struct alignas(16) SectionBlockTask
     {
       // ========================================================================
       // Group 1: 基本任務信息 (16 bytes)
       // ========================================================================
-      uint32_t columnIdx;           ///< 對應的 Column 索引 (用於查找 ColumnInfo)
+      uint32_t columnIdx;           ///< Column 索引 (用於訪問 ColumnInfo.regionParams)
       uint32_t sectionY;            ///< Section Y 索引 (0-23)
       uint32_t densitySampleOffset; ///< Phase 2 採樣密度輸出偏移 (floats)
       uint32_t blockOutputOffset;   ///< Block 輸出 SSBO 偏移 (packed uint32)
@@ -284,36 +333,170 @@ namespace crust
       int32_t coarseSurfaceY; ///< 粗粒度表面 Y (從 VE 獲取)
 
       // ========================================================================
-      // Group 4: Chunk 坐標和索引 (16 bytes)
+      // Group 4: Aquifer Grid 訪問參數 (16 bytes)
       // ========================================================================
-      int32_t currentChunkX;  ///< 當前 Chunk X 坐標
-      int32_t currentChunkZ;  ///< 當前 Chunk Z 坐標
-      uint32_t sectionIndex;  ///< 批處理中的 Section 索引 (用於 Block 輸出)
-      uint32_t columnSlotIdx; ///< Column 在批次中的槽位索引 (用於 Interp Cache)
-
-      // ========================================================================
-      // Group 5-6: Region Pool 訪問參數 (48 bytes)
-      // ========================================================================
-      int32_t regionSlots[4];      ///< 4 個 Region Slot 索引, -1 表示無效 (16 bytes)
-      int32_t regionBaseChunks[8]; ///< 4 個 Region 的基準 Chunk 坐標 [i*2]=X, [i*2+1]=Z (32 bytes)
-
-      // ========================================================================
-      // Group 7: 保留空間 (16 bytes)
-      // ========================================================================
-      uint32_t _reserved[4]; ///< 預留擴展
+      uint32_t aquiferGridBaseOffset; ///< 此 Column 在 Aquifer Grid SSBO 的起始偏移
+      int32_t aquiferGridMinY;        ///< 此 Column 的最小 Grid Y 索引
+      int32_t aquiferGridMaxY;        ///< 此 Column 的最大 Grid Y 索引
+      uint32_t aquiferGridSizeY;      ///< Y 方向的網格點數量
 
       SectionBlockTask()
       {
         std::memset(this, 0, sizeof(*this));
-        for (int i = 0; i < 4; ++i)
-        {
-          regionSlots[i] = -1; // 初始化為無效
-        }
       }
     };
 
-    static_assert(sizeof(SectionBlockTask) == 128, "SectionBlockTask must be 128 bytes");
+    static_assert(sizeof(SectionBlockTask) == 64, "SectionBlockTask must be 64 bytes");
     static_assert(alignof(SectionBlockTask) == 16, "SectionBlockTask must be 16-byte aligned");
+
+    // ============================================================================
+    // Phase 2.5 Aquifer Grid 常量和結構
+    // ============================================================================
+
+    /// Phase 2.5 Aquifer Grid 固定工作組大小
+    constexpr uint32_t PHASE25_AQUIFER_GRID_LOCAL_SIZE = 64;
+
+    /// Aquifer 網格間距常量 (與 Minecraft Aquifer.java 一致)
+    constexpr int32_t AQUIFER_X_SPACING = 16;
+    constexpr int32_t AQUIFER_Y_SPACING = 12;
+    constexpr int32_t AQUIFER_Z_SPACING = 16;
+
+    /// AquiferGridTask 結構大小 (64 bytes) - 優化後移除 RegionSlotParams
+    constexpr size_t AQUIFER_GRID_TASK_SIZE = 64;
+
+    /**
+     * @struct AquiferGridTask
+     * @brief Aquifer 網格計算任務 (64 bytes, std430 對齊)
+     *
+     * 用於 Phase 2.5 Aquifer Grid 計算。
+     * 在水體中心座標計算 FluidStatus，供 Phase 3 使用。
+     *
+     * 優化: RegionSlotParams 通過 columnIdx 從 ColumnInfo SSBO 讀取，
+     * 避免重複存儲 64 bytes 的 Region 參數。
+     *
+     * Aquifer 網格間距: 16×12×16 blocks (X_SPACING, Y_SPACING, Z_SPACING)
+     *
+     * 布局: 64 bytes (4 × 16B groups)
+     */
+    struct alignas(16) AquiferGridTask
+    {
+      // ========================================================================
+      // Group 1: 基本任務信息 (16 bytes)
+      // ========================================================================
+      uint32_t columnIdx;        ///< Column 索引 (用於訪問 ColumnInfo.regionParams)
+      uint32_t gridPointCount;   ///< 該任務的網格點數
+      uint32_t sectionMask;      ///< 需要生成的 Section 位圖 (用於計算 Y 區間)
+      uint32_t gridOutputOffset; ///< FluidStatus 輸出 SSBO 偏移
+
+      // ========================================================================
+      // Group 2: Y 區間信息 (16 bytes)
+      // ========================================================================
+      int32_t minGridY;    ///< 最小網格 Y 索引 (floorDiv((minBlockY+1), 12) - 1)
+      int32_t maxGridY;    ///< 最大網格 Y 索引 (floorDiv((maxBlockY+1), 12) + 1)
+      uint32_t _reserved0; ///< padding
+      uint32_t _reserved1; ///< padding
+
+      // ========================================================================
+      // Group 3: 高精度坐標 - 整數部分 (16 bytes, ivec4)
+      // ========================================================================
+      int32_t absIntX; ///< 高精度坐標 - 整數部分 X
+      int32_t absIntY; ///< 高精度坐標 - 整數部分 Y
+      int32_t absIntZ; ///< 高精度坐標 - 整數部分 Z
+      int32_t _padInt; ///< ivec4 padding
+
+      // ========================================================================
+      // Group 4: 高精度坐標 - 小數部分 (16 bytes, vec4)
+      // ========================================================================
+      float absFracX; ///< 高精度坐標 - 小數部分 X
+      float absFracY; ///< 高精度坐標 - 小數部分 Y
+      float absFracZ; ///< 高精度坐標 - 小數部分 Z
+      float _padFrac; ///< vec4 padding
+
+      AquiferGridTask()
+      {
+        std::memset(this, 0, sizeof(*this));
+      }
+    };
+
+    static_assert(sizeof(AquiferGridTask) == 64, "AquiferGridTask must be 64 bytes");
+    static_assert(alignof(AquiferGridTask) == 16, "AquiferGridTask must be 16-byte aligned");
+
+    /**
+     * @struct AquiferGridPoint
+     * @brief Aquifer 網格點輸出 (32 bytes, std430 對齊)
+     *
+     * 在水體中心座標存儲計算好的 FluidStatus。
+     * Phase 3 從這裡讀取，避免重複計算 computeFluid。
+     */
+    struct alignas(4) AquiferGridPoint
+    {
+      int32_t centerX;    ///< 隨機偏移後的中心 X 座標
+      int32_t centerY;    ///< 隨機偏移後的中心 Y 座標
+      int32_t centerZ;    ///< 隨機偏移後的中心 Z 座標
+      int32_t fluidLevel; ///< 水位高度 (computeFluid 結果)
+      uint32_t fluidType; ///< 流體類型: 0=WATER, 1=LAVA, 2=AIR, 3=NONE
+      int32_t gridX;      ///< 網格 X 索引 (floorDiv(blockX-5, 16)) - 可為負數
+      int32_t gridY;      ///< 網格 Y 索引 (floorDiv(blockY+1, 12)) - 可為負數
+      int32_t gridZ;      ///< 網格 Z 索引 (floorDiv(blockZ-5, 16)) - 可為負數
+    };
+
+    static_assert(sizeof(AquiferGridPoint) == 32, "AquiferGridPoint must be 32 bytes");
+
+    // ============================================================================
+    // Phase 1.5 Biome GPU Executor 結構
+    // ============================================================================
+
+    /// Phase 1.5 Workgroup Size: 每個 Section 64 個 quarts
+    constexpr uint32_t PHASE15_BIOME_LOCAL_SIZE = 64;
+
+    /// BiomeSectionTask 結構大小 (32 bytes)
+    constexpr uint32_t BIOME_SECTION_TASK_SIZE = 32;
+
+    /**
+     * @struct BiomeSectionTask
+     * @brief Phase 1.5 Biome 計算任務 (32 bytes, std430 對齊)
+     *
+     * 每個任務對應一個 Section，計算 64 個 quart (4×4×4) 的 Biome ID。
+     *
+     * 功能:
+     * - 從 RegionCache2DPool 讀取 5 個 2D Climate 參數
+     * - 計算 Depth (3D) 參數
+     * - BVH 搜索找到對應的 Biome ID
+     * - 輸出 64 個 biome ID
+     */
+    struct alignas(16) BiomeSectionTask
+    {
+      uint32_t columnIdx;         ///< 所屬 Column 在 ColumnInfoBuffer 中的索引
+      uint32_t sectionY;          ///< Section Y 層級索引 (0-23)
+      uint32_t biomeOutputOffset; ///< 在 BiomeOutput SSBO 中的起始偏移 (64 quarts 為單位)
+      uint32_t _reserved;         ///< 保留對齊
+      int32_t sectionWorldX;      ///< Section 左下角世界 X 座標
+      int32_t sectionWorldY;      ///< Section 左下角世界 Y 座標
+      int32_t sectionWorldZ;      ///< Section 左下角世界 Z 座標
+      uint32_t _pad;              ///< 填充對齊到 32 bytes
+
+      BiomeSectionTask()
+      {
+        std::memset(this, 0, sizeof(*this));
+      }
+    };
+
+    static_assert(sizeof(BiomeSectionTask) == 32, "BiomeSectionTask must be 32 bytes");
+    static_assert(alignof(BiomeSectionTask) == 16, "BiomeSectionTask must be 16-byte aligned");
+
+    /**
+     * @struct BiomeTaskBuildResult
+     * @brief Phase 1.5 任務構建結果 (已棄用 - 使用 FlatTaskBuildResult 中的 biome 欄位)
+     * @deprecated 保留供向後兼容，新代碼應使用 FlatTaskBuildResult
+     */
+    struct BiomeTaskBuildResult
+    {
+      std::vector<BiomeSectionTask> tasks; ///< 任務列表
+      std::vector<uint32_t> prefixSum;     ///< 前綴和 (用於 indirect dispatch)
+      uint32_t totalQuarts = 0;            ///< 總 quart 數量
+      IndirectDispatchCommand dispatch;    ///< 間接調度參數
+      bool success = false;                ///< 構建是否成功
+    };
 
   } // namespace gpu
 } // namespace crust

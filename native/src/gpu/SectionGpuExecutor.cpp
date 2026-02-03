@@ -159,19 +159,7 @@ namespace crust
       resources.destroyBuffer(m_endIslandSSBO);
       resources.destroyBuffer(m_perlinSimplexSSBO);
 
-      // 释放 Pipeline Layout
-      if (m_pipelineLayout != VK_NULL_HANDLE)
-      {
-        vkDestroyPipelineLayout(device, m_pipelineLayout, nullptr);
-        m_pipelineLayout = VK_NULL_HANDLE;
-      }
-
       // 释放 Descriptor Set Layouts
-      if (m_set0Layout != VK_NULL_HANDLE)
-      {
-        vkDestroyDescriptorSetLayout(device, m_set0Layout, nullptr);
-        m_set0Layout = VK_NULL_HANDLE;
-      }
       if (m_set1Layout != VK_NULL_HANDLE)
       {
         vkDestroyDescriptorSetLayout(device, m_set1Layout, nullptr);
@@ -201,12 +189,7 @@ namespace crust
       }
       // m_phase2Descriptor 由 m_descriptorPool 管理，无需单独释放
 
-      // NOTE: Phase 1 Cache2D 已移至 VE 阶段，这里不再有 m_twoPhaseCache2dSSBO
       resources.destroyBuffer(m_densityOutputSSBO);
-      resources.destroyBuffer(m_cache2dLayoutUBO);
-      resources.destroyBuffer(m_densityConfigUBO);
-      // m_coordDataUBO 已移除，CoordData 现在使用 Push Constants
-      resources.destroyBuffer(m_coordLutUBO);
 
       // 释放 3D 缓存资源 (Interpolated / CacheAllInCell)
       if (m_phase1InterpShaderModule != VK_NULL_HANDLE)
@@ -248,16 +231,6 @@ namespace crust
 
       resources.destroyBuffer(m_interpCacheSSBO);
       resources.destroyBuffer(m_cacheAllInCellSSBO);
-      resources.destroyBuffer(m_interpConfigUBO);
-
-      // 释放 Biome BVH 资源
-      resources.destroyBuffer(m_biomeBVHSSBO);
-      resources.destroyBuffer(m_biomeOutputSSBO);
-      m_enableBiomeOutput = false;
-
-      // 释放 Depth 噪声输出资源 (Aquifer/OreVein SSBO 已移除)
-      resources.destroyBuffer(m_depthNoiseSSBO);
-      m_enableDepthNoiseOutput = false;
 
       // 清空 Aquifer/OreVein/Climate IR 引用
       for (int i = 0; i < 4; i++)
@@ -294,7 +267,7 @@ namespace crust
       // m_phase3Descriptor 由 m_descriptorPool 管理,无需单独释放
       m_phase3Descriptor = VK_NULL_HANDLE;
       resources.destroyBuffer(m_blockOutputSSBO);
-      resources.destroyBuffer(m_regionParamsUBO);
+      // 注意: 舊的 m_regionParamsUBO 已移除
 
       // 释放 Phase 3 扁平化架構 SSBO
       resources.destroyBuffer(m_phase3TaskSSBO);
@@ -302,6 +275,22 @@ namespace crust
       resources.destroyBuffer(m_phase3IndirectBuffer);
 
       m_enableBlockGeneration = false;
+
+      // 釋放 Phase 2.5 Aquifer Grid 執行器
+      if (m_aquiferGridExecutor)
+      {
+        m_aquiferGridExecutor->shutdown();
+        m_aquiferGridExecutor.reset();
+      }
+      m_phase25Initialized = false;
+
+      // 釋放 Phase 1.5 Biome 執行器
+      if (m_biomeGpuExecutor)
+      {
+        m_biomeGpuExecutor->shutdown();
+        m_biomeGpuExecutor.reset();
+      }
+      m_phase15Initialized = false;
 
       m_initialized = false;
       GPU_LOG_INFO("SectionGpuExecutor shutdown complete");
@@ -397,123 +386,6 @@ namespace crust
     }
 
     // ============================================================================
-    // 合并多个 IR 的噪声数据
-    // ============================================================================
-
-    std::unique_ptr<DensityIR> SectionGpuExecutor::createMergedNoiseIR(const DensityIR &mainIR)
-    {
-      auto mergedIR = std::make_unique<DensityIR>();
-
-      // 合并策略: 按顺序追加所有 IR 的噪声数据，记录偏移量
-      // 1. 主 IR (finalDensity)
-      // 2. Aquifer IR (4个)
-      // 3. OreVein IR (3个)
-      // 4. Climate IR (6个，只有 depth 通常有数据)
-
-      // === 合并主 IR ===
-      m_mainIRNoiseOffset = 0;
-      for (const auto &noise : mainIR.noiseData)
-        mergedIR->noiseData.push_back(noise);
-      for (const auto &blended : mainIR.blendedNoiseData)
-        mergedIR->blendedNoiseData.push_back(blended);
-      for (const auto &endIsland : mainIR.endIslandData)
-        mergedIR->endIslandData.push_back(endIsland);
-      for (const auto &perlinSimplex : mainIR.perlinSimplexData)
-        mergedIR->perlinSimplexData.push_back(perlinSimplex);
-      for (const auto &spline : mainIR.splines)
-        mergedIR->splines.push_back(spline);
-
-      GPU_LOG_DEBUG("[SectionGpuExecutor] Main IR: noise=%zu, blended=%zu",
-                    mainIR.noiseData.size(), mainIR.blendedNoiseData.size());
-
-      // === 合并 Aquifer IR ===
-      for (int i = 0; i < 4; i++)
-      {
-        if (m_aquiferNoiseIRs[i])
-        {
-          m_aquiferIRNoiseOffsets[i] = static_cast<uint32_t>(mergedIR->noiseData.size());
-          for (const auto &noise : m_aquiferNoiseIRs[i]->noiseData)
-            mergedIR->noiseData.push_back(noise);
-          for (const auto &blended : m_aquiferNoiseIRs[i]->blendedNoiseData)
-            mergedIR->blendedNoiseData.push_back(blended);
-          for (const auto &endIsland : m_aquiferNoiseIRs[i]->endIslandData)
-            mergedIR->endIslandData.push_back(endIsland);
-          for (const auto &perlinSimplex : m_aquiferNoiseIRs[i]->perlinSimplexData)
-            mergedIR->perlinSimplexData.push_back(perlinSimplex);
-          for (const auto &spline : m_aquiferNoiseIRs[i]->splines)
-            mergedIR->splines.push_back(spline);
-        }
-        else
-        {
-          m_aquiferIRNoiseOffsets[i] = 0;
-        }
-      }
-
-      // === 合并 OreVein IR ===
-      for (int i = 0; i < 3; i++)
-      {
-        if (m_oreVeinNoiseIRs[i])
-        {
-          m_oreVeinIRNoiseOffsets[i] = static_cast<uint32_t>(mergedIR->noiseData.size());
-          for (const auto &noise : m_oreVeinNoiseIRs[i]->noiseData)
-            mergedIR->noiseData.push_back(noise);
-          for (const auto &blended : m_oreVeinNoiseIRs[i]->blendedNoiseData)
-            mergedIR->blendedNoiseData.push_back(blended);
-          for (const auto &endIsland : m_oreVeinNoiseIRs[i]->endIslandData)
-            mergedIR->endIslandData.push_back(endIsland);
-          for (const auto &perlinSimplex : m_oreVeinNoiseIRs[i]->perlinSimplexData)
-            mergedIR->perlinSimplexData.push_back(perlinSimplex);
-          for (const auto &spline : m_oreVeinNoiseIRs[i]->splines)
-            mergedIR->splines.push_back(spline);
-        }
-        else
-        {
-          m_oreVeinIRNoiseOffsets[i] = 0;
-        }
-      }
-
-      // === 合并 Climate IR ===
-      for (int i = 0; i < 6; i++)
-      {
-        if (m_climateIRs[i])
-        {
-          m_climateIRNoiseOffsets[i] = static_cast<uint32_t>(mergedIR->noiseData.size());
-          for (const auto &noise : m_climateIRs[i]->noiseData)
-            mergedIR->noiseData.push_back(noise);
-          for (const auto &blended : m_climateIRs[i]->blendedNoiseData)
-            mergedIR->blendedNoiseData.push_back(blended);
-          for (const auto &endIsland : m_climateIRs[i]->endIslandData)
-            mergedIR->endIslandData.push_back(endIsland);
-          for (const auto &perlinSimplex : m_climateIRs[i]->perlinSimplexData)
-            mergedIR->perlinSimplexData.push_back(perlinSimplex);
-          for (const auto &spline : m_climateIRs[i]->splines)
-            mergedIR->splines.push_back(spline);
-
-          if (m_climateIRs[i]->noiseData.size() > 0 || m_climateIRs[i]->blendedNoiseData.size() > 0)
-          {
-            GPU_LOG_DEBUG("[SectionGpuExecutor] Climate IR %d: noiseOffset=%u, noise=%zu, blended=%zu",
-                          i, m_climateIRNoiseOffsets[i],
-                          m_climateIRs[i]->noiseData.size(),
-                          m_climateIRs[i]->blendedNoiseData.size());
-          }
-        }
-        else
-        {
-          m_climateIRNoiseOffsets[i] = 0;
-        }
-      }
-
-      GPU_LOG_INFO("[SectionGpuExecutor] Merged IR: noise=%zu, blended=%zu, endIsland=%zu, perlinSimplex=%zu, splines=%zu",
-                   mergedIR->noiseData.size(),
-                   mergedIR->blendedNoiseData.size(),
-                   mergedIR->endIslandData.size(),
-                   mergedIR->perlinSimplexData.size(),
-                   mergedIR->splines.size());
-
-      return mergedIR;
-    }
-
-    // ============================================================================
     // 初始化
     // ============================================================================
 
@@ -538,6 +410,9 @@ namespace crust
       GPU_LOG_INFO("[SectionGpuExecutor] Config: enableBiomeOutput={}, biomeSearchTree.entries.size={}",
                    m_config.enableBiomeOutput, ir.biomeSearchTree.entries.size());
 
+      // 存儲 BiomeSearchTree 以供後續 Phase 1.5 初始化使用
+      m_biomeSearchTree = ir.biomeSearchTree;
+
       // 1. 创建 Descriptor Set Layouts
       GpuResult result = createDescriptorSetLayouts();
       if (result != GpuResult::Success)
@@ -555,63 +430,58 @@ namespace crust
 
       // 4. 创建合并的噪声 IR 并上传
       // ========================================================================
-      // 重要: 使用 IRCacheAnalyzer 的合并 IR (如果有)
+      // 使用 IRCacheAnalyzer 的合并 IR
       // 这确保了与 VE 阶段使用相同的数据合并顺序 (按 IRType 枚举顺序)
       // ========================================================================
-      if (m_cacheAnalyzer)
+      if (!m_cacheAnalyzer)
       {
-        m_mergedNoiseIR = m_cacheAnalyzer->createMergedNoiseIR();
-        GPU_LOG_INFO("[SectionGpuExecutor] Using IRCacheAnalyzer's merged IR (unified order)");
+        GPU_LOG_ERROR("[SectionGpuExecutor] setCacheAnalysis() must be called before initialize()");
+        return GpuResult::ErrorInvalidParameter;
+      }
 
-        // 从 IRCacheAnalyzer 拷贝噪声偏移量 (按 IRType 枚举顺序)
-        const auto &cache2dResult = m_cacheAnalyzer->getCache2DResult();
+      m_mergedNoiseIR = m_cacheAnalyzer->createMergedNoiseIR();
+      GPU_LOG_INFO("[SectionGpuExecutor] Using IRCacheAnalyzer's merged IR (unified order)");
 
-        // Aquifer IR 偏移量 (对应 IRType 8, 9, 10, 11)
-        m_aquiferIRNoiseOffsets[0] = cache2dResult.getNoiseOffset(IRType::BarrierNoise); // IRType 10
-        m_aquiferIRNoiseOffsets[1] = cache2dResult.getNoiseOffset(IRType::Floodedness);  // IRType 9
-        m_aquiferIRNoiseOffsets[2] = cache2dResult.getNoiseOffset(IRType::FluidSpread);  // IRType 11
-        m_aquiferIRNoiseOffsets[3] = cache2dResult.getNoiseOffset(IRType::LavaNoise);    // IRType 8
-        GPU_LOG_INFO("[SectionGpuExecutor] Aquifer noise offsets: barrier=%u, flood=%u, spread=%u, lava=%u",
-                     m_aquiferIRNoiseOffsets[0], m_aquiferIRNoiseOffsets[1],
-                     m_aquiferIRNoiseOffsets[2], m_aquiferIRNoiseOffsets[3]);
+      // 从 IRCacheAnalyzer 拷贝噪声偏移量 (按 IRType 枚举顺序)
+      const auto &cache2dResult = m_cacheAnalyzer->getCache2DResult();
 
-        // OreVein IR 偏移量 (对应 IRType 12, 13, 14)
-        m_oreVeinIRNoiseOffsets[0] = cache2dResult.getNoiseOffset(IRType::VeinToggle); // IRType 12
-        m_oreVeinIRNoiseOffsets[1] = cache2dResult.getNoiseOffset(IRType::VeinRidged); // IRType 13
-        m_oreVeinIRNoiseOffsets[2] = cache2dResult.getNoiseOffset(IRType::VeinGap);    // IRType 14
-        GPU_LOG_INFO("[SectionGpuExecutor] OreVein noise offsets: toggle=%u, ridged=%u, gap=%u",
-                     m_oreVeinIRNoiseOffsets[0], m_oreVeinIRNoiseOffsets[1], m_oreVeinIRNoiseOffsets[2]);
+      // Aquifer IR 偏移量 (对应 IRType 8, 9, 10, 11)
+      m_aquiferIRNoiseOffsets[0] = cache2dResult.getNoiseOffset(IRType::BarrierNoise); // IRType 10
+      m_aquiferIRNoiseOffsets[1] = cache2dResult.getNoiseOffset(IRType::Floodedness);  // IRType 9
+      m_aquiferIRNoiseOffsets[2] = cache2dResult.getNoiseOffset(IRType::FluidSpread);  // IRType 11
+      m_aquiferIRNoiseOffsets[3] = cache2dResult.getNoiseOffset(IRType::LavaNoise);    // IRType 8
+      GPU_LOG_INFO("[SectionGpuExecutor] Aquifer noise offsets: barrier=%u, flood=%u, spread=%u, lava=%u",
+                   m_aquiferIRNoiseOffsets[0], m_aquiferIRNoiseOffsets[1],
+                   m_aquiferIRNoiseOffsets[2], m_aquiferIRNoiseOffsets[3]);
 
-        // Climate IR 偏移量 (主要用于 depth)
-        for (int i = 0; i < 6; i++)
+      // OreVein IR 偏移量 (对应 IRType 12, 13, 14)
+      m_oreVeinIRNoiseOffsets[0] = cache2dResult.getNoiseOffset(IRType::VeinToggle); // IRType 12
+      m_oreVeinIRNoiseOffsets[1] = cache2dResult.getNoiseOffset(IRType::VeinRidged); // IRType 13
+      m_oreVeinIRNoiseOffsets[2] = cache2dResult.getNoiseOffset(IRType::VeinGap);    // IRType 14
+      GPU_LOG_INFO("[SectionGpuExecutor] OreVein noise offsets: toggle=%u, ridged=%u, gap=%u",
+                   m_oreVeinIRNoiseOffsets[0], m_oreVeinIRNoiseOffsets[1], m_oreVeinIRNoiseOffsets[2]);
+
+      // Climate IR 偏移量 (主要用于 depth)
+      for (int i = 0; i < 6; i++)
+      {
+        // Climate array: [Temperature, Vegetation, Continentalness, Erosion, Depth, Offset(unused)]
+        if (i < 4)
         {
-          // Temperature=0, Vegetation=1, Continentalness=2, Erosion=3, Ridges=4 (=> offset used for Depth)
-          // 但 Climate IR 数组顺序不同，需要映射
-          // Climate array: [Temperature, Vegetation, Continentalness, Erosion, Depth, Offset(unused)]
-          // IRType: Temperature=0, Vegetation=1, Continentalness=2, Erosion=3, Ridges=4, ..., Depth=16
-          if (i < 4)
-          {
-            m_climateIRNoiseOffsets[i] = cache2dResult.getNoiseOffset(static_cast<IRType>(i));
-          }
-          else if (i == 4)
-          {
-            m_climateIRNoiseOffsets[i] = cache2dResult.getNoiseOffset(IRType::Depth); // IRType 16
-          }
-          else
-          {
-            m_climateIRNoiseOffsets[i] = 0; // unused
-          }
+          m_climateIRNoiseOffsets[i] = cache2dResult.getNoiseOffset(static_cast<IRType>(i));
         }
-        GPU_LOG_INFO("[SectionGpuExecutor] Climate noise offsets: T=%u, V=%u, C=%u, E=%u, D=%u",
-                     m_climateIRNoiseOffsets[0], m_climateIRNoiseOffsets[1],
-                     m_climateIRNoiseOffsets[2], m_climateIRNoiseOffsets[3], m_climateIRNoiseOffsets[4]);
+        else if (i == 4)
+        {
+          m_climateIRNoiseOffsets[i] = cache2dResult.getNoiseOffset(IRType::Depth); // IRType 16
+        }
+        else
+        {
+          m_climateIRNoiseOffsets[i] = 0; // unused
+        }
       }
-      else
-      {
-        // Fallback: 使用旧的合并逻辑 (仅用于兼容性)
-        m_mergedNoiseIR = createMergedNoiseIR(ir);
-        GPU_LOG_WARN("[SectionGpuExecutor] Using legacy merged IR (setCacheAnalysis not called)");
-      }
+      GPU_LOG_INFO("[SectionGpuExecutor] Climate noise offsets: T=%u, V=%u, C=%u, E=%u, D=%u",
+                   m_climateIRNoiseOffsets[0], m_climateIRNoiseOffsets[1],
+                   m_climateIRNoiseOffsets[2], m_climateIRNoiseOffsets[3], m_climateIRNoiseOffsets[4]);
+
       if (!m_mergedNoiseIR)
       {
         GPU_LOG_ERROR("Failed to create merged noise IR");
@@ -621,10 +491,7 @@ namespace crust
       if (result != GpuResult::Success)
         return result;
 
-      // 4.5 初始化 Biome BVH 和输出 SSBO (使用原始 ir 参数)
-      result = initializeBiomeResources(ir);
-      if (result != GpuResult::Success)
-        return result;
+      // 注意: Biome BVH 和输出 SSBO 已移至 Phase 1.5 BiomeGpuExecutor
 
       // 5. 创建两阶段调度资源 (Pipeline 等资源在这里创建)
       result = createTwoPhaseResources(ir);
@@ -652,45 +519,6 @@ namespace crust
       // Set 0: 每帧变化的数据 (Phase 2 Shader bindings)
       // 与 ir_compiler.cpp emitBindingsPhase2() 生成的 Shader 绑定一致:
       // binding 0: DensityConfig (UBO) - 采样配置
-      // binding 1: InterpLayout (UBO) - Interpolated 布局参数 (动态 Y 区间)
-      // binding 2: DensityOutput (SSBO) - 密度输出
-      // binding 3: Cache2DData (SSBO) - Cache2D 输入
-      // binding 4: Cache2DLayout (UBO) - Cache2D 布局
-      // binding 5: CoordLUT (UBO) - 坐标查找表
-      // binding 6: InterpCache (SSBO) - Interpolated 缓存 (可选)
-      // binding 7: CacheAllInCell (SSBO) - CacheAllInCell 缓存 (可选)
-      // binding 8: BiomeOutput (SSBO) - 群系输出 (如果启用)
-      std::vector<VkDescriptorSetLayoutBinding> set0Bindings = {
-          // binding 0: DensityConfig UBO
-          {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-          // binding 1: InterpLayout UBO (动态 Y 区间参数)
-          {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-          // binding 2: DensityOutput SSBO
-          {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-          // binding 3: Cache2D SSBO (Phase 1 输出)
-          {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-          // binding 4: Cache2DLayout UBO
-          {4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-          // binding 5: CoordLUT UBO
-          {5, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-          // binding 6: InterpCache SSBO (可选)
-          {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-          // binding 7: CacheAllInCell SSBO (可选)
-          {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-          // binding 8: BiomeOutput SSBO (如果启用)
-          {8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
-
-      VkDescriptorSetLayoutCreateInfo set0Info = {};
-      set0Info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-      set0Info.bindingCount = static_cast<uint32_t>(set0Bindings.size());
-      set0Info.pBindings = set0Bindings.data();
-
-      if (vkCreateDescriptorSetLayout(device, &set0Info, nullptr, &m_set0Layout) != VK_SUCCESS)
-      {
-        GPU_LOG_ERROR("Failed to create Set 0 layout");
-        return GpuResult::ErrorPipelineCreateFailed;
-      }
-
       // Set 1: 静态噪声数据 + BVH 数据
       // binding 0-4: 噪声数据 (与 VEGpuExecutor 共享)
       // binding 5: BiomeBVH SSBO (如果启用群系输出)
@@ -715,8 +543,7 @@ namespace crust
       }
 
       // ========================================================================
-      // NOTE: Phase 1 Cache2D 已移至 VE 阶段 (VerticalExistenceGpuExecutor)
-      //       这里只保留 Phase 1 Interp 专用 Descriptor Set Layout
+      // Phase 1 Interp 专用 Descriptor Set Layout (扁平化架构)
       // ========================================================================
 
       // ========================================================================
@@ -727,6 +554,7 @@ namespace crust
       //   binding 2: InterpOutput SSBO (float[] 角点输出)
       //   binding 3: Cache2DPool SSBO (来自 VE 阶段预计算)
       //   binding 4: GlobalConfig UBO (NoiseSettings 等)
+      //   binding 5: ColumnInfoBuffer SSBO (用于访问 regionParams)
       // ========================================================================
       std::vector<VkDescriptorSetLayoutBinding> phase1InterpBindings = {
           // binding 0: TaskBuffer SSBO (ColumnInterpTask[])
@@ -738,7 +566,9 @@ namespace crust
           // binding 3: Cache2DPool SSBO (VE 阶段预计算的 Cache2D 数据)
           {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
           // binding 4: GlobalConfig UBO
-          {4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+          {4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          // binding 5: ColumnInfoBuffer SSBO (用于访问 regionParams)
+          {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
 
       VkDescriptorSetLayoutCreateInfo phase1InterpInfo = {};
       phase1InterpInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -764,38 +594,6 @@ namespace crust
       auto &core = VulkanCore::instance();
       VkDevice device = core.getDevice();
 
-      VkDescriptorSetLayout layouts[] = {m_set0Layout, m_set1Layout};
-
-      // Push Constants Range (Phase 2 和 Phase 3 共用)
-      // Phase 2 布局 (高精度坐标):
-      //   - sectionWorldPos (ivec4, 16 bytes)
-      //   - absInt (ivec3) + columnSlotIndex (16 bytes)
-      //   - absFrac (vec3) + pad (16 bytes)
-      //   总计: 48 bytes
-      // Phase 3 布局: sectionWorldX(4) + sectionWorldY(4) + sectionWorldZ(4) + sectionIndex(4) = 16 bytes
-      // 使用最大值 48 bytes
-      VkPushConstantRange pushConstantRange = {};
-      pushConstantRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-      pushConstantRange.offset = 0;
-      pushConstantRange.size = 48; // Phase 2 需要 48 bytes (高精度坐标)
-
-      VkPipelineLayoutCreateInfo layoutInfo = {};
-      layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-      layoutInfo.setLayoutCount = 2;
-      layoutInfo.pSetLayouts = layouts;
-      layoutInfo.pushConstantRangeCount = 1;
-      layoutInfo.pPushConstantRanges = &pushConstantRange;
-
-      if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &m_pipelineLayout) != VK_SUCCESS)
-      {
-        GPU_LOG_ERROR("Failed to create pipeline layout");
-        return GpuResult::ErrorPipelineCreateFailed;
-      }
-
-      // ========================================================================
-      // NOTE: Phase 1 Cache2D Pipeline Layout 已移除（VE 阶段处理）
-      // 仅保留 Phase 1 Interp Pipeline Layout
-
       // ========================================================================
       // Phase 1 Interp 专用 Pipeline Layout (Set 0: Phase 1 Interp 专用, Set 1: 共享噪声数据)
       // ========================================================================
@@ -813,7 +611,7 @@ namespace crust
         return GpuResult::ErrorPipelineCreateFailed;
       }
 
-      GPU_LOG_DEBUG("Pipeline layouts created (main, Phase1Interp)");
+      GPU_LOG_DEBUG("Pipeline layout created (Phase1Interp)");
       return GpuResult::Success;
     }
 
@@ -889,19 +687,6 @@ namespace crust
         return GpuResult::ErrorDescriptorPoolExhausted;
       }
 
-      // 分配 Set 0 Descriptor
-      VkDescriptorSetAllocateInfo set0AllocInfo = {};
-      set0AllocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-      set0AllocInfo.descriptorPool = m_descriptorPool;
-      set0AllocInfo.descriptorSetCount = 1;
-      set0AllocInfo.pSetLayouts = &m_set0Layout;
-
-      if (vkAllocateDescriptorSets(device, &set0AllocInfo, &m_set0Descriptor) != VK_SUCCESS)
-      {
-        GPU_LOG_ERROR("Failed to allocate Set 0 descriptor");
-        return GpuResult::ErrorDescriptorPoolExhausted;
-      }
-
       // NOTE: Phase 1 Cache2D Descriptor Set 已移除（VE 阶段处理）
 
       // 分配 Phase 1 Interp Descriptor Set
@@ -918,128 +703,6 @@ namespace crust
       }
 
       GPU_LOG_DEBUG("Buffers and command resources created");
-      return GpuResult::Success;
-    }
-
-    // ============================================================================
-    // 初始化 Biome 资源 (BVH + Output SSBO)
-    // ============================================================================
-
-    GpuResult SectionGpuExecutor::initializeBiomeResources(const DensityIR &ir)
-    {
-      if (!m_config.enableBiomeOutput || ir.biomeSearchTree.entries.empty())
-      {
-        GPU_LOG_DEBUG("Biome resources not needed: enableBiomeOutput={}, entries={}",
-                      m_config.enableBiomeOutput, ir.biomeSearchTree.entries.size());
-        return GpuResult::Success;
-      }
-
-      auto &resources = ResourceSystem::instance();
-      auto &core = VulkanCore::instance();
-      VkDevice device = core.getDevice();
-
-      GPU_LOG_INFO("[SectionGpuExecutor] Building Biome BVH from {} entries...",
-                   ir.biomeSearchTree.entries.size());
-
-      // 构建 BVH
-      auto bvhData = packBiomeBVHData(ir.biomeSearchTree, 8);
-      auto stats = BiomeBVHBuilder::getLastBuildStats();
-      GPU_LOG_INFO("[SectionGpuExecutor] BVH built: {} nodes, {} entries, {} bytes, max depth {}",
-                   stats.nodeCount, stats.entryCount, stats.totalBytes, stats.maxDepth);
-
-      // 创建 BVH SSBO
-      GpuResult bvhResult = resources.createStorageBuffer(bvhData.size(), &m_biomeBVHSSBO);
-      if (bvhResult != GpuResult::Success)
-      {
-        GPU_LOG_ERROR("Failed to create BVH SSBO");
-        return bvhResult;
-      }
-
-      // 创建 BiomeOutput SSBO (需要可读回，用于 CPU 读取 biome 结果)
-      // 每个 Section 有 64 个 quart (4×4×4)，每个 quart 一个 uint32 biome ID
-      size_t biomeOutputSize = SECTION_BATCH_MAX * 64 * sizeof(uint32_t);
-      bvhResult = resources.createReadbackBuffer(biomeOutputSize, &m_biomeOutputSSBO);
-      if (bvhResult != GpuResult::Success)
-      {
-        GPU_LOG_ERROR("Failed to create BiomeOutput SSBO");
-        return bvhResult;
-      }
-
-      // 上传 BVH 数据
-      vkResetCommandBuffer(m_commandBuffer, 0);
-
-      VkCommandBufferBeginInfo beginInfo = {};
-      beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-      beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-
-      if (vkBeginCommandBuffer(m_commandBuffer, &beginInfo) != VK_SUCCESS)
-      {
-        GPU_LOG_ERROR("Failed to begin command buffer for BVH upload");
-        return GpuResult::ErrorCommandBufferFailed;
-      }
-
-      bvhResult = resources.uploadToBuffer(m_commandBuffer, bvhData.data(), bvhData.size(),
-                                           m_biomeBVHSSBO.buffer, 0);
-      if (bvhResult != GpuResult::Success)
-      {
-        GPU_LOG_ERROR("Failed to upload BVH data");
-        return bvhResult;
-      }
-
-      vkEndCommandBuffer(m_commandBuffer);
-
-      // 提交并等待
-      VkSubmitInfo submitInfo = {};
-      submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-      submitInfo.commandBufferCount = 1;
-      submitInfo.pCommandBuffers = &m_commandBuffer;
-
-      vkResetFences(device, 1, &m_fence);
-      if (vkQueueSubmit(core.getComputeQueue(), 1, &submitInfo, m_fence) != VK_SUCCESS)
-      {
-        GPU_LOG_ERROR("Failed to submit BVH upload command");
-        return GpuResult::ErrorSubmitFailed;
-      }
-
-      vkWaitForFences(device, 1, &m_fence, VK_TRUE, UINT64_MAX);
-
-      // 更新 Set 1 Descriptor (绑定 BVH)
-      if (m_biomeBVHSSBO.isValid())
-      {
-        VkDescriptorBufferInfo bvhBufferInfo = {
-            m_biomeBVHSSBO.buffer, 0, m_biomeBVHSSBO.size};
-
-        VkWriteDescriptorSet bvhWrite = {};
-        bvhWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        bvhWrite.dstSet = m_set1Descriptor;
-        bvhWrite.dstBinding = 5; // BVH binding
-        bvhWrite.descriptorCount = 1;
-        bvhWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        bvhWrite.pBufferInfo = &bvhBufferInfo;
-
-        vkUpdateDescriptorSets(device, 1, &bvhWrite, 0, nullptr);
-      }
-
-      // 更新 Set 0 Descriptor (绑定 BiomeOutput)
-      if (m_biomeOutputSSBO.isValid())
-      {
-        VkDescriptorBufferInfo biomeBufferInfo = {
-            m_biomeOutputSSBO.buffer, 0, m_biomeOutputSSBO.size};
-
-        VkWriteDescriptorSet biomeWrite = {};
-        biomeWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        biomeWrite.dstSet = m_set0Descriptor;
-        biomeWrite.dstBinding = 8; // BiomeOutput binding
-        biomeWrite.descriptorCount = 1;
-        biomeWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        biomeWrite.pBufferInfo = &biomeBufferInfo;
-
-        vkUpdateDescriptorSets(device, 1, &biomeWrite, 0, nullptr);
-      }
-
-      m_enableBiomeOutput = true;
-      GPU_LOG_INFO("[SectionGpuExecutor] Biome BVH and output SSBO initialized");
-
       return GpuResult::Success;
     }
 
@@ -1228,99 +891,6 @@ namespace crust
       return GpuResult::Success;
     }
 
-    // ============================================================================
-    // 上传 Biome BVH 数据
-    // ============================================================================
-
-    GpuResult SectionGpuExecutor::uploadBiomeBVHData(const void *bvhData, size_t bvhDataSize)
-    {
-      if (!m_config.enableBiomeOutput)
-      {
-        GPU_LOG_WARN("uploadBiomeBVHData called but enableBiomeOutput is false");
-        return GpuResult::Success;
-      }
-
-      if (bvhData == nullptr || bvhDataSize == 0)
-      {
-        GPU_LOG_ERROR("Invalid BVH data");
-        return GpuResult::ErrorInvalidParameter;
-      }
-
-      auto &resources = ResourceSystem::instance();
-      auto &core = VulkanCore::instance();
-      VkDevice device = core.getDevice();
-
-      // 创建 BVH SSBO
-      GpuResult result = resources.createStorageBuffer(bvhDataSize, &m_biomeBVHSSBO);
-      if (result != GpuResult::Success)
-      {
-        GPU_LOG_ERROR("Failed to create BVH SSBO");
-        return result;
-      }
-
-      // 使用 staging buffer 上传 BVH 数据
-      // 需要重新录制 command buffer
-      vkResetCommandBuffer(m_commandBuffer, 0);
-
-      VkCommandBufferBeginInfo beginInfo = {};
-      beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-      beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-
-      if (vkBeginCommandBuffer(m_commandBuffer, &beginInfo) != VK_SUCCESS)
-      {
-        GPU_LOG_ERROR("Failed to begin command buffer for BVH upload");
-        return GpuResult::ErrorCommandBufferFailed;
-      }
-
-      result = resources.uploadToBuffer(m_commandBuffer, bvhData, bvhDataSize,
-                                        m_biomeBVHSSBO.buffer, 0);
-      if (result != GpuResult::Success)
-      {
-        GPU_LOG_ERROR("Failed to upload BVH data");
-        return result;
-      }
-
-      vkEndCommandBuffer(m_commandBuffer);
-
-      // 提交并等待
-      VkSubmitInfo submitInfo = {};
-      submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-      submitInfo.commandBufferCount = 1;
-      submitInfo.pCommandBuffers = &m_commandBuffer;
-
-      vkResetFences(device, 1, &m_fence);
-      if (vkQueueSubmit(core.getComputeQueue(), 1, &submitInfo, m_fence) != VK_SUCCESS)
-      {
-        GPU_LOG_ERROR("Failed to submit BVH upload command");
-        return GpuResult::ErrorSubmitFailed;
-      }
-
-      vkWaitForFences(device, 1, &m_fence, VK_TRUE, UINT64_MAX);
-
-      // 更新 Set 1 Descriptor 绑定 BVH SSBO (binding 5)
-      if (m_biomeBVHSSBO.isValid())
-      {
-        VkDescriptorBufferInfo bvhBufferInfo = {
-            m_biomeBVHSSBO.buffer, 0, m_biomeBVHSSBO.size};
-
-        VkWriteDescriptorSet bvhWrite = {};
-        bvhWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        bvhWrite.dstSet = m_set1Descriptor;
-        bvhWrite.dstBinding = 5; // BVH binding
-        bvhWrite.descriptorCount = 1;
-        bvhWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        bvhWrite.pBufferInfo = &bvhBufferInfo;
-
-        vkUpdateDescriptorSets(device, 1, &bvhWrite, 0, nullptr);
-        GPU_LOG_DEBUG("BVH descriptor binding updated");
-      }
-
-      m_enableBiomeOutput = true;
-      GPU_LOG_INFO("[SectionGpuExecutor] BVH data uploaded: {} bytes", bvhDataSize);
-
-      return GpuResult::Success;
-    }
-
     // 辅助函数：更新 Set 1 描述符
     static void updateSet1DescriptorsImpl(VkDevice device, VkDescriptorSet set1,
                                           const GpuBuffer &noise, const GpuBuffer &spline,
@@ -1440,26 +1010,43 @@ namespace crust
         uint32_t readyMask = group.getReadySectionMask();
 
         // 计算此 Chunk 的 Region 依赖 (每个 Column 计算一次)
-        SectionRegionDependency dep;
-        SectionRegionParams regionParams;
-
-        if (m_regionCache2dPool)
+        // Region Pool 是必需的，由 WorldContext 确保设置
+        if (!m_regionCache2dPool)
         {
-          // 使用 Region Pool 模式
-          dep = SectionSchedulingHelper::computeDependency(
-              group.chunkX, group.chunkZ, 0, m_regionCache2dPool);
-          regionParams = buildSectionRegionParams(dep);
+          GPU_LOG_ERROR("[SectionGpuExecutor] Region Pool not set, cannot execute batch");
+          return GpuResult::ErrorInvalidParameter;
         }
-        else
+
+        SectionRegionDependency dep = SectionSchedulingHelper::computeDependency(
+            group.chunkX, group.chunkZ, 0, m_regionCache2dPool);
+
+        // 直接從 SectionRegionDependency 構建 Region 參數
+        // (不使用已刪除的 buildSectionRegionParams())
+        int32_t currentChunkX = dep.chunkX;
+        int32_t currentChunkZ = dep.chunkZ;
+        RegionPos currentRegion = RegionPos::fromChunk(dep.chunkX, dep.chunkZ);
+
+        // 初始化 Region 槽位
+        int32_t regionSlots[4] = {-1, -1, -1, -1};
+        int32_t regionBaseChunks[8] = {0};
+
+        // 填充 4 個 Region 槽位
+        // 布局: [rX-1,rZ-1], [rX,rZ-1], [rX-1,rZ], [rX,rZ]
+        for (uint32_t i = 0; i < dep.regionCount && i < 4; i++)
         {
-          // 回退: 无 Region Pool, 设置为无效
-          regionParams.currentChunkX = group.chunkX;
-          regionParams.currentChunkZ = group.chunkZ;
-          for (int i = 0; i < 4; i++)
+          const RegionPos &rp = dep.requiredRegions[i];
+          int32_t slot = static_cast<int32_t>(dep.regionSlots[i]);
+
+          // 確定這個 Region 在 2×2 網格中的位置
+          int dx = rp.x - (currentRegion.x - 1); // 0 或 1
+          int dz = rp.z - (currentRegion.z - 1); // 0 或 1
+
+          if (dx >= 0 && dx <= 1 && dz >= 0 && dz <= 1)
           {
-            regionParams.regionSlots[i] = -1;
-            regionParams.regionBaseChunkX[i] = 0;
-            regionParams.regionBaseChunkZ[i] = 0;
+            int idx = dz * 2 + dx;
+            regionSlots[idx] = slot;
+            regionBaseChunks[idx * 2] = rp.baseChunkX();
+            regionBaseChunks[idx * 2 + 1] = rp.baseChunkZ();
           }
         }
 
@@ -1480,148 +1067,26 @@ namespace crust
           params[sectionIdx].sectionIndex = static_cast<uint32_t>(sectionIdx);
 
           // Region Pool 参数
-          params[sectionIdx].currentChunkX = regionParams.currentChunkX;
-          params[sectionIdx].currentChunkZ = regionParams.currentChunkZ;
+          params[sectionIdx].currentChunkX = currentChunkX;
+          params[sectionIdx].currentChunkZ = currentChunkZ;
 
           // 4 个 Region Slot
           for (int i = 0; i < 4; i++)
           {
-            params[sectionIdx].regionSlots[i] = regionParams.regionSlots[i];
+            params[sectionIdx].regionSlots[i] = regionSlots[i];
           }
 
           // 8 个 Region 基准 Chunk 坐标 (X, Z 交替)
           for (int i = 0; i < 4; i++)
           {
-            params[sectionIdx].regionBaseChunks[i * 2] = regionParams.regionBaseChunkX[i];
-            params[sectionIdx].regionBaseChunks[i * 2 + 1] = regionParams.regionBaseChunkZ[i];
+            params[sectionIdx].regionBaseChunks[i * 2] = regionBaseChunks[i * 2];
+            params[sectionIdx].regionBaseChunks[i * 2 + 1] = regionBaseChunks[i * 2 + 1];
           }
 
           sectionIdx++;
         }
       }
       ResourceSystem::instance().unmapBuffer(m_paramsBuffer);
-
-      // ========================================================================
-      // 更新 Set 0 描述符 (每帧更新)
-      // Phase 2 Shader 需要的 bindings:
-      //   0: DensityConfig UBO
-      //   1: InterpLayout UBO (动态 Y 区间参数)
-      //   2: DensityOutput SSBO
-      //   3: Cache2D SSBO
-      //   4: Cache2DLayout UBO
-      //   5: CoordLUT UBO
-      // ========================================================================
-      {
-        std::vector<VkWriteDescriptorSet> writes;
-        std::vector<VkDescriptorBufferInfo> bufferInfos;
-        writes.reserve(10);
-        bufferInfos.reserve(10);
-
-        // binding 0: DensityConfig UBO
-        if (m_densityConfigUBO.isValid())
-        {
-          bufferInfos.push_back({m_densityConfigUBO.buffer, 0, m_densityConfigUBO.size});
-          VkWriteDescriptorSet write = {};
-          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          write.dstSet = m_set0Descriptor;
-          write.dstBinding = 0;
-          write.descriptorCount = 1;
-          write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-          write.pBufferInfo = &bufferInfos.back();
-          writes.push_back(write);
-        }
-
-        // binding 1: InterpLayout UBO (动态 Y 区间参数)
-        if (m_interpConfigUBO.isValid())
-        {
-          bufferInfos.push_back({m_interpConfigUBO.buffer, 0, m_interpConfigUBO.size});
-          VkWriteDescriptorSet write = {};
-          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          write.dstSet = m_set0Descriptor;
-          write.dstBinding = 1;
-          write.descriptorCount = 1;
-          write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-          write.pBufferInfo = &bufferInfos.back();
-          writes.push_back(write);
-        }
-
-        // binding 2: DensityOutput SSBO
-        if (m_densityOutputSSBO.isValid())
-        {
-          bufferInfos.push_back({m_densityOutputSSBO.buffer, 0, m_densityOutputSSBO.size});
-          VkWriteDescriptorSet write = {};
-          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          write.dstSet = m_set0Descriptor;
-          write.dstBinding = 2;
-          write.descriptorCount = 1;
-          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-          write.pBufferInfo = &bufferInfos.back();
-          writes.push_back(write);
-        }
-
-        // binding 3: Cache2D SSBO (来自 VE 阶段预计算)
-        // 优先使用 RegionCache2DPool，回退到旧版 GpuCache2DPool
-        if (m_regionCache2dPool && m_regionCache2dPool->isInitialized())
-        {
-          bufferInfos.push_back({m_regionCache2dPool->getBuffer(), 0,
-                                 static_cast<VkDeviceSize>(m_regionCache2dPool->getBufferSize())});
-          VkWriteDescriptorSet write = {};
-          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          write.dstSet = m_set0Descriptor;
-          write.dstBinding = 3;
-          write.descriptorCount = 1;
-          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-          write.pBufferInfo = &bufferInfos.back();
-          writes.push_back(write);
-        }
-        else if (m_cache2dPool && m_cache2dPool->isInitialized())
-        {
-          bufferInfos.push_back({m_cache2dPool->getBuffer(), 0, m_cache2dPool->getBufferSize()});
-          VkWriteDescriptorSet write = {};
-          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          write.dstSet = m_set0Descriptor;
-          write.dstBinding = 3;
-          write.descriptorCount = 1;
-          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-          write.pBufferInfo = &bufferInfos.back();
-          writes.push_back(write);
-        }
-
-        // binding 4: Cache2DLayout UBO
-        if (m_cache2dLayoutUBO.isValid())
-        {
-          bufferInfos.push_back({m_cache2dLayoutUBO.buffer, 0, m_cache2dLayoutUBO.size});
-          VkWriteDescriptorSet write = {};
-          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          write.dstSet = m_set0Descriptor;
-          write.dstBinding = 4;
-          write.descriptorCount = 1;
-          write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-          write.pBufferInfo = &bufferInfos.back();
-          writes.push_back(write);
-        }
-
-        // binding 5: CoordLUT UBO
-        if (m_coordLutUBO.isValid())
-        {
-          bufferInfos.push_back({m_coordLutUBO.buffer, 0, m_coordLutUBO.size});
-          VkWriteDescriptorSet write = {};
-          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          write.dstSet = m_set0Descriptor;
-          write.dstBinding = 5;
-          write.descriptorCount = 1;
-          write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-          write.pBufferInfo = &bufferInfos.back();
-          writes.push_back(write);
-        }
-
-        if (!writes.empty())
-        {
-          vkUpdateDescriptorSets(VulkanCore::instance().getDevice(),
-                                 static_cast<uint32_t>(writes.size()),
-                                 writes.data(), 0, nullptr);
-        }
-      }
 
       // 录制 Command Buffer
       VkCommandBufferBeginInfo beginInfo = {};
@@ -1631,13 +1096,13 @@ namespace crust
       vkResetCommandBuffer(m_commandBuffer, 0);
       vkBeginCommandBuffer(m_commandBuffer, &beginInfo);
 
-      // 绑定 Set 0 (Phase 2 资源)
-      vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
-                              m_pipelineLayout, 0, 1, &m_set0Descriptor, 0, nullptr);
-
-      // 绑定 Set 1 (噪声数据)
-      vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
-                              m_pipelineLayout, 1, 1, &m_set1Descriptor, 0, nullptr);
+#if !CRUST_GPU_DEBUG_READBACK
+      // Production 模式: 刷新待初始化的 SkipSamplingY slot
+      if (m_regionCache2dPool && m_regionCache2dPool->hasPendingSkipSamplingYInit())
+      {
+        m_regionCache2dPool->flushPendingSkipSamplingYInit(m_commandBuffer);
+      }
+#endif
 
       // 两阶段调度模式
       // Execute Phase 1 Interp (如果有 Interpolated 节点)
@@ -1732,74 +1197,14 @@ namespace crust
                         m_flatTaskResult.blockGenDispatch.groupCountZ);
         }
 
-        // ====================================================================
-        // 同時保留 Region Params UBO 填充 (用於兼容 SectionRegionParams)
-        // ====================================================================
-        if (m_regionParamsUBO.isValid() && m_regionPool != nullptr)
-        {
-          void *mappedUBO = nullptr;
-          vmaMapMemory(allocator, m_regionParamsUBO.allocation, &mappedUBO);
-          auto *paramsArray = static_cast<SectionRegionParamsGPU *>(mappedUBO);
-
-          size_t phase3SectionIdx = 0;
-          for (size_t col = 0; col < columnCount; col++)
-          {
-            const auto &group = columns[col];
-            int32_t chunkX = group.chunkX;
-            int32_t chunkZ = group.chunkZ;
-            uint32_t readyMask = group.getReadySectionMask();
-
-            // 獲取 Region 依賴 (同一 Column 共享)
-            SectionRegionDependency dep;
-            if (m_regionCache2dPool)
-            {
-              dep = SectionSchedulingHelper::computeDependency(chunkX, chunkZ, 0, m_regionCache2dPool);
-            }
-
-            // Region 參數
-            int32_t regionSlots[4] = {-1, -1, -1, -1};
-            int32_t regionBaseChunks[8] = {0};
-            for (uint32_t i = 0; i < dep.regionCount && i < 4; i++)
-            {
-              const RegionPos &region = dep.requiredRegions[i];
-              uint32_t slot = m_regionPool->getSlot(region);
-              regionSlots[i] = (slot != REGION_INVALID_SLOT) ? static_cast<int32_t>(slot) : -1;
-              regionBaseChunks[i * 2] = region.baseChunkX();
-              regionBaseChunks[i * 2 + 1] = region.baseChunkZ();
-            }
-
-            for (int secY = 0; secY < SECTIONS_PER_COLUMN; secY++)
-            {
-              if ((readyMask & (1u << secY)) == 0)
-                continue;
-
-              SectionRegionParamsGPU &p = paramsArray[phase3SectionIdx];
-              p.sectionWorldX = chunkX * 16;
-              p.sectionWorldY = m_config.minWorldY + secY * 16;
-              p.sectionWorldZ = chunkZ * 16;
-              p.taskType = 0;
-              p.seaLevel = m_config.seaLevel;
-              p.minWorldY = m_config.minWorldY;
-              p.maxWorldY = m_config.maxWorldY;
-              p.coarseSurfaceY = 64;
-              p.currentChunkX = chunkX;
-              p.currentChunkZ = chunkZ;
-              p.sectionIndex = static_cast<uint32_t>(phase3SectionIdx);
-              p.columnSlotIdx = static_cast<uint32_t>(col);
-              std::memcpy(p.regionSlots, regionSlots, sizeof(regionSlots));
-              std::memcpy(p.regionBaseChunks, regionBaseChunks, sizeof(regionBaseChunks));
-
-              phase3SectionIdx++;
-            }
-          }
-          vmaUnmapMemory(allocator, m_regionParamsUBO.allocation);
-        }
+        // 注意: 舊的 Region Params UBO (SectionRegionParamsGPU) 已移除
+        // Phase 3 現在使用扁平化 Task 結構 (SectionBlockTask)，其中包含 RegionSlotParams
 
         // 清零 Block Output SSBO (打包模式需要初始化為 0，因為使用 atomicOr)
         vkCmdFillBuffer(m_commandBuffer, m_blockOutputSSBO.buffer, 0,
                         m_blockOutputSSBO.size, 0);
 
-        // Fill → Shader Write 內存屏障
+        // Fill → Shader 內存屏障
         VkMemoryBarrier fillBarrier = {};
         fillBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
         fillBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -1810,16 +1215,64 @@ namespace crust
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                              0, 1, &fillBarrier, 0, nullptr, 0, nullptr);
 
-        // Phase 2 → Phase 3 內存屏障 (Density 讀取)
-        VkMemoryBarrier barrier = {};
-        barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-        barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        // ====================================================================
+        // Phase 2 + Phase 2.5 → Phase 3 Buffer Memory Barriers
+        //
+        // Phase 3 需要讀取:
+        //   1. Phase 2 輸出: m_densityOutputSSBO (Density 採樣值)
+        //   2. Phase 2.5 輸出: AquiferGrid SSBO (FluidStatus)
+        //
+        // 注意: Phase 1.5 (Biome) 輸出是獨立的，Phase 3 可選擇讀取或不讀取
+        // ====================================================================
+        std::vector<VkBufferMemoryBarrier> phase3Barriers;
 
-        vkCmdPipelineBarrier(m_commandBuffer,
-                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             0, 1, &barrier, 0, nullptr, 0, nullptr);
+        // Barrier 1: Density Output (Phase 2 → Phase 3)
+        if (m_densityOutputSSBO.isValid())
+        {
+          VkBufferMemoryBarrier densityBarrier = {};
+          densityBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+          densityBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+          densityBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+          densityBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+          densityBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+          densityBarrier.buffer = m_densityOutputSSBO.buffer;
+          densityBarrier.offset = 0;
+          densityBarrier.size = VK_WHOLE_SIZE;
+          phase3Barriers.push_back(densityBarrier);
+        }
+
+        // Barrier 2: Aquifer Grid (Phase 2.5 → Phase 3)
+        if (m_phase25Initialized && m_aquiferGridExecutor && m_aquiferGridExecutor->isInitialized())
+        {
+          const auto &aquiferSSBO = m_aquiferGridExecutor->getOutputSSBO();
+          if (aquiferSSBO.isValid())
+          {
+            VkBufferMemoryBarrier aquiferBarrier = {};
+            aquiferBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            aquiferBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            aquiferBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            aquiferBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            aquiferBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            aquiferBarrier.buffer = aquiferSSBO.buffer;
+            aquiferBarrier.offset = 0;
+            aquiferBarrier.size = VK_WHOLE_SIZE;
+            phase3Barriers.push_back(aquiferBarrier);
+          }
+        }
+
+        if (!phase3Barriers.empty())
+        {
+          vkCmdPipelineBarrier(m_commandBuffer,
+                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                               0,
+                               0, nullptr,
+                               static_cast<uint32_t>(phase3Barriers.size()), phase3Barriers.data(),
+                               0, nullptr);
+
+          GPU_LOG_DEBUG("[SectionGpuExecutor] Phase 3 Barriers: %zu buffers (Density + Aquifer)",
+                        phase3Barriers.size());
+        }
 
         // 綁定 Phase 3 Pipeline 和 Descriptor Sets (Set 0 + Set 1)
         vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_phase3Pipeline);
@@ -1985,14 +1438,10 @@ namespace crust
       }
       compilerConfig.enableAquiferNoiseOutput = hasAquiferIR;
       compilerConfig.enableOreVeinNoiseOutput = hasOreVeinIR;
-      compilerConfig.enableDepthNoiseOutput = (m_climateIRs[4] != nullptr); // depth is index 4
 
-      // 启用群系输出 (如果配置中启用且有 BiomeSearchTree 数据)
-      compilerConfig.enableBiomeOutput = m_enableBiomeOutput;
-      if (compilerConfig.enableBiomeOutput)
-      {
-        GPU_LOG_INFO("[SectionGpuExecutor] Biome output enabled in Phase 2 shader");
-      }
+      // 注意: Biome 計算已移至獨立的 Phase 1.5 BiomeGpuExecutor
+      // Phase 2 不再處理群系
+      compilerConfig.enableBiomeOutput = false;
 
       compiler.setConfig(compilerConfig);
 
@@ -2123,10 +1572,15 @@ namespace crust
 
         if (interpSsboSize > 0)
         {
+          // 中間數據 SSBO: Debug 模式使用 HostCached (可讀回)，Production 使用 DeviceLocal (性能最優)
+#if CRUST_GPU_DEBUG_READBACK
+          BufferUsage interpCacheUsage = BufferUsage::StorageBuffer | BufferUsage::HostCached;
+#else
+          BufferUsage interpCacheUsage = BufferUsage::StorageBuffer | BufferUsage::DeviceLocal;
+#endif
           GpuResult bufferResult = ResourceSystem::instance().createBuffer(
               interpSsboSize,
-              BufferUsage::StorageBuffer | BufferUsage::HostCached,
-              // BufferUsage::TransferDst, // TransferDst 用於 vkCmdFillBuffer 清零
+              interpCacheUsage,
               &m_interpCacheSSBO);
 
           if (bufferResult != GpuResult::Success)
@@ -2248,9 +1702,10 @@ namespace crust
 
         if (cacheAllSsboSize > 0)
         {
+          // 中間緩存 SSBO: 使用 DeviceLocal (純 GPU 內部數據)
           GpuResult bufferResult = ResourceSystem::instance().createBuffer(
               cacheAllSsboSize,
-              BufferUsage::StorageBuffer,
+              BufferUsage::StorageBuffer | BufferUsage::DeviceLocal,
               &m_cacheAllInCellSSBO);
 
           if (bufferResult != GpuResult::Success)
@@ -2266,10 +1721,9 @@ namespace crust
 
       // ========================================================================
       // Phase 3 直接计算 Aquifer/OreVein 噪声，不再需要 SSBO
-      // 保留 Depth SSBO 用于 Climate IR
       // ========================================================================
 
-      // 计算 totalPoints (每 Section 的采样点数) - 仅用于 Depth SSBO
+      // 计算 totalPoints (每 Section 的采样点数)
       uint32_t cellWidth = compilerConfig.noiseSettings.cellWidth();
       uint32_t cellHeight = compilerConfig.noiseSettings.cellHeight();
       uint32_t pointsX = (16 / cellWidth) + 1;
@@ -2277,42 +1731,26 @@ namespace crust
       uint32_t pointsZ = pointsX;
       uint32_t totalPoints = pointsX * pointsY * pointsZ;
 
-      // 注意: Aquifer/OreVein SSBO 已移除 (Phase 3 直接计算这些噪声，per-block 精度)
-
-      // Depth (Climate) 3D 噪声 SSBO: 1 个噪声 × totalPoints × maxSections
-      // 只有当 m_climateIRs[4] (depth) 存在时才创建
-      bool hasDepthIR = (m_climateIRs[4] != nullptr);
-      m_enableDepthNoiseOutput = hasDepthIR;
-      if (hasDepthIR)
-      {
-        size_t depthSsboSize = totalPoints * SectionBatchLimits::MAX_SECTIONS_PER_BATCH * sizeof(float);
-        GpuResult bufferResult = ResourceSystem::instance().createBuffer(
-            depthSsboSize,
-            BufferUsage::StorageBuffer | BufferUsage::HostCached, // HostCached 以便 CPU 读取
-            &m_depthNoiseSSBO);
-
-        if (bufferResult != GpuResult::Success)
-        {
-          GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Depth noise SSBO");
-          return GpuResult::ErrorBufferAllocationFailed;
-        }
-
-        GPU_LOG_INFO("[SectionGpuExecutor] Depth noise SSBO: {} KB (1 noise × {} points × {} sections)",
-                     depthSsboSize / 1024, totalPoints, SectionBatchLimits::MAX_SECTIONS_PER_BATCH);
-      }
-
       // ========================================================================
       // Density 输出 SSBO (Phase 2 → Phase 3)
       // ========================================================================
 
       // Density SSBO: totalPoints × maxSections × sizeof(float)
       // 用于存储 Phase 2 计算的 density 采样点，供 Phase 3 三线性插值
-      // 使用 ReadbackBuffer 以支持調試時讀取數據
       {
         size_t densitySsboSize = totalPoints * SectionBatchLimits::MAX_SECTIONS_PER_BATCH * sizeof(float);
+
+        // 中間數據 SSBO: Debug 模式使用 ReadbackBuffer (可讀回)，Production 使用 DeviceLocal (性能最優)
+#if CRUST_GPU_DEBUG_READBACK
         GpuResult bufferResult = ResourceSystem::instance().createReadbackBuffer(
             densitySsboSize,
             &m_densityOutputSSBO);
+#else
+        GpuResult bufferResult = ResourceSystem::instance().createBuffer(
+            densitySsboSize,
+            BufferUsage::StorageBuffer | BufferUsage::DeviceLocal,
+            &m_densityOutputSSBO);
+#endif
 
         if (bufferResult != GpuResult::Success)
         {
@@ -2379,7 +1817,6 @@ namespace crust
         //   binding 6: GlobalConfig UBO
         //   binding 7: CacheAllInCell SSBO (可选)
         //   binding 8: BiomeOutput SSBO (可选, 启用群系输出时)
-        //   binding 9: DepthNoise SSBO (可选, depth Climate IR 存在时)
         // ====================================================================
         std::vector<VkDescriptorSetLayoutBinding> phase2Bindings = {
             // binding 0: SectionTaskBuffer SSBO
@@ -2404,17 +1841,7 @@ namespace crust
           phase2Bindings.push_back({7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
         }
 
-        // 可选: BiomeOutput SSBO (binding 8, 启用群系输出时)
-        if (m_enableBiomeOutput && m_biomeOutputSSBO.isValid())
-        {
-          phase2Bindings.push_back({8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
-        }
-
-        // 可选: Depth (Climate) 3D 噪声输出 (binding 9)
-        if (m_depthNoiseSSBO.isValid())
-        {
-          phase2Bindings.push_back({9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
-        }
+        // 注意: BiomeOutput 已移至 Phase 1.5 BiomeGpuExecutor
 
         VkDescriptorSetLayoutCreateInfo layoutInfo = {};
         layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -2546,198 +1973,6 @@ namespace crust
       }
 
       // ========================================================================
-      // Phase 2 Legacy UBOs 创建 (保留向后兼容)
-      // ========================================================================
-
-      // DensityConfig UBO (旧版 binding 0, 现在可能不需要)
-      // 布局与 Shader 中的 DensityConfig 一致
-      struct DensityConfigUBO
-      {
-        uint32_t pointsX;
-        uint32_t pointsY;
-        uint32_t pointsZ;
-        uint32_t totalPoints;
-        uint32_t sectionsPerBatch;
-        uint32_t cellWidth;
-        uint32_t cellHeight;
-        uint32_t pad;
-      };
-      {
-        GpuResult bufferResult = ResourceSystem::instance().createUniformBuffer(
-            sizeof(DensityConfigUBO), &m_densityConfigUBO);
-        if (bufferResult != GpuResult::Success)
-        {
-          GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create DensityConfig UBO");
-          return GpuResult::ErrorBufferAllocationFailed;
-        }
-
-        // 初始化 DensityConfig
-        DensityConfigUBO config;
-        config.pointsX = pointsX;
-        config.pointsY = pointsY;
-        config.pointsZ = pointsZ;
-        config.totalPoints = totalPoints;
-        // sectionsPerBatch = 1: 每次 dispatch 处理一个 Section
-        // (因为 CoordData UBO 需要每个 Section 单独更新)
-        config.sectionsPerBatch = 1;
-        config.cellWidth = cellWidth;
-        config.cellHeight = cellHeight;
-        config.pad = 0;
-
-        void *mapped = ResourceSystem::instance().mapBuffer(m_densityConfigUBO);
-        if (mapped)
-        {
-          std::memcpy(mapped, &config, sizeof(config));
-          ResourceSystem::instance().unmapBuffer(m_densityConfigUBO);
-        }
-
-        GPU_LOG_INFO("[SectionGpuExecutor] DensityConfig UBO: points={},{},{} total={} cell={}x{}",
-                     pointsX, pointsY, pointsZ, totalPoints, cellWidth, cellHeight);
-      }
-
-      // CoordData 已移至 Push Constants，无需 UBO
-
-      // CoordLUT UBO (binding 5) - 预计算坐标查找表
-      {
-        // 布局: uvec4 coords[125] - 预计算的 localX, localY, localZ, flat index
-        // 125 = pointsX * pointsY * pointsZ (5*5*5 是最大情况)
-        constexpr size_t MAX_LUT_ENTRIES = 125;
-        struct CoordLUTUBO
-        {
-          uint32_t coords[MAX_LUT_ENTRIES * 4]; // uvec4 * 125
-        };
-
-        GpuResult bufferResult = ResourceSystem::instance().createUniformBuffer(
-            sizeof(CoordLUTUBO), &m_coordLutUBO);
-        if (bufferResult != GpuResult::Success)
-        {
-          GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create CoordLUT UBO");
-          return GpuResult::ErrorBufferAllocationFailed;
-        }
-
-        // 预计算 LUT
-        void *mapped = ResourceSystem::instance().mapBuffer(m_coordLutUBO);
-        if (mapped)
-        {
-          auto *lut = static_cast<uint32_t *>(mapped);
-          uint32_t idx = 0;
-          for (uint32_t y = 0; y < pointsY; y++)
-          {
-            for (uint32_t z = 0; z < pointsZ; z++)
-            {
-              for (uint32_t x = 0; x < pointsX; x++)
-              {
-                lut[idx * 4 + 0] = x;   // localX
-                lut[idx * 4 + 1] = y;   // localY
-                lut[idx * 4 + 2] = z;   // localZ
-                lut[idx * 4 + 3] = idx; // flat index
-                idx++;
-              }
-            }
-          }
-          // 填充剩余为 0
-          for (; idx < MAX_LUT_ENTRIES; idx++)
-          {
-            lut[idx * 4 + 0] = 0;
-            lut[idx * 4 + 1] = 0;
-            lut[idx * 4 + 2] = 0;
-            lut[idx * 4 + 3] = idx;
-          }
-          ResourceSystem::instance().unmapBuffer(m_coordLutUBO);
-        }
-
-        GPU_LOG_INFO("[SectionGpuExecutor] CoordLUT UBO created ({} entries)", totalPoints);
-      }
-
-      // Cache2DLayout UBO (binding 4) - 每 Section 更新 columnSlotIndex
-      {
-        // 布局: uint fixedNoiseCount, customNoiseCount, totalFloatsPerSlot, columnSlotIndex
-        // std140 对齐: 4 个 uint = 16 bytes
-        struct Cache2DLayoutUBO
-        {
-          uint32_t fixedNoiseCount; // = 8
-          uint32_t customNoiseCount;
-          uint32_t totalFloatsPerSlot;
-          uint32_t columnSlotIndex; // 每 Section 更新
-        };
-
-        GpuResult bufferResult = ResourceSystem::instance().createUniformBuffer(
-            sizeof(Cache2DLayoutUBO), &m_cache2dLayoutUBO);
-        if (bufferResult != GpuResult::Success)
-        {
-          GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Cache2DLayout UBO");
-          return GpuResult::ErrorBufferAllocationFailed;
-        }
-
-        // 初始化静态字段 (columnSlotIndex 在 dispatch 时更新)
-        void *mapped = ResourceSystem::instance().mapBuffer(m_cache2dLayoutUBO);
-        if (mapped)
-        {
-          auto *layout = static_cast<Cache2DLayoutUBO *>(mapped);
-          layout->fixedNoiseCount = Cache2DExtendedLayout::FIXED_NOISE_COUNT; // = 11 (7 标准 + 4 Large Biomes)
-          layout->customNoiseCount = m_config.customCache2dCount;
-          layout->totalFloatsPerSlot = Cache2DExtendedLayout::FIXED_NOISE_COUNT * 25 + m_config.customCache2dCount * 25;
-          layout->columnSlotIndex = 0; // 初始值
-          ResourceSystem::instance().unmapBuffer(m_cache2dLayoutUBO);
-        }
-
-        GPU_LOG_INFO("[SectionGpuExecutor] Cache2DLayout UBO: fixed={}, custom={}, floats/slot={}",
-                     Cache2DExtendedLayout::FIXED_NOISE_COUNT,
-                     m_config.customCache2dCount,
-                     Cache2DExtendedLayout::FIXED_NOISE_COUNT * 25 + m_config.customCache2dCount * 25);
-      }
-
-      // NOTE: Phase 1 ColumnCoord UBO 已移除 (扁平化架构使用 TaskBuffer)
-      // NOTE: Phase 1 Cache2D Descriptor Set 已移除（VE 阶段处理）
-
-      // ========================================================================
-      // Phase 2 InterpLayout UBO (binding 1) - 必须在 Descriptor Set 更新之前创建
-      // ========================================================================
-      {
-        // 布局: cellCountXZ, activeCellCountY, sliceSize, totalSlices, minCellY, cellWidth, cellHeight, interpNodeCount
-        struct InterpLayoutUBO
-        {
-          uint32_t cellCountXZ;
-          uint32_t activeCellCountY;
-          uint32_t sliceSize;
-          uint32_t totalSlices;
-          uint32_t minCellY;
-          uint32_t cellWidth;
-          uint32_t cellHeight;
-          uint32_t interpNodeCount;
-        };
-
-        GpuResult bufferResult = ResourceSystem::instance().createUniformBuffer(
-            sizeof(InterpLayoutUBO), &m_interpConfigUBO);
-        if (bufferResult != GpuResult::Success)
-        {
-          GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Phase 2 InterpLayout UBO");
-          return GpuResult::ErrorBufferAllocationFailed;
-        }
-
-        // 初始化默认值 (完整 Y 区间)
-        void *mapped = ResourceSystem::instance().mapBuffer(m_interpConfigUBO);
-        if (mapped)
-        {
-          auto *layout = static_cast<InterpLayoutUBO *>(mapped);
-          uint32_t cellCountXZ = 16 / cellWidth;
-          uint32_t cellCountY = 384 / cellHeight; // Overworld 完整高度
-
-          layout->cellCountXZ = cellCountXZ;
-          layout->activeCellCountY = cellCountY; // 默认完整高度
-          layout->sliceSize = (cellCountXZ + 1) * (cellCountY + 1);
-          layout->totalSlices = cellCountXZ + 1;
-          layout->minCellY = 0; // 默认从 Y=0 开始
-          layout->cellWidth = cellWidth;
-          layout->cellHeight = cellHeight;
-          layout->interpNodeCount = m_config.interpolatedNodeCount;
-          ResourceSystem::instance().unmapBuffer(m_interpConfigUBO);
-        }
-
-        GPU_LOG_INFO("[SectionGpuExecutor] Phase 2 InterpLayout UBO created");
-      }
-
-      // ========================================================================
       // Phase 2 扁平化架构 Descriptor Set 分配和更新
       // 与 ir_compiler.cpp emitBindingsPhase2() 生成的 Shader 绑定一致:
       //   binding 0: SectionTaskBuffer SSBO (SectionDensityTask[])
@@ -2749,7 +1984,6 @@ namespace crust
       //   binding 6: GlobalConfig UBO
       //   binding 7: CacheAllInCell SSBO (可选)
       //   binding 8: BiomeOutput SSBO (可选, 启用群系输出时)
-      //   binding 9: DepthNoise SSBO (可选, depth Climate IR 存在时)
       // ========================================================================
 
       if (m_phase2SetLayout != VK_NULL_HANDLE)
@@ -2836,27 +2070,11 @@ namespace crust
           writes.push_back(write);
         }
 
-        // binding 4: Cache2DData SSBO (来自 VE 阶段预计算)
-        // 优先使用 RegionCache2DPool，回退到旧版 GpuCache2DPool
+        // binding 4: Cache2DData SSBO (来自 VE 阶段预计算的 RegionCache2DPool)
         if (m_regionCache2dPool && m_regionCache2dPool->isInitialized())
         {
           VkDescriptorBufferInfo info = {m_regionCache2dPool->getBuffer(), 0,
                                          static_cast<VkDeviceSize>(m_regionCache2dPool->getBufferSize())};
-          bufferInfos.push_back(info);
-          VkWriteDescriptorSet write = {};
-          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          write.dstSet = m_phase2Descriptor;
-          write.dstBinding = 4;
-          write.dstArrayElement = 0;
-          write.descriptorCount = 1;
-          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-          write.pBufferInfo = &bufferInfos.back();
-          writes.push_back(write);
-        }
-        else if (m_cache2dPool && m_cache2dPool->isInitialized())
-        {
-          // 旧版回退
-          VkDescriptorBufferInfo info = {m_cache2dPool->getBuffer(), 0, m_cache2dPool->getBufferSize()};
           bufferInfos.push_back(info);
           VkWriteDescriptorSet write = {};
           write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -2917,37 +2135,7 @@ namespace crust
           writes.push_back(write);
         }
 
-        // binding 8: BiomeOutput SSBO (可选，启用群系输出时)
-        if (m_enableBiomeOutput && m_biomeOutputSSBO.isValid())
-        {
-          VkDescriptorBufferInfo info = {m_biomeOutputSSBO.buffer, 0, m_biomeOutputSSBO.size};
-          bufferInfos.push_back(info);
-          VkWriteDescriptorSet write = {};
-          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          write.dstSet = m_phase2Descriptor;
-          write.dstBinding = 8;
-          write.dstArrayElement = 0;
-          write.descriptorCount = 1;
-          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-          write.pBufferInfo = &bufferInfos.back();
-          writes.push_back(write);
-        }
-
-        // binding 9: DepthNoise SSBO (可选，depth Climate IR 存在时)
-        if (m_depthNoiseSSBO.isValid())
-        {
-          VkDescriptorBufferInfo info = {m_depthNoiseSSBO.buffer, 0, m_depthNoiseSSBO.size};
-          bufferInfos.push_back(info);
-          VkWriteDescriptorSet write = {};
-          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          write.dstSet = m_phase2Descriptor;
-          write.dstBinding = 9;
-          write.dstArrayElement = 0;
-          write.descriptorCount = 1;
-          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-          write.pBufferInfo = &bufferInfos.back();
-          writes.push_back(write);
-        }
+        // 注意: BiomeOutput 已移至 Phase 1.5 BiomeGpuExecutor
 
         if (!writes.empty())
         {
@@ -2968,8 +2156,8 @@ namespace crust
 
         std::vector<VkDescriptorBufferInfo> bufferInfos;
         std::vector<VkWriteDescriptorSet> writes;
-        bufferInfos.reserve(5);
-        writes.reserve(5);
+        bufferInfos.reserve(6); // 6 bindings: Task, PrefixSum, InterpOutput, Cache2D, GlobalConfig, ColumnInfo
+        writes.reserve(6);
 
         // binding 0: TaskBuffer SSBO (ColumnInterpTask[])
         if (m_phase1TaskSSBO.isValid())
@@ -3037,23 +2225,6 @@ namespace crust
           GPU_LOG_INFO("[Phase1Interp] Cache2D binding: RegionCache2DPool (size={})",
                        m_regionCache2dPool->getBufferSize());
         }
-        else if (m_cache2dPool && m_cache2dPool->isInitialized())
-        {
-          // 旧版回退
-          VkDescriptorBufferInfo info = {m_cache2dPool->getBuffer(), 0, m_cache2dPool->getBufferSize()};
-          bufferInfos.push_back(info);
-          VkWriteDescriptorSet write = {};
-          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          write.dstSet = m_phase1InterpDescriptor;
-          write.dstBinding = 3;
-          write.dstArrayElement = 0;
-          write.descriptorCount = 1;
-          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-          write.pBufferInfo = &bufferInfos.back();
-          writes.push_back(write);
-          GPU_LOG_INFO("[Phase1Interp] Cache2D binding: GpuCache2DPool (size={})",
-                       m_cache2dPool->getBufferSize());
-        }
         else
         {
           GPU_LOG_ERROR("[Phase1Interp] WARNING: No Cache2D Pool available!");
@@ -3073,6 +2244,23 @@ namespace crust
           write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
           write.pBufferInfo = &bufferInfos.back();
           writes.push_back(write);
+        }
+
+        // binding 5: ColumnInfoBuffer SSBO (用于访问 regionParams)
+        if (m_columnInfoSSBO.isValid())
+        {
+          VkDescriptorBufferInfo info = {m_columnInfoSSBO.buffer, 0, m_columnInfoSSBO.size};
+          bufferInfos.push_back(info);
+          VkWriteDescriptorSet write = {};
+          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+          write.dstSet = m_phase1InterpDescriptor;
+          write.dstBinding = 5;
+          write.dstArrayElement = 0;
+          write.descriptorCount = 1;
+          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+          write.pBufferInfo = &bufferInfos.back();
+          writes.push_back(write);
+          GPU_LOG_INFO("[Phase1Interp] ColumnInfo binding: size={}", m_columnInfoSSBO.size);
         }
 
         if (!writes.empty())
@@ -3096,6 +2284,24 @@ namespace crust
       // 这里只执行 Phase 1 Interp (如果有 Interpolated 节点) - 扁平化架构
 
       auto &core = VulkanCore::instance();
+
+      // ========================================================================
+      // 預構建 FlatTaskResult (供 Phase 1.5 Biome 和 Phase 2 使用)
+      // 在執行任何 dispatch 之前構建，確保 biome tasks 可用
+      // ========================================================================
+      {
+        FlatTaskBuilder builder;
+        FlatTaskBuilderConfig config;
+        config.minWorldY = m_config.minWorldY;
+        config.worldHeight = m_config.worldHeight;
+        config.cellWidth = m_config.densityCellWidth;
+        config.cellHeight = m_config.densityCellHeight;
+        config.interpNodeCount = m_config.interpolatedNodeCount;
+        config.maxWorldY = m_config.maxWorldY;
+        config.seaLevel = m_config.seaLevel;
+        builder.setConfig(config);
+        m_flatTaskResult = builder.build(columns, columnCount, m_regionCache2dPool);
+      }
 
       // ========================================================================
       // Phase 1 Interp: 扁平化架构 - 使用 FlatTaskBuilder
@@ -3240,52 +2446,89 @@ namespace crust
 
           GPU_LOG_INFO("[SectionGpuExecutor] Phase 1 Interp (flat) dispatched: {} tasks, {} spatial points ({} total corners)",
                        buildResult.interpTasks.size(), buildResult.totalSpatialPoints, buildResult.totalCorners);
+        }
+      }
 
-          // 更新 Phase 2 InterpLayout UBO
-          if (m_interpConfigUBO.isValid())
+      // ========================================================================
+      // 並行 Phase 組: Phase 1 + Phase 1.5 + Phase 2.5
+      //
+      // 這三個 Phase 都只讀取 RegionCache2DPool (VE 預計算的 2D 緩存)，
+      // 彼此之間沒有數據依賴，可以並行執行。
+      //
+      // 依賴關係:
+      //   RegionCache2DPool ──▶ Phase 1   (InterpCache)
+      //   RegionCache2DPool ──▶ Phase 1.5 (Biome Output)  [獨立輸出]
+      //   RegionCache2DPool ──▶ Phase 2.5 (Aquifer Grid)  [獨立輸出]
+      // ========================================================================
+
+      // --------------------------------------------------------------------
+      // Phase 1.5: Biome 計算 (與 Phase 1 並行)
+      // 只讀 RegionCache2DPool，輸出到 BiomeOutput SSBO
+      // Phase 3 可選擇讀取此輸出
+      // --------------------------------------------------------------------
+      if (m_phase15Initialized && m_biomeGpuExecutor && m_biomeGpuExecutor->isInitialized())
+      {
+        if (m_flatTaskResult.totalBiomeQuarts > 0)
+        {
+          GpuResult uploadResult = m_biomeGpuExecutor->uploadTasks(m_flatTaskResult);
+          if (uploadResult != GpuResult::Success)
           {
-            struct InterpLayoutUBO
+            GPU_LOG_ERROR("[SectionGpuExecutor] Phase 1.5 Biome upload failed");
+          }
+          else
+          {
+            GpuResult phase15Result = m_biomeGpuExecutor->execute(m_flatTaskResult, m_commandBuffer, m_regionCache2dPool);
+            if (phase15Result != GpuResult::Success)
             {
-              uint32_t cellCountXZ;
-              uint32_t activeCellCountY;
-              uint32_t sliceSize;
-              uint32_t totalSlices;
-              uint32_t minCellY;
-              uint32_t cellWidth;
-              uint32_t cellHeight;
-              uint32_t interpNodeCount;
-            };
-
-            void *mapped = ResourceSystem::instance().mapBuffer(m_interpConfigUBO);
-            if (mapped)
+              GPU_LOG_ERROR("[SectionGpuExecutor] Phase 1.5 Biome execution failed");
+            }
+            else
             {
-              auto *layout = static_cast<InterpLayoutUBO *>(mapped);
-              uint32_t cellCountXZ = 16 / m_config.densityCellWidth;
-              // 使用批次中最大的 Y 范围 (从 ColumnInfo 中推断)
-              uint32_t maxActiveCellCountY = 0;
-              for (const auto &info : buildResult.columnInfos)
-              {
-                if (info.activeCellCountY > maxActiveCellCountY)
-                  maxActiveCellCountY = info.activeCellCountY;
-              }
-              layout->cellCountXZ = cellCountXZ;
-              layout->activeCellCountY = maxActiveCellCountY;
-              layout->sliceSize = (cellCountXZ + 1) * (maxActiveCellCountY + 1);
-              layout->totalSlices = cellCountXZ + 1;
-              layout->minCellY = 0; // Phase 2 使用 ColumnInfo 中的 minCellY
-              layout->cellWidth = m_config.densityCellWidth;
-              layout->cellHeight = m_config.densityCellHeight;
-              layout->interpNodeCount = m_config.interpolatedNodeCount;
-              ResourceSystem::instance().unmapBuffer(m_interpConfigUBO);
+              GPU_LOG_INFO("[SectionGpuExecutor] Phase 1.5 Biome dispatched: %zu tasks, %u quarts",
+                           m_flatTaskResult.biomeTasks.size(), m_flatTaskResult.totalBiomeQuarts);
             }
           }
         }
       }
 
+      // --------------------------------------------------------------------
+      // Phase 2.5: Aquifer Grid (與 Phase 1 並行)
+      // 只讀 RegionCache2DPool，輸出到 AquiferGrid SSBO
+      // Phase 3 需要讀取此輸出
+      // --------------------------------------------------------------------
+      AquiferGridBuildResult aquiferBuildResult;
+      if (m_phase25Initialized && m_aquiferGridExecutor && m_aquiferGridExecutor->isInitialized())
+      {
+        aquiferBuildResult = m_aquiferGridExecutor->buildTasks(columns, columnCount, m_regionCache2dPool);
+
+        if (aquiferBuildResult.success && aquiferBuildResult.totalGridPoints > 0)
+        {
+          GpuResult phase25Result = m_aquiferGridExecutor->execute(aquiferBuildResult, m_commandBuffer);
+          if (phase25Result != GpuResult::Success)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Phase 2.5 Aquifer Grid execution failed");
+          }
+          else
+          {
+            GPU_LOG_INFO("[SectionGpuExecutor] Phase 2.5 Aquifer Grid dispatched: %zu tasks, %u grid points",
+                         aquiferBuildResult.tasks.size(), aquiferBuildResult.totalGridPoints);
+#if CRUST_GPU_DEBUG_READBACK
+            m_lastAquiferBuildResult = aquiferBuildResult;
+#endif
+          }
+        }
+      }
+
       // ========================================================================
-      // DEBUG: 在 Phase 1 Interp 之后提交并等待 (分离 Phase 1 和 Phase 2)
+      // Phase 分段提交控制 (僅用於調試)
+      // CRUST_GPU_DEBUG_READBACK=1: 分段提交等待，便於 debug
+      // CRUST_GPU_DEBUG_READBACK=0: 串聯執行，性能最優
       // ========================================================================
+#if CRUST_GPU_DEBUG_READBACK
       constexpr bool DEBUG_SEPARATE_PHASES = true;
+#else
+      constexpr bool DEBUG_SEPARATE_PHASES = false;
+#endif
       VkDevice device = core.getDevice();
 
       auto submitAndWaitPhaseInternal = [&](const char *phaseName) -> GpuResult
@@ -3355,25 +2598,48 @@ namespace crust
       }
 
       // ========================================================================
-      // Memory Barrier: 等待 Phase 1 (Cache2D + Interp) 写入完成
+      // Buffer Memory Barrier: Phase 1 InterpCache → Phase 2 Density
+      //
+      // 重要: 使用 Buffer Memory Barrier 而非全局 Memory Barrier
+      // 這樣 Phase 1.5 (Biome) 和 Phase 2.5 (Aquifer Grid) 可以與 Phase 2 並行執行!
+      //
+      // 依賴關係:
+      //   Phase 1 (InterpCache) ──▶ Phase 2 (Density)
+      //   Phase 1.5 (Biome)     ──▶ Phase 3 (獨立輸出，不阻塞 Phase 2)
+      //   Phase 2.5 (Aquifer)   ──▶ Phase 3 (獨立輸出，不阻塞 Phase 2)
       // ========================================================================
+      if (m_interpCacheSSBO.isValid())
+      {
+        VkBufferMemoryBarrier interpBarrier = {};
+        interpBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        interpBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        interpBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        interpBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        interpBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        interpBarrier.buffer = m_interpCacheSSBO.buffer;
+        interpBarrier.offset = 0;
+        interpBarrier.size = VK_WHOLE_SIZE;
 
-      VkMemoryBarrier memBarrier = {};
-      memBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-      memBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-      memBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(
+            m_commandBuffer,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, // Phase 1 寫入完成
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, // Phase 2 讀取開始
+            0,
+            0, nullptr,        // 無全局 Memory Barrier
+            1, &interpBarrier, // 只等待 InterpCache SSBO
+            0, nullptr);
 
-      vkCmdPipelineBarrier(
-          m_commandBuffer,
-          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, // Phase 1 完成
-          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, // Phase 2 开始
-          0,
-          1, &memBarrier,
-          0, nullptr,
-          0, nullptr);
+        GPU_LOG_DEBUG("[SectionGpuExecutor] Buffer Barrier: InterpCache (Phase 1 → Phase 2)");
+      }
 
       // ========================================================================
-      // Phase 2: 扁平化架构 - 使用 FlatTaskBuilder 构建 SectionDensityTask[]
+      // Phase 2: Density 計算 (依賴 Phase 1 InterpCache)
+      //
+      // 從 InterpCache SSBO 讀取預計算的 3D 角點值進行三線性插值。
+      // 注意: Phase 1.5 和 Phase 2.5 可以與 Phase 2 並行執行!
+      //
+      // 依賴: Phase 1 (InterpCache) → Phase 2
+      // 輸出: DensityOutput SSBO → Phase 3
       // ========================================================================
 
       // 验证 Phase 2 资源
@@ -3383,22 +2649,7 @@ namespace crust
         return GpuResult::ErrorNotInitialized;
       }
 
-      // 使用 FlatTaskBuilder 构建 Phase 2 扁平化任务
-      FlatTaskBuilder builder;
-
-      // 配置 NoiseSettings (與 Phase 1 共用)
-      FlatTaskBuilderConfig config;
-      config.minWorldY = m_config.minWorldY;
-      config.worldHeight = m_config.worldHeight;
-      config.cellWidth = m_config.densityCellWidth;
-      config.cellHeight = m_config.densityCellHeight;
-      config.interpNodeCount = m_config.interpolatedNodeCount;
-      config.maxWorldY = m_config.maxWorldY;
-      config.seaLevel = m_config.seaLevel;
-      builder.setConfig(config);
-
-      // 构建扁平化任务 (Phase 2 + Phase 3 任務)
-      m_flatTaskResult = builder.build(columns, columnCount, m_regionCache2dPool);
+      // 注意: m_flatTaskResult 已在函數開頭預構建
 
       if (!m_flatTaskResult.success || m_flatTaskResult.densityTasks.empty())
       {
@@ -3535,7 +2786,7 @@ namespace crust
     }
 
     // ============================================================================
-    // Biome 输出 Readback 实现
+    // Phase 1.5 Biome 結果讀取
     // ============================================================================
 
     GpuResult SectionGpuExecutor::readbackBiomeResults(
@@ -3544,90 +2795,86 @@ namespace crust
         uint8_t *outIndices,
         uint16_t *outPaletteSizes)
     {
-      if (!m_enableBiomeOutput || !m_biomeOutputSSBO.isValid())
+      if (!m_phase15Initialized || !m_biomeGpuExecutor)
       {
-        GPU_LOG_ERROR("[SectionGpuExecutor] Biome output not enabled or SSBO invalid");
+        GPU_LOG_WARN("[SectionGpuExecutor] Phase 1.5 not initialized, cannot readback biomes");
         return GpuResult::ErrorNotInitialized;
       }
 
-      if (sectionCount == 0)
+      if (sectionCount == 0 || !outPalettes || !outIndices || !outPaletteSizes)
       {
         return GpuResult::Success;
       }
 
-      auto &core = VulkanCore::instance();
-      VmaAllocator allocator = core.getVmaAllocator();
-
-      // Map biome output SSBO
-      void *mappedData = nullptr;
-      vmaMapMemory(allocator, m_biomeOutputSSBO.allocation, &mappedData);
-
-      const uint32_t *gpuBiomeIds = static_cast<const uint32_t *>(mappedData);
-
-      // 处理每个 Section
-      for (size_t secIdx = 0; secIdx < sectionCount; secIdx++)
+      // 分配臨時緩衝區存儲原始 biome ID
+      std::vector<uint32_t> rawBiomes(sectionCount * 64);
+      GpuResult result = m_biomeGpuExecutor->readbackResults(sectionCount, rawBiomes.data());
+      if (result != GpuResult::Success)
       {
-        const uint32_t *sectionBiomes = gpuBiomeIds + secIdx * 64;
+        GPU_LOG_ERROR("[SectionGpuExecutor] Failed to readback raw biome results: %d",
+                      static_cast<int>(result));
+        return result;
+      }
 
-        // 构建调色盘: 收集唯一的 biome ID
-        uint16_t palette[16] = {0};
-        uint8_t indices[64] = {0};
+      // 轉換為調色盤格式
+      constexpr size_t QUARTS_PER_SECTION = 64;
+      constexpr size_t MAX_PALETTE_SIZE = 16;
+
+      for (size_t s = 0; s < sectionCount; ++s)
+      {
+        // 構建調色盤
+        std::unordered_map<uint32_t, uint8_t> biomeToIndex;
         uint16_t paletteSize = 0;
 
-        for (size_t i = 0; i < 64; i++)
+        uint16_t *sectionPalette = outPalettes + s * MAX_PALETTE_SIZE;
+        uint8_t *sectionIndices = outIndices + s * QUARTS_PER_SECTION;
+
+        for (size_t q = 0; q < QUARTS_PER_SECTION; ++q)
         {
-          uint16_t biomeId = static_cast<uint16_t>(sectionBiomes[i]);
+          uint32_t biomeId = rawBiomes[s * QUARTS_PER_SECTION + q];
 
-          // 查找是否已在调色盘中
-          int paletteIdx = -1;
-          for (uint16_t p = 0; p < paletteSize; p++)
+          auto it = biomeToIndex.find(biomeId);
+          if (it == biomeToIndex.end())
           {
-            if (palette[p] == biomeId)
+            // 新 biome，加入調色盤
+            if (paletteSize < MAX_PALETTE_SIZE)
             {
-              paletteIdx = static_cast<int>(p);
-              break;
-            }
-          }
-
-          // 如果不在调色盘中，添加
-          if (paletteIdx < 0)
-          {
-            if (paletteSize < 16)
-            {
-              palette[paletteSize] = biomeId;
-              paletteIdx = static_cast<int>(paletteSize);
+              biomeToIndex[biomeId] = static_cast<uint8_t>(paletteSize);
+              sectionPalette[paletteSize] = static_cast<uint16_t>(biomeId & 0xFFFF);
+              sectionIndices[q] = static_cast<uint8_t>(paletteSize);
               paletteSize++;
             }
             else
             {
-              // 调色盘已满，使用最后一个 (罕见情况)
-              paletteIdx = 15;
-              GPU_LOG_WARN("[SectionGpuExecutor] Biome palette overflow in section %zu", secIdx);
+              // 調色盤已滿，使用最後一個
+              GPU_LOG_WARN("[SectionGpuExecutor] Section %zu has more than 16 unique biomes", s);
+              sectionIndices[q] = MAX_PALETTE_SIZE - 1;
             }
           }
-
-          indices[i] = static_cast<uint8_t>(paletteIdx);
+          else
+          {
+            sectionIndices[q] = it->second;
+          }
         }
 
-        // 复制结果到输出缓冲区
-        if (outPalettes)
-        {
-          std::memcpy(outPalettes + secIdx * 16, palette, sizeof(palette));
-        }
-        if (outIndices)
-        {
-          std::memcpy(outIndices + secIdx * 64, indices, sizeof(indices));
-        }
-        if (outPaletteSizes)
-        {
-          outPaletteSizes[secIdx] = paletteSize;
-        }
+        outPaletteSizes[s] = paletteSize;
       }
-
-      vmaUnmapMemory(allocator, m_biomeOutputSSBO.allocation);
 
       GPU_LOG_DEBUG("[SectionGpuExecutor] Biome readback completed: %zu sections", sectionCount);
       return GpuResult::Success;
+    }
+
+    GpuResult SectionGpuExecutor::readbackBiomeResultsRaw(
+        size_t sectionCount,
+        uint32_t *outBiomes)
+    {
+      if (!m_phase15Initialized || !m_biomeGpuExecutor)
+      {
+        GPU_LOG_WARN("[SectionGpuExecutor] Phase 1.5 not initialized, cannot readback biomes");
+        return GpuResult::ErrorNotInitialized;
+      }
+
+      return m_biomeGpuExecutor->readbackResults(sectionCount, outBiomes);
     }
 
     // ============================================================================
@@ -3639,6 +2886,14 @@ namespace crust
         float *outDensity,
         size_t samplesPerSection)
     {
+#if !CRUST_GPU_DEBUG_READBACK
+      // Production 模式: Density SSBO 是 DeviceLocal，無法直接讀回
+      GPU_LOG_WARN("[SectionGpuExecutor] readbackDensityResults not available in Production mode");
+      (void)sectionCount;
+      (void)outDensity;
+      (void)samplesPerSection;
+      return GpuResult::ErrorInvalidParameter;
+#else
       if (!m_densityOutputSSBO.isValid())
       {
         GPU_LOG_ERROR("[SectionGpuExecutor] Density output SSBO invalid");
@@ -3668,6 +2923,7 @@ namespace crust
       GPU_LOG_DEBUG("[SectionGpuExecutor] Density readback completed: %zu sections × %zu samples",
                     sectionCount, samplesPerSection);
       return GpuResult::Success;
+#endif
     }
 
     // ============================================================================
@@ -3676,6 +2932,11 @@ namespace crust
 
     size_t SectionGpuExecutor::debugReadbackInterpCache(float *outData, size_t maxFloats)
     {
+#if !CRUST_GPU_DEBUG_READBACK
+      // Production 模式: InterpCache SSBO 是 DeviceLocal，無法直接讀回
+      GPU_LOG_WARN("[SectionGpuExecutor] debugReadbackInterpCache not available in Production mode");
+      return 0;
+#else
       if (!m_interpCacheSSBO.isValid())
       {
         GPU_LOG_WARN("[SectionGpuExecutor] InterpCache SSBO invalid");
@@ -3710,51 +2971,7 @@ namespace crust
       GPU_LOG_DEBUG("[SectionGpuExecutor] InterpCache readback: %zu floats (SSBO size: %zu bytes)",
                     copyCount, m_interpCacheSSBO.size);
       return copyCount;
-    }
-
-    // ============================================================================
-    // [NOTE] Aquifer/OreVein 噪声 debug 函数已移除
-    // 新架构中 Phase 3 直接计算这些噪声，不再使用独立 SSBO
-    // ============================================================================
-
-    size_t SectionGpuExecutor::debugReadbackDepthNoise(
-        size_t sectionCount, float *outData, size_t samplesPerSection)
-    {
-      if (!m_depthNoiseSSBO.isValid())
-      {
-        GPU_LOG_WARN("[SectionGpuExecutor] Depth SSBO invalid or not enabled");
-        return 0;
-      }
-
-      if (outData == nullptr || sectionCount == 0)
-      {
-        return 0;
-      }
-
-      auto &core = VulkanCore::instance();
-      VmaAllocator allocator = core.getVmaAllocator();
-
-      void *mappedData = nullptr;
-      VkResult mapResult = vmaMapMemory(allocator, m_depthNoiseSSBO.allocation, &mappedData);
-      if (mapResult != VK_SUCCESS || mappedData == nullptr)
-      {
-        GPU_LOG_ERROR("[SectionGpuExecutor] Failed to map Depth SSBO: VkResult=%d", mapResult);
-        return 0;
-      }
-
-      const float *gpuData = static_cast<const float *>(mappedData);
-      size_t floatsPerSection = samplesPerSection; // 1 noise (depth)
-      size_t totalFloats = sectionCount * floatsPerSection;
-      size_t ssboFloats = m_depthNoiseSSBO.size / sizeof(float);
-      size_t copyCount = std::min(totalFloats, ssboFloats);
-
-      std::memcpy(outData, gpuData, copyCount * sizeof(float));
-
-      vmaUnmapMemory(allocator, m_depthNoiseSSBO.allocation);
-
-      GPU_LOG_DEBUG("[SectionGpuExecutor] Depth readback: %zu floats (%zu sections)",
-                    copyCount, sectionCount);
-      return copyCount;
+#endif
     }
 
     // ============================================================================
@@ -3763,6 +2980,40 @@ namespace crust
     {
       return m_interpCacheInfo;
     }
+
+    // ============================================================================
+    // [DEBUG] Phase 2.5 Aquifer Grid 讀取
+    // ============================================================================
+
+#if CRUST_GPU_DEBUG_READBACK
+    GpuResult SectionGpuExecutor::debugReadbackAquiferGrid(std::vector<AquiferGridPoint> &outData)
+    {
+      if (!m_phase25Initialized || !m_aquiferGridExecutor || !m_aquiferGridExecutor->isInitialized())
+      {
+        GPU_LOG_WARN("[SectionGpuExecutor] Phase 2.5 not initialized, cannot readback AquiferGrid");
+        outData.clear();
+        return GpuResult::ErrorNotInitialized;
+      }
+
+      if (m_lastAquiferBuildResult.totalGridPoints == 0)
+      {
+        GPU_LOG_DEBUG("[SectionGpuExecutor] No AquiferGrid points to readback");
+        outData.clear();
+        return GpuResult::Success;
+      }
+
+      // 使用 AquiferGridGpuExecutor 的 debugReadOutput 方法
+      GpuResult result = m_aquiferGridExecutor->debugReadOutput(m_lastAquiferBuildResult, outData);
+      if (result != GpuResult::Success)
+      {
+        GPU_LOG_ERROR("[SectionGpuExecutor] Failed to readback AquiferGrid: %d", static_cast<int>(result));
+        return result;
+      }
+
+      GPU_LOG_DEBUG("[SectionGpuExecutor] AquiferGrid readback completed: %zu points", outData.size());
+      return GpuResult::Success;
+    }
+#endif // CRUST_GPU_DEBUG_READBACK
 
     // ============================================================================
     // Phase 3: Block Generation 实现
@@ -3799,154 +3050,84 @@ namespace crust
       // 验证 IR 存在性
       // ========================================================================
 
-      // 如果启用 Aquifer，验证 Aquifer IR 存在 (或有 InterpCache)
-      if (m_config.enableAquifer && m_cacheAnalyzer)
+      // 如果启用 Aquifer，验证 Aquifer IR 存在
+      if (m_config.enableAquifer)
       {
-        const auto &cache3dResult = m_cacheAnalyzer->getCache3DResult();
-
-        // 对于每个 Aquifer 噪声，必须满足：有 InterpCache 或 有对应的 IR
-        // [0]=barrier, [1]=floodedness, [2]=fluidSpread, [3]=lava
         const char *aquiferNames[4] = {"barrier", "floodedness", "fluidSpread", "lava"};
-        const IRType aquiferIRTypes[4] = {IRType::BarrierNoise, IRType::Floodedness, IRType::FluidSpread, IRType::LavaNoise};
 
         for (int i = 0; i < 4; i++)
         {
-          bool hasInterp = (cache3dResult.findFirstInterpSlotForIR(aquiferIRTypes[i]) >= 0);
           bool hasIR = (m_aquiferNoiseIRs[i] != nullptr);
-
-          if (!hasInterp && !hasIR)
+          if (!hasIR)
           {
-            GPU_LOG_WARN("[SectionGpuExecutor] Aquifer noise '%s' has no InterpCache and no IR, noise will return 0",
+            GPU_LOG_WARN("[SectionGpuExecutor] Aquifer noise '%s' has no IR, noise will return 0",
                          aquiferNames[i]);
-            // 注意: 这不是致命错误，噪声计算会返回 0 或未定义值
-            // 在实际使用中，用户应该提供完整的 IR 或确保 InterpCache 存在
           }
         }
       }
 
-      // 如果启用 OreVein，验证 OreVein IR 存在 (或有 InterpCache)
-      if (m_config.enableOreVein && m_cacheAnalyzer)
+      // 如果启用 OreVein，验证 OreVein IR 存在
+      if (m_config.enableOreVein)
       {
-        const auto &cache3dResult = m_cacheAnalyzer->getCache3DResult();
-
         const char *oreVeinNames[3] = {"veinToggle", "veinRidged", "veinGap"};
-        const IRType oreVeinIRTypes[3] = {IRType::VeinToggle, IRType::VeinRidged, IRType::VeinGap};
 
         for (int i = 0; i < 3; i++)
         {
-          bool hasInterp = (cache3dResult.findFirstInterpSlotForIR(oreVeinIRTypes[i]) >= 0);
           bool hasIR = (m_oreVeinNoiseIRs[i] != nullptr);
-
-          if (!hasInterp && !hasIR)
+          if (!hasIR)
           {
-            GPU_LOG_WARN("[SectionGpuExecutor] OreVein noise '%s' has no InterpCache and no IR, noise will return 0",
+            GPU_LOG_WARN("[SectionGpuExecutor] OreVein noise '%s' has no IR, noise will return 0",
                          oreVeinNames[i]);
           }
         }
       }
 
       // ========================================================================
-      // 配置 Phase 3 噪声索引 (新架构: 直接计算噪声)
+      // 配置 Phase 3 噪聲索引
+      // Phase3 (Aquifer/OreVein) 直接從 NoiseData 計算噪聲，不使用 Interpolated Cache
+      // 因為 Phase3 IR 的網格與 Phase1/2 的插值網格不匹配
       // ========================================================================
 
-      // 从 IRCacheAnalyzer 获取 Interpolated Cache 信息
-      // 重要：使用 IRCacheAnalyzer 的 irNoiseOffsets (按 IRType 枚举顺序合并)
-      // 因为 SectionGpuExecutor::createMergedNoiseIR() 已弃用，现在使用 m_cacheAnalyzer->createMergedNoiseIR()
       if (m_cacheAnalyzer)
       {
-        const auto &cache3dResult = m_cacheAnalyzer->getCache3DResult();
         const auto &cache2dResult = m_cacheAnalyzer->getCache2DResult();
 
-        // --- Aquifer 噪声索引 ---
-        // 对于每个 Aquifer 噪声，检查是否有 Interpolated 节点：
-        // - 如果有 Interpolated，从 Interpolated Cache 读取
-        // - 如果没有，使用 NormalNoise 直接计算 (使用 cache2dResult.irNoiseOffsets)
+        // --- Aquifer 噪聲索引 ---
+        // 直接使用 NoiseData 中的偏移量 (不使用 Interpolated Cache)
         if (m_config.enableAquifer)
         {
-          // BarrierNoise (IRType = 10)
-          int barrierInterpSlot = cache3dResult.findFirstInterpSlotForIR(IRType::BarrierNoise);
-          m_blockGenConfig.aquiferBarrierUseInterpCache = (barrierInterpSlot >= 0);
-          m_blockGenConfig.aquiferBarrierNoiseIdx = barrierInterpSlot >= 0
-                                                        ? static_cast<uint32_t>(barrierInterpSlot)
-                                                        : cache2dResult.getNoiseOffset(IRType::BarrierNoise);
+          m_blockGenConfig.aquiferBarrierNoiseIdx = cache2dResult.getNoiseOffset(IRType::BarrierNoise);
+          m_blockGenConfig.aquiferFloodednessNoiseIdx = cache2dResult.getNoiseOffset(IRType::Floodedness);
+          m_blockGenConfig.aquiferSpreadNoiseIdx = cache2dResult.getNoiseOffset(IRType::FluidSpread);
+          m_blockGenConfig.aquiferLavaNoiseIdx = cache2dResult.getNoiseOffset(IRType::LavaNoise);
 
-          // Floodedness (IRType = 9)
-          int floodInterpSlot = cache3dResult.findFirstInterpSlotForIR(IRType::Floodedness);
-          m_blockGenConfig.aquiferFloodednessUseInterpCache = (floodInterpSlot >= 0);
-          m_blockGenConfig.aquiferFloodednessNoiseIdx = floodInterpSlot >= 0
-                                                            ? static_cast<uint32_t>(floodInterpSlot)
-                                                            : cache2dResult.getNoiseOffset(IRType::Floodedness);
-
-          // FluidSpread (IRType = 11)
-          int spreadInterpSlot = cache3dResult.findFirstInterpSlotForIR(IRType::FluidSpread);
-          m_blockGenConfig.aquiferSpreadUseInterpCache = (spreadInterpSlot >= 0);
-          m_blockGenConfig.aquiferSpreadNoiseIdx = spreadInterpSlot >= 0
-                                                       ? static_cast<uint32_t>(spreadInterpSlot)
-                                                       : cache2dResult.getNoiseOffset(IRType::FluidSpread);
-
-          // LavaNoise (IRType = 8)
-          int lavaInterpSlot = cache3dResult.findFirstInterpSlotForIR(IRType::LavaNoise);
-          m_blockGenConfig.aquiferLavaUseInterpCache = (lavaInterpSlot >= 0);
-          m_blockGenConfig.aquiferLavaNoiseIdx = lavaInterpSlot >= 0
-                                                     ? static_cast<uint32_t>(lavaInterpSlot)
-                                                     : cache2dResult.getNoiseOffset(IRType::LavaNoise);
-
-          GPU_LOG_INFO("[SectionGpuExecutor] Aquifer noise sources:");
-          GPU_LOG_INFO("  barrier: %s, idx=%u",
-                       m_blockGenConfig.aquiferBarrierUseInterpCache ? "InterpCache" : "NormalNoise",
-                       m_blockGenConfig.aquiferBarrierNoiseIdx);
-          GPU_LOG_INFO("  floodedness: %s, idx=%u",
-                       m_blockGenConfig.aquiferFloodednessUseInterpCache ? "InterpCache" : "NormalNoise",
-                       m_blockGenConfig.aquiferFloodednessNoiseIdx);
-          GPU_LOG_INFO("  spread: %s, idx=%u",
-                       m_blockGenConfig.aquiferSpreadUseInterpCache ? "InterpCache" : "NormalNoise",
-                       m_blockGenConfig.aquiferSpreadNoiseIdx);
-          GPU_LOG_INFO("  lava: %s, idx=%u",
-                       m_blockGenConfig.aquiferLavaUseInterpCache ? "InterpCache" : "NormalNoise",
+          GPU_LOG_INFO("[SectionGpuExecutor] Aquifer noise indices (direct compute):");
+          GPU_LOG_INFO("  barrier: %u, floodedness: %u, spread: %u, lava: %u",
+                       m_blockGenConfig.aquiferBarrierNoiseIdx,
+                       m_blockGenConfig.aquiferFloodednessNoiseIdx,
+                       m_blockGenConfig.aquiferSpreadNoiseIdx,
                        m_blockGenConfig.aquiferLavaNoiseIdx);
         }
 
-        // --- OreVein 噪声索引 ---
-        // 使用 cache2dResult.irNoiseOffsets (按 IRType 枚举顺序)
+        // --- OreVein 噪聲索引 ---
+        // 直接使用 NoiseData 中的偏移量 (不使用 Interpolated Cache)
         if (m_config.enableOreVein)
         {
-          // VeinToggle (IRType = 12)
-          int toggleInterpSlot = cache3dResult.findFirstInterpSlotForIR(IRType::VeinToggle);
-          m_blockGenConfig.veinToggleUseInterpCache = (toggleInterpSlot >= 0);
-          m_blockGenConfig.veinToggleCacheIdx = toggleInterpSlot >= 0
-                                                    ? static_cast<uint32_t>(toggleInterpSlot)
-                                                    : cache2dResult.getNoiseOffset(IRType::VeinToggle);
+          m_blockGenConfig.veinToggleNoiseIdx = cache2dResult.getNoiseOffset(IRType::VeinToggle);
+          m_blockGenConfig.veinRidgedNoiseIdx = cache2dResult.getNoiseOffset(IRType::VeinRidged);
+          m_blockGenConfig.veinGapNoiseIdx = cache2dResult.getNoiseOffset(IRType::VeinGap);
 
-          // VeinRidged (IRType = 13)
-          int ridgedInterpSlot = cache3dResult.findFirstInterpSlotForIR(IRType::VeinRidged);
-          m_blockGenConfig.veinRidgedUseInterpCache = (ridgedInterpSlot >= 0);
-          m_blockGenConfig.veinRidgedCacheIdx = ridgedInterpSlot >= 0
-                                                    ? static_cast<uint32_t>(ridgedInterpSlot)
-                                                    : cache2dResult.getNoiseOffset(IRType::VeinRidged);
-
-          // VeinGap (IRType = 14)
-          int gapInterpSlot = cache3dResult.findFirstInterpSlotForIR(IRType::VeinGap);
-          m_blockGenConfig.veinGapUseInterpCache = (gapInterpSlot >= 0);
-          m_blockGenConfig.veinGapNoiseIdx = gapInterpSlot >= 0
-                                                 ? static_cast<uint32_t>(gapInterpSlot)
-                                                 : cache2dResult.getNoiseOffset(IRType::VeinGap);
-
-          GPU_LOG_INFO("[SectionGpuExecutor] OreVein noise sources:");
-          GPU_LOG_INFO("  veinToggle: %s, idx=%u",
-                       m_blockGenConfig.veinToggleUseInterpCache ? "InterpCache" : "NormalNoise",
-                       m_blockGenConfig.veinToggleCacheIdx);
-          GPU_LOG_INFO("  veinRidged: %s, idx=%u",
-                       m_blockGenConfig.veinRidgedUseInterpCache ? "InterpCache" : "NormalNoise",
-                       m_blockGenConfig.veinRidgedCacheIdx);
-          GPU_LOG_INFO("  veinGap: %s, idx=%u",
-                       m_blockGenConfig.veinGapUseInterpCache ? "InterpCache" : "NormalNoise",
+          GPU_LOG_INFO("[SectionGpuExecutor] OreVein noise indices (direct compute):");
+          GPU_LOG_INFO("  veinToggle: %u, veinRidged: %u, veinGap: %u",
+                       m_blockGenConfig.veinToggleNoiseIdx,
+                       m_blockGenConfig.veinRidgedNoiseIdx,
                        m_blockGenConfig.veinGapNoiseIdx);
         }
 
         // --- Interpolated Cache 布局参数 ---
-        // 使用 m_interpCacheInfo (在 createPhase1InterpResources 中设置)
+        // 用于主密度函数的插值（不用于 Aquifer/OreVein）
         m_blockGenConfig.interpSliceSize = m_interpCacheInfo.sliceSize;
-        m_blockGenConfig.interpTotalCorners = m_interpCacheInfo.floatsPerNode; // totalCorners = floatsPerNode = sliceSize * totalSlices
+        m_blockGenConfig.interpTotalCorners = m_interpCacheInfo.floatsPerNode;
         m_blockGenConfig.interpActiveCellCountY = m_interpCacheInfo.activeCellCountY;
         m_blockGenConfig.interpMinCellY = m_interpCacheInfo.minCellY;
         m_blockGenConfig.interpNodeCount = m_interpCacheInfo.interpNodeCount;
@@ -3967,6 +3148,77 @@ namespace crust
       m_blockIds.deepslateY = m_config.deepslateY;
       m_blockIds.minWorldY = m_config.minWorldY;
       m_blockIds.worldSeed = m_config.worldSeed;
+
+      // ========================================================================
+      // Phase 2.5: 初始化 Aquifer Grid 執行器
+      // ========================================================================
+      if (m_config.enableAquifer && m_cacheAnalyzer && !m_phase25Initialized)
+      {
+        m_aquiferGridExecutor = std::make_unique<AquiferGridGpuExecutor>();
+
+        AquiferGridConfig aquiferConfig;
+        aquiferConfig.minWorldY = m_config.minWorldY;
+        aquiferConfig.maxWorldY = m_config.maxWorldY;
+        aquiferConfig.seaLevel = m_config.seaLevel;
+        aquiferConfig.lavaLevel = m_config.lavaLevel;
+        aquiferConfig.maxColumnsPerBatch = static_cast<uint32_t>(m_config.maxBatchSize);
+        aquiferConfig.maxSectionsPerBatch = static_cast<uint32_t>(m_config.maxBatchSize);
+
+        // 从 BlockGenBlockIds 获取 Aquifer positionalRandomFactory 种子
+        aquiferConfig.factorySeedLoX = m_blockIds.factorySeedLoX;
+        aquiferConfig.factorySeedLoY = m_blockIds.factorySeedLoY;
+        aquiferConfig.factorySeedHiX = m_blockIds.factorySeedHiX;
+        aquiferConfig.factorySeedHiY = m_blockIds.factorySeedHiY;
+
+        GpuResult phase25Result = m_aquiferGridExecutor->initialize(
+            aquiferConfig, *m_cacheAnalyzer, m_noiseDataSSBO, m_columnInfoSSBO, m_regionPool);
+
+        if (phase25Result != GpuResult::Success)
+        {
+          GPU_LOG_ERROR("[SectionGpuExecutor] Failed to initialize Phase 2.5 Aquifer Grid Executor");
+          m_aquiferGridExecutor.reset();
+        }
+        else
+        {
+          m_phase25Initialized = true;
+          GPU_LOG_INFO("[SectionGpuExecutor] Phase 2.5 Aquifer Grid Executor initialized");
+        }
+      }
+
+      // ========================================================================
+      // Phase 1.5: 初始化 Biome 執行器
+      // ========================================================================
+      if (m_config.enableBiomeOutput && m_cacheAnalyzer && !m_phase15Initialized)
+      {
+        const Cache2DAnalysisResult &cache2dResult = m_cacheAnalyzer->getCache2DResult();
+
+        m_biomeGpuExecutor = std::make_unique<BiomeGpuExecutor>();
+
+        BiomeGpuExecutorConfig biomeConfig;
+        biomeConfig.minWorldY = m_config.minWorldY;
+        biomeConfig.maxWorldY = m_config.maxWorldY;
+        biomeConfig.seaLevel = m_config.seaLevel;
+        biomeConfig.customNoiseCount = m_config.customCache2dCount;
+        biomeConfig.bvhStackSize = 32;
+
+        // 獲取 Depth IR
+        const DensityIR *depthIR = m_climateIRs[4]; // Depth IR index
+
+        GpuResult phase15Result = m_biomeGpuExecutor->initialize(
+            biomeConfig, depthIR, cache2dResult, m_biomeSearchTree);
+
+        if (phase15Result != GpuResult::Success)
+        {
+          GPU_LOG_ERROR("[SectionGpuExecutor] Failed to initialize Phase 1.5 Biome Executor");
+          m_biomeGpuExecutor.reset();
+        }
+        else
+        {
+          m_biomeGpuExecutor->setRegionCache2DPool(m_regionCache2dPool);
+          m_phase15Initialized = true;
+          GPU_LOG_INFO("[SectionGpuExecutor] Phase 1.5 Biome Executor initialized");
+        }
+      }
 
       // 创建 Phase 3 资源
       GpuResult result = createPhase3Resources();
@@ -4008,6 +3260,8 @@ namespace crust
       // binding 5: CacheAllInCell SSBO (可选)
       // binding 6: TaskBuffer SSBO (扁平化任務列表)
       // binding 7: PrefixSumBuffer SSBO (方塊數量前綴和)
+      // binding 8: AquiferGridBuffer SSBO (Phase 2.5 Aquifer Grid)
+      // binding 9: ColumnInfoBuffer SSBO (共享 RegionSlotParams)
 
       std::vector<VkDescriptorSetLayoutBinding> phase3Set0Bindings = {
           // binding 0: SectionParams UBO (保留)
@@ -4026,6 +3280,10 @@ namespace crust
           {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
           // binding 7: PrefixSumBuffer SSBO (前綴和)
           {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          // binding 8: AquiferGridBuffer SSBO (Phase 2.5)
+          {8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          // binding 9: ColumnInfoBuffer SSBO (共享 RegionSlotParams)
+          {9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
       };
 
       VkDescriptorSetLayoutCreateInfo set0LayoutInfo = {};
@@ -4191,28 +3449,8 @@ namespace crust
       GPU_LOG_INFO("[SectionGpuExecutor] Phase 3 扁平化 SSBO 創建: Task={}KB, PrefixSum={}KB, Indirect={}B",
                    taskSsboSize / 1024, prefixSumSsboSize / 1024, indirectBufferSize);
 
-      // ========================================================================
-      // 创建 Region Params UBO (保留用於兼容 SectionRegionParams)
-      // ========================================================================
-
-      if (useRegionCache)
-      {
-        size_t regionParamsSize = m_blockGenConfig.maxSections * sizeof(SectionRegionParamsGPU);
-
-        GpuResult uboResult = ResourceSystem::instance().createUniformBuffer(
-            regionParamsSize,
-            &m_regionParamsUBO);
-
-        if (uboResult != GpuResult::Success)
-        {
-          GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Region Params UBO");
-          return GpuResult::ErrorBufferAllocationFailed;
-          ;
-        }
-
-        GPU_LOG_INFO("[SectionGpuExecutor] Region Params UBO created: {} KB ({} sections × {} bytes)",
-                     regionParamsSize / 1024, m_blockGenConfig.maxSections, sizeof(SectionRegionParamsGPU));
-      }
+      // 注意: 舊的 Region Params UBO (SectionRegionParamsGPU[]) 已移除
+      // Phase 3 現在使用扁平化 Task 結構 (SectionBlockTask)，其中包含 RegionSlotParams
 
       // ========================================================================
       // 分配 Phase 3 Descriptor Set (只有 Set 0，Set 1 与 Phase 1/2 共享)
@@ -4240,24 +3478,14 @@ namespace crust
       // binding 3: RegionPool SSBO
       // binding 4: Interpolated Cache SSBO
       // binding 5: CacheAllInCell SSBO
+      // binding 8: AquiferGridBuffer SSBO (Phase 2.5)
 
       std::vector<VkWriteDescriptorSet> writes;
       std::vector<VkDescriptorBufferInfo> bufferInfos;
-      bufferInfos.reserve(8);
+      bufferInfos.reserve(9); // bindings 0-8
 
-      // binding 0: SectionParams UBO
-      if (m_regionParamsUBO.isValid())
-      {
-        bufferInfos.push_back({m_regionParamsUBO.buffer, 0, m_regionParamsUBO.size});
-        VkWriteDescriptorSet write = {};
-        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstSet = m_phase3Descriptor;
-        write.dstBinding = 0;
-        write.descriptorCount = 1;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        write.pBufferInfo = &bufferInfos.back();
-        writes.push_back(write);
-      }
+      // 注意: binding 0 (舊的 Region Params UBO) 已移除
+      // Phase 3 現在使用 binding 6 的 Task SSBO (SectionBlockTask)，其中包含 RegionSlotParams
 
       // binding 1: DensityBuffer (来自 Phase 2 的 DensityOutput SSBO)
       if (m_densityOutputSSBO.isValid())
@@ -4378,6 +3606,51 @@ namespace crust
         writes.push_back(write);
       }
 
+      // binding 8: AquiferGridBuffer SSBO (Phase 2.5 Aquifer Grid)
+      if (m_phase25Initialized && m_aquiferGridExecutor && m_aquiferGridExecutor->isInitialized())
+      {
+        const GpuBuffer &aquiferGridSSBO = m_aquiferGridExecutor->getOutputSSBO();
+
+        if (aquiferGridSSBO.isValid())
+        {
+          bufferInfos.push_back({aquiferGridSSBO.buffer, 0, aquiferGridSSBO.size});
+          VkWriteDescriptorSet write = {};
+          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+          write.dstSet = m_phase3Descriptor;
+          write.dstBinding = 8;
+          write.descriptorCount = 1;
+          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+          write.pBufferInfo = &bufferInfos.back();
+          writes.push_back(write);
+          GPU_LOG_DEBUG("[SectionGpuExecutor] Phase 3 binding 8: AquiferGridBuffer ({} KB)",
+                        aquiferGridSSBO.size / 1024);
+        }
+        else
+        {
+          GPU_LOG_WARN("[SectionGpuExecutor] AquiferGrid SSBO not available for Phase 3 binding 8");
+        }
+      }
+      else
+      {
+        GPU_LOG_DEBUG("[SectionGpuExecutor] Phase 2.5 not initialized, skipping AquiferGrid binding");
+      }
+
+      // binding 9: ColumnInfoBuffer SSBO (共享 RegionSlotParams)
+      if (m_columnInfoSSBO.isValid())
+      {
+        bufferInfos.push_back({m_columnInfoSSBO.buffer, 0, m_columnInfoSSBO.size});
+        VkWriteDescriptorSet write = {};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = m_phase3Descriptor;
+        write.dstBinding = 9;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        write.pBufferInfo = &bufferInfos.back();
+        writes.push_back(write);
+        GPU_LOG_DEBUG("[SectionGpuExecutor] Phase 3 binding 9: ColumnInfoBuffer ({} KB)",
+                      m_columnInfoSSBO.size / 1024);
+      }
+
       if (!writes.empty())
       {
         vkUpdateDescriptorSets(device, static_cast<uint32_t>(writes.size()),
@@ -4395,281 +3668,6 @@ namespace crust
 
       return GpuResult::Success;
     }
-
-    // ========================================================================
-    // [DEPRECATED] 舊版非扁平化 Phase 3 執行函數
-    // ========================================================================
-    // 警告: 此函數已廢棄，扁平化版本在 execute() 中實現
-    // Pipeline Layout 已不包含 Push Constants，調用此函數會導致 Vulkan 驗證錯誤
-    GpuResult SectionGpuExecutor::executePhase3BlockGeneration(
-        const ChunkColumnTaskGroup *columns, size_t columnCount,
-        void *outputBuffer, size_t outputOffset)
-    {
-      GPU_LOG_ERROR("[SectionGpuExecutor] executePhase3BlockGeneration() is DEPRECATED! "
-                    "Use the flat architecture in execute() instead.");
-      return GpuResult::ErrorInvalidParameter; // 函數已廢棄，使用無效參數錯誤
-    }
-
-    // ========================================================================
-    // 以下為已廢棄的舊版 Phase 3 執行程式碼，僅供參考
-    // ========================================================================
-#if 0  // DEPRECATED CODE - DO NOT COMPILE
-    GpuResult SectionGpuExecutor::executePhase3BlockGeneration_DEPRECATED(
-        const ChunkColumnTaskGroup *columns, size_t columnCount,
-        void *outputBuffer, size_t outputOffset)
-    {
-      if (!m_enableBlockGeneration || !m_phase3Pipeline || !m_phase3Descriptor)
-      {
-        GPU_LOG_ERROR("[SectionGpuExecutor] Phase 3 not enabled or resources not created");
-        return GpuResult::ErrorNotInitialized;
-      }
-
-      VkDevice device = VulkanCore::instance().getDevice();
-      VmaAllocator allocator = VulkanCore::instance().getVmaAllocator();
-
-      // 计算总 Section 数量
-      size_t totalSections = 0;
-      for (size_t col = 0; col < columnCount; col++)
-      {
-        totalSections += popcount32(columns[col].getReadySectionMask());
-      }
-
-      if (totalSections == 0)
-      {
-        return GpuResult::Success; // 没有需要处理的 Section
-      }
-
-      // Region Cache 模式检查
-      // Phase 3 总是需要 SectionRegionParams UBO (包含 sectionWorldY 等坐标信息)
-      const bool useRegionCache = m_regionPool != nullptr;
-
-      // ========================================================================
-      // Region Cache 模式: 填充 SectionRegionParams UBO
-      // ========================================================================
-      if (useRegionCache && m_regionParamsUBO.isValid())
-      {
-        // Map UBO
-        void *mappedUBO = nullptr;
-        vmaMapMemory(allocator, m_regionParamsUBO.allocation, &mappedUBO);
-        SectionRegionParamsGPU *paramsArray = static_cast<SectionRegionParamsGPU *>(mappedUBO);
-
-        uint32_t sectionIdx = 0;
-        for (size_t col = 0; col < columnCount; col++)
-        {
-          const auto &group = columns[col];
-          uint32_t readyMask = group.getReadySectionMask();
-
-          // 计算当前 Chunk 所涉及的 4 个 Region
-          // Aquifer 采样范围约 32 方块，可能涉及相邻 Region
-          int32_t chunkX = group.chunkX;
-          int32_t chunkZ = group.chunkZ;
-
-          // 计算当前 Chunk 所在 Region
-          RegionPos currentRegion = RegionPos::fromChunk(chunkX, chunkZ);
-
-          // 计算 4 个可能涉及的 Region (2×2 范围)
-          // [0]=当前, [1]=X+1, [2]=Z+1, [3]=X+1,Z+1
-          RegionPos regions[4];
-          regions[0] = currentRegion;
-          regions[1] = {currentRegion.x + 1, currentRegion.z};
-          regions[2] = {currentRegion.x, currentRegion.z + 1};
-          regions[3] = {currentRegion.x + 1, currentRegion.z + 1};
-
-          // 获取 4 个 Region 的 Slot 索引
-          int32_t regionSlots[4];
-          int32_t regionBaseChunks[8];
-          for (int i = 0; i < 4; i++)
-          {
-            uint32_t slot = m_regionPool->getSlot(regions[i]);
-            regionSlots[i] = (slot != REGION_INVALID_SLOT)
-                                 ? static_cast<int32_t>(slot)
-                                 : -1;
-            regionBaseChunks[i * 2] = regions[i].baseChunkX();
-            regionBaseChunks[i * 2 + 1] = regions[i].baseChunkZ();
-          }
-
-          // 为此 Chunk Column 的每个 Section 填充参数
-          for (int secY = 0; secY < SECTIONS_PER_COLUMN; secY++)
-          {
-            if ((readyMask & (1u << secY)) == 0)
-              continue;
-
-            SectionRegionParamsGPU &params = paramsArray[sectionIdx];
-
-            // Section 世界坐标
-            params.sectionWorldX = chunkX * 16;
-            params.sectionWorldY = m_config.minWorldY + secY * 16;
-            params.sectionWorldZ = chunkZ * 16;
-            params.taskType = 0; // TODO: 从任务组获取
-
-            // 世界参数
-            params.seaLevel = m_config.seaLevel;
-            params.minWorldY = m_config.minWorldY;
-            params.maxWorldY = m_config.maxWorldY;
-            params.coarseSurfaceY = 64; // TODO: 从 VE 获取粗粒度表面
-
-            // Chunk 坐标
-            params.currentChunkX = chunkX;
-            params.currentChunkZ = chunkZ;
-            params.sectionIndex = sectionIdx;
-            params.columnSlotIdx = static_cast<uint32_t>(col); // Column 在批次中的索引
-
-            // Region 参数 (同一 Column 共享)
-            std::memcpy(params.regionSlots, regionSlots, sizeof(regionSlots));
-            std::memcpy(params.regionBaseChunks, regionBaseChunks, sizeof(regionBaseChunks));
-
-            sectionIdx++;
-          }
-        }
-
-        vmaUnmapMemory(allocator, m_regionParamsUBO.allocation);
-
-        GPU_LOG_DEBUG("[SectionGpuExecutor] Filled Region Params UBO for %u sections",
-                      sectionIdx);
-      }
-
-      // ========================================================================
-      // 记录 Command Buffer
-      // ========================================================================
-
-      VkCommandBufferBeginInfo beginInfo = {};
-      beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-      beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-
-      vkBeginCommandBuffer(m_commandBuffer, &beginInfo);
-
-      // 绑定 Phase 3 Pipeline 和 Descriptor Sets (Set 0 + Set 1)
-      vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_phase3Pipeline);
-      VkDescriptorSet phase3Sets[] = {m_phase3Descriptor, m_set1Descriptor};
-      vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
-                              m_phase3PipelineLayout, 0, 2, phase3Sets, 0, nullptr);
-
-      // 为每个 Section 发送 Push Constants (只有 sectionIndex) 并 Dispatch
-      uint32_t sectionIdx = 0;
-
-      for (size_t col = 0; col < columnCount; col++)
-      {
-        const auto &group = columns[col];
-        uint32_t readyMask = group.getReadySectionMask();
-
-        for (int secY = 0; secY < SECTIONS_PER_COLUMN; secY++)
-        {
-          if ((readyMask & (1u << secY)) == 0)
-            continue;
-
-          // Push Constants: 只需要 sectionIndex (4 bytes)
-          uint32_t pushSectionIndex = sectionIdx;
-          vkCmdPushConstants(m_commandBuffer, m_phase3PipelineLayout,
-                             VK_SHADER_STAGE_COMPUTE_BIT,
-                             0, sizeof(uint32_t), &pushSectionIndex);
-
-          // 1 个工作组 (256 线程)，每线程处理 16 个方块
-          vkCmdDispatch(m_commandBuffer, 1, 1, 1);
-
-          sectionIdx++;
-        }
-      }
-
-      // ========================================================================
-      // 内存屏障: 确保 Compute Shader 写入完成后再访问
-      // ========================================================================
-
-      VkMemoryBarrier memoryBarrier = {};
-      memoryBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-      memoryBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-      memoryBarrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-
-      vkCmdPipelineBarrier(m_commandBuffer,
-                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                           VK_PIPELINE_STAGE_HOST_BIT,
-                           0, 1, &memoryBarrier, 0, nullptr, 0, nullptr);
-
-      vkEndCommandBuffer(m_commandBuffer);
-
-      // ========================================================================
-      // 提交并等待
-      // ========================================================================
-
-      VkSubmitInfo submitInfo = {};
-      submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-      submitInfo.commandBufferCount = 1;
-      submitInfo.pCommandBuffers = &m_commandBuffer;
-
-      vkResetFences(device, 1, &m_fence);
-
-      VkQueue computeQueue = VulkanCore::instance().getComputeQueue();
-      vkQueueSubmit(computeQueue, 1, &submitInfo, m_fence);
-      vkWaitForFences(device, 1, &m_fence, VK_TRUE, UINT64_MAX);
-
-      // ========================================================================
-      // 复制到 outputBuffer (Block SSBO → SectionData.blocks[])
-      // ========================================================================
-
-      if (outputBuffer != nullptr)
-      {
-        auto &core = VulkanCore::instance();
-        VmaAllocator allocator = core.getVmaAllocator();
-
-        // Map Block Output SSBO
-        void *mappedBlocks = nullptr;
-        vmaMapMemory(allocator, m_blockOutputSSBO.allocation, &mappedBlocks);
-
-        // GPU 输出的是 uint32_t (避免 16-bit storage 扩展要求)
-        const uint32_t *gpuBlocks = static_cast<const uint32_t *>(mappedBlocks);
-        uint8_t *outData = static_cast<uint8_t *>(outputBuffer) + outputOffset;
-
-        // 遍历每个 Section，复制 blocks[] 到对应的 SectionData
-        // SectionData 布局: Header (128 bytes) + blocks[4096] (8192 bytes) + ...
-        // GPU 布局: [sectionIdx * 4096 + blockIdx] 为 uint32
-        // 需要转换为 uint16 并复制
-
-        constexpr size_t SECTION_DATA_SIZE = 12416; // SectionData 总大小
-        constexpr size_t BLOCKS_OFFSET = 128;       // Header 大小
-
-        uint32_t outputSectionIdx = 0;
-        for (size_t col = 0; col < columnCount; col++)
-        {
-          const auto &group = columns[col];
-          uint32_t readyMask = group.getReadySectionMask();
-
-          for (int secY = 0; secY < SECTIONS_PER_COLUMN; secY++)
-          {
-            if ((readyMask & (1u << secY)) == 0)
-              continue;
-
-            // GPU SSBO 偏移: sectionIdx * 2048 (打包模式: 每个 uint32 存 2 个 block ID)
-            // 4096 个 block IDs / 2 = 2048 个 uint32
-            const uint32_t *srcBlocks = gpuBlocks + outputSectionIdx * 2048;
-
-            // OutputBuffer 偏移: sectionIdx * SECTION_DATA_SIZE + BLOCKS_OFFSET
-            uint8_t *dstSection = outData + outputSectionIdx * SECTION_DATA_SIZE;
-            uint16_t *dstBlocks = reinterpret_cast<uint16_t *>(dstSection + BLOCKS_OFFSET);
-
-            // 解包 2048 个 uint32 到 4096 个 uint16 block IDs
-            // 每个 uint32 包含 2 个 16-bit block ID: low 16 bits + high 16 bits
-            for (size_t i = 0; i < 2048; i++)
-            {
-              uint32_t packed = srcBlocks[i];
-              dstBlocks[i * 2] = static_cast<uint16_t>(packed & 0xFFFF);             // low 16 bits
-              dstBlocks[i * 2 + 1] = static_cast<uint16_t>((packed >> 16) & 0xFFFF); // high 16 bits
-            }
-
-            outputSectionIdx++;
-          }
-        }
-
-        vmaUnmapMemory(allocator, m_blockOutputSSBO.allocation);
-
-        GPU_LOG_DEBUG("[SectionGpuExecutor] Copied %u sections to output buffer",
-                      outputSectionIdx);
-      }
-
-      GPU_LOG_DEBUG("[SectionGpuExecutor] Phase 3 block generation: %zu sections completed",
-                    totalSections);
-
-      return GpuResult::Success;
-    }
-#endif // DEPRECATED CODE - DO NOT COMPILE
 
 #endif // CRUST_USE_VULKAN
 

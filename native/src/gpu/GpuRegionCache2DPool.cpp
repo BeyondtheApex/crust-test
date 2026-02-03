@@ -46,19 +46,28 @@ namespace crust
         m_freeSlots.push_back(i - 1);
       }
 
-      // 创建 GPU Buffer (Host Visible, 持久映射)
+      // 创建 GPU Buffer
       VkDeviceSize bufferSize = static_cast<VkDeviceSize>(capacity) * m_slotSize;
 
       VkBufferCreateInfo bufferInfo = {};
       bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
       bufferInfo.size = bufferSize;
-      bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+      bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
       bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
       VmaAllocationCreateInfo allocInfo = {};
+
+#if CRUST_GPU_DEBUG_READBACK
+      // Debug 模式: Host Visible + 持久映射，便於 CPU 讀回調試
       allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
       allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
                         VMA_ALLOCATION_CREATE_MAPPED_BIT;
+#else
+      // Production 模式: GPU Only，性能最優
+      // 注意: CPU 端的 slot 初始化需要使用 vkCmdUpdateBuffer
+      allocInfo.usage = VMA_MEMORY_USAGE_GPU_ONLY;
+      allocInfo.flags = 0;
+#endif
 
       VmaAllocationInfo resultInfo;
       VkResult result = vmaCreateBuffer(
@@ -75,15 +84,25 @@ namespace crust
         return false;
       }
 
+#if CRUST_GPU_DEBUG_READBACK
       m_mappedData = resultInfo.pMappedData;
       if (!m_mappedData)
       {
-        GPU_LOG_ERROR("[RegionCache2DPool] Failed to get mapped pointer");
+        GPU_LOG_ERROR("[RegionCache2DPool] Failed to get mapped pointer (debug mode)");
         shutdown();
         return false;
       }
-
       std::memset(m_mappedData, 0, bufferSize);
+#else
+      // Production 模式: 使用 GPU 命令初始化 buffer
+      m_mappedData = nullptr;
+      if (!initializeBufferGpu(bufferSize))
+      {
+        GPU_LOG_ERROR("[RegionCache2DPool] Failed to initialize buffer via GPU");
+        shutdown();
+        return false;
+      }
+#endif
 
       m_initialized = true;
       GPU_LOG_INFO("[RegionCache2DPool] Initialized: {} slots × {} bytes/slot (8+{} noises), total {:.2f} MB",
@@ -116,6 +135,90 @@ namespace crust
       m_initialized = false;
       GPU_LOG_INFO("[RegionCache2DPool] Shutdown complete");
     }
+
+#if !CRUST_GPU_DEBUG_READBACK
+    bool GpuRegionCache2DPool::initializeBufferGpu(VkDeviceSize bufferSize)
+    {
+      // 創建臨時 Command Pool
+      VkCommandPool cmdPool = VK_NULL_HANDLE;
+      auto poolResult = VulkanCore::instance().createComputeCommandPool(
+          VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, &cmdPool);
+      if (poolResult != GpuResult::Success)
+      {
+        GPU_LOG_ERROR("[RegionCache2DPool] Failed to create command pool for initialization");
+        return false;
+      }
+
+      // 分配 Command Buffer
+      VkCommandBufferAllocateInfo cmdAllocInfo = {};
+      cmdAllocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+      cmdAllocInfo.commandPool = cmdPool;
+      cmdAllocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+      cmdAllocInfo.commandBufferCount = 1;
+
+      VkCommandBuffer cmdBuffer = VK_NULL_HANDLE;
+      VkResult result = vkAllocateCommandBuffers(
+          VulkanCore::instance().getDevice(), &cmdAllocInfo, &cmdBuffer);
+      if (result != VK_SUCCESS)
+      {
+        GPU_LOG_ERROR("[RegionCache2DPool] Failed to allocate command buffer");
+        VulkanCore::instance().destroyCommandPool(cmdPool);
+        return false;
+      }
+
+      // 開始錄製命令
+      VkCommandBufferBeginInfo beginInfo = {};
+      beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+      beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+      vkBeginCommandBuffer(cmdBuffer, &beginInfo);
+
+      // 使用 vkCmdFillBuffer 將整個 buffer 填充為 SKIP_SAMPLING_Y_UNCOMPUTED
+      // 對於 Cache2D 區域：Phase 1 Interp 會覆蓋這些值，所以初始值無關緊要
+      // 對於 SurfaceHeight 區域：Phase 1 Interp 會計算並寫入
+      // 對於 SkipSamplingY 區域：UNCOMPUTED 是正確的初始值，Phase 3 懶惰計算
+      vkCmdFillBuffer(cmdBuffer, m_buffer, 0, bufferSize,
+                      static_cast<uint32_t>(SKIP_SAMPLING_Y_UNCOMPUTED));
+
+      // 結束錄製
+      vkEndCommandBuffer(cmdBuffer);
+
+      // 創建 Fence 用於同步
+      VkFence fence = VK_NULL_HANDLE;
+      auto fenceResult = VulkanCore::instance().createFence(false, &fence);
+      if (fenceResult != GpuResult::Success)
+      {
+        GPU_LOG_ERROR("[RegionCache2DPool] Failed to create fence");
+        VulkanCore::instance().destroyCommandPool(cmdPool);
+        return false;
+      }
+
+      // 提交命令
+      VkSubmitInfo submitInfo = {};
+      submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+      submitInfo.commandBufferCount = 1;
+      submitInfo.pCommandBuffers = &cmdBuffer;
+
+      result = vkQueueSubmit(VulkanCore::instance().getComputeQueue(), 1, &submitInfo, fence);
+      if (result != VK_SUCCESS)
+      {
+        GPU_LOG_ERROR("[RegionCache2DPool] Failed to submit initialization commands");
+        vkDestroyFence(VulkanCore::instance().getDevice(), fence, nullptr);
+        VulkanCore::instance().destroyCommandPool(cmdPool);
+        return false;
+      }
+
+      // 等待完成
+      VulkanCore::instance().waitForFence(fence);
+
+      // 清理臨時資源
+      vkDestroyFence(VulkanCore::instance().getDevice(), fence, nullptr);
+      VulkanCore::instance().destroyCommandPool(cmdPool);
+
+      GPU_LOG_INFO("[RegionCache2DPool] GPU buffer initialization complete ({:.2f} MB)",
+                   bufferSize / (1024.0 * 1024.0));
+      return true;
+    }
+#endif
 
     // ============================================================================
     // 槽位管理
@@ -250,21 +353,66 @@ namespace crust
 
     void GpuRegionCache2DPool::initSlotSkipSamplingY(uint32_t slot)
     {
-      if (!m_initialized || slot >= m_capacity || !m_mappedData)
+      if (!m_initialized || slot >= m_capacity)
       {
         return;
       }
 
-      // 获取 skipSamplingAboveY 数组在 Slot 内的起始地址
+#if CRUST_GPU_DEBUG_READBACK
+      // Debug 模式: CPU 端直接初始化
+      if (!m_mappedData)
+      {
+        return;
+      }
       char *slotBase = static_cast<char *>(m_mappedData) + slot * m_slotSize;
       int32_t *skipYArray = reinterpret_cast<int32_t *>(slotBase + getSkipSamplingYOffset());
-
-      // 将所有 16 个值设为 UNCOMPUTED
       for (uint32_t i = 0; i < SKIP_SAMPLING_Y_PER_REGION; ++i)
       {
         skipYArray[i] = SKIP_SAMPLING_Y_UNCOMPUTED;
       }
+#else
+      // Production 模式: 添加到待初始化列表，稍後批量 GPU 初始化
+      m_pendingInitSlots.push_back(slot);
+#endif
     }
+
+#if !CRUST_GPU_DEBUG_READBACK
+    void GpuRegionCache2DPool::flushPendingSkipSamplingYInit(VkCommandBuffer cmdBuffer)
+    {
+      if (m_pendingInitSlots.empty())
+      {
+        return;
+      }
+
+      // 對每個待初始化的 slot，使用 vkCmdFillBuffer 填充 SkipSamplingY 區域
+      const size_t skipYOffset = getSkipSamplingYOffset();
+      const VkDeviceSize skipYSize = SKIP_SAMPLING_Y_PER_REGION * sizeof(int32_t); // 16 * 4 = 64 bytes
+
+      for (uint32_t slot : m_pendingInitSlots)
+      {
+        VkDeviceSize slotBaseOffset = static_cast<VkDeviceSize>(slot) * m_slotSize;
+        VkDeviceSize fillOffset = slotBaseOffset + skipYOffset;
+
+        vkCmdFillBuffer(cmdBuffer, m_buffer, fillOffset, skipYSize,
+                        static_cast<uint32_t>(SKIP_SAMPLING_Y_UNCOMPUTED));
+      }
+
+      // 添加 memory barrier 確保後續 shader 讀取到初始化後的值
+      VkMemoryBarrier barrier = {};
+      barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+      barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+
+      vkCmdPipelineBarrier(cmdBuffer,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                           0, 1, &barrier, 0, nullptr, 0, nullptr);
+
+      GPU_LOG_DEBUG("[RegionCache2DPool] Flushed {} pending SkipSamplingY inits",
+                    m_pendingInitSlots.size());
+      m_pendingInitSlots.clear();
+    }
+#endif
 
     int32_t GpuRegionCache2DPool::getChunkSkipSamplingY(uint32_t slot, int32_t localX, int32_t localZ) const
     {

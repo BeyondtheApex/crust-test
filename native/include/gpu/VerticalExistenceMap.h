@@ -115,15 +115,16 @@ namespace crust
 
     /**
      * @struct Cache2DGrid
-     * @brief 2D 噪声采样网格缓存 (1104 bytes, alignas(16))
+     * @brief 2D 噪声采样网格缓存 (704 bytes, alignas(16))
      *
-     * 存储 VE 阶段预计算的 11 个 2D 噪声,每个噪声 5×5=25 个采样点。
+     * 存储 VE 阶段预计算的 11 个 2D 噪声,每个噪声 4×4=16 个采样点。
      * 同一列的所有 Section 共享此缓存,避免重复计算。
      *
      * 采样网格对应 density 采样点 (cellWidth=4):
-     * - X: 5 个点 (0, 4, 8, 12, 16)
-     * - Z: 5 个点 (0, 4, 8, 12, 16)
-     * - 总计: 25 个 2D 采样点
+     * - X: 4 个点 (0, 4, 8, 12)
+     * - Z: 4 个点 (0, 4, 8, 12)
+     * - 总计: 16 个 2D 采样点
+     * - block 16 需要读取相邻 Chunk 的 point 0
      *
      * 噪声类型:
      * - 0-6: 标准 Overworld 噪声 (7 个)
@@ -133,10 +134,10 @@ namespace crust
      */
     struct alignas(16) Cache2DGrid
     {
-      /// 采样点数量 (5×5)
-      static constexpr uint32_t POINTS_X = 5;
-      static constexpr uint32_t POINTS_Z = 5;
-      static constexpr uint32_t POINTS_2D = POINTS_X * POINTS_Z; // 25
+      /// 采样点数量 (4×4)
+      static constexpr uint32_t POINTS_X = 4;
+      static constexpr uint32_t POINTS_Z = 4;
+      static constexpr uint32_t POINTS_2D = POINTS_X * POINTS_Z; // 16
 
       /// 噪声类型数量
       static constexpr uint32_t NUM_STANDARD_NOISES = 7;                             ///< 标准噪声数量
@@ -144,7 +145,7 @@ namespace crust
       static constexpr uint32_t NUM_NOISES = NUM_STANDARD_NOISES + NUM_LARGE_NOISES; // 11
 
       /// 总数据大小 (bytes)
-      static constexpr size_t DATA_SIZE = NUM_NOISES * POINTS_2D * sizeof(float); // 1100
+      static constexpr size_t DATA_SIZE = NUM_NOISES * POINTS_2D * sizeof(float); // 704
 
       /// 噪声类型索引
       enum NoiseIndex : uint32_t
@@ -204,7 +205,7 @@ namespace crust
       }
     };
 
-    static_assert(sizeof(Cache2DGrid) == 1104, "Cache2DGrid must be 1104 bytes (11 noises × 25 points × 4 bytes, aligned to 16)");
+    static_assert(sizeof(Cache2DGrid) == 704, "Cache2DGrid must be 704 bytes (11 noises × 16 points × 4 bytes, aligned to 16)");
 
     // ============================================================================
     // 完整的垂直存在性数据 (每 Chunk)
@@ -216,25 +217,31 @@ namespace crust
      *
      * VE 阶段输出,包含:
      * - 轻量化 VE 结果 (表面信息等)
-     * - 2D 噪声缓存 (7 种噪声 × 25 采样点)
+     * - 2D 噪声缓存 (11 种噪声 × 16 采样点)
      *
      * 数据流: VE(GPU) → VerticalExistenceData → ChunkColumn → Section 生成
      *
-     * 大小: 1184 bytes (16 + 1100 + 8 对齐到 64)
+     * 内存布局 (768 bytes, alignas(64)):
+     * - offset 0: LightweightVEResult (8 bytes)
+     * - offset 8: padding to 16 (8 bytes)
+     * - offset 16: Cache2DGrid (704 bytes = 11 * 16 * 4)
+     * - offset 720: computed (1 byte)
+     * - offset 721: _padding (47 bytes)
+     * - total: 768 bytes (aligned to 64)
      */
     struct alignas(64) VerticalExistenceData
     {
-      /// 轻量化 VE 结果 (16 bytes) - 表面信息
+      /// 轻量化 VE 结果 (8 bytes) - 表面信息
       LightweightVEResult lightweightResult;
 
-      /// 2D 噪声缓存 (1104 bytes) - 预计算的 11 种 2D 噪声 (7 标准 + 4 Large Biomes)
+      /// 2D 噪声缓存 (704 bytes) - 预计算的 11 种 2D 噪声 (7 标准 + 4 Large Biomes)
       Cache2DGrid cache2dGrid;
 
       /// 是否已计算
       bool computed = false;
 
-      /// 填充到 64 字节边界 (16 + 1104 + 1 = 1121, 对齐到 1152)
-      uint8_t _padding[31];
+      /// 填充到 64 字节边界 (8 + 8(pad) + 704 + 1 = 721, 对齐到 768 需要 47 bytes)
+      uint8_t _padding[47];
 
       /// 清空所有数据
       void clear()
@@ -245,7 +252,7 @@ namespace crust
       }
     };
 
-    static_assert(sizeof(VerticalExistenceData) == 1152, "VerticalExistenceData should be 1152 bytes");
+    static_assert(sizeof(VerticalExistenceData) == 768, "VerticalExistenceData should be 768 bytes");
 
   } // namespace gpu
 } // namespace crust

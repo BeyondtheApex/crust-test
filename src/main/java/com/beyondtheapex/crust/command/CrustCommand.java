@@ -7,8 +7,10 @@ import com.beyondtheapex.crust.native_bridge.CrustStats;
 import com.beyondtheapex.crust.native_bridge.CrustSection;
 import com.beyondtheapex.crust.native_bridge.CrustMemory;
 import com.beyondtheapex.crust.native_bridge.DensityIRValidator;
+import com.beyondtheapex.crust.benchmark.BiomeNoiseBenchmark;
 import com.beyondtheapex.crust.api.ICrustSection;
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import net.minecraft.commands.CommandSourceStack;
@@ -89,6 +91,22 @@ public class CrustCommand {
                     .executes(CrustCommand::validateBiome))
                 .then(Commands.literal("export")
                     .executes(CrustCommand::exportEverything))
+                .then(Commands.literal("benchmark")
+                    .executes(ctx -> runBenchmark(ctx, 4, 3, false))
+                    .then(Commands.argument("radius", IntegerArgumentType.integer(1, 128))
+                        .executes(ctx -> runBenchmark(ctx, IntegerArgumentType.getInteger(ctx, "radius"), 3, false))
+                        .then(Commands.argument("iterations", IntegerArgumentType.integer(1, 100))
+                            .executes(ctx -> runBenchmark(ctx, 
+                                IntegerArgumentType.getInteger(ctx, "radius"),
+                                IntegerArgumentType.getInteger(ctx, "iterations"), false)))))
+                .then(Commands.literal("benchmark_parallel")
+                    .executes(ctx -> runBenchmark(ctx, 4, 3, true))
+                    .then(Commands.argument("radius", IntegerArgumentType.integer(1, 128))
+                        .executes(ctx -> runBenchmark(ctx, IntegerArgumentType.getInteger(ctx, "radius"), 3, true))
+                        .then(Commands.argument("iterations", IntegerArgumentType.integer(1, 100))
+                            .executes(ctx -> runBenchmark(ctx, 
+                                IntegerArgumentType.getInteger(ctx, "radius"),
+                                IntegerArgumentType.getInteger(ctx, "iterations"), true)))))
         );
         
         Crust.LOGGER.info("[Crust] Commands registered");
@@ -847,6 +865,100 @@ public class CrustCommand {
         } catch (Exception e) {
             source.sendSystemMessage(Component.literal("§c[Crust] Biome 验证出错: " + e.getMessage()));
             Crust.LOGGER.error("Biome climate validation error", e);
+            return 0;
+        }
+    }
+    
+    /**
+     * /crust benchmark [radius] [iterations] - 基准测试 BIOMES + NOISE 阶段 (单线程)
+     * /crust benchmark_parallel [radius] [iterations] - 基准测试 BIOMES + NOISE 阶段 (并行，模拟游戏)
+     * 
+     * 测试当前世界的原版地形生成吞吐量
+     * - radius: 区块半径 (1-128)，默认 4
+     * - iterations: 迭代次数 (1-100)，默认 3
+     * - parallel: 是否使用并行模式 (模拟游戏的 Util.backgroundExecutor + 节流)
+     */
+    private static int runBenchmark(CommandContext<CommandSourceStack> context, int radius, int iterations, boolean parallel) {
+        CommandSourceStack source = context.getSource();
+        
+        if (!(source.getEntity() instanceof ServerPlayer player)) {
+            source.sendSystemMessage(Component.literal("§c[Crust] 需要玩家执行此命令"));
+            return 0;
+        }
+        
+        ServerLevel level = (ServerLevel) player.level();
+        BlockPos playerPos = player.blockPosition();
+        int centerChunkX = playerPos.getX() >> 4;
+        int centerChunkZ = playerPos.getZ() >> 4;
+        
+        int totalChunks = (2 * radius + 1) * (2 * radius + 1);
+        
+        String modeStr = parallel ? "并行 (模拟游戏)" : "单线程";
+        source.sendSystemMessage(Component.literal("§e[Crust] 开始 BIOMES + NOISE 基准测试 (" + modeStr + ")..."));
+        source.sendSystemMessage(Component.literal(String.format(
+            "§7[Crust] 中心: (%d, %d), 半径: %d chunks, 共 %d chunks",
+            centerChunkX, centerChunkZ, radius, totalChunks)));
+        source.sendSystemMessage(Component.literal(String.format(
+            "§7[Crust] 迭代次数: %d", iterations)));
+        if (parallel) {
+            source.sendSystemMessage(Component.literal("§7[Crust] 并行配置: maxConcurrency=4, executor=Util.backgroundExecutor"));
+        }
+        
+        try {
+            BiomeNoiseBenchmark benchmark = new BiomeNoiseBenchmark(
+                level, centerChunkX, centerChunkZ, radius, iterations);
+            
+            BiomeNoiseBenchmark.BenchmarkResult result = parallel ? benchmark.runParallel() : benchmark.run();
+            
+            // 显示结果
+            source.sendSystemMessage(Component.literal(""));
+            source.sendSystemMessage(Component.literal("§6===== BIOMES + NOISE 基准测试结果 (" + modeStr + ") ====="));
+            source.sendSystemMessage(Component.literal(String.format(
+                "§7总区块数: %d, 迭代次数: %d", result.totalChunks, result.iterations)));
+            
+            if (parallel && result.isParallel) {
+                source.sendSystemMessage(Component.literal(String.format(
+                    "§7并行配置: maxConcurrency=%d, workerThreads=%d", 
+                    result.maxConcurrency, result.workerThreads)));
+                source.sendSystemMessage(Component.literal(""));
+                
+                // 并行特有指标
+                source.sendSystemMessage(Component.literal("§e--- 并行执行 (Wall Time) ---"));
+                source.sendSystemMessage(Component.literal(String.format(
+                    "§a总 Wall Time: %.2f ms", result.totalWallTimeMs)));
+                source.sendSystemMessage(Component.literal(String.format(
+                    "§a实际吞吐量: §b%.2f chunks/s", result.effectiveChunksPerSec)));
+            }
+            
+            source.sendSystemMessage(Component.literal(""));
+            
+            // Biome 采样结果
+            String biomeLabel = parallel ? "Biome 采样 (单线程等效总和)" : "Biome 采样";
+            source.sendSystemMessage(Component.literal("§e--- " + biomeLabel + " ---"));
+            source.sendSystemMessage(Component.literal(String.format(
+                "§a总时间: %.2f ms", result.biomeTimeMs)));
+            source.sendSystemMessage(Component.literal(String.format(
+                "§a单线程等效吞吐量: %.2f chunks/s", result.biomeChunksPerSec)));
+            
+            source.sendSystemMessage(Component.literal(""));
+            
+            // Block 生成结果
+            String blockLabel = parallel ? "Block 生成 (单线程等效总和)" : "Block 生成";
+            source.sendSystemMessage(Component.literal("§e--- " + blockLabel + " ---"));
+            source.sendSystemMessage(Component.literal(String.format(
+                "§a总时间: %.2f ms", result.blockTimeMs)));
+            source.sendSystemMessage(Component.literal(String.format(
+                "§a单线程等效吞吐量: %.2f chunks/s", result.blockChunksPerSec)));
+            
+            source.sendSystemMessage(Component.literal(""));
+            source.sendSystemMessage(Component.literal(String.format(
+                "§6数据已导出到: %s", result.exportPath)));
+            
+            return 1;
+            
+        } catch (Exception e) {
+            source.sendSystemMessage(Component.literal("§c[Crust] 基准测试出错: " + e.getMessage()));
+            Crust.LOGGER.error("Benchmark error", e);
             return 0;
         }
     }

@@ -266,35 +266,6 @@ namespace crust
       // ========================================================================
 
       /**
-       * 录制 VE 计算命令到指定的 Command Buffer
-       *
-       * 使用外部提供的输出 Buffer，适合 Ring Buffer 场景。
-       * 不会提交或等待，由调用者管理同步。
-       *
-       * @param commandBuffer 要录制的 Command Buffer
-       * @param outputBuffer 输出 Buffer (Host Visible)
-       * @param outputOffset 输出 Buffer 的偏移
-       * @param completionBuffer 完成标记 Buffer (可选)
-       * @param completionOffset 完成标记偏移 (in bytes)
-       * @param chunkCoords Chunk 坐标数组 (x, z 交替)
-       * @param cache2dSlots Cache2D Pool slot 数组 (可选，nullptr = 不使用)
-       * @param chunkCount Chunk 数量
-       * @return 操作结果
-       *
-       * @deprecated 使用 executeClassify() 代替，此方法使用旧的单 Chunk 模式
-       */
-      [[deprecated("Use executeClassify() instead")]]
-      GpuResult recordCommands(
-          VkCommandBuffer commandBuffer,
-          VkBuffer outputBuffer,
-          VkDeviceSize outputOffset,
-          VkBuffer completionBuffer,
-          VkDeviceSize completionOffset,
-          const int32_t *chunkCoords,
-          const int32_t *cache2dSlots,
-          size_t chunkCount);
-
-      /**
        * 获取分类 Pipeline
        */
       VkPipeline getClassifyPipeline() const { return m_classifyPipeline; }
@@ -335,15 +306,9 @@ namespace crust
       GpuResult createCommandResources();
 
       /**
-       * 合并所有 VE IR 的噪声数据到一个统一的 IR
-       * 返回的 IR 包含所有噪声数据，用于 Shader 编译
-       * 后备方法: 仅合并 VE IR
-       */
-      std::unique_ptr<generator::DensityIR> createMergedNoiseIR();
-
-      /**
        * 从 IRSet 合并所有 IR 的噪声数据
        * 使用分析器设置的 m_irSet，合并所有相关 IR
+       * 必须先调用 setCacheAnalysis()
        */
       std::unique_ptr<generator::DensityIR> createMergedNoiseIRFromAnalysis();
 

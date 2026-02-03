@@ -254,24 +254,22 @@ namespace crust
       GpuResult result;
 
       // 1. 创建合并 IR (需要在 Shader 编译之前)
-      // 优先使用分析器创建的合并 IR (包含所有 IR 的噪声数据)
-      if (m_cache2dAnalysis)
+      // 必须先调用 setCacheAnalysis() 设置分析结果
+      if (!m_cache2dAnalysis)
       {
-        // 从 IRSet 创建合并 IR
-        m_mergedNoiseIR = createMergedNoiseIRFromAnalysis();
+        GPU_LOG_ERROR("[VE] setCacheAnalysis() must be called before initialize()");
+        return GpuResult::ErrorInvalidParameter;
+      }
 
-        // 复制噪声偏移量
-        for (int i = 0; i < IR_COUNT && i < static_cast<int>(IRType::COUNT); ++i)
-        {
-          m_veIRNoiseOffsets[i] = m_cache2dAnalysis->irNoiseOffsets[i];
-        }
-        GPU_LOG_INFO("[VE] Using noise offsets from IRCacheAnalyzer");
-      }
-      else
+      // 从 IRSet 创建合并 IR
+      m_mergedNoiseIR = createMergedNoiseIRFromAnalysis();
+
+      // 复制噪声偏移量
+      for (int i = 0; i < IR_COUNT && i < static_cast<int>(IRType::COUNT); ++i)
       {
-        // 后备: 使用本地合并 (仅 VE IR)
-        m_mergedNoiseIR = createMergedNoiseIR();
+        m_veIRNoiseOffsets[i] = m_cache2dAnalysis->irNoiseOffsets[i];
       }
+      GPU_LOG_INFO("[VE] Using noise offsets from IRCacheAnalyzer");
 
       if (!m_mergedNoiseIR)
       {
@@ -461,80 +459,8 @@ namespace crust
     }
 
     // ============================================================================
-    // 合并多个 IR 的噪声数据
+    // 合并多个 IR 的噪声数据 (使用 IRCacheAnalyzer 的分析结果)
     // ============================================================================
-
-    std::unique_ptr<DensityIR> VerticalExistenceGpuExecutor::createMergedNoiseIR()
-    {
-      auto mergedIR = std::make_unique<DensityIR>();
-
-      // 遍历所有 VE IR，合并噪声数据
-      // 策略：
-      // 1. 收集所有 NormalNoiseData，去重合并
-      // 2. 收集所有 BlendedNoiseData
-      // 3. 收集所有 SplineData
-      // 等等
-
-      // 对于大多数情况，VE 函数引用的噪声是相同的
-      // 我们按顺序合并，记录每个 IR 对噪声索引的偏移
-
-      for (int i = 0; i < IR_COUNT; ++i)
-      {
-        const DensityIR *ir = m_veIRs[i];
-        if (!ir)
-        {
-          m_veIRNoiseOffsets[i] = 0; // 无 IR 时偏移为 0
-          continue;
-        }
-
-        // 记录当前 IR 的噪声偏移量 (在合并数据中的起始位置)
-        m_veIRNoiseOffsets[i] = static_cast<uint32_t>(mergedIR->noiseData.size());
-
-        // 合并 NormalNoiseData
-        // 简化策略：直接追加（可能有重复，但保证正确）
-        for (const auto &noise : ir->noiseData)
-        {
-          mergedIR->noiseData.push_back(noise);
-        }
-
-        // 合并 BlendedNoiseData
-        for (const auto &blended : ir->blendedNoiseData)
-        {
-          mergedIR->blendedNoiseData.push_back(blended);
-        }
-
-        // 合并 EndIslandData
-        for (const auto &endIsland : ir->endIslandData)
-        {
-          mergedIR->endIslandData.push_back(endIsland);
-        }
-
-        // 合并 PerlinSimplexData
-        for (const auto &perlinSimplex : ir->perlinSimplexData)
-        {
-          mergedIR->perlinSimplexData.push_back(perlinSimplex);
-        }
-
-        // 合并 Spline 数据
-        for (const auto &spline : ir->splines)
-        {
-          mergedIR->splines.push_back(spline);
-        }
-
-        GPU_LOG_DEBUG("[VerticalExistenceGpuExecutor] 合并 IR %d: noiseOffset=%u, noise=%zu, blended=%zu, splines=%zu",
-                      i, m_veIRNoiseOffsets[i], ir->noiseData.size(), ir->blendedNoiseData.size(), ir->splines.size());
-      }
-
-      GPU_LOG_INFO("[VerticalExistenceGpuExecutor] 合并 IR 完成: "
-                   "noise=%zu, blended=%zu, endIsland=%zu, perlinSimplex=%zu, splines=%zu",
-                   mergedIR->noiseData.size(),
-                   mergedIR->blendedNoiseData.size(),
-                   mergedIR->endIslandData.size(),
-                   mergedIR->perlinSimplexData.size(),
-                   mergedIR->splines.size());
-
-      return mergedIR;
-    }
 
     std::unique_ptr<DensityIR> VerticalExistenceGpuExecutor::createMergedNoiseIRFromAnalysis()
     {
@@ -743,8 +669,7 @@ namespace crust
                    noiseData.size(), splineData.size(), blendedData.size(),
                    endIslandData.size(), perlinData.size());
 
-      // 占位 buffer 逻辑已移除，现在所有 buffer 都正确创建
-      // 以下是原有的占位逻辑兼容检查
+      // 验证所有 Buffer 都已正确创建
       GpuBuffer *buffers[] = {
           &m_noiseDataSSBO, &m_splineDataSSBO, &m_blendedNoiseSSBO,
           &m_endIslandSSBO, &m_perlinSimplexSSBO};
@@ -940,7 +865,7 @@ namespace crust
       ss << "// ========================================\n";
       ss << "// Region VE Shader (並行模式)\n";
       ss << "// 每个 workgroup 处理一个 Region (4×4 = 16 Chunks)\n";
-      ss << "// 256 线程并行: 每线程处理 1 个 Surface 采样点 + ~1-2 个 Cache2D 采样点\n";
+      ss << "// 256 线程并行: 每线程处理 1 个 Cache2D 采样点\n";
       ss << "// gl_WorkGroupID.x = region index\n";
       ss << "// gl_LocalInvocationID.x = thread ID (0-255)\n";
       ss << "// 支持 7 标准噪声 + " << customCache2DCount << " 自定义噪声\n";
@@ -976,16 +901,18 @@ namespace crust
 
       // Cache2D 常量 - 与 GpuRegionCache2DPool 布局保持一致
       // 使用 11 个内置噪声 (7 标准 + 4 Large Biomes) + 自定义噪声
+      // 4×4 = 16 采样点/Chunk (对应 block 0, 4, 8, 12)
       constexpr uint32_t BUILTIN_NOISE_COUNT = 11; // REGION_CACHE2D_BUILTIN_NOISE_COUNT
+      constexpr uint32_t POINTS_PER_CHUNK = 16;    // 4×4 采样点
       uint32_t totalNoiseCount = BUILTIN_NOISE_COUNT + customCache2DCount;
-      uint32_t cache2dFloatsPerChunk = totalNoiseCount * 25;                                  // (11+N) × 25 per Chunk
+      uint32_t cache2dFloatsPerChunk = totalNoiseCount * POINTS_PER_CHUNK;                    // (11+N) × 16 per Chunk
       uint32_t cache2dFloatsPerRegion = cache2dFloatsPerChunk * VE_CHUNKS_PER_REGION;         // × 16 Chunks
       uint32_t surfaceHeightsPerRegion = VE_SURFACE_HEIGHTS_PER_CHUNK * VE_CHUNKS_PER_REGION; // 16 × 16 = 256
 
       ss << "// Cache2D 常量 (与 GpuRegionCache2DPool 布局匹配)\n";
-      ss << "const uint CACHE2D_POINTS_X = 5u;\n";
-      ss << "const uint CACHE2D_POINTS_Z = 5u;\n";
-      ss << "const uint CACHE2D_POINTS_2D = 25u;\n";
+      ss << "const uint CACHE2D_POINTS_X = 4u;\n";
+      ss << "const uint CACHE2D_POINTS_Z = 4u;\n";
+      ss << "const uint CACHE2D_POINTS_2D = 16u;\n";
       ss << "const uint CACHE2D_NUM_STANDARD_NOISES = 7u;  // 标准噪声数量 (回读到 CPU, 索引 0-6)\n";
       ss << "const uint CACHE2D_NUM_LARGE_NOISES = 4u;     // Large Biomes 噪声数量 (索引 7-10, 当前不计算但保留空间)\n";
       ss << "const uint CACHE2D_NUM_BUILTIN_NOISES = 11u;  // 内置噪声总数 (7 + 4)\n";
@@ -1024,7 +951,7 @@ namespace crust
       ss << "    int surfaceSectionY;    // 表面 Section Y\n";
       ss << "    uint flags;             // 标志位\n";
       ss << "    uint _pad0;             // 填充到 16 bytes\n";
-      ss << "    float cache2dGrid[175]; // 7 标准噪声 × 25 采样点 (回读到 CPU)\n";
+      ss << "    float cache2dGrid[112]; // 7 标准噪声 × 16 采样点 (回读到 CPU)\n";
       ss << "};\n";
       ss << "\n";
       ss << "// Region 结果 (16 × ChunkResult)\n";
@@ -1044,11 +971,11 @@ namespace crust
       ss << "\n";
 
       // Region Pool SSBO (set 0, binding 2) - VE 直接写入
-      // 布局: [Cache2D: 16 Chunks × (11+N) noises × 25 points] + [SurfaceHeights: 16 × 16 int16] + [SkipSamplingY: 16 int32]
+      // 布局: [Cache2D: 16 Chunks × (11+N) noises × 16 points] + [SurfaceHeights: 16 × 16 int16] + [SkipSamplingY: 16 int32]
       constexpr uint32_t skipSamplingYFloats = 16;                                                                  // 16 Chunks × 1 int32 = 16 floats
       uint32_t regionSlotFloats = cache2dFloatsPerRegion + (surfaceHeightsPerRegion + 1) / 2 + skipSamplingYFloats; // int16 打包 + skipSamplingY
       ss << "// Region Pool 布局 (与 GpuRegionCache2DPool 匹配):\n";
-      ss << "//   [0, " << cache2dFloatsPerRegion << "): Cache2D (16 × " << totalNoiseCount << " × 25 floats)\n";
+      ss << "//   [0, " << cache2dFloatsPerRegion << "): Cache2D (16 × " << totalNoiseCount << " × 16 floats)\n";
       ss << "//   [" << cache2dFloatsPerRegion << ", " << (cache2dFloatsPerRegion + (surfaceHeightsPerRegion + 1) / 2) << "): Surface Heights (256 int16 打包为 128 floats)\n";
       ss << "//   [" << (cache2dFloatsPerRegion + (surfaceHeightsPerRegion + 1) / 2) << ", " << regionSlotFloats << "): SkipSamplingY (16 int32 = 16 floats)\n";
       ss << "const uint REGION_SLOT_FLOATS = " << regionSlotFloats << "u;\n";
@@ -1372,9 +1299,6 @@ namespace crust
       ss << "    uint poolBase = uint(regionSlot) * REGION_SLOT_FLOATS;\n";
       ss << "    uint surfaceHeightsBase = poolBase + CACHE2D_FLOATS_PER_REGION;\n";
       ss << "    \n";
-      ss << "    // 5×5 采样点偏移\n";
-      ss << "    const int cache2dOffsets[5] = int[5](0, 4, 8, 12, 15);\n";
-      ss << "    \n";
       ss << "    // 初始化共享内存\n";
       ss << "    if (tid < CHUNKS_PER_REGION) {\n";
       ss << "        sharedErosion[tid] = 0.0;\n";
@@ -1383,58 +1307,57 @@ namespace crust
       ss << "    barrier();\n";
       ss << "    \n";
       ss << "    // ============================================\n";
-      ss << "    // 阶段 1: 并行计算 Cache2D (400 采样点分配给 256 线程)\n";
+      ss << "    // 阶段 1: 并行计算 Cache2D (256 采样点, 每线程 1 个)\n";
+      ss << "    // 16 Chunks × 16 采样点 = 256, 每线程处理 1 个采样点\n";
       ss << "    // ============================================\n";
-      ss << "    const uint TOTAL_CACHE2D_SAMPLES = CHUNKS_PER_REGION * 25u;  // 16 Chunks × 25 采样点 = 400\n";
+      ss << "    // tid 0-255 对应 16 Chunks × 16 采样点 (4×4)\n";
+      ss << "    uint cacheChunk = tid / 16u;     // 0-15: Chunk 索引\n";
+      ss << "    uint sampleIdx = tid % 16u;      // 0-15: Chunk 内采样点索引\n";
+      ss << "    uint px = sampleIdx % 4u;        // 0-3: X 方向\n";
+      ss << "    uint pz = sampleIdx / 4u;        // 0-3: Z 方向\n";
       ss << "    \n";
-      ss << "    for (uint cacheIdx = tid; cacheIdx < TOTAL_CACHE2D_SAMPLES; cacheIdx += 256u) {\n";
-      ss << "        uint cacheChunk = cacheIdx / 25u;\n";
-      ss << "        uint sampleIdx = cacheIdx % 25u;\n";
-      ss << "        uint px = sampleIdx % 5u;\n";
-      ss << "        uint pz = sampleIdx / 5u;\n";
+      ss << "    int chunkWorldX = (baseChunkX + int(cacheChunk % uint(REGION_SIZE))) * 16;\n";
+      ss << "    int chunkWorldZ = (baseChunkZ + int(cacheChunk / uint(REGION_SIZE))) * 16;\n";
+      ss << "    // 采样点偏移: 0, 4, 8, 12 (每 4 blocks 一个)\n";
+      ss << "    float worldX = float(chunkWorldX + int(px) * 4);\n";
+      ss << "    float worldZ = float(chunkWorldZ + int(pz) * 4);\n";
+      ss << "    \n";
+      ss << "    uint chunkCache2dBase = poolBase + cacheChunk * CACHE2D_FLOATS_PER_CHUNK;\n";
+      ss << "    \n";
+      ss << "    // 计算 7 个标准噪声\n";
+      ss << "    for (uint noiseType = 0u; noiseType < CACHE2D_NUM_STANDARD_NOISES; noiseType++) {\n";
+      ss << "        float value = computeStandardNoise(noiseType, worldX, worldZ);\n";
+      ss << "        uint noiseIdx = noiseType * CACHE2D_POINTS_2D + pz * CACHE2D_POINTS_X + px;\n";
       ss << "        \n";
-      ss << "        int chunkWorldX = (baseChunkX + int(cacheChunk % uint(REGION_SIZE))) * 16;\n";
-      ss << "        int chunkWorldZ = (baseChunkZ + int(cacheChunk / uint(REGION_SIZE))) * 16;\n";
-      ss << "        float worldX = float(chunkWorldX + cache2dOffsets[px]);\n";
-      ss << "        float worldZ = float(chunkWorldZ + cache2dOffsets[pz]);\n";
+      ss << "        // 写入 CPU readback buffer\n";
+      ss << "        uOutput.results[regionIdx].chunks[cacheChunk].cache2dGrid[noiseIdx] = value;\n";
       ss << "        \n";
-      ss << "        uint chunkCache2dBase = poolBase + cacheChunk * CACHE2D_FLOATS_PER_CHUNK;\n";
-      ss << "        \n";
-      ss << "        // 计算 7 个标准噪声\n";
-      ss << "        for (uint noiseType = 0u; noiseType < CACHE2D_NUM_STANDARD_NOISES; noiseType++) {\n";
-      ss << "            float value = computeStandardNoise(noiseType, worldX, worldZ);\n";
-      ss << "            uint noiseIdx = noiseType * CACHE2D_POINTS_2D + pz * CACHE2D_POINTS_X + px;\n";
-      ss << "            \n";
-      ss << "            // 写入 CPU readback buffer\n";
-      ss << "            uOutput.results[regionIdx].chunks[cacheChunk].cache2dGrid[noiseIdx] = value;\n";
-      ss << "            \n";
-      ss << "            // 写入 Region Pool\n";
-      ss << "            if (usePoolDirect) {\n";
-      ss << "                uRegionPool.data[chunkCache2dBase + noiseIdx] = value;\n";
-      ss << "            }\n";
-      ss << "            \n";
-      ss << "            // 记录中心点 (2,2) 的 erosion 到共享内存\n";
-      ss << "            if (px == 2u && pz == 2u && noiseType == NOISE_EROSION) {\n";
-      ss << "                sharedErosion[cacheChunk] = value;\n";
-      ss << "            }\n";
+      ss << "        // 写入 Region Pool\n";
+      ss << "        if (usePoolDirect) {\n";
+      ss << "            uRegionPool.data[chunkCache2dBase + noiseIdx] = value;\n";
       ss << "        }\n";
       ss << "        \n";
+      ss << "        // 记录中心点的 erosion 到共享内存 (px=1,pz=1 对应 block 4,4)\n";
+      ss << "        if (px == 1u && pz == 1u && noiseType == NOISE_EROSION) {\n";
+      ss << "            sharedErosion[cacheChunk] = value;\n";
+      ss << "        }\n";
+      ss << "    }\n";
+      ss << "    \n";
 
       // 自定义噪声计算 (仅写入 GPU Pool)
       if (customCache2DCount > 0)
       {
-        ss << "        // 计算自定义噪声 (仅 GPU Pool)\n";
-        ss << "        if (usePoolDirect) {\n";
-        ss << "            for (uint customIdx = 0u; customIdx < CACHE2D_NUM_CUSTOM_NOISES; customIdx++) {\n";
-        ss << "                uint noiseType = CACHE2D_NUM_BUILTIN_NOISES + customIdx;\n";
-        ss << "                float value = computeCustomNoise(customIdx, worldX, worldZ);\n";
-        ss << "                uint noiseIdx = noiseType * CACHE2D_POINTS_2D + pz * CACHE2D_POINTS_X + px;\n";
-        ss << "                uRegionPool.data[chunkCache2dBase + noiseIdx] = value;\n";
-        ss << "            }\n";
+        ss << "    // 计算自定义噪声 (仅 GPU Pool)\n";
+        ss << "    if (usePoolDirect) {\n";
+        ss << "        for (uint customIdx = 0u; customIdx < CACHE2D_NUM_CUSTOM_NOISES; customIdx++) {\n";
+        ss << "            uint noiseType = CACHE2D_NUM_BUILTIN_NOISES + customIdx;\n";
+        ss << "            float value = computeCustomNoise(customIdx, worldX, worldZ);\n";
+        ss << "            uint noiseIdx = noiseType * CACHE2D_POINTS_2D + pz * CACHE2D_POINTS_X + px;\n";
+        ss << "            uRegionPool.data[chunkCache2dBase + noiseIdx] = value;\n";
         ss << "        }\n";
+        ss << "    }\n";
       }
 
-      ss << "    }\n";
       ss << "    \n";
       ss << "    barrier();  // 等待所有 Cache2D 计算完成\n";
       ss << "    \n";
@@ -1627,6 +1550,14 @@ namespace crust
 
       vkBeginCommandBuffer(m_commandBuffer, &beginInfo);
 
+#if !CRUST_GPU_DEBUG_READBACK
+      // Production 模式: 刷新待初始化的 SkipSamplingY slot
+      if (m_regionCache2dPool && m_regionCache2dPool->hasPendingSkipSamplingYInit())
+      {
+        m_regionCache2dPool->flushPendingSkipSamplingYInit(m_commandBuffer);
+      }
+#endif
+
       vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_classifyPipeline);
 
       VkDescriptorSet sets[2] = {m_classifyDescSet, m_noiseDescSet};
@@ -1716,27 +1647,6 @@ namespace crust
       vmaUnmapMemory(allocator, m_classifyOutputAlloc);
 
       return GpuResult::Success;
-    }
-
-    // =============================================================================
-    // 旧接口 - recordCommands (已废弃, 使用 executeClassify 代替)
-    // =============================================================================
-    // 注: 此方法使用旧的单 Chunk 模式 UBO 结构，与当前 Region 模式不兼容
-    // 保留声明用于编译兼容性，但实现已禁用
-
-    GpuResult VerticalExistenceGpuExecutor::recordCommands(
-        VkCommandBuffer /*commandBuffer*/,
-        VkBuffer /*outputBuffer*/,
-        VkDeviceSize /*outputOffset*/,
-        VkBuffer /*completionBuffer*/,
-        VkDeviceSize /*completionOffset*/,
-        const int32_t * /*chunkCoords*/,
-        const int32_t * /*cache2dSlots*/,
-        size_t /*chunkCount*/
-    )
-    {
-      GPU_LOG_ERROR("[VerticalExistenceGpuExecutor] recordCommands is deprecated, use executeClassify instead");
-      return GpuResult::ErrorUnknown;
     }
 
   } // namespace gpu

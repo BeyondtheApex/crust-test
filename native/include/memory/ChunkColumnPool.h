@@ -96,13 +96,13 @@ namespace crust
     constexpr size_t NEEDS_GENERATION_MASK_SIZE = BITMASK_LONGS * sizeof(uint64_t); // 32
     constexpr size_t COMPLETED_MASK_SIZE = BITMASK_LONGS * sizeof(uint64_t);        // 32
     constexpr size_t VE_RESULT_SIZE = 16;                                           // 16 (LightweightVEResult)
-    constexpr size_t CACHE2D_GRID_SIZE = 1104;                                      // 1104 (Cache2DGrid: 11 noises × 25 points × 4 bytes, alignas(16))
+    constexpr size_t CACHE2D_GRID_SIZE = 704;                                       // 704 (Cache2DGrid: 11 noises × 16 points × 4 bytes, alignas(16))
     constexpr size_t GPU_CACHE_SLOT_SIZE = 4;                                       // 4 (int32_t)
-    // PHASE_A 布局: surfaceY(256) + needsGen(32) + completed(32) + veResult(16) + cache2d(1104) + gpuSlot(4) + padding(28) = 1472
+    // PHASE_A 布局: surfaceY(256) + needsGen(32) + completed(32) + veResult(16) + cache2d(704) + gpuSlot(4) + padding(28) = 1072
     // padding 是为了让 sectionStatus_ 对齐到 64 字节
     constexpr size_t PHASE_A_TOTAL_SIZE = SURFACE_SECTION_Y_SIZE + NEEDS_GENERATION_MASK_SIZE +
                                           COMPLETED_MASK_SIZE + VE_RESULT_SIZE +
-                                          CACHE2D_GRID_SIZE + GPU_CACHE_SLOT_SIZE + 28; // 256 + 32 + 32 + 16 + 1104 + 4 + 28 = 1472
+                                          CACHE2D_GRID_SIZE + GPU_CACHE_SLOT_SIZE + 28; // 256 + 32 + 32 + 16 + 704 + 4 + 28 = 1072
 
     // Section 状态缓存 (调度器专用)
     constexpr size_t SECTION_STATUS_SIZE = 256 * sizeof(uint8_t); // 256

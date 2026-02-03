@@ -88,11 +88,19 @@ namespace crust
       uint32_t worldSeed = 0;
 
       // positionalRandomFactory 种子 (用于 Aquifer)
-      // 64 位种子分成两个 32 位 uvec2 (lo, hi)
+      // Xoroshiro128++ 需要 128 位种子 (lo64 + hi64)
       uint32_t factorySeedLoX = 0;
       uint32_t factorySeedLoY = 0;
       uint32_t factorySeedHiX = 0;
       uint32_t factorySeedHiY = 0;
+
+      // OreVein positionalRandomFactory 种子 (用于 OreVein)
+      // XoroshiroPositionalRandomFactory 需要 128 位种子 (lo64 + hi64)
+      // oreRandom = random.fromHashOf("minecraft:ore").forkPositional()
+      uint32_t oreFactorySeedLoX = 0; // seedLo 的低 32 位
+      uint32_t oreFactorySeedLoY = 0; // seedLo 的高 32 位
+      uint32_t oreFactorySeedHiX = 0; // seedHi 的低 32 位
+      uint32_t oreFactorySeedHiY = 0; // seedHi 的高 32 位
 
       /**
        * @brief 生成 GLSL 常量定义
@@ -115,7 +123,9 @@ namespace crust
         ss << "const uint BLOCK_ID_GRANITE = " << granite << "u;\n";
         ss << "const uint BLOCK_ID_DEEPSLATE_IRON_ORE = " << deepslateIronOre << "u;\n";
         ss << "const uint BLOCK_ID_RAW_IRON = " << rawIronBlock << "u;\n";
-        ss << "const uint BLOCK_ID_TUFF = " << tuff << "u;\n\n";
+        ss << "const uint BLOCK_ID_TUFF = " << tuff << "u;\n";
+        // 特殊返回值: computeAquiferFromGrid 返回此值表示不是流體，應使用密度判斷
+        ss << "const uint AQUIFER_RESULT_USE_DENSITY = 0xFFFFFFFFu;\n\n";
         ss << "const int BLOCK_GEN_DEEPSLATE_Y = " << deepslateY << ";\n";
         ss << "const int BLOCK_GEN_SEA_LEVEL = " << seaLevel << ";\n";
         ss << "const int BLOCK_GEN_LAVA_LEVEL = " << lavaLevel << ";\n";
@@ -125,6 +135,10 @@ namespace crust
         ss << "// Aquifer positionalRandomFactory 种子 (Xoroshiro128++)\n";
         ss << "const uvec2 AQUIFER_FACTORY_SEED_LO = uvec2(" << factorySeedLoX << "u, " << factorySeedLoY << "u);\n";
         ss << "const uvec2 AQUIFER_FACTORY_SEED_HI = uvec2(" << factorySeedHiX << "u, " << factorySeedHiY << "u);\n\n";
+        // OreVein positionalRandomFactory 种子 (Xoroshiro128++)
+        ss << "// OreVein positionalRandomFactory 种子 (Xoroshiro128++)\n";
+        ss << "const uvec2 ORE_VEIN_FACTORY_SEED_LO = uvec2(" << oreFactorySeedLoX << "u, " << oreFactorySeedLoY << "u);\n";
+        ss << "const uvec2 ORE_VEIN_FACTORY_SEED_HI = uvec2(" << oreFactorySeedHiX << "u, " << oreFactorySeedHiY << "u);\n\n";
         return ss.str();
       }
     };
@@ -158,40 +172,37 @@ namespace crust
       // binding 3: RegionPool SSBO
       // binding 4: Interpolated Cache SSBO
       // binding 5: CacheAllInCell SSBO
+      // binding 6: TaskBuffer
+      // binding 7: PrefixSumBuffer
+      // binding 8: AquiferGridBuffer
+      // binding 9: ColumnInfoBuffer (shared RegionSlotParams)
       uint32_t densityInputBinding = 1;
       uint32_t blockOutputBinding = 2;
       uint32_t regionPoolBinding = 3;
       uint32_t interpCacheBinding = 4;
       uint32_t cacheAllInCellBinding = 5;
+      uint32_t columnInfoBinding = 9;
 
       // Set 1: NoiseData (与 Phase 1/2 共享，binding 0)
 
       // ============================================================================
-      // 噪声索引配置 (来自 IR 分析器的通用化逻辑)
+      // 噪声索引配置
       // ============================================================================
-      // 对于每个噪声，根据 IR 是否包含 Interpolated 节点来决定数据源：
-      // - UseInterpCache = true: 从 Interpolated Cache 读取 (Index 是 InterpCache slot)
-      // - UseInterpCache = false: 使用 NormalNoise 直接计算 (Index 是噪声数组索引)
+      // Phase3 (Aquifer/OreVein) 直接從 NoiseData 計算噪聲，不使用 Interpolated Cache
+      // 因為 Aquifer/OreVein IR 的網格與 Phase1/2 的插值網格不匹配
 
-      // OreVein 噪声
-      uint32_t veinToggleCacheIdx = 0;      // 索引 (InterpCache slot 或 NormalNoise index)
-      uint32_t veinRidgedCacheIdx = 1;      // 索引
-      uint32_t veinGapNoiseIdx = 0;         // 索引
-      bool veinToggleUseInterpCache = true; // veinToggle 是否从 InterpCache 读取
-      bool veinRidgedUseInterpCache = true; // veinRidged 是否从 InterpCache 读取
-      bool veinGapUseInterpCache = false;   // veinGap 是否从 InterpCache 读取
+      // OreVein 噪聲索引 (在合併後的 NoiseData 中的偏移量)
+      uint32_t veinToggleNoiseIdx = 0;
+      uint32_t veinRidgedNoiseIdx = 0;
+      uint32_t veinGapNoiseIdx = 0;
 
-      // Aquifer 噪声 (4 个噪声，每个可能来自 InterpCache 或 NormalNoise)
+      // Aquifer 噪聲索引 (在合併後的 NoiseData 中的偏移量)
       uint32_t aquiferBarrierNoiseIdx = 0;
       uint32_t aquiferFloodednessNoiseIdx = 0;
       uint32_t aquiferSpreadNoiseIdx = 0;
       uint32_t aquiferLavaNoiseIdx = 0;
-      bool aquiferBarrierUseInterpCache = false;
-      bool aquiferFloodednessUseInterpCache = false;
-      bool aquiferSpreadUseInterpCache = false;
-      bool aquiferLavaUseInterpCache = false;
 
-      // Interpolated Cache 布局参数 (Phase 3 從 Phase 1 讀取)
+      // Interpolated Cache 布局參數 (Phase 3 從 Phase 1 讀取 - 用於主密度函數)
       uint32_t interpSliceSize = 245;       // 每层角点数 ((cellCountXZ + 1) * (activeCellCountY + 1))
       uint32_t interpTotalCorners = 0;      // 总角点数 (sliceSize * totalSlices)
       uint32_t interpActiveCellCountY = 48; // 有效 Y 区间的 cell 数量
@@ -592,8 +603,6 @@ float computeOreVeinGap(float worldX, float worldY, float worldZ, uint noiseIdx)
      * @brief 生成缓存读取函数
      *
      * 用于读取:
-     * - Erosion 从 RegionPool Cache2D (2D 噪声)
-     * - Depth 直接计算 (3D 函数)
      * - Interpolated Cache 角点数据 (用于包含 Interpolated 节点的 DensityFunction)
      */
     inline std::string getBlockGenNoiseReadersGLSL(const BlockGenConfig &config)
@@ -603,51 +612,6 @@ float computeOreVeinGap(float worldX, float worldY, float worldZ, uint noiseIdx)
       ss << "// ============================================================================\n";
       ss << "// 缓存读取函数\n";
       ss << "// ============================================================================\n\n";
-
-      // Erosion 和 Depth 读取 (Aquifer 需要)
-      if (config.enableAquifer)
-      {
-        ss << R"GLSL(
-// ============================================================================
-// Erosion 从 RegionPool Cache2D 读取 (2D 噪声)
-// Depth 是 3D 函数，直接计算 (不能 2D 缓存)
-// ============================================================================
-
-// 从 RegionPool 读取 Erosion (2D 噪声, Y 无关)
-float getErosionFromRegionCache(int worldX, int worldZ, SectionRegionParams p) {
-    int chunkX = floorDivInt(worldX, 16);
-    int chunkZ = floorDivInt(worldZ, 16);
-    
-    int localX = worldX - chunkX * 16;
-    int localZ = worldZ - chunkZ * 16;
-    
-    uint px0 = uint(localX) / 4u;
-    uint pz0 = uint(localZ) / 4u;
-    uint px1 = min(px0 + 1u, 4u);
-    uint pz1 = min(pz0 + 1u, 4u);
-    
-    float tx = float(localX % 4) / 4.0;
-    float tz = float(localZ % 4) / 4.0;
-    
-    float e00 = readRegionCache2D(chunkX, chunkZ, 3u, px0, pz0, p);  // EROSION = 3
-    float e10 = readRegionCache2D(chunkX, chunkZ, 3u, px1, pz0, p);
-    float e01 = readRegionCache2D(chunkX, chunkZ, 3u, px0, pz1, p);
-    float e11 = readRegionCache2D(chunkX, chunkZ, 3u, px1, pz1, p);
-    
-    float ex0 = mix(e00, e10, tx);
-    float ex1 = mix(e01, e11, tx);
-    return mix(ex0, ex1, tz);
-}
-
-// 计算 Depth (3D 函数，直接计算)
-float getDepthFromRegionCache(int worldX, int worldY, int worldZ, SectionRegionParams p) {
-    // Minecraft 1.21 depth = yClampedGradient(-64, 320, 2.5, -2.5)
-    float gradient = mix(2.5, -2.5, clamp((float(worldY) - (-64.0)) / (320.0 - (-64.0)), 0.0, 1.0));
-    return gradient;
-}
-
-)GLSL";
-      }
 
       // Interpolated Cache 读取函数 (用于从 Phase 1 角点缓存读取)
       // 使用编译时常量 + regionParams 中的动态参数
@@ -687,22 +651,22 @@ float readInterpCornerDirect(uint nodeBase, uint sliceX, uint cornerInSlice, uin
 // 参数:
 //   nodeIdx: 缓存节点索引
 //   localX, localY, localZ: section 内局部坐标 (0-15)
-//   regionParams: 从 UBO 获取的 Section 参数 (包含 columnSlotIdx, sectionWorldY 等)
+//   task: SectionBlockTask (包含 columnIdx, sectionWorldY, minWorldY 等)
 //
 // 注意: 这个函数需要从 Section 内部坐标转换到 Column 级别坐标
 float getInterpolatedFromCache(
     uint nodeIdx,
     int localX, int localY, int localZ,
-    SectionRegionParams regionParams
+    SectionBlockTask task
 ) {
-    // 1. 从 regionParams 获取动态参数
-    uint columnSlotIdx = regionParams.columnSlotIdx;
+    // 1. 从 task 获取动态参数
+    uint columnSlotIdx = task.columnIdx;
     
     // 计算 Section 在 Column 中的索引 (从 sectionWorldY 推导)
     // sectionWorldY 是 Section 底部的世界 Y 坐标
     // sectionInColumn = (sectionWorldY - minWorldY) / 16
-    int minWorldY = regionParams.minWorldY;
-    uint sectionInColumn = uint((regionParams.sectionWorldY - minWorldY) / 16);
+    int minWorldY = task.minWorldY;
+    uint sectionInColumn = uint((task.sectionWorldY - minWorldY) / 16);
     
     // 2. 将 Section 内部 Y 转换为 Column 级别 Y
     uint columnY = uint(localY) + sectionInColumn * 16u;
@@ -822,72 +786,48 @@ float getInterpolatedDensity(uint sectionOffset, int localX, int localY, int loc
     /**
      * @brief 生成 OreVein 包装函数
      *
-     * 通用化逻辑：根据配置决定每个噪声的数据源
-     * - UseInterpCache = true: 从 Interpolated Cache 读取
-     * - UseInterpCache = false: 使用 NormalNoise 直接计算
+     * Phase3 直接從 NoiseData 計算所有 OreVein 噪聲，不使用 Interpolated Cache
+     * 因為 OreVein IR 的網格與 Phase1/2 的插值網格不匹配
      */
     inline std::string getBlockGenOreVeinWrapperGLSL(const BlockGenConfig &config)
     {
       std::ostringstream ss;
       ss << R"GLSL(
 // ============================================================================
-// OreVein 包装函数 (通用化模式)
-// 每个噪声根据配置决定从 InterpCache 读取还是直接计算
+// OreVein 包装函数 (直接噪聲計算版本)
+// Phase3 直接從 NoiseData 計算所有噪聲，不使用 Interpolated Cache
 // ============================================================================
 
-// 计算 OreVein，根据配置动态选择数据源
+// 計算 OreVein，所有噪聲直接計算
+// 使用统一的 RegionSlotParams 结构
 uint computeOreVeinFromCache(
     int localX, int localY, int localZ,
     int worldX, int worldY, int worldZ,
-    SectionRegionParams regionParams
+    RegionSlotParams regionParams
 ) {
 )GLSL";
 
       // 添加噪声索引定义
-      ss << "    // 噪声索引 (InterpCache slot 或 NormalNoise index)\n";
-      ss << "    const uint VEIN_TOGGLE_IDX = " << config.veinToggleCacheIdx << "u;\n";
-      ss << "    const uint VEIN_RIDGED_IDX = " << config.veinRidgedCacheIdx << "u;\n";
+      ss << "    // 噪聲索引 (在合併 NoiseData 中的偏移量)\n";
+      ss << "    const uint VEIN_TOGGLE_IDX = " << config.veinToggleNoiseIdx << "u;\n";
+      ss << "    const uint VEIN_RIDGED_IDX = " << config.veinRidgedNoiseIdx << "u;\n";
       ss << "    const uint VEIN_GAP_IDX = " << config.veinGapNoiseIdx << "u;\n\n";
 
-      // veinToggle: 根据配置选择数据源
-      if (config.veinToggleUseInterpCache)
-      {
-        ss << "    // veinToggle: 从 Interpolated Cache 读取 (IR 包含 Interpolated 节点)\n";
-        ss << "    float veinToggle = getInterpolatedFromCache(VEIN_TOGGLE_IDX, localX, localY, localZ, regionParams);\n\n";
-      }
-      else
-      {
-        ss << "    // veinToggle: 直接计算 (纯 NormalNoise)\n";
-        ss << "    float veinToggle = computeOreVeinToggle(float(worldX), float(worldY), float(worldZ), VEIN_TOGGLE_IDX);\n\n";
-      }
+      // 所有噪聲直接計算
+      ss << "    // veinToggle: 直接計算 (NormalNoise)\n";
+      ss << "    float veinToggle = computeOreVeinToggle(float(worldX), float(worldY), float(worldZ), VEIN_TOGGLE_IDX);\n\n";
 
-      // veinRidged: 根据配置选择数据源
-      if (config.veinRidgedUseInterpCache)
-      {
-        ss << "    // veinRidged: 从 Interpolated Cache 读取 (IR 包含 Interpolated 节点)\n";
-        ss << "    float veinRidged = getInterpolatedFromCache(VEIN_RIDGED_IDX, localX, localY, localZ, regionParams);\n\n";
-      }
-      else
-      {
-        ss << "    // veinRidged: 直接计算 (纯 NormalNoise)\n";
-        ss << "    float veinRidged = computeOreVeinRidged(float(worldX), float(worldY), float(worldZ), VEIN_RIDGED_IDX);\n\n";
-      }
+      ss << "    // veinRidged: 直接計算 (NormalNoise)\n";
+      ss << "    float veinRidged = computeOreVeinRidged(float(worldX), float(worldY), float(worldZ), VEIN_RIDGED_IDX);\n\n";
 
-      // veinGap: 根据配置选择数据源
-      if (config.veinGapUseInterpCache)
-      {
-        ss << "    // veinGap: 从 Interpolated Cache 读取 (IR 包含 Interpolated 节点)\n";
-        ss << "    float veinGap = getInterpolatedFromCache(VEIN_GAP_IDX, localX, localY, localZ, regionParams);\n\n";
-      }
-      else
-      {
-        ss << "    // veinGap: 直接计算 (纯 NormalNoise, per-block 精度)\n";
-        ss << "    float veinGap = computeOreVeinGap(float(worldX), float(worldY), float(worldZ), VEIN_GAP_IDX);\n\n";
-      }
+      ss << "    // veinGap: 直接計算 (NormalNoise, per-block 精度)\n";
+      ss << "    float veinGap = computeOreVeinGap(float(worldX), float(worldY), float(worldZ), VEIN_GAP_IDX);\n\n";
 
       ss << R"GLSL(
     // 调用完整的 OreVein 计算函数 (来自 ore_vein_glsl.h)
-    return computeOreVein(worldX, worldY, worldZ, veinToggle, veinRidged, veinGap, BLOCK_GEN_WORLD_SEED);
+    // 使用 128 位 factory seed (Xoroshiro128++)
+    return computeOreVein(worldX, worldY, worldZ, veinToggle, veinRidged, veinGap, 
+                          ORE_VEIN_FACTORY_SEED_LO, ORE_VEIN_FACTORY_SEED_HI);
 }
 
 // OreVein 结果转方块 ID
@@ -908,215 +848,81 @@ uint oreVeinToBlockId(uint veinResult) {
     }
 
     /**
-     * @brief 生成 Aquifer 包装函数 (通用化版本)
+     * @brief 生成方块决策函数 (使用 Phase 2.5 Aquifer Grid 版本)
      *
-     * 通用化逻辑：根据配置决定每个噪声的数据源
-     * - UseInterpCache = true: 从 Interpolated Cache 读取
-     * - UseInterpCache = false: 使用 NormalNoise 直接计算
-     *
-     * erosion 是 2D 噪声 -> 从 RegionPool Cache2D 读取
-     * depth 是 3D 函数 -> 直接计算
+     * 從 Phase 2.5 預計算的 Aquifer Grid 讀取流體狀態
+     * OreVein: 直接噪聲計算 (不使用 Region Cache)
      */
-    inline std::string getBlockGenAquiferWrapperCachedGLSL(const BlockGenConfig &config)
+    inline std::string getBlockGenDecisionWithGridGLSL(const BlockGenConfig &config)
     {
       std::ostringstream ss;
+
       ss << R"GLSL(
 // ============================================================================
-// Aquifer 包装函数 (通用化版本)
-// 每个噪声根据配置决定从 InterpCache 读取还是直接计算
+// 统一方块决策函数 (Phase 2.5 Aquifer Grid 版本)
+// 變更: 從 Aquifer Grid SSBO 讀取預計算的流體狀態
 // ============================================================================
 
-// Aquifer 结果转方块 ID
-uint aquiferResultToBlockId(uint aquiferResult) {
-    switch (aquiferResult) {
-        case FLUID_WATER: return BLOCK_ID_WATER;
-        case FLUID_LAVA:  return BLOCK_ID_LAVA;
-        default:          return BLOCK_ID_AIR;  // 包括 FLUID_AIR 和 0 (保持原密度)
-    }
-}
-
-// 计算 Aquifer，根据配置动态选择数据源
-uint computeAquiferDirect(
+uint decideBlockTypeWithGrid(
+    uint sectionIdx,
     int localX, int localY, int localZ,
     int worldX, int worldY, int worldZ,
     float density,
-    SectionRegionParams regionParams,
-    out float modifiedDensity
+    SectionBlockTask task
 ) {
 )GLSL";
-
-      // 添加噪声索引定义
-      ss << "    // 噪声索引 (InterpCache slot 或 NormalNoise index)\n";
-      ss << "    const uint AQUIFER_BARRIER_IDX = " << config.aquiferBarrierNoiseIdx << "u;\n";
-      ss << "    const uint AQUIFER_FLOODEDNESS_IDX = " << config.aquiferFloodednessNoiseIdx << "u;\n";
-      ss << "    const uint AQUIFER_SPREAD_IDX = " << config.aquiferSpreadNoiseIdx << "u;\n";
-      ss << "    const uint AQUIFER_LAVA_IDX = " << config.aquiferLavaNoiseIdx << "u;\n\n";
-
-      // barrierNoise: 根据配置选择数据源
-      if (config.aquiferBarrierUseInterpCache)
-      {
-        ss << "    // barrierNoise: 从 Interpolated Cache 读取 (IR 包含 Interpolated 节点)\n";
-        ss << "    float barrierNoise = getInterpolatedFromCache(AQUIFER_BARRIER_IDX, localX, localY, localZ, regionParams);\n\n";
-      }
-      else
-      {
-        ss << "    // barrierNoise: 直接计算 (纯 NormalNoise, per-block 精度)\n";
-        ss << "    float barrierNoise = computeAquiferBarrier(float(worldX), float(worldY), float(worldZ), AQUIFER_BARRIER_IDX);\n\n";
-      }
-
-      // floodednessNoise: 根据配置选择数据源
-      if (config.aquiferFloodednessUseInterpCache)
-      {
-        ss << "    // floodednessNoise: 从 Interpolated Cache 读取 (IR 包含 Interpolated 节点)\n";
-        ss << "    float floodednessNoise = getInterpolatedFromCache(AQUIFER_FLOODEDNESS_IDX, localX, localY, localZ, regionParams);\n\n";
-      }
-      else
-      {
-        ss << "    // floodednessNoise: 直接计算 (纯 NormalNoise, per-block 精度)\n";
-        ss << "    float floodednessNoise = computeAquiferFloodedness(float(worldX), float(worldY), float(worldZ), AQUIFER_FLOODEDNESS_IDX);\n\n";
-      }
-
-      // spreadNoise: 根据配置选择数据源
-      if (config.aquiferSpreadUseInterpCache)
-      {
-        ss << "    // spreadNoise: 从 Interpolated Cache 读取 (IR 包含 Interpolated 节点)\n";
-        ss << "    float spreadNoise = getInterpolatedFromCache(AQUIFER_SPREAD_IDX, localX, localY, localZ, regionParams);\n\n";
-      }
-      else
-      {
-        ss << "    // spreadNoise: 直接计算 (纯 NormalNoise, per-block 精度)\n";
-        ss << "    float spreadNoise = computeAquiferFluidSpread(float(worldX), float(worldY), float(worldZ), AQUIFER_SPREAD_IDX);\n\n";
-      }
-
-      // lavaNoise: 根据配置选择数据源
-      if (config.aquiferLavaUseInterpCache)
-      {
-        ss << "    // lavaNoise: 从 Interpolated Cache 读取 (IR 包含 Interpolated 节点)\n";
-        ss << "    float lavaNoise = getInterpolatedFromCache(AQUIFER_LAVA_IDX, localX, localY, localZ, regionParams);\n\n";
-      }
-      else
-      {
-        ss << "    // lavaNoise: 直接计算 (纯 NormalNoise, per-block 精度)\n";
-        ss << "    float lavaNoise = computeAquiferLava(float(worldX), float(worldY), float(worldZ), AQUIFER_LAVA_IDX);\n\n";
-      }
-
-      ss << R"GLSL(
-    // 从 RegionPool Cache2D 读取 erosion (2D 噪声!)
-    float erosion = getErosionFromRegionCache(worldX, worldZ, regionParams);
-    
-    // 直接计算 depth (3D 函数)
-    float depth = getDepthFromRegionCache(worldX, worldY, worldZ, regionParams);
-    
-    // 调用使用 Region Cache 的 Aquifer 计算函数
-    return computeAquiferBlockCached(
-        worldX, worldY, worldZ,
-        density,
-        barrierNoise, floodednessNoise, spreadNoise, lavaNoise,
-        erosion, depth,
-        AQUIFER_FACTORY_SEED_LO, AQUIFER_FACTORY_SEED_HI,
-        regionParams,
-        modifiedDensity
-    );
-}
-
-)GLSL";
-      return ss.str();
-    }
-
-    /**
-     * @brief 生成统一方块决策函数 (直接噪声计算版本)
-     *
-     * Aquifer 噪声直接计算 (per-block 精度)
-     * OreVein: veinToggle/veinRidged 从缓存读取, veinGap 直接计算
-     */
-    inline std::string getBlockGenDecisionGLSL(const BlockGenConfig &config)
-    {
-      std::ostringstream ss;
-
-      // 注意: Interp Cache 布局常量已在 getRegionCache2DWithInterpReadGLSL 中定义
-      // INTERP_SLICE_SIZE, INTERP_ACTIVE_CELL_COUNT_Y, INTERP_MIN_CELL_Y, INTERP_NODE_COUNT, INTERP_TOTAL_SLICES
 
       if (config.enableAquifer)
       {
-        // 使用直接计算的版本 - 需要 SectionRegionParams 参数
         ss << R"GLSL(
-// ============================================================================
-// 统一方块决策函数 (直接噪声计算版本)
-// ============================================================================
-
-uint decideBlockType(
-    uint sectionIdx,
-    int localX, int localY, int localZ,
-    int worldX, int worldY, int worldZ,
-    float density,
-    SectionRegionParams regionParams
-) {
     // ========================================
-    // 首先调用 Aquifer 判断 (直接计算噪声, per-block 精度)
-    // Aquifer 可能修改密度值 (水下洞穴等)
+    // 從 Phase 2.5 Aquifer Grid 讀取流體狀態
     // ========================================
     float modifiedDensity = density;
-    uint aquiferResult = computeAquiferDirect(
+    uint aquiferResult = computeAquiferFromGrid(
         localX, localY, localZ,
         worldX, worldY, worldZ,
-        density, regionParams, modifiedDensity
+        density,
+        task,
+        modifiedDensity
     );
     
-    // Aquifer 返回值:
-    // - FLUID_NONE (3): 保持原密度，继续判断固体/空气
-    // - FLUID_WATER (0): 填充水
-    // - FLUID_LAVA (1): 填充岩浆
-    // - FLUID_AIR (2): 填充空气 (高空 skipSamplingAboveY 优化)
-    if (aquiferResult == FLUID_WATER) {
+    // 處理流體方塊 (AQUIFER_RESULT_USE_DENSITY 表示不是流體，繼續用密度判斷)
+    if (aquiferResult == BLOCK_ID_WATER) {
         return BLOCK_ID_WATER;
     }
-    if (aquiferResult == FLUID_LAVA) {
+    if (aquiferResult == BLOCK_ID_LAVA) {
         return BLOCK_ID_LAVA;
     }
-    if (aquiferResult == FLUID_AIR) {
+    if (aquiferResult == BLOCK_ID_AIR) {
         return BLOCK_ID_AIR;
     }
-    // FLUID_NONE: 使用修改后的密度继续判断
+    // aquiferResult == AQUIFER_RESULT_USE_DENSITY: 繼續用密度判斷
     
-    // 使用 Aquifer 修改后的密度继续判断
+    // 使用修改後的密度繼續判斷
     density = modifiedDensity;
-)GLSL";
-      }
-      else
-      {
-        // 无 Aquifer 版本 - 需要 SectionRegionParams 参数以保持函数签名一致
-        ss << R"GLSL(
-// ============================================================================
-// 统一方块决策函数 (无 Aquifer，使用简化逻辑)
-// ============================================================================
-
-uint decideBlockType(
-    uint sectionIdx,
-    int localX, int localY, int localZ,
-    int worldX, int worldY, int worldZ,
-    float density,
-    SectionRegionParams regionParams  // 保持函数签名一致
-) {
 )GLSL";
       }
 
       ss << R"GLSL(
     // ========================================
-    // 核心分支: 固体 vs 非固体
+    // 核心分支: 固體 vs 非固體
     // ========================================
     
     if (density > 0.0) {
-        // 固体方块
+        // 固體方塊
 )GLSL";
 
       if (config.enableOreVein)
       {
+        // OreVein 使用直接噪聲計算，不需要 Region Pool
+        // 從 ColumnInfo SSBO 獲取 RegionSlotParams
         ss << R"GLSL(
-        // 检查矿脉 (veinToggle/veinRidged 从缓存, veinGap 直接计算)
+        // 檢查礦脈 (直接噪聲計算)
         uint oreResult = computeOreVeinFromCache(
             localX, localY, localZ,
             worldX, worldY, worldZ,
-            regionParams
+            uColumnInfo.columns[task.columnIdx].regionParams
         );
         if (oreResult != VEIN_NONE) {
             return oreVeinToBlockId(oreResult);
@@ -1125,35 +931,16 @@ uint decideBlockType(
       }
 
       ss << R"GLSL(
-        // 默认: 石头或深板岩
+        // 默認: 石頭或深板岩
         return (worldY < BLOCK_GEN_DEEPSLATE_Y) ? BLOCK_ID_DEEPSLATE : BLOCK_ID_STONE;
     }
     else {
-        // 非固体方块
-)GLSL";
-
-      if (!config.enableAquifer)
-      {
-        // 禁用 Aquifer 时: 简化版本，不含流体，所有负密度都是空气
-        ss << R"GLSL(
-        // 简化版本 (无 Aquifer): 所有负密度方块都是空气，不生成流体
+        // 非固體方塊 - 負密度 = 空氣
         return BLOCK_ID_AIR;
     }
 }
 
 )GLSL";
-      }
-      else
-      {
-        // 启用 Aquifer 时: Aquifer 函数已在前面处理过流体
-        ss << R"GLSL(
-        // Aquifer 模式: 非流体的负密度方块是空气
-        return BLOCK_ID_AIR;
-    }
-}
-
-)GLSL";
-      }
 
       return ss.str();
     }
@@ -1161,19 +948,21 @@ uint decideBlockType(
     /**
      * @brief 生成 SectionBlockTask GLSL 結構體定義 (扁平化架構)
      *
-     * 對應 C++ 結構 SectionBlockTask (128 bytes)
+     * 對應 C++ 結構 SectionBlockTask (64 bytes)
      * 用於 Phase 3 Block Generation 的扁平化任務調度
+     * 優化: 通過 columnIdx 從 ColumnInfo SSBO 讀取 RegionSlotParams
      */
     inline std::string getBlockTaskStructGLSL()
     {
       return R"GLSL(
 // ============================================================================
-// SectionBlockTask 結構體 (128 bytes, std430 對齊)
+// SectionBlockTask 結構體 (64 bytes, std430 對齊)
+// 優化: RegionSlotParams 通過 columnIdx 從 ColumnInfo SSBO 讀取
 // ============================================================================
 
 struct SectionBlockTask {
     // Group 1: 基本任務信息 (16 bytes)
-    uint columnIdx;            // 對應的 Column 索引
+    uint columnIdx;            // Column 索引 (用於訪問 ColumnInfo.regionParams)
     uint sectionY;             // Section Y 索引 (0-23)
     uint densitySampleOffset;  // Phase 2 採樣密度輸出偏移 (floats)
     uint blockOutputOffset;    // Block 輸出 SSBO 偏移 (packed uint32)
@@ -1190,18 +979,11 @@ struct SectionBlockTask {
     int maxWorldY;             // 世界最大 Y
     int coarseSurfaceY;        // 粗粒度表面 Y
 
-    // Group 4: Chunk 坐標和索引 (16 bytes)
-    int currentChunkX;         // 當前 Chunk X 坐標
-    int currentChunkZ;         // 當前 Chunk Z 坐標
-    uint sectionIndex;         // 批處理中的 Section 索引
-    uint columnSlotIdx;        // Column 在批次中的槽位索引
-
-    // Group 5-6: Region Pool 訪問參數 (48 bytes)
-    int regionSlots[4];        // 4 個 Region Slot 索引 (16 bytes)
-    int regionBaseChunks[8];   // 4 個 Region 的基準 Chunk 坐標 (32 bytes)
-
-    // Group 7: 保留空間 (16 bytes)
-    uint _reserved[4];
+    // Group 4: Aquifer Grid 訪問參數 (16 bytes)
+    uint aquiferGridBaseOffset;  // 此 Column 在 Aquifer Grid SSBO 的起始偏移
+    int aquiferGridMinY;         // 此 Column 的最小 Grid Y 索引
+    int aquiferGridMaxY;         // 此 Column 的最大 Grid Y 索引
+    uint aquiferGridSizeY;       // Y 方向的網格點數量
 };
 
 )GLSL";
@@ -1234,6 +1016,431 @@ layout(std430, set = 0, binding = 7) readonly buffer PrefixSumBuffer {
 } uPrefixSum;
 
 )GLSL";
+    }
+
+    /**
+     * @brief 生成 ColumnInfo SSBO 定義 (共享 RegionSlotParams)
+     *
+     * Set 0 新增綁定:
+     * - binding 9: ColumnInfoBuffer (ColumnInfo[])
+     *
+     * Phase 3 通過 task.columnIdx 訪問 ColumnInfo.regionParams，
+     * 避免在每個 SectionBlockTask 中重複存儲 64 bytes 的 RegionSlotParams。
+     */
+    inline std::string getBlockGenColumnInfoSSBOGLSL()
+    {
+      return R"GLSL(
+// ============================================================================
+// ColumnInfo SSBO (共享 RegionSlotParams) - binding 9
+// ============================================================================
+
+// ColumnInfo 結構 (96 bytes) - 與 C++ FlatTaskStructures.h::ColumnInfo 一致
+struct ColumnInfo {
+    // Interp 佈局信息 (32 bytes)
+    uint cornerOutputOffset;
+    uint minCellY;
+    uint activeCellCountY;
+    uint sliceSize;
+    uint totalSlices;
+    uint interpNodeCount;
+    uint cellWidth;
+    uint cellHeight;
+    // Region Slot 訪問參數 (64 bytes)
+    RegionSlotParams regionParams;
+};
+
+// ColumnInfo SSBO (binding 9) - 共享 RegionSlotParams
+layout(std430, set = 0, binding = 9) readonly buffer ColumnInfoBuffer {
+    ColumnInfo columns[];
+} uColumnInfo;
+
+)GLSL";
+    }
+
+    /**
+     * @brief 生成 Aquifer Grid SSBO 定義和讀取函數 (從 Phase 2.5 讀取)
+     *
+     * Set 0 新增綁定:
+     * - binding 8: AquiferGridBuffer (AquiferGridPoint[])
+     */
+    inline std::string getBlockGenAquiferGridSSBOGLSL()
+    {
+      return R"GLSL(
+// ============================================================================
+// Phase 2.5 Aquifer Grid SSBO 定義 (預計算的 FluidStatus)
+// ============================================================================
+
+// Aquifer 網格間距常量 (與 Minecraft Aquifer.java 一致)
+const int AQUIFER_X_SPACING = 16;
+const int AQUIFER_Y_SPACING = 12;
+const int AQUIFER_Z_SPACING = 16;
+
+// 每個 Chunk 的網格範圍
+const int AQUIFER_GRID_SIZE_X = 3;  // 固定 3 (2 columns + 邊界)
+const int AQUIFER_GRID_SIZE_Z = 3;  // 固定 3 (2 rows + 邊界)
+
+// Aquifer 網格點結構 (32 bytes, 與 Phase 2.5 輸出一致)
+struct AquiferGridPoint {
+    int centerX;      // 隨機偏移後的中心 X 座標
+    int centerY;      // 隨機偏移後的中心 Y 座標
+    int centerZ;      // 隨機偏移後的中心 Z 座標
+    int fluidLevel;   // 水位高度 (computeFluid 結果)
+    uint fluidType;   // 流體類型: 0=WATER, 1=LAVA, 2=AIR, 3=NONE
+    int gridX;        // 網格 X 索引 (可為負數)
+    int gridY;        // 網格 Y 索引 (可為負數)
+    int gridZ;        // 網格 Z 索引 (可為負數)
+};
+
+// FluidStatus 結構 (用於讀取和插值)
+struct FluidStatus {
+    int fluidLevel;
+    uint fluidType;
+};
+
+// 流體類型常量
+const uint FLUID_WATER = 0u;
+const uint FLUID_LAVA = 1u;
+const uint FLUID_AIR = 2u;
+const uint FLUID_NONE = 3u;
+
+// Aquifer Grid SSBO (binding 8) - 從 Phase 2.5 讀取
+layout(std430, set = 0, binding = 8) readonly buffer AquiferGridBuffer {
+    AquiferGridPoint points[];
+} uAquiferGrid;
+
+// ============================================================================
+// Aquifer Grid 讀取函數
+// ============================================================================
+
+// 計算網格索引 (與 Minecraft Aquifer.java 一致)
+int gridX(int blockX) {
+    return (blockX - 5) >> 4;  // (x + SAMPLE_OFFSET) >> 4
+}
+
+int gridY(int blockY) {
+    int adjusted = blockY + 1;  // SAMPLE_OFFSET_Y = 1
+    return (adjusted >= 0) ? (adjusted / 12) : ((adjusted - 11) / 12);
+}
+
+int gridZ(int blockZ) {
+    return (blockZ - 5) >> 4;  // (z + SAMPLE_OFFSET) >> 4
+}
+
+// 計算網格點在 Chunk 區域內的局部索引
+// 布局: [gridZ * GRID_SIZE_X + gridX] * gridSizeY + (gridY - minGridY)
+uint calcAquiferGridLocalIndex(int localGridX, int localGridZ, int localGridY, uint gridSizeY) {
+    return uint((localGridZ * AQUIFER_GRID_SIZE_X + localGridX) * int(gridSizeY) + localGridY);
+}
+
+// 讀取單個網格點
+AquiferGridPoint readAquiferGridPoint(uint baseOffset, uint localIndex) {
+    return uAquiferGrid.points[baseOffset + localIndex];
+}
+
+// 獲取網格點的 FluidStatus
+FluidStatus getFluidStatusFromGridPoint(AquiferGridPoint point) {
+    FluidStatus fs;
+    fs.fluidLevel = point.fluidLevel;
+    fs.fluidType = point.fluidType;
+    return fs;
+}
+
+// 根據中心座標獲取流體類型 (與原版 Aquifer.getStatus 邏輯一致)
+uint fluidStatusAt(FluidStatus status, int y) {
+    if (y < status.fluidLevel) {
+        return status.fluidType;
+    }
+    return FLUID_AIR;
+}
+
+)GLSL";
+    }
+
+    /**
+     * @brief 生成 Aquifer Grid 完整計算函數 (包含 barrierNoise 配置)
+     *
+     * 原版 Minecraft Aquifer 算法:
+     * 1. 遍歷 2×3×2 = 12 個鄰近網格點
+     * 2. 計算方塊到每個網格中心的距離
+     * 3. 找出最近的 4 個網格點
+     * 4. 計算 similarity (距離相似度)
+     * 5. 計算 pressure (使用 barrierNoise)
+     * 6. 根據 similarity * pressure 修改密度
+     */
+    inline std::string getBlockGenAquiferGridInterpolationGLSL(const BlockGenConfig &config)
+    {
+      std::ostringstream ss;
+
+      ss << R"GLSL(
+// ============================================================================
+// Aquifer Grid 完整計算 (從 Phase 2.5 預計算結果讀取)
+// 精確實現原版 Minecraft Aquifer 邏輯
+// ============================================================================
+
+// barrierNoise 索引 (用於水體邊界屏障計算)
+)GLSL";
+
+      ss << "const uint AQUIFER_BARRIER_NOISE_IDX = " << config.aquiferBarrierNoiseIdx << "u;\n\n";
+
+      ss << R"GLSL(
+// 全局流體狀態 (用於默認值)
+FluidStatus getGlobalFluidStatus(int x, int y, int z, int seaLevel, int lavaLevel) {
+    FluidStatus fs;
+    if (y < BLOCK_GEN_MIN_WORLD_Y + 10) {
+        fs.fluidLevel = -2147483648;  // WAY_BELOW_MIN_Y
+        fs.fluidType = FLUID_LAVA;
+    } else {
+        fs.fluidLevel = seaLevel;
+        fs.fluidType = FLUID_WATER;
+    }
+    return fs;
+}
+
+// 嘗試讀取網格點 (帶邊界檢查)
+// 優化版本：接收預先計算的 baseGridX/Z，避免在迴圈中重複計算
+// 返回 true 如果成功讀取，false 如果超出範圍
+bool tryReadGridPoint(
+    int gridX, int gridY, int gridZ,
+    SectionBlockTask task,
+    int baseGridX, int baseGridZ,  // 預先計算的基準網格座標
+    out AquiferGridPoint outPoint
+) {
+    // 計算局部網格座標
+    int localGx = gridX - baseGridX;
+    int localGz = gridZ - baseGridZ;
+    int localGy = gridY - task.aquiferGridMinY;
+    
+    // 檢查範圍
+    if (localGx < 0 || localGx >= AQUIFER_GRID_SIZE_X ||
+        localGz < 0 || localGz >= AQUIFER_GRID_SIZE_Z ||
+        localGy < 0 || localGy >= int(task.aquiferGridSizeY)) {
+        return false;
+    }
+    
+    // 讀取網格點
+    uint localIdx = calcAquiferGridLocalIndex(localGx, localGz, localGy, task.aquiferGridSizeY);
+    outPoint = readAquiferGridPoint(task.aquiferGridBaseOffset, localIdx);
+    return true;
+}
+
+// 計算 similarity (距離相似度)
+// Java: return 1.0 - (secondDistance - firstDistance) / 25.0
+float aquiferSimilarity(int firstDist, int secondDist) {
+    return 1.0 - float(secondDist - firstDist) / 25.0;
+}
+
+// 計算 pressure (屏障強度)
+// 這是原版 calculatePressure() 的 GLSL 實現
+float calculateAquiferPressure(
+    int blockY,
+    float barrierNoise,
+    FluidStatus fluid1,
+    FluidStatus fluid2
+) {
+    // 檢查水/岩漿衝突 (總是返回 2.0 作為強屏障)
+    uint type1 = fluidStatusAt(fluid1, blockY);
+    uint type2 = fluidStatusAt(fluid2, blockY);
+    if ((type1 == FLUID_LAVA && type2 == FLUID_WATER) ||
+        (type1 == FLUID_WATER && type2 == FLUID_LAVA)) {
+        return 2.0;
+    }
+    
+    // 計算流體高度差
+    int levelDiff = abs(fluid1.fluidLevel - fluid2.fluidLevel);
+    if (levelDiff == 0) {
+        return 0.0;
+    }
+    
+    // 計算相對位置
+    float avgLevel = 0.5 * float(fluid1.fluidLevel + fluid2.fluidLevel);
+    float relativeY = float(blockY) + 0.5 - avgLevel;
+    float halfDiff = float(levelDiff) / 2.0;
+    
+    // 計算 d10 (基於 Y 位置的基礎壓力)
+    float d9 = halfDiff - abs(relativeY);
+    float d10;
+    if (relativeY > 0.0) {
+        float d11 = d9;  // 0.0 + d9
+        d10 = (d11 > 0.0) ? (d11 / 1.5) : (d11 / 2.5);
+    } else {
+        float d15 = 3.0 + d9;
+        d10 = (d15 > 0.0) ? (d15 / 3.0) : (d15 / 10.0);
+    }
+    
+    // 在範圍內才使用 barrierNoise
+    float d12;
+    if (d10 >= -2.0 && d10 <= 2.0) {
+        d12 = barrierNoise;
+    } else {
+        d12 = 0.0;
+    }
+    
+    return 2.0 * (d12 + d10);
+}
+
+// 完整的 Aquifer 方塊計算 (精確實現原版邏輯)
+// 返回值:
+//   0 = 保持原密度 (固體或非流體空氣)
+//   BLOCK_ID_WATER = 水
+//   BLOCK_ID_LAVA = 岩漿
+//   BLOCK_ID_AIR = 空氣 (被修改密度後的結果)
+//   AQUIFER_RESULT_USE_DENSITY = 不是流體，使用密度判斷固體
+uint computeAquiferFromGrid(
+    int localX, int localY, int localZ,
+    int worldX, int worldY, int worldZ,
+    float density,
+    SectionBlockTask task,
+    out float modifiedDensity
+) {
+    modifiedDensity = density;
+    
+    // 1. 正密度 = 固體，返回特殊值表示繼續用密度判斷
+    if (density > 0.0) {
+        return AQUIFER_RESULT_USE_DENSITY;
+    }
+    
+    // 2. 獲取全局流體狀態
+    FluidStatus globalFluid = getGlobalFluidStatus(worldX, worldY, worldZ, task.seaLevel, BLOCK_GEN_LAVA_LEVEL);
+    
+    // 3. 高於 skipSamplingAboveY 優化
+    // 從 ColumnInfo SSBO 獲取 RegionSlotParams，然後從 RegionPool 讀取
+    RegionSlotParams regionParams = uColumnInfo.columns[task.columnIdx].regionParams;
+    int chunkX = regionParams.currentChunkX;
+    int chunkZ = regionParams.currentChunkZ;
+    
+    // 預先計算 Aquifer 網格的基準座標 (優化：避免在迴圈中重複計算)
+    // Phase 2.5 的填充邏輯: baseGridX = aquiferGridX(chunkX * 16) - 1
+    int aquiferBaseGridX = ((chunkX * 16 - 5) >> 4) - 1;
+    int aquiferBaseGridZ = ((chunkZ * 16 - 5) >> 4) - 1;
+    
+    int skipY = getOrComputeSkipSamplingAboveY(chunkX, chunkZ, regionParams);
+    if (worldY > skipY) {
+        uint fluidBlock = fluidStatusAt(globalFluid, worldY);
+        if (fluidBlock == FLUID_WATER) return BLOCK_ID_WATER;
+        if (fluidBlock == FLUID_LAVA) return BLOCK_ID_LAVA;
+        return BLOCK_ID_AIR;
+    }
+    
+    // 4. 如果全局狀態是岩漿，直接返回岩漿 (原版邏輯)
+    if (fluidStatusAt(globalFluid, worldY) == FLUID_LAVA) {
+        return BLOCK_ID_LAVA;
+    }
+    
+    // 5. 計算基礎網格座標 (帶偏移)
+    int baseGx = gridX(worldX);
+    int baseGy = gridY(worldY);
+    int baseGz = gridZ(worldZ);
+    
+    // 6. 遍歷 2×3×2 = 12 個鄰近網格點，找最近的 4 個
+    // 存儲: dist[0..3] = 最近4個的距離, idx[0..3] = 對應索引
+    int dist[4] = int[4](2147483647, 2147483647, 2147483647, 2147483647);
+    AquiferGridPoint nearest[4];
+    bool hasNearest[4] = bool[4](false, false, false, false);
+    
+    for (int dx = 0; dx <= 1; dx++) {
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dz = 0; dz <= 1; dz++) {
+                int gx = baseGx + dx;
+                int gy = baseGy + dy;
+                int gz = baseGz + dz;
+                
+                AquiferGridPoint gp;
+                if (!tryReadGridPoint(gx, gy, gz, task, aquiferBaseGridX, aquiferBaseGridZ, gp)) {
+                    continue;
+                }
+                
+                // 計算距離 (平方)
+                int ddx = gp.centerX - worldX;
+                int ddy = gp.centerY - worldY;
+                int ddz = gp.centerZ - worldZ;
+                int d = ddx * ddx + ddy * ddy + ddz * ddz;
+                
+                // 插入排序，保持 dist[] 有序
+                if (d < dist[0]) {
+                    dist[3] = dist[2]; nearest[3] = nearest[2]; hasNearest[3] = hasNearest[2];
+                    dist[2] = dist[1]; nearest[2] = nearest[1]; hasNearest[2] = hasNearest[1];
+                    dist[1] = dist[0]; nearest[1] = nearest[0]; hasNearest[1] = hasNearest[0];
+                    dist[0] = d; nearest[0] = gp; hasNearest[0] = true;
+                } else if (d < dist[1]) {
+                    dist[3] = dist[2]; nearest[3] = nearest[2]; hasNearest[3] = hasNearest[2];
+                    dist[2] = dist[1]; nearest[2] = nearest[1]; hasNearest[2] = hasNearest[1];
+                    dist[1] = d; nearest[1] = gp; hasNearest[1] = true;
+                } else if (d < dist[2]) {
+                    dist[3] = dist[2]; nearest[3] = nearest[2]; hasNearest[3] = hasNearest[2];
+                    dist[2] = d; nearest[2] = gp; hasNearest[2] = true;
+                } else if (d < dist[3]) {
+                    dist[3] = d; nearest[3] = gp; hasNearest[3] = true;
+                }
+            }
+        }
+    }
+    
+    // 6. 如果沒有找到任何網格點，使用全局狀態
+    if (!hasNearest[0]) {
+        uint fluidAtY = fluidStatusAt(globalFluid, worldY);
+        if (fluidAtY == FLUID_WATER) return BLOCK_ID_WATER;
+        if (fluidAtY == FLUID_LAVA) return BLOCK_ID_LAVA;
+        return BLOCK_ID_AIR;
+    }
+    
+    // 7. 獲取最近網格點的流體狀態
+    FluidStatus fluid1 = getFluidStatusFromGridPoint(nearest[0]);
+    uint fluidAtY = fluidStatusAt(fluid1, worldY);
+    
+    // 8. 計算 similarity (第1和第2近的距離相似度)
+    float sim12 = aquiferSimilarity(dist[0], dist[1]);
+    
+    // 9. 如果 similarity <= 0，直接返回最近的流體
+    if (sim12 <= 0.0) {
+        if (fluidAtY == FLUID_WATER) return BLOCK_ID_WATER;
+        if (fluidAtY == FLUID_LAVA) return BLOCK_ID_LAVA;
+        return BLOCK_ID_AIR;
+    }
+    
+    // 10. 需要計算屏障，採樣 barrierNoise
+    float barrierNoise = sampleNormalNoise(AQUIFER_BARRIER_NOISE_IDX, float(worldX), float(worldY), float(worldZ));
+    
+    // 11. 計算第一對水體的壓力
+    FluidStatus fluid2 = hasNearest[1] ? getFluidStatusFromGridPoint(nearest[1]) : globalFluid;
+    float pressure12 = sim12 * calculateAquiferPressure(worldY, barrierNoise, fluid1, fluid2);
+    
+    if (density + pressure12 > 0.0) {
+        // 屏障生成固體
+        modifiedDensity = density + pressure12;
+        return AQUIFER_RESULT_USE_DENSITY;  // 讓調用者決定是石頭還是其他
+    }
+    
+    // 12. 檢查第三近的水體
+    if (hasNearest[2]) {
+        float sim13 = aquiferSimilarity(dist[0], dist[2]);
+        if (sim13 > 0.0) {
+            FluidStatus fluid3 = getFluidStatusFromGridPoint(nearest[2]);
+            float pressure13 = sim12 * sim13 * calculateAquiferPressure(worldY, barrierNoise, fluid1, fluid3);
+            if (density + pressure13 > 0.0) {
+                modifiedDensity = density + pressure13;
+                return AQUIFER_RESULT_USE_DENSITY;
+            }
+        }
+        
+        // 13. 檢查第二對和第三的交互
+        float sim23 = aquiferSimilarity(dist[1], dist[2]);
+        if (sim23 > 0.0 && hasNearest[1]) {
+            float pressure23 = sim12 * sim23 * calculateAquiferPressure(worldY, barrierNoise, fluid2, getFluidStatusFromGridPoint(nearest[2]));
+            if (density + pressure23 > 0.0) {
+                modifiedDensity = density + pressure23;
+                return AQUIFER_RESULT_USE_DENSITY;
+            }
+        }
+    }
+    
+    // 14. 沒有屏障阻擋，返回流體
+    if (fluidAtY == FLUID_WATER) return BLOCK_ID_WATER;
+    if (fluidAtY == FLUID_LAVA) return BLOCK_ID_LAVA;
+    return BLOCK_ID_AIR;
+}
+
+)GLSL";
+      return ss.str();
     }
 
     /**
@@ -1276,74 +1483,23 @@ uint binarySearchTaskIndex(uint globalBlockIdx, uint taskCount) {
     }
 
     /**
-     * @brief 從 SectionBlockTask 構建 SectionRegionParams
+     * @brief 從 SectionBlockTask 構建基本參數結構
      *
-     * 將扁平化任務數據轉換為現有的 SectionRegionParams 格式，
-     * 以便與現有的 Aquifer/OreVein 函數兼容
-     *
-     * 注意: SectionRegionParams 使用 ivec4 存儲 Region 參數，
-     * 而 SectionBlockTask 使用 int[4] 和 int[8] 數組
+     * 由於不再使用 Region Pool，此函數簡化為提取基本的 Section 參數。
+     * Aquifer 計算已移至 Phase 2.5，此處只需讀取預計算結果。
      */
-    inline std::string getBlockGenTaskToRegionParamsGLSL()
-    {
-      return R"GLSL(
-// ============================================================================
-// 從 SectionBlockTask 構建 SectionRegionParams
-// ============================================================================
-
-SectionRegionParams taskToRegionParams(SectionBlockTask task) {
-    SectionRegionParams params;
-    
-    // Section 世界坐標 (Group 1)
-    params.sectionWorldX = task.sectionWorldX;
-    params.sectionWorldY = task.sectionWorldY;
-    params.sectionWorldZ = task.sectionWorldZ;
-    params.taskType = task.taskType;
-    
-    // 世界參數 (Group 2)
-    params.seaLevel = task.seaLevel;
-    params.minWorldY = task.minWorldY;
-    params.maxWorldY = task.maxWorldY;
-    params.coarseSurfaceY = task.coarseSurfaceY;
-    
-    // Chunk 坐標和索引 (Group 3)
-    params.currentChunkX = task.currentChunkX;
-    params.currentChunkZ = task.currentChunkZ;
-    params.sectionIndex = task.sectionIndex;
-    params.columnSlotIdx = task.columnSlotIdx;
-    
-    // Region Slots (使用 ivec4)
-    params.regionSlots = ivec4(
-        task.regionSlots[0],
-        task.regionSlots[1],
-        task.regionSlots[2],
-        task.regionSlots[3]
-    );
-    
-    // Region Base Chunks (兩個 ivec4)
-    // regionBaseChunks[8]: [0,1]=R0(X,Z), [2,3]=R1(X,Z), [4,5]=R2(X,Z), [6,7]=R3(X,Z)
-    params.regionBaseChunks0 = ivec4(
-        task.regionBaseChunks[0], task.regionBaseChunks[1],  // Region 0 (X, Z)
-        task.regionBaseChunks[2], task.regionBaseChunks[3]   // Region 1 (X, Z)
-    );
-    params.regionBaseChunks1 = ivec4(
-        task.regionBaseChunks[4], task.regionBaseChunks[5],  // Region 2 (X, Z)
-        task.regionBaseChunks[6], task.regionBaseChunks[7]   // Region 3 (X, Z)
-    );
-    
-    return params;
-}
-
-)GLSL";
-    }
+    // [已刪除] getBlockGenTaskToBasicParamsGLSL() - BasicSectionParams 結構體未被使用
 
     /**
      * @brief 生成 main 函數 (扁平化架構 - Indirect Dispatch)
      *
      * 使用:
      * - Task SSBO + PrefixSum SSBO
+     * - Aquifer Grid SSBO (從 Phase 2.5 讀取)
      * - Group-Level 二分查找
      * - local_size = 64
+     *
+     * 變更: 不再使用 Region Pool，改用 Phase 2.5 預計算的 Aquifer Grid
      */
     inline std::string getBlockGenMainGLSL(const BlockGenConfig &config)
     {
@@ -1351,6 +1507,7 @@ SectionRegionParams taskToRegionParams(SectionBlockTask task) {
 
       ss << "// ============================================================================\n";
       ss << "// Phase 3 Block Generation Main 函數 (扁平化架構)\n";
+      ss << "// 變更: 使用 Phase 2.5 Aquifer Grid 而非 Region Pool\n";
       ss << "// ============================================================================\n\n";
 
       // 調試模式常量
@@ -1358,7 +1515,6 @@ SectionRegionParams taskToRegionParams(SectionBlockTask task) {
       ss << "const uint DEBUG_DENSITY_MODE = " << config.debugDensityMode << "u;\n\n";
 
       // 扁平化版本 - 使用 Indirect Dispatch 和 Group-Level 二分查找
-      // 無 Push Constants - taskCount 從 PrefixSumBuffer 讀取
       ss << R"GLSL(
 // WorkGroup: 64 線程 (固定 local_size)
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
@@ -1369,7 +1525,7 @@ void main() {
     // ========================================================================
     uint globalBlockIdx = gl_GlobalInvocationID.x;
     
-    // 從 PrefixSum SSBO 讀取任務數量 (無 Push Constants)
+    // 從 PrefixSum SSBO 讀取任務數量
     uint taskCount = uPrefixSum.taskCount;
     
     // ========================================================================
@@ -1387,29 +1543,24 @@ void main() {
     // ========================================================================
     // Step 3: 邊界檢查
     // ========================================================================
-    // 確保在當前任務範圍內
     uint taskEndBlock = uPrefixSum.prefixSum[taskIdx + 1u];
     if (globalBlockIdx >= taskEndBlock) {
-        return; // 超出當前批次範圍
+        return;
     }
     
     // ========================================================================
     // Step 4: 獲取任務數據
     // ========================================================================
     SectionBlockTask task = uTasks.tasks[taskIdx];
-    
-    // 計算在當前 Section 內的方塊索引
     uint localBlockIdx = globalBlockIdx - taskStartBlock;
     
     // ========================================================================
     // Step 5: 解碼方塊坐標
     // ========================================================================
-    // blockIdx 編碼: (y << 8) | (z << 4) | x (Y-Z-X 排列)
     int localX = int(localBlockIdx & 15u);
     int localZ = int((localBlockIdx >> 4) & 15u);
     int localY = int((localBlockIdx >> 8) & 15u);
     
-    // 世界坐標
     int worldX = task.sectionWorldX + localX;
     int worldY = task.sectionWorldY + localY;
     int worldZ = task.sectionWorldZ + localZ;
@@ -1424,13 +1575,9 @@ void main() {
     );
     
     // ========================================================================
-    // Step 7: 構建 SectionRegionParams (用於 Aquifer/OreVein)
+    // Step 7: 決策方塊類型 (Region 參數從 Task 中取得)
     // ========================================================================
-    SectionRegionParams regionParams = taskToRegionParams(task);
     
-    // ========================================================================
-    // Step 8: 決策方塊類型
-    // ========================================================================
     uint blockId;
     if (DEBUG_DENSITY_MODE == 1u) {
         // 調試模式 1: 直接把密度值映射為 block ID
@@ -1445,30 +1592,22 @@ void main() {
         // 調試模式 2: 輸出 worldY / 16 作為 block ID
         blockId = uint(clamp((worldY + 64) / 16, 0, 255));
     } else if (DEBUG_DENSITY_MODE == 3u) {
-        // 調試模式 3: 輸出 regionSlots[0] 值
-        blockId = uint(task.regionSlots[0] + 100);
+        // 調試模式 3: 輸出 aquiferGridBaseOffset
+        blockId = task.aquiferGridBaseOffset % 256u;
     } else if (DEBUG_DENSITY_MODE == 4u) {
-        // 調試模式 4: 輸出 (blockY > skipSamplingY) ? 1 : 0
-        int skipY = getOrComputeSkipSamplingAboveY(
-            task.currentChunkX, task.currentChunkZ, regionParams
-        );
-        blockId = (worldY > skipY) ? 1u : 0u;
+        // 調試模式 4: 輸出 aquiferGridSizeY
+        blockId = task.aquiferGridSizeY;
     } else if (DEBUG_DENSITY_MODE == 5u) {
-        // 調試模式 5: 直接輸出 aquiferResult
-        float modifiedDensity = density;
-        uint aquiferResult = computeAquiferDirect(
-            localX, localY, localZ,
-            worldX, worldY, worldZ,
-            density, regionParams, modifiedDensity
-        );
-        blockId = aquiferResult;
+        // 調試模式 5: 直接輸出 Aquifer Grid 流體類型 (使用全局流體狀態)
+        FluidStatus fs = getGlobalFluidStatus(worldX, worldY, worldZ, task.seaLevel, BLOCK_GEN_LAVA_LEVEL);
+        blockId = fluidStatusAt(fs, worldY);
     } else {
-        // 正常模式: 使用完整的方塊決策邏輯
-        blockId = decideBlockType(taskIdx, localX, localY, localZ, worldX, worldY, worldZ, density, regionParams);
+        // 正常模式: 使用 Aquifer Grid + OreVein 決策
+        blockId = decideBlockTypeWithGrid(taskIdx, localX, localY, localZ, worldX, worldY, worldZ, density, task);
     }
     
     // ========================================================================
-    // Step 9: 寫入輸出 SSBO (packed uint16 格式)
+    // Step 8: 寫入輸出 SSBO (packed uint16 格式)
     // ========================================================================
     uint outputOffset = task.blockOutputOffset;
     uint packedIdx = outputOffset + (localBlockIdx >> 1u);
@@ -1490,21 +1629,21 @@ void main() {
      *
      * 集成:
      * - 方塊 ID 常量
-     * - SectionBlockTask 結構體
+     * - SectionBlockTask 結構體 (無 Region Pool)
      * - Task SSBO 和 PrefixSum SSBO
+     * - Aquifer Grid SSBO (從 Phase 2.5 讀取)
      * - Group-Level 二分查找
      * - Set 1 NoiseData SSBO (與 Phase 1/2 共享)
      * - 噪聲採樣函數庫 (Perlin, NormalNoise)
-     * - 完整 Aquifer 庫 (aquifer_glsl.h)
-     * - 完整 OreVein 庫 (ore_vein_glsl.h)
-     * - Set 0 SSBO 布局
+     * - OreVein 庫 (直接噪聲計算)
      * - 三線性插值
-     * - 直接噪聲計算函數
      * - 方塊決策邏輯
      * - main 函數
      *
-     * Phase 3 擁有完整的噪聲計算能力，可以訪問:
-     * - Set 0: Density/Block/緩存 SSBO + Task SSBO
+     * 變更: 移除 Region Pool 依賴，Aquifer 從 Phase 2.5 Grid 讀取
+     *
+     * Phase 3 綁定:
+     * - Set 0: Density/Block/緩存 SSBO + Task SSBO + Aquifer Grid SSBO
      * - Set 1: NoiseData (與 Phase 1/2 共享)
      */
     inline std::string generateBlockGenShader(
@@ -1519,29 +1658,15 @@ void main() {
       // 方塊 ID 常量
       ss << blockIds.toGLSL();
 
-      // 採樣配置常量 (必須在 SSBO 布局和噪聲讀取函數之前定義)
+      // 採樣配置常量
       ss << getBlockGenConfigConstantsGLSL(config);
 
-      // SectionBlockTask 結構體 (扁平化架構)
+      // Region 常量和 RegionSlotParams 結構體定義 (必須在 SectionBlockTask 之前)
+      ss << getRegionConstantsGLSL(config.toRegionConfig());
+      ss << getRegionSlotParamsStructGLSL();
+
+      // SectionBlockTask 結構體 (包含 RegionSlotParams)
       ss << getBlockTaskStructGLSL();
-
-      // Region Cache 2D 庫 (總是需要)
-      RegionCache2DConfig regionConfig = config.toRegionConfig();
-      ss << "// ============================================================================\n";
-      ss << "// Region Cache 2D 庫 (來自 region_cache2d_glsl.h)\n";
-      ss << "// ============================================================================\n\n";
-      ss << getRegionConstantsGLSL(regionConfig);
-      ss << getRegionSectionUBOGLSL(); // SectionRegionParams 結構體
-      ss << "\n";
-
-      // Region Pool SSBO 和讀取函數 (Set 0, binding 3)
-      ss << "// ============================================================================\n";
-      ss << "// Region Pool SSBO 和讀取函數 (Set 0, binding 3)\n";
-      ss << "// ============================================================================\n\n";
-      ss << getRegionSSBOLayoutGLSL(regionConfig);
-      ss << "\n";
-      ss << getRegionAccessFunctionsGLSL(regionConfig);
-      ss << "\n";
 
       // Set 1 NoiseData SSBO 和訪問函數 (與 Phase 1/2 共享)
       ss << getBlockGenSet1NoiseBindingsGLSL();
@@ -1551,31 +1676,31 @@ void main() {
       ss << getBlockGenNoiseLibraryGLSL();
       ss << "\n";
 
-      // 導入完整的 Aquifer 庫 (如果啟用)
-      if (config.enableAquifer)
-      {
-        ss << "// ============================================================================\n";
-        ss << "// 完整 Aquifer 庫 - Region Cache 版本 (來自 aquifer_glsl.h)\n";
-        ss << "// ============================================================================\n\n";
-        ss << getAquiferLibraryGLSLCached();
-        ss << "\n";
-      }
-
-      // 導入完整的 OreVein 庫 (如果啟用)
-      if (config.enableOreVein)
-      {
-        ss << "// ============================================================================\n";
-        ss << "// 完整 OreVein 庫 (來自 ore_vein_glsl.h)\n";
-        ss << "// ============================================================================\n\n";
-        ss << getOreVeinLibraryGLSL();
-        ss << "\n";
-      }
-
       // Set 0 SSBO 布局 (Density, BlockOutput, Caches)
       ss << getBlockGenSSBOLayouts(config);
 
+      // Region Pool SSBO (只讀版本，用於讀取 skipSamplingAboveY)
+      if (config.enableAquifer)
+      {
+        ss << getRegionSSBOLayoutReadonlyGLSL(config.toRegionConfig());
+        ss << getRegionAccessFunctionsWithParamsGLSL(config.toRegionConfig(), false); // 不包含原子操作函數
+        ss << getSkipSamplingYReadOnlyFunctionsGLSL();                                // 只讀版本的 skipSamplingAboveY 函數
+      }
+
       // Task SSBO 和 PrefixSum SSBO (扁平化架構)
       ss << getBlockGenTaskSSBOLayoutsGLSL();
+
+      // ColumnInfo SSBO (共享 RegionSlotParams) - binding 9
+      ss << getBlockGenColumnInfoSSBOGLSL();
+
+      // Aquifer Grid SSBO (從 Phase 2.5 讀取)
+      if (config.enableAquifer)
+      {
+        ss << getBlockGenAquiferGridSSBOGLSL();
+        ss << "\n";
+        ss << getBlockGenAquiferGridInterpolationGLSL(config);
+        ss << "\n";
+      }
 
       // 三線性插值核心函數 (用於 Density 插值)
       ss << getBlockGenTrilinearGLSL();
@@ -1589,23 +1714,19 @@ void main() {
       // Group-Level 二分查找函數
       ss << getBlockGenBinarySearchGLSL();
 
-      // Task 到 RegionParams 轉換函數
-      ss << getBlockGenTaskToRegionParamsGLSL();
-
-      // Aquifer 包裝函數 (如果啟用)
-      if (config.enableAquifer)
-      {
-        ss << getBlockGenAquiferWrapperCachedGLSL(config);
-      }
-
-      // OreVein 包裝函數 (如果啟用)
+      // OreVein 庫和包裝函數 (如果啟用)
       if (config.enableOreVein)
       {
+        ss << "// ============================================================================\n";
+        ss << "// 完整 OreVein 庫 (來自 ore_vein_glsl.h)\n";
+        ss << "// ============================================================================\n\n";
+        ss << getOreVeinLibraryGLSL();
+        ss << "\n";
         ss << getBlockGenOreVeinWrapperGLSL(config);
       }
 
-      // 方塊決策函數
-      ss << getBlockGenDecisionGLSL(config);
+      // 方塊決策函數 (使用 Aquifer Grid)
+      ss << getBlockGenDecisionWithGridGLSL(config);
 
       // Main 函數 (扁平化架構)
       ss << getBlockGenMainGLSL(config);

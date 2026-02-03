@@ -50,10 +50,11 @@
 #include "gpu/SectionBatchSSBO.h"
 #include "gpu/IRCacheAnalyzer.h"
 #include "gpu/ResourceSystem.h"
-#include "gpu/GpuCache2DPool.h"
 #include "gpu/GpuRegionCache2DPool.h"
 #include "gpu/block_generator_glsl.h"
 #include "gpu/FlatTaskBuilder.h"
+#include "gpu/AquiferGridGpuExecutor.h"
+#include "gpu/BiomeGpuExecutor.h"
 
 #ifdef CRUST_USE_VULKAN
 #include <vulkan/vulkan.h>
@@ -377,23 +378,7 @@ namespace crust
       bool isInitialized() const { return m_initialized; }
 
       /**
-       * 设置外部 Cache2D 池 (可选，旧接口)
-       * @deprecated 使用 setRegionCache2DPool 代替
-       */
-      void setCache2DPool(GpuCache2DPool *pool)
-      {
-        m_cache2dPool = pool;
-        m_ownCache2dPool = false;
-      }
-
-      /**
-       * 获取 Cache2D 池 (旧接口)
-       * @deprecated 使用 getRegionCache2DPool 代替
-       */
-      GpuCache2DPool *getCache2DPool() const { return m_cache2dPool; }
-
-      /**
-       * 设置 Region Cache2D 池 (新接口 - Region 模式)
+       * 设置 Region Cache2D 池 (Region 模式)
        * VE 计算的 Cache2D 和表面高度存储在此池中
        * @param pool Region 池指针，调用者负责生命周期管理
        */
@@ -510,31 +495,50 @@ namespace crust
       bool isBlockGenerationEnabled() const { return m_enableBlockGeneration; }
 
       // ========================================================================
-      // Biome 输出处理 (enableBiomeOutput = true 时使用)
+      // Phase 1.5 Biome 輸出處理 (由 BiomeGpuExecutor 處理)
       // ========================================================================
 
       /**
-       * 检查是否启用了 Biome 输出
+       * 检查是否启用了 Biome 输出 (Phase 1.5)
        */
-      bool isBiomeOutputEnabled() const { return m_enableBiomeOutput; }
+      bool isBiomeOutputEnabled() const { return m_phase15Initialized; }
 
       /**
-       * 读回 Biome 结果并转换为调色盘格式
+       * 获取 BiomeGpuExecutor 实例
+       */
+      BiomeGpuExecutor *getBiomeExecutor() { return m_biomeGpuExecutor.get(); }
+      const BiomeGpuExecutor *getBiomeExecutor() const { return m_biomeGpuExecutor.get(); }
+
+      /**
+       * @brief 读回 Phase 1.5 Biome 结果 (调色盘格式)
        *
-       * GPU 输出: 每 Section 64 个 uint32 biome ID (4x4x4 采样点)
-       * 转换为: biome_palette[16] + biome_indices[64]
+       * 将 BiomeGpuExecutor 输出的直接 biome ID 转换为调色盘格式，
+       * 兼容 Minecraft Section 的 biome 存储格式。
        *
-       * @param sectionCount 要处理的 Section 数量
-       * @param outPalettes 输出调色盘数组 [sectionCount][16] uint16_t
-       * @param outIndices 输出索引数组 [sectionCount][64] uint8_t
-       * @param outPaletteSizes 输出每个 Section 的调色盘大小 [sectionCount] uint16_t
+       * @param sectionCount 要读取的 Section 数量
+       * @param outPalettes 输出调色盘数组 (每 Section 最多 16 个 biome ID)
+       * @param outIndices 输出索引数组 (每 Section 64 个，每个指向调色盘)
+       * @param outPaletteSizes 输出每个 Section 的调色盘大小
        * @return GpuResult 成功或错误码
        */
       GpuResult readbackBiomeResults(
           size_t sectionCount,
-          uint16_t *outPalettes,
-          uint8_t *outIndices,
-          uint16_t *outPaletteSizes);
+          uint16_t *outPalettes,      // [sectionCount * 16]
+          uint8_t *outIndices,        // [sectionCount * 64]
+          uint16_t *outPaletteSizes); // [sectionCount]
+
+      /**
+       * @brief 读回 Phase 1.5 Biome 结果 (原始 ID 格式)
+       *
+       * 直接返回 BiomeGpuExecutor 输出的 biome ID 数组。
+       *
+       * @param sectionCount 要读取的 Section 数量
+       * @param outBiomes 输出 biome ID 数组 (每 Section 64 个 uint32_t)
+       * @return GpuResult 成功或错误码
+       */
+      GpuResult readbackBiomeResultsRaw(
+          size_t sectionCount,
+          uint32_t *outBiomes); // [sectionCount * 64]
 
       /**
        * 读回 Phase 2 Density 輸出数据 (用于调试)
@@ -550,22 +554,6 @@ namespace crust
       GpuResult readbackDensityResults(
           size_t sectionCount,
           float *outDensity,
-          size_t samplesPerSection = 75);
-
-      /**
-       * [DEBUG] 读回 Depth (Climate) 3D 噪声输出数据
-       *
-       * 布局: [sectionIdx][pointIdx]
-       * - pointIdx: 0..totalPoints-1 (默认 75)
-       *
-       * @param sectionCount 要读取的 Section 数量
-       * @param outData 输出缓冲区，大小为 sectionCount * samplesPerSection
-       * @param samplesPerSection 每个 Section 的采样点数量 (默认 75)
-       * @return 实际读取的 float 数量，失败返回 0
-       */
-      size_t debugReadbackDepthNoise(
-          size_t sectionCount,
-          float *outData,
           size_t samplesPerSection = 75);
 
       /**
@@ -586,6 +574,32 @@ namespace crust
        */
       InterpCacheInfo getInterpCacheInfo() const;
 
+#if CRUST_GPU_DEBUG_READBACK
+      /**
+       * [DEBUG] 读回 Phase 2.5 Aquifer Grid 输出数据
+       *
+       * 仅在 CRUST_GPU_DEBUG_READBACK=1 时可用。
+       *
+       * @param outData 输出 AquiferGridPoint 数据
+       * @return GpuResult 成功或错误码
+       */
+      GpuResult debugReadbackAquiferGrid(std::vector<AquiferGridPoint> &outData);
+
+      /**
+       * [DEBUG] 获取最近一次 Phase 2.5 的任务构建结果
+       *
+       * 返回构建结果用于解析 debugReadbackAquiferGrid() 返回的数据。
+       */
+      const AquiferGridBuildResult &getLastAquiferBuildResult() const { return m_lastAquiferBuildResult; }
+
+      /**
+       * [DEBUG] 获取最近一次 FlatTask 构建结果
+       *
+       * 返回构建结果中包含 columnInfos，用于获取每个 Column 的 RegionSlotParams。
+       */
+      const FlatTaskBuildResult &getLastFlatTaskBuildResult() const { return m_flatTaskResult; }
+#endif
+
     private:
       // ========================================================================
       // 初始化辅助方法
@@ -595,22 +609,6 @@ namespace crust
       GpuResult createPipelineLayouts();
       GpuResult createBuffers();
       GpuResult uploadNoiseData(const generator::DensityIR &ir);
-      GpuResult initializeBiomeResources(const generator::DensityIR &ir);
-
-      /**
-       * 创建合并的噪声 IR (包含所有 IR 的噪声数据)
-       * @param mainIR 主密度 IR
-       * @return 合并后的 IR (仅噪声数据有效)
-       */
-      std::unique_ptr<generator::DensityIR> createMergedNoiseIR(const generator::DensityIR &mainIR);
-
-      /**
-       * 上传 Biome BVH 数据到 GPU
-       * @param bvhData BVH 序列化数据 (由 BiomeSearchTree::serializeForGpu() 生成)
-       * @param bvhDataSize 数据大小 (字节)
-       * @return GpuResult 成功或错误码
-       */
-      GpuResult uploadBiomeBVHData(const void *bvhData, size_t bvhDataSize);
 
       // ========================================================================
       // 两阶段调度辅助方法
@@ -641,18 +639,6 @@ namespace crust
        */
       GpuResult createPhase3Resources();
 
-      /**
-       * 执行 Phase 3 方块生成
-       * @param columns Column 任务组数组
-       * @param columnCount Column 数量
-       * @param outputBuffer 输出 Ring Buffer (映射到 SectionData.blocks[])
-       * @param outputOffset 输出偏移
-       * @return GpuResult
-       */
-      GpuResult executePhase3BlockGeneration(
-          const ChunkColumnTaskGroup *columns, size_t columnCount,
-          void *outputBuffer, size_t outputOffset);
-
       // ========================================================================
       // Vulkan 资源
       // ========================================================================
@@ -662,16 +648,11 @@ namespace crust
       bool m_deviceLost = false; // GPU 设备丢失状态标志
       SectionGpuExecutorConfig m_config;
 
-      // Descriptor 布局 (2-Set 设计)
-      VkDescriptorSetLayout m_set0Layout = VK_NULL_HANDLE; // 每帧变化
+      // Descriptor 布局
       VkDescriptorSetLayout m_set1Layout = VK_NULL_HANDLE; // 噪声数据 (静态)
-
-      // Pipeline 布局
-      VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
 
       // Descriptor Pool 和 Sets
       VkDescriptorPool m_descriptorPool = VK_NULL_HANDLE;
-      VkDescriptorSet m_set0Descriptor = VK_NULL_HANDLE; // 每帧变化 (params + output + cache2d)
       VkDescriptorSet m_set1Descriptor = VK_NULL_HANDLE; // 噪声数据 (静态)
 
       // Command Pool 和 Buffer
@@ -691,12 +672,7 @@ namespace crust
       GpuBuffer m_endIslandSSBO;
       GpuBuffer m_perlinSimplexSSBO;
 
-      // Cache2D 池 - VE 阶段预计算的 2D 噪声 (旧接口)
-      // 使用指针以便外部共享（VE 和 Section 可能共用同一个池）
-      GpuCache2DPool *m_cache2dPool = nullptr;
-      bool m_ownCache2dPool = false; // 是否拥有所有权（需要在 shutdown 时释放）
-
-      // Region Cache2D 池 - VE 阶段预计算的 Region 数据 (新接口)
+      // Region Cache2D 池 - VE 阶段预计算的 Region 数据
       // 包含 Cache2D 和表面高度，支持邻居查询
       GpuRegionCache2DPool *m_regionCache2dPool = nullptr;
 
@@ -732,7 +708,7 @@ namespace crust
       // ========================================================================
       // 两阶段调度资源
       // NOTE: Phase 1 Cache2D 已移至 VE 阶段 (VerticalExistenceGpuExecutor)
-      //       SectionGpuExecutor 直接从 GpuCache2DPool 读取 Cache2D 数据
+      //       SectionGpuExecutor 直接从 GpuRegionCache2DPool 读取 Cache2D 数据
       // ========================================================================
 
       /// Phase 2 Shader Module (计算密度，使用 Cache2D)
@@ -745,7 +721,7 @@ namespace crust
       /// Phase 2 bindings:
       ///   binding 0: DensityConfig UBO
       ///   binding 2: DensityOutput SSBO
-      ///   binding 3: Cache2D SSBO (输入, 来自 GpuCache2DPool)
+      ///   binding 3: Cache2D SSBO (输入, 来自 GpuRegionCache2DPool)
       ///   binding 4: Cache2DLayout UBO
       ///   binding 5: CoordLUT UBO
       VkDescriptorSetLayout m_phase2SetLayout = VK_NULL_HANDLE;
@@ -760,21 +736,6 @@ namespace crust
       /// 布局: [sectionIdx * totalSamplePoints + samplePointIdx] = float density
       /// totalSamplePoints = pointsX * pointsY * pointsZ (默认 5*3*5 = 75)
       GpuBuffer m_densityOutputSSBO;
-
-      /// Cache2D 布局 UBO (totalFloatsPerSlot, customCount 等)
-      /// binding 4: Cache2DLayout
-      GpuBuffer m_cache2dLayoutUBO;
-
-      /// Phase 2 密度配置 UBO
-      /// binding 0: DensityConfig (pointsX/Y/Z, cellWidth/Height, sectionsPerBatch)
-      GpuBuffer m_densityConfigUBO;
-
-      // Note: CoordData 已移至 Push Constants，无需 UBO
-      // Push Constants 布局: ivec4 sectionWorldPos + uint columnSlotIndex + pad
-
-      /// Phase 2 坐标查找表 UBO
-      /// binding 5: CoordLUT (预计算的 localX, localY, localZ, flat index)
-      GpuBuffer m_coordLutUBO;
 
       // ========================================================================
       // 3D 缓存资源 (Interpolated / CacheAllInCell) - 扁平化架构
@@ -791,7 +752,7 @@ namespace crust
       ///   binding 0: TaskBuffer SSBO (ColumnInterpTask[])
       ///   binding 1: PrefixSumBuffer SSBO (uint32_t[])
       ///   binding 2: InterpOutput SSBO (float[] 角点输出)
-      ///   binding 3: Cache2DPool SSBO (来自 GpuCache2DPool)
+      ///   binding 3: Cache2DPool SSBO (来自 GpuRegionCache2DPool)
       ///   binding 4: GlobalConfig UBO (NoiseSettings 等)
       VkDescriptorSetLayout m_phase1InterpSetLayout = VK_NULL_HANDLE;
 
@@ -832,9 +793,6 @@ namespace crust
       /// 布局: [nodeIdx * pointsPerCell + cellInternalIdx]
       GpuBuffer m_cacheAllInCellSSBO;
 
-      /// Interpolated 配置 UBO
-      GpuBuffer m_interpConfigUBO;
-
       // ========================================================================
       // Phase 2 扁平化资源 (SectionDensityTask + Indirect Dispatch)
       // ========================================================================
@@ -872,33 +830,6 @@ namespace crust
       FlatTaskBuildResult m_flatTaskResult;
 
       // ========================================================================
-      // Biome BVH 搜索资源 (enableBiomeOutput = true 时使用)
-      // ========================================================================
-
-      /// BVH 数据 SSBO (BiomeSearchTree 序列化数据)
-      /// 布局: [GpuBVHHeader | GpuBVHNode[] | GpuBVHLeafEntry[]]
-      GpuBuffer m_biomeBVHSSBO;
-
-      /// Biome 输出 SSBO
-      /// 布局: [sectionIndex * 64 + quartIdx] = biomeId (uint32)
-      GpuBuffer m_biomeOutputSSBO;
-
-      /// 是否启用 Biome 输出
-      bool m_enableBiomeOutput = false;
-
-      // ========================================================================
-      // Depth 噪声输出资源 (Phase 2 噪声计算)
-      // NOTE: Aquifer/OreVein SSBO 已移除，Phase 3 直接计算这些噪声
-      // ========================================================================
-
-      /// Depth (Climate) 3D 噪声输出 SSBO
-      /// 布局: [sectionIdx * totalPoints + pointIdx]
-      GpuBuffer m_depthNoiseSSBO;
-
-      /// 是否启用 Depth 噪声输出
-      bool m_enableDepthNoiseOutput = false;
-
-      // ========================================================================
       // Phase 3 Block Generation 資源 (enableBlockGeneration = true 時使用)
       // ========================================================================
 
@@ -921,9 +852,8 @@ namespace crust
       /// 布局: [sectionIdx * 4096 + blockIdx] = blockId (uint16_t)
       GpuBuffer m_blockOutputSSBO;
 
-      /// Phase 3 Region 參數 UBO (保留用於與 SectionRegionParams 兼容)
-      /// 布局: SectionRegionParamsGPU[maxSections]
-      GpuBuffer m_regionParamsUBO;
+      // 注意: 舊的 m_regionParamsUBO (SectionRegionParamsGPU[]) 已移除
+      // Phase 3 現在使用扁平化 Task 結構 (SectionBlockTask)，其中包含 RegionSlotParams
 
       // ========================================================================
       // Phase 3 扁平化架構 SSBO (新增)
@@ -950,6 +880,36 @@ namespace crust
       /// 外部 Region Pool 引用 (由 WorldContext 提供)
       /// 仅当 useAquiferRegionCache = true 时使用
       class GpuRegionCache2DPool *m_regionPool = nullptr;
+
+      // ========================================================================
+      // Phase 2.5 Aquifer Grid 執行器
+      // ========================================================================
+
+      /// Phase 2.5 Aquifer Grid 執行器實例
+      std::unique_ptr<AquiferGridGpuExecutor> m_aquiferGridExecutor;
+
+      /// Phase 2.5 是否已初始化
+      bool m_phase25Initialized = false;
+
+      // ========================================================================
+      // Phase 1.5 Biome 執行器
+      // ========================================================================
+
+      /// Phase 1.5 Biome 執行器實例
+      std::unique_ptr<BiomeGpuExecutor> m_biomeGpuExecutor;
+
+      /// Phase 1.5 是否已初始化
+      bool m_phase15Initialized = false;
+
+      /// Biome Search Tree (從 DensityIR 複製，用於 Phase 1.5 初始化)
+      generator::BiomeSearchTree m_biomeSearchTree;
+
+      // Note: 不需要 m_lastBiomeBuildResult，因為任務數據現在在 m_flatTaskResult 中
+
+#if CRUST_GPU_DEBUG_READBACK
+      /// [DEBUG] 最近一次 Phase 2.5 的任務構建結果 (用於解析讀回數據)
+      AquiferGridBuildResult m_lastAquiferBuildResult;
+#endif
 #endif
     };
 

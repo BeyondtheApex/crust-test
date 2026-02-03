@@ -9,6 +9,7 @@
 #define CRUST_USE_VULKAN
 #endif
 
+#include "gpu/GpuCommon.h" // For CRUST_GPU_DEBUG_READBACK
 #include "gpu/GpuModule.h"
 #include "gpu/VerticalExistenceGpuExecutor.h"
 #include "gpu/GpuRegionCache2DPool.h"
@@ -406,6 +407,7 @@ namespace crust
           }
         }
 
+#if CRUST_GPU_DEBUG_READBACK
         // 验证 Pool 数据 (Shader 写入 Region Pool 的数据)
         void *poolData = regionPool.getSlotMappedPtr(slot);
         if (poolData != nullptr)
@@ -418,6 +420,7 @@ namespace crust
           EXPECT_NEAR(poolTemp, 0.5f, 1e-4f) << "Pool data mismatch";
           std::cout << "==============================\n";
         }
+#endif
 
         regionPool.shutdown();
         executor.shutdown();
@@ -512,6 +515,7 @@ namespace crust
           }
         }
 
+#if CRUST_GPU_DEBUG_READBACK
         // 验证 Pool 数据
         std::printf("\n=== Pool Data Verification ===\n");
         for (size_t r = 0; r < NUM_REGIONS; r++)
@@ -527,6 +531,7 @@ namespace crust
         }
         std::printf("==============================\n\n");
         std::fflush(stdout);
+#endif
 
         regionPool.shutdown();
         executor.shutdown();

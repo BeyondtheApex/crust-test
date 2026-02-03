@@ -22,6 +22,7 @@
 #define CRUST_USE_VULKAN
 #endif
 
+#include "gpu/GpuCommon.h" // For CRUST_GPU_DEBUG_READBACK
 #include "gpu/GpuModule.h"
 #include "gpu/SectionGpuExecutor.h"
 #include "gpu/SectionBatchQueue.h"
@@ -59,6 +60,56 @@ namespace crust
       static const char *IR_EXPORT_DIR = "../testir/ir_export";
       // 测试输出目录
       static const char *TEST_OUTPUT_DIR = "test_output";
+
+      /**
+       * @brief BlockState ID 映射 (从 blockStateRegistry.json 加载)
+       */
+      struct BlockStateIdMap
+      {
+        uint16_t air = 0;
+        uint16_t stone = 1;
+        uint16_t deepslate = 2;
+        uint16_t bedrock = 3;
+        uint16_t water = 4;
+        uint16_t lava = 5;
+        uint16_t copperOre = 6;
+        uint16_t rawCopperBlock = 7;
+        uint16_t granite = 8;
+        uint16_t deepslateIronOre = 9;
+        uint16_t rawIronBlock = 10;
+        uint16_t tuff = 11;
+        bool loaded = false;
+      };
+
+      /**
+       * @brief Positional Random 種子 (從 blockStateRegistry.json 加載)
+       */
+      struct PositionalRandomSeeds
+      {
+        uint32_t seedLoX = 0;
+        uint32_t seedLoY = 0;
+        uint32_t seedHiX = 0;
+        uint32_t seedHiY = 0;
+        bool loaded = false;
+      };
+
+      /**
+       * @brief Benchmark 配置 (从 metadata.json 加载)
+       */
+      struct BenchmarkConfig
+      {
+        bool valid = false;
+        std::string benchmarkDir;
+        int64_t seed = 0;
+        int centerX = 0;
+        int centerZ = 0;
+        int radius = 0;
+        int chunkCount = 0;
+        std::vector<std::pair<int, int>> chunks; // (x, z) pairs
+        BlockStateIdMap blockIds;                // 从 blockStateRegistry.json 加载
+        PositionalRandomSeeds aquiferSeeds;      // Aquifer 隨機種子
+        PositionalRandomSeeds oreSeeds;          // OreVein 隨機種子
+      };
 
       /**
        * @brief 测试日志记录器 - 写入文件而非终端
@@ -118,6 +169,90 @@ namespace crust
       };
 
       /**
+       * @brief Minecraft RandomSupport.mixStafford13
+       */
+      static uint64_t mixStafford13(uint64_t z)
+      {
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        return z ^ (z >> 31);
+      }
+
+      /**
+       * @brief 64-bit left rotation
+       */
+      static uint64_t rotl64(uint64_t x, int k)
+      {
+        return (x << k) | (x >> (64 - k));
+      }
+
+      /**
+       * @brief Xoroshiro128++ nextLong
+       */
+      static uint64_t xoroshiroNext(uint64_t &lo, uint64_t &hi)
+      {
+        uint64_t result = rotl64(lo + hi, 17) + lo;
+
+        hi ^= lo;
+        lo = rotl64(lo, 49) ^ hi ^ (hi << 21);
+        hi = rotl64(hi, 28);
+
+        return result;
+      }
+
+      /**
+       * @brief 計算 Aquifer positionalRandomFactory 種子
+       * 模擬 Java RandomState 的計算邏輯
+       */
+      struct AquiferSeeds
+      {
+        uint32_t loX, loY, hiX, hiY;
+      };
+
+      AquiferSeeds computeAquiferSeeds(int64_t worldSeed)
+      {
+        constexpr uint64_t SILVER_RATIO_64 = 7640891576956012809ULL;
+        constexpr uint64_t GOLDEN_RATIO_64 = 0x9E3779B97F4A7C15ULL; // -7046029254386353131 as unsigned
+
+        // Step 1: upgradeSeedTo128bit(levelSeed)
+        uint64_t i = static_cast<uint64_t>(worldSeed) ^ SILVER_RATIO_64;
+        uint64_t j = i + GOLDEN_RATIO_64;
+
+        uint64_t seedLo_factory = mixStafford13(i);
+        uint64_t seedHi_factory = mixStafford13(j);
+
+        // Step 2: fromHashOf("minecraft:aquifer") - MD5 預計算結果
+        // md5("minecraft:aquifer") = 7b b1 5c c4 03 c6 ac e6  0b dd 56 bc 9d 23 26 91
+        constexpr uint64_t hash_lo = 0x7bb15cc403c6ace6ULL; // big-endian
+        constexpr uint64_t hash_hi = 0x0bdd56bc9d232691ULL;
+
+        // XOR
+        uint64_t xor_lo = seedLo_factory ^ hash_lo;
+        uint64_t xor_hi = seedHi_factory ^ hash_hi;
+
+        // Step 3: forkPositional - 調用 nextLong() 兩次
+        uint64_t s_lo = xor_lo;
+        uint64_t s_hi = xor_hi;
+
+        if (s_lo == 0 && s_hi == 0)
+        {
+          s_lo = GOLDEN_RATIO_64;
+          s_hi = SILVER_RATIO_64;
+        }
+
+        uint64_t r1 = xoroshiroNext(s_lo, s_hi);
+        uint64_t r2 = xoroshiroNext(s_lo, s_hi);
+
+        AquiferSeeds seeds;
+        seeds.loX = static_cast<uint32_t>(r1);
+        seeds.loY = static_cast<uint32_t>(r1 >> 32);
+        seeds.hiX = static_cast<uint32_t>(r2);
+        seeds.hiY = static_cast<uint32_t>(r2 >> 32);
+
+        return seeds;
+      }
+
+      /**
        * @brief 从文件载入 IR 二进制数据
        */
       std::vector<uint8_t> loadIRBinaryFile(const std::string &binPath)
@@ -138,6 +273,249 @@ namespace crust
         }
 
         return buffer;
+      }
+
+      /**
+       * @brief 簡單 JSON 解析 (metadata.json)
+       * 僅解析需要的字段：seed, centerX, centerZ, radius, chunks
+       */
+      BenchmarkConfig loadBenchmarkConfig(const std::string &benchmarkDir)
+      {
+        BenchmarkConfig config;
+        config.benchmarkDir = benchmarkDir;
+
+        std::string metadataPath = benchmarkDir + "/metadata.json";
+        std::ifstream file(metadataPath);
+        if (!file.is_open())
+        {
+          return config;
+        }
+
+        std::string content((std::istreambuf_iterator<char>(file)),
+                            std::istreambuf_iterator<char>());
+        file.close();
+
+        // 簡單解析 JSON (不使用外部庫)
+        auto findValue = [&content](const std::string &key) -> std::string
+        {
+          std::string searchKey = "\"" + key + "\":";
+          size_t pos = content.find(searchKey);
+          if (pos == std::string::npos)
+            return "";
+
+          pos += searchKey.length();
+          // 跳過空白
+          while (pos < content.size() && (content[pos] == ' ' || content[pos] == '\t'))
+            pos++;
+
+          if (pos >= content.size())
+            return "";
+
+          // 判斷值類型
+          if (content[pos] == '"')
+          {
+            // 字符串
+            size_t end = content.find('"', pos + 1);
+            if (end == std::string::npos)
+              return "";
+            return content.substr(pos + 1, end - pos - 1);
+          }
+          else
+          {
+            // 數字或其他
+            size_t end = pos;
+            while (end < content.size() && content[end] != ',' && content[end] != '}' && content[end] != '\n')
+              end++;
+            return content.substr(pos, end - pos);
+          }
+        };
+
+        auto parseInt = [&findValue](const std::string &key) -> int
+        {
+          std::string val = findValue(key);
+          if (val.empty())
+            return 0;
+          return std::stoi(val);
+        };
+
+        auto parseInt64 = [&findValue](const std::string &key) -> int64_t
+        {
+          std::string val = findValue(key);
+          if (val.empty())
+            return 0;
+          return std::stoll(val);
+        };
+
+        // 解析基本字段
+        config.seed = parseInt64("seed");
+        config.centerX = parseInt("centerX");
+        config.centerZ = parseInt("centerZ");
+        config.radius = parseInt("radius");
+        config.chunkCount = parseInt("chunkCount");
+
+        // 解析 chunks 數組
+        size_t chunksPos = content.find("\"chunks\":");
+        if (chunksPos != std::string::npos)
+        {
+          size_t arrayStart = content.find('[', chunksPos);
+          size_t arrayEnd = content.find(']', arrayStart);
+          if (arrayStart != std::string::npos && arrayEnd != std::string::npos)
+          {
+            std::string chunksStr = content.substr(arrayStart + 1, arrayEnd - arrayStart - 1);
+
+            // 解析每個 chunk 對象
+            size_t objStart = 0;
+            while ((objStart = chunksStr.find('{', objStart)) != std::string::npos)
+            {
+              size_t objEnd = chunksStr.find('}', objStart);
+              if (objEnd == std::string::npos)
+                break;
+
+              std::string chunkObj = chunksStr.substr(objStart, objEnd - objStart + 1);
+
+              // 解析 x 和 z
+              int x = 0, z = 0;
+              size_t xPos = chunkObj.find("\"x\":");
+              size_t zPos = chunkObj.find("\"z\":");
+
+              if (xPos != std::string::npos)
+              {
+                size_t valStart = xPos + 4;
+                while (valStart < chunkObj.size() && (chunkObj[valStart] == ' ' || chunkObj[valStart] == '\t'))
+                  valStart++;
+                size_t valEnd = valStart;
+                while (valEnd < chunkObj.size() && (std::isdigit(chunkObj[valEnd]) || chunkObj[valEnd] == '-'))
+                  valEnd++;
+                x = std::stoi(chunkObj.substr(valStart, valEnd - valStart));
+              }
+
+              if (zPos != std::string::npos)
+              {
+                size_t valStart = zPos + 4;
+                while (valStart < chunkObj.size() && (chunkObj[valStart] == ' ' || chunkObj[valStart] == '\t'))
+                  valStart++;
+                size_t valEnd = valStart;
+                while (valEnd < chunkObj.size() && (std::isdigit(chunkObj[valEnd]) || chunkObj[valEnd] == '-'))
+                  valEnd++;
+                z = std::stoi(chunkObj.substr(valStart, valEnd - valStart));
+              }
+
+              config.chunks.push_back({x, z});
+              objStart = objEnd + 1;
+            }
+          }
+        }
+
+        // 加載 blockStateRegistry.json
+        std::string registryPath = benchmarkDir + "/ir/blockStateRegistry.json";
+        std::ifstream registryFile(registryPath);
+        if (registryFile.is_open())
+        {
+          std::string registryContent((std::istreambuf_iterator<char>(registryFile)),
+                                      std::istreambuf_iterator<char>());
+          registryFile.close();
+
+          // 簡單解析 JSON 中的 blocks 欄位
+          auto parseBlockId = [&registryContent](const std::string &blockName) -> uint16_t
+          {
+            std::string searchKey = "\"" + blockName + "\":";
+            size_t pos = registryContent.find(searchKey);
+            if (pos == std::string::npos)
+              return 0;
+
+            pos += searchKey.length();
+            while (pos < registryContent.size() && (registryContent[pos] == ' ' || registryContent[pos] == '\t'))
+              pos++;
+
+            size_t end = pos;
+            while (end < registryContent.size() && std::isdigit(registryContent[end]))
+              end++;
+
+            if (end > pos)
+              return static_cast<uint16_t>(std::stoi(registryContent.substr(pos, end - pos)));
+            return 0;
+          };
+
+          config.blockIds.air = parseBlockId("air");
+          config.blockIds.stone = parseBlockId("stone");
+          config.blockIds.deepslate = parseBlockId("deepslate");
+          config.blockIds.bedrock = parseBlockId("bedrock");
+          config.blockIds.water = parseBlockId("water");
+          config.blockIds.lava = parseBlockId("lava");
+          config.blockIds.copperOre = parseBlockId("copper_ore");
+          config.blockIds.rawCopperBlock = parseBlockId("raw_copper_block");
+          config.blockIds.granite = parseBlockId("granite");
+          config.blockIds.deepslateIronOre = parseBlockId("deepslate_iron_ore");
+          config.blockIds.rawIronBlock = parseBlockId("raw_iron_block");
+          config.blockIds.tuff = parseBlockId("tuff");
+          config.blockIds.loaded = true;
+
+          // 解析種子 (可能是負數，因為 Java 的 int cast)
+          auto parseSeedInt = [&registryContent](const std::string &sectionName, const std::string &fieldName) -> int32_t
+          {
+            // 先找到 section (如 "aquiferSeed": {)
+            std::string sectionKey = "\"" + sectionName + "\":";
+            size_t sectionPos = registryContent.find(sectionKey);
+            if (sectionPos == std::string::npos)
+              return 0;
+
+            // 在 section 內找到 field
+            size_t sectionEnd = registryContent.find("}", sectionPos);
+            if (sectionEnd == std::string::npos)
+              return 0;
+
+            std::string sectionContent = registryContent.substr(sectionPos, sectionEnd - sectionPos);
+            std::string fieldKey = "\"" + fieldName + "\":";
+            size_t pos = sectionContent.find(fieldKey);
+            if (pos == std::string::npos)
+              return 0;
+
+            pos += fieldKey.length();
+            while (pos < sectionContent.size() && (sectionContent[pos] == ' ' || sectionContent[pos] == '\t'))
+              pos++;
+
+            // 處理可能的負號
+            bool negative = false;
+            if (pos < sectionContent.size() && sectionContent[pos] == '-')
+            {
+              negative = true;
+              pos++;
+            }
+
+            size_t end = pos;
+            while (end < sectionContent.size() && std::isdigit(sectionContent[end]))
+              end++;
+
+            if (end > pos)
+            {
+              int64_t val = std::stoll(sectionContent.substr(pos, end - pos));
+              return static_cast<int32_t>(negative ? -val : val);
+            }
+            return 0;
+          };
+
+          // 解析 Aquifer 種子
+          config.aquiferSeeds.seedLoX = static_cast<uint32_t>(parseSeedInt("aquiferSeed", "seedLoX"));
+          config.aquiferSeeds.seedLoY = static_cast<uint32_t>(parseSeedInt("aquiferSeed", "seedLoY"));
+          config.aquiferSeeds.seedHiX = static_cast<uint32_t>(parseSeedInt("aquiferSeed", "seedHiX"));
+          config.aquiferSeeds.seedHiY = static_cast<uint32_t>(parseSeedInt("aquiferSeed", "seedHiY"));
+          config.aquiferSeeds.loaded = (registryContent.find("\"aquiferSeed\":") != std::string::npos &&
+                                        registryContent.find("\"aquiferSeed\": null") == std::string::npos);
+
+          // 解析 OreVein 種子
+          config.oreSeeds.seedLoX = static_cast<uint32_t>(parseSeedInt("oreSeed", "seedLoX"));
+          config.oreSeeds.seedLoY = static_cast<uint32_t>(parseSeedInt("oreSeed", "seedLoY"));
+          config.oreSeeds.seedHiX = static_cast<uint32_t>(parseSeedInt("oreSeed", "seedHiX"));
+          config.oreSeeds.seedHiY = static_cast<uint32_t>(parseSeedInt("oreSeed", "seedHiY"));
+          config.oreSeeds.loaded = (registryContent.find("\"oreSeed\":") != std::string::npos &&
+                                    registryContent.find("\"oreSeed\": null") == std::string::npos);
+        }
+
+        // 驗證
+        config.valid = (config.seed != 0 || config.chunkCount > 0) &&
+                       fs::exists(benchmarkDir + "/ir");
+
+        return config;
       }
 
       /**
@@ -175,6 +553,7 @@ namespace crust
         std::string outputDir;
         bool gpuAvailable = false;
         std::unique_ptr<TestLogger> testLog;
+        BenchmarkConfig benchmarkConfig; // 從環境變量加載的 benchmark 配置
 
         // 静态成员用于日志回调
         static std::ostringstream s_gpuLogBuffer;
@@ -185,13 +564,36 @@ namespace crust
           s_gpuLogBuffer.str("");
           s_gpuLogBuffer.clear();
 
-          // 创建输出目录
-          outputDir = TEST_OUTPUT_DIR;
+          // 獲取測試名稱
+          std::string testName = ::testing::UnitTest::GetInstance()->current_test_info()->name();
+
+          // 檢查環境變量 BENCHMARK_DIR (優先使用 benchmark 文件夾)
+          const char *benchmarkEnv = std::getenv("BENCHMARK_DIR");
+          bool useBenchmarkOutput = false;
+          if (benchmarkEnv && fs::exists(benchmarkEnv) && fs::is_directory(benchmarkEnv))
+          {
+            benchmarkConfig = loadBenchmarkConfig(benchmarkEnv);
+            if (benchmarkConfig.valid)
+            {
+              // 使用 benchmark 目錄作為輸出目錄
+              outputDir = benchmarkConfig.benchmarkDir;
+              exportDir = benchmarkConfig.benchmarkDir + "/ir";
+              useBenchmarkOutput = true;
+            }
+          }
+
+          // 如果不是 benchmark 模式，使用默認輸出目錄
+          if (!useBenchmarkOutput)
+          {
+            outputDir = TEST_OUTPUT_DIR;
+          }
           fs::create_directories(outputDir);
 
           // 初始化测试日志
-          std::string testName = ::testing::UnitTest::GetInstance()->current_test_info()->name();
-          testLog = std::make_unique<TestLogger>(outputDir + "/" + testName + ".log");
+          std::string logPath = useBenchmarkOutput
+                                    ? (outputDir + "/gpu_test_" + testName + ".log")
+                                    : (outputDir + "/" + testName + ".log");
+          testLog = std::make_unique<TestLogger>(logPath);
 
           // 设置 GPU 日志输出到静态缓冲区
           Logger::instance().setCallback([](int level, const char *category, const char *message)
@@ -204,7 +606,7 @@ namespace crust
                 case LogLevel::LOG_ERROR: levelStr = "ERROR"; break;
             }
             s_gpuLogBuffer << "[" << levelStr << "][" << category << "] " << message << "\n"; });
-          Logger::instance().setLevel(LogLevel::LOG_DEBUG);
+          Logger::instance().setLevel(LogLevel::LOG_INFO);
 
           // 初始化 GPU
           GpuConfig config;
@@ -220,26 +622,39 @@ namespace crust
           gpuAvailable = true;
           testLog->log("GPU initialized successfully");
 
-          // 查找 ir_export 目录
-          std::vector<std::string> possiblePaths = {
-              IR_EXPORT_DIR,
-              std::string("../") + IR_EXPORT_DIR,
-              std::string("../../") + IR_EXPORT_DIR,
-              std::string("../../testir/ir_export"),
-              std::string("../../../testir/ir_export"),
-              std::string("../../tests/testir/ir_export"),
-              std::string("../tests/testir/ir_export"),
-              std::string("tests/testir/ir_export"),
-              std::string("F:/code/mc/crust/native/tests/testir/ir_export"),
-          };
-
-          for (const auto &path : possiblePaths)
+          // 輸出 benchmark 配置信息
+          if (useBenchmarkOutput && benchmarkConfig.valid)
           {
-            if (fs::exists(path) && fs::is_directory(path))
+            testLog->logf("Using BENCHMARK_DIR: %s", benchmarkEnv);
+            testLog->logf("  Seed: %lld", benchmarkConfig.seed);
+            testLog->logf("  Center: (%d, %d), Radius: %d",
+                          benchmarkConfig.centerX, benchmarkConfig.centerZ, benchmarkConfig.radius);
+            testLog->logf("  Chunks: %d", benchmarkConfig.chunkCount);
+          }
+
+          // 如果沒有 benchmark，查找默認 ir_export 目录
+          if (exportDir.empty())
+          {
+            std::vector<std::string> possiblePaths = {
+                IR_EXPORT_DIR,
+                std::string("../") + IR_EXPORT_DIR,
+                std::string("../../") + IR_EXPORT_DIR,
+                std::string("../../testir/ir_export"),
+                std::string("../../../testir/ir_export"),
+                std::string("../../tests/testir/ir_export"),
+                std::string("../tests/testir/ir_export"),
+                std::string("tests/testir/ir_export"),
+                std::string("F:/code/mc/crust/native/tests/testir/ir_export"),
+            };
+
+            for (const auto &path : possiblePaths)
             {
-              exportDir = path;
-              testLog->logf("Found IR export directory: %s", exportDir.c_str());
-              break;
+              if (fs::exists(path) && fs::is_directory(path))
+              {
+                exportDir = path;
+                testLog->logf("Found IR export directory: %s", exportDir.c_str());
+                break;
+              }
             }
           }
         }
@@ -325,30 +740,31 @@ namespace crust
             txtFile << "  SurfaceSectionY: " << static_cast<int>(data.lightweightResult.surfaceSectionY) << std::endl;
             txtFile << "  Flags: 0x" << std::hex << static_cast<int>(data.lightweightResult.flags) << std::dec << std::endl;
 
-            // 輸出每個噪聲的 5x5 網格統計
-            txtFile << "  Cache2D Grid (" << NUM_NOISES << " noises × 25 points):" << std::endl;
+            // 輸出每個噪聲的 4x4 網格統計 (16 points per noise)
+            constexpr int POINTS_PER_NOISE = 16; // 4×4 = 16 採樣點
+            txtFile << "  Cache2D Grid (" << NUM_NOISES << " noises × " << POINTS_PER_NOISE << " points):" << std::endl;
             for (int noiseIdx = 0; noiseIdx < NUM_NOISES; noiseIdx++)
             {
               float minVal = FLT_MAX, maxVal = -FLT_MAX, sum = 0;
-              for (int p = 0; p < 25; p++)
+              for (int p = 0; p < POINTS_PER_NOISE; p++)
               {
                 float val = data.cache2dGrid.data[noiseIdx][p];
                 minVal = std::min(minVal, val);
                 maxVal = std::max(maxVal, val);
                 sum += val;
               }
-              float avg = sum / 25.0f;
+              float avg = sum / static_cast<float>(POINTS_PER_NOISE);
               txtFile << "    [" << noiseIdx << "] " << noiseNames[noiseIdx]
                       << ": min=" << minVal << ", max=" << maxVal << ", avg=" << avg << std::endl;
 
-              // 輸出完整的 5x5 網格
+              // 輸出完整的 4x4 網格
               txtFile << "        Grid values:" << std::endl;
-              for (int pz = 0; pz < 5; pz++)
+              for (int pz = 0; pz < 4; pz++)
               {
                 txtFile << "        ";
-                for (int px = 0; px < 5; px++)
+                for (int px = 0; px < 4; px++)
                 {
-                  float val = data.cache2dGrid.data[noiseIdx][pz * 5 + px];
+                  float val = data.cache2dGrid.data[noiseIdx][pz * 4 + px];
                   char buf[16];
                   snprintf(buf, sizeof(buf), "%8.4f ", val);
                   txtFile << buf;
@@ -365,7 +781,7 @@ namespace crust
           for (uint32_t chunkIdx = 0; chunkIdx < VE_CHUNKS_PER_REGION; chunkIdx++)
           {
             const auto &data = outputData[chunkIdx];
-            // 每個 chunk: 8 noises × 25 points × 4 bytes = 800 bytes
+            // 每個 chunk: NUM_NOISES noises × 16 points × 4 bytes
             binFile.write(reinterpret_cast<const char *>(data.cache2dGrid.data),
                           sizeof(data.cache2dGrid.data));
           }
@@ -374,6 +790,7 @@ namespace crust
           testLog->logf("Exported VE results: %s, %s", txtPath.c_str(), binPath.c_str());
         }
 
+#if CRUST_GPU_DEBUG_READBACK
         /**
          * @brief 導出 Region Pool 中的 Cache2D 和 Surface Heights 數據 (用於調試)
          *
@@ -407,10 +824,10 @@ namespace crust
           size_t slotSize = regionPool.getSlotSize();
 
           // 計算數據佈局參數
-          // 每 Chunk 的 Cache2D floats = (7標準 + 4Large + customNoiseCount) × 25
+          // 每 Chunk 的 Cache2D floats = (7標準 + 4Large + customNoiseCount) × 16 (4x4 grid)
           constexpr uint32_t BUILTIN_NOISE_COUNT = 11; // 7 標準 + 4 Large Biomes
           uint32_t noisesPerChunk = BUILTIN_NOISE_COUNT + customNoiseCount;
-          uint32_t floatsPerChunk = noisesPerChunk * 25;                       // noisesPerChunk × 25 points
+          uint32_t floatsPerChunk = noisesPerChunk * 16;                       // noisesPerChunk × 16 points (4x4)
           uint32_t cache2dTotalFloats = VE_CHUNKS_PER_REGION * floatsPerChunk; // 16 chunks
           uint32_t surfaceHeightsOffset = cache2dTotalFloats * sizeof(float);  // bytes
 
@@ -448,12 +865,12 @@ namespace crust
 
             for (uint32_t noiseIdx = 0; noiseIdx < noisesPerChunk; noiseIdx++)
             {
-              float *noiseData = chunkData + noiseIdx * 25;
+              float *noiseData = chunkData + noiseIdx * 16;
 
               // 計算統計
               float minVal = FLT_MAX, maxVal = -FLT_MAX, sum = 0;
               int nonZeroCount = 0;
-              for (int p = 0; p < 25; p++)
+              for (int p = 0; p < 16; p++)
               {
                 float val = noiseData[p];
                 minVal = std::min(minVal, val);
@@ -462,21 +879,21 @@ namespace crust
                 if (val != 0.0f)
                   nonZeroCount++;
               }
-              float avg = sum / 25.0f;
+              float avg = sum / 16.0f;
 
               const char *noiseName = (noiseIdx < 11) ? noiseNames[noiseIdx] : "Custom";
               cache2dFile << "  [" << noiseIdx << "] " << noiseName
                           << ": min=" << minVal << ", max=" << maxVal
-                          << ", avg=" << avg << ", nonZero=" << nonZeroCount << "/25" << std::endl;
+                          << ", avg=" << avg << ", nonZero=" << nonZeroCount << "/16" << std::endl;
 
-              // 輸出完整的 5x5 網格
+              // 輸出完整的 4x4 網格
               cache2dFile << "      Grid:" << std::endl;
-              for (int pz = 0; pz < 5; pz++)
+              for (int pz = 0; pz < 4; pz++)
               {
                 cache2dFile << "      ";
-                for (int px = 0; px < 5; px++)
+                for (int px = 0; px < 4; px++)
                 {
-                  float val = noiseData[pz * 5 + px];
+                  float val = noiseData[pz * 4 + px];
                   char buf[16];
                   snprintf(buf, sizeof(buf), "%9.5f ", val);
                   cache2dFile << buf;
@@ -567,6 +984,120 @@ namespace crust
 
           testLog->logf("Exported Region Pool data: %s, %s", cache2dPath.c_str(), heightsPath.c_str());
         }
+
+        /**
+         * @brief 導出 Phase 2.5 Aquifer Grid 結果到文件 (用於調試)
+         *
+         * @param aquiferData Aquifer 網格點數據
+         * @param tasks 任務列表（用於獲取每個 Column 的偏移量和信息）
+         * @param prefixSum 前綴和數組
+         * @param columnInfos ColumnInfo 列表（用於獲取 RegionSlotParams）
+         */
+        void exportAquiferGridResults(
+            const std::vector<AquiferGridPoint> &aquiferData,
+            const std::vector<AquiferGridTask> &tasks,
+            const std::vector<uint32_t> &prefixSum,
+            const std::vector<ColumnInfo> &columnInfos)
+        {
+          std::string txtPath = outputDir + "/aquifer_grid_results.txt";
+          std::string binPath = outputDir + "/aquifer_grid_data.bin";
+
+          // 文本格式輸出
+          std::ofstream txtFile(txtPath);
+          txtFile << "=== Phase 2.5 Aquifer Grid Results Export ===" << std::endl;
+          txtFile << "Total grid points: " << aquiferData.size() << std::endl;
+          txtFile << "Task count: " << tasks.size() << std::endl;
+          txtFile << std::endl;
+
+          // 流體類型名稱
+          const char *fluidTypeNames[] = {"WATER", "LAVA", "AIR", "NONE"};
+
+          for (size_t taskIdx = 0; taskIdx < tasks.size(); taskIdx++)
+          {
+            const auto &task = tasks[taskIdx];
+            uint32_t startOffset = prefixSum[taskIdx];
+            uint32_t endOffset = prefixSum[taskIdx + 1];
+            uint32_t pointCount = endOffset - startOffset;
+
+            // 從 ColumnInfo 獲取 chunk 坐標
+            const auto &colInfo = columnInfos[task.columnIdx];
+            txtFile << "--- Column " << taskIdx << " (chunk: "
+                    << colInfo.regionParams.currentChunkX << ", "
+                    << colInfo.regionParams.currentChunkZ << ") ---" << std::endl;
+            txtFile << "  GridY range: [" << task.minGridY << ", " << task.maxGridY << "]" << std::endl;
+            txtFile << "  Grid points: " << pointCount << std::endl;
+            txtFile << "  Output offset: " << startOffset << std::endl;
+
+            if (pointCount == 0)
+            {
+              txtFile << "  (No grid points)" << std::endl;
+              txtFile << std::endl;
+              continue;
+            }
+
+            // 統計
+            int waterCount = 0, lavaCount = 0, airCount = 0, noneCount = 0;
+            int minLevel = INT_MAX, maxLevel = INT_MIN;
+            for (uint32_t i = 0; i < pointCount && (startOffset + i) < aquiferData.size(); i++)
+            {
+              const auto &pt = aquiferData[startOffset + i];
+              switch (pt.fluidType)
+              {
+              case 0:
+                waterCount++;
+                break;
+              case 1:
+                lavaCount++;
+                break;
+              case 2:
+                airCount++;
+                break;
+              default:
+                noneCount++;
+                break;
+              }
+              if (pt.fluidLevel != 0)
+              { // 排除無效值
+                minLevel = std::min(minLevel, pt.fluidLevel);
+                maxLevel = std::max(maxLevel, pt.fluidLevel);
+              }
+            }
+
+            txtFile << "  Fluid stats: WATER=" << waterCount
+                    << ", LAVA=" << lavaCount
+                    << ", AIR=" << airCount
+                    << ", NONE=" << noneCount << std::endl;
+            if (minLevel != INT_MAX)
+            {
+              txtFile << "  Fluid level range: [" << minLevel << ", " << maxLevel << "]" << std::endl;
+            }
+
+            // 輸出前幾個網格點的詳細信息
+            uint32_t showCount = std::min(pointCount, 10u);
+            txtFile << "  First " << showCount << " grid points:" << std::endl;
+            for (uint32_t i = 0; i < showCount && (startOffset + i) < aquiferData.size(); i++)
+            {
+              const auto &pt = aquiferData[startOffset + i];
+              const char *typeName = (pt.fluidType < 4) ? fluidTypeNames[pt.fluidType] : "UNKNOWN";
+              txtFile << "    [" << i << "] grid=("
+                      << pt.gridX << "," << pt.gridY << "," << pt.gridZ << ")"
+                      << " center=(" << pt.centerX << "," << pt.centerY << "," << pt.centerZ << ")"
+                      << " level=" << pt.fluidLevel
+                      << " type=" << typeName << std::endl;
+            }
+            txtFile << std::endl;
+          }
+          txtFile.close();
+
+          // 二進制格式輸出
+          std::ofstream binFile(binPath, std::ios::binary);
+          binFile.write(reinterpret_cast<const char *>(aquiferData.data()),
+                        aquiferData.size() * sizeof(AquiferGridPoint));
+          binFile.close();
+
+          testLog->logf("Exported Aquifer Grid results: %s, %s", txtPath.c_str(), binPath.c_str());
+        }
+#endif // CRUST_GPU_DEBUG_READBACK
 
         /**
          * @brief 導出 Phase 2 Density 結果到文件 (用於調試)
@@ -1691,6 +2222,30 @@ namespace crust
           }
         }
 
+        // ========================================================================
+        // 導出 Phase 2.5 Aquifer Grid 結果 (用於調試)
+        // ========================================================================
+#if CRUST_GPU_DEBUG_READBACK
+        {
+          std::vector<AquiferGridPoint> aquiferData;
+          GpuResult aquiferResult = executor.debugReadbackAquiferGrid(aquiferData);
+          if (aquiferResult == GpuResult::Success && !aquiferData.empty())
+          {
+            const auto &buildResult = executor.getLastAquiferBuildResult();
+            const auto &flatTaskResult = executor.getLastFlatTaskBuildResult();
+            exportAquiferGridResults(aquiferData, buildResult.tasks, buildResult.prefixSum, flatTaskResult.columnInfos);
+          }
+          else if (aquiferResult != GpuResult::Success)
+          {
+            testLog->logf("Aquifer Grid readback failed: %d", static_cast<int>(aquiferResult));
+          }
+          else
+          {
+            testLog->log("Aquifer Grid readback: no data (empty)");
+          }
+        }
+#endif
+
         // 检查输出 (检查 blocks 数据，从偏移 128 开始，而不是 header)
         constexpr size_t BLOCKS_OFFSET = 128; // SectionData header 大小
         bool hasBlockOutput = false;
@@ -1989,14 +2544,27 @@ namespace crust
           GTEST_SKIP() << "IR export directory not found";
         }
 
+        // 判斷是否使用 benchmark 模式
+        const bool useBenchmark = benchmarkConfig.valid;
+        const int64_t worldSeed = useBenchmark ? benchmarkConfig.seed : 12345;
+
         testLog->log("========================================");
-        testLog->log("Circular Region Generation Test (r=100 chunks)");
+        if (useBenchmark)
+        {
+          testLog->logf("Benchmark Mode: %s", benchmarkConfig.benchmarkDir.c_str());
+          testLog->logf("  Seed: %lld", worldSeed);
+          testLog->logf("  Chunks: %d", benchmarkConfig.chunkCount);
+        }
+        else
+        {
+          testLog->log("Circular Region Generation Test (r=100 chunks)");
+        }
         testLog->log("========================================");
 
         // ========================================================================
         // 测试参数
         // ========================================================================
-        constexpr int CHUNK_RADIUS = 4;                           // 区块半径
+        constexpr int CHUNK_RADIUS = 128;                          // 区块半径
         constexpr int REGION_POOL_CAPACITY = 256;                 // Region Pool 容量
         constexpr int VE_BATCH_SIZE = 16;                         // VE 批量大小
         constexpr int SECTION_BATCH_SIZE = 64;                    // Section 批量大小 (受限于 SECTION_BATCH_MAX)
@@ -2178,25 +2746,96 @@ namespace crust
         }
         ASSERT_EQ(sectionExecutor.initialize(*densityIR, config), GpuResult::Success);
 
-        // Block IDs
+        // Block IDs - 從 benchmark 配置載入或使用默認值
         BlockGenBlockIds blockIds;
-        blockIds.air = 0;
-        blockIds.stone = 1;
-        blockIds.deepslate = 2;
-        blockIds.bedrock = 3;
-        blockIds.water = 4;
-        blockIds.lava = 5;
+        if (useBenchmark && benchmarkConfig.blockIds.loaded)
+        {
+          // 使用從 blockStateRegistry.json 載入的真實 BlockState ID
+          blockIds.air = benchmarkConfig.blockIds.air;
+          blockIds.stone = benchmarkConfig.blockIds.stone;
+          blockIds.deepslate = benchmarkConfig.blockIds.deepslate;
+          blockIds.bedrock = benchmarkConfig.blockIds.bedrock;
+          blockIds.water = benchmarkConfig.blockIds.water;
+          blockIds.lava = benchmarkConfig.blockIds.lava;
+          blockIds.copperOre = benchmarkConfig.blockIds.copperOre;
+          blockIds.rawCopperBlock = benchmarkConfig.blockIds.rawCopperBlock;
+          blockIds.granite = benchmarkConfig.blockIds.granite;
+          blockIds.deepslateIronOre = benchmarkConfig.blockIds.deepslateIronOre;
+          blockIds.rawIronBlock = benchmarkConfig.blockIds.rawIronBlock;
+          blockIds.tuff = benchmarkConfig.blockIds.tuff;
+          testLog->log("Using BlockState IDs from blockStateRegistry.json");
+          testLog->logf("  air=%u, stone=%u, deepslate=%u, bedrock=%u, water=%u, lava=%u",
+                        blockIds.air, blockIds.stone, blockIds.deepslate, blockIds.bedrock,
+                        blockIds.water, blockIds.lava);
+          testLog->logf("  copperOre=%u, rawCopperBlock=%u, granite=%u",
+                        blockIds.copperOre, blockIds.rawCopperBlock, blockIds.granite);
+          testLog->logf("  deepslateIronOre=%u, rawIronBlock=%u, tuff=%u",
+                        blockIds.deepslateIronOre, blockIds.rawIronBlock, blockIds.tuff);
+        }
+        else
+        {
+          // 使用默認測試 ID
+          blockIds.air = 0;
+          blockIds.stone = 1;
+          blockIds.deepslate = 2;
+          blockIds.bedrock = 3;
+          blockIds.water = 4;
+          blockIds.lava = 5;
+          blockIds.copperOre = 6;
+          blockIds.rawCopperBlock = 7;
+          blockIds.granite = 8;
+          blockIds.deepslateIronOre = 9;
+          blockIds.rawIronBlock = 10;
+          blockIds.tuff = 11;
+          testLog->log("Using default test BlockState IDs (not loaded from registry)");
+        }
         blockIds.seaLevel = 63;
         blockIds.lavaLevel = -54;
         blockIds.deepslateY = 0;
         blockIds.minWorldY = -64;
-        blockIds.worldSeed = 12345;
-        // Aquifer positionalRandomFactory 種子 (使用 tools/calc_aquifer_seed.py 計算)
-        // worldSeed=12345 時的正確值
-        blockIds.factorySeedLoX = 3715554674u;
-        blockIds.factorySeedLoY = 4161122456u;
-        blockIds.factorySeedHiX = 2918338317u;
-        blockIds.factorySeedHiY = 4245247115u;
+        blockIds.worldSeed = worldSeed;
+
+        // 設置 Aquifer 和 OreVein 的 positionalRandomFactory 種子
+        if (useBenchmark && benchmarkConfig.aquiferSeeds.loaded)
+        {
+          // 使用從 blockStateRegistry.json 載入的種子 (與 Java 完全匹配)
+          blockIds.factorySeedLoX = benchmarkConfig.aquiferSeeds.seedLoX;
+          blockIds.factorySeedLoY = benchmarkConfig.aquiferSeeds.seedLoY;
+          blockIds.factorySeedHiX = benchmarkConfig.aquiferSeeds.seedHiX;
+          blockIds.factorySeedHiY = benchmarkConfig.aquiferSeeds.seedHiY;
+          testLog->logf("Aquifer seeds (from JSON): loX=%u, loY=%u, hiX=%u, hiY=%u",
+                        blockIds.factorySeedLoX, blockIds.factorySeedLoY,
+                        blockIds.factorySeedHiX, blockIds.factorySeedHiY);
+        }
+        else
+        {
+          // 回退: 根據 worldSeed 計算 Aquifer positionalRandomFactory 種子
+          AquiferSeeds aquiferSeeds = computeAquiferSeeds(worldSeed);
+          blockIds.factorySeedLoX = aquiferSeeds.loX;
+          blockIds.factorySeedLoY = aquiferSeeds.loY;
+          blockIds.factorySeedHiX = aquiferSeeds.hiX;
+          blockIds.factorySeedHiY = aquiferSeeds.hiY;
+          testLog->logf("Aquifer seeds (computed from worldSeed=%lld): loX=%u, loY=%u, hiX=%u, hiY=%u",
+                        worldSeed, aquiferSeeds.loX, aquiferSeeds.loY, aquiferSeeds.hiX, aquiferSeeds.hiY);
+        }
+
+        if (useBenchmark && benchmarkConfig.oreSeeds.loaded)
+        {
+          // 使用從 blockStateRegistry.json 載入的種子 (與 Java 完全匹配)
+          blockIds.oreFactorySeedLoX = benchmarkConfig.oreSeeds.seedLoX;
+          blockIds.oreFactorySeedLoY = benchmarkConfig.oreSeeds.seedLoY;
+          blockIds.oreFactorySeedHiX = benchmarkConfig.oreSeeds.seedHiX;
+          blockIds.oreFactorySeedHiY = benchmarkConfig.oreSeeds.seedHiY;
+          testLog->logf("OreVein seeds (from JSON): loX=%u, loY=%u, hiX=%u, hiY=%u",
+                        blockIds.oreFactorySeedLoX, blockIds.oreFactorySeedLoY,
+                        blockIds.oreFactorySeedHiX, blockIds.oreFactorySeedHiY);
+        }
+        else
+        {
+          // 沒有 OreVein 種子時使用默認值 0 (或計算，但目前未實現)
+          testLog->log("OreVein seeds: using default (0) - not loaded from JSON");
+        }
+
         sectionExecutor.setBlockIds(blockIds);
         sectionExecutor.enableBlockGeneration();
 
@@ -2204,30 +2843,45 @@ namespace crust
                       REGION_POOL_CAPACITY, VE_BATCH_SIZE, SECTION_BATCH_SIZE);
 
         // ========================================================================
-        // Step 3: 生成圆形区域的 Chunk 列表
+        // Step 3: 生成 Chunk 列表
         // ========================================================================
         testLog->log("");
-        testLog->log("[Step 3] Generating circular chunk list...");
+        testLog->log("[Step 3] Generating chunk list...");
 
         struct ChunkPos
         {
           int32_t x, z;
         };
         std::vector<ChunkPos> allChunks;
-        allChunks.reserve(static_cast<size_t>(3.14159 * CHUNK_RADIUS * CHUNK_RADIUS));
 
-        const int32_t radiusSq = CHUNK_RADIUS * CHUNK_RADIUS;
-        for (int32_t z = -CHUNK_RADIUS; z <= CHUNK_RADIUS; z++)
+        if (useBenchmark && !benchmarkConfig.chunks.empty())
         {
-          for (int32_t x = -CHUNK_RADIUS; x <= CHUNK_RADIUS; x++)
+          // 使用 benchmark metadata 中的 chunks
+          allChunks.reserve(benchmarkConfig.chunks.size());
+          for (const auto &[cx, cz] : benchmarkConfig.chunks)
           {
-            if (x * x + z * z <= radiusSq)
+            allChunks.push_back({cx, cz});
+          }
+          testLog->logf("Loaded %zu chunks from benchmark metadata", allChunks.size());
+        }
+        else
+        {
+          // 使用圓形區域生成
+          allChunks.reserve(static_cast<size_t>(3.14159 * CHUNK_RADIUS * CHUNK_RADIUS));
+
+          const int32_t radiusSq = CHUNK_RADIUS * CHUNK_RADIUS;
+          for (int32_t z = -CHUNK_RADIUS; z <= CHUNK_RADIUS; z++)
+          {
+            for (int32_t x = -CHUNK_RADIUS; x <= CHUNK_RADIUS; x++)
             {
-              allChunks.push_back({x, z});
+              if (x * x + z * z <= radiusSq)
+              {
+                allChunks.push_back({x, z});
+              }
             }
           }
+          testLog->logf("Generated %zu chunks in radius %d", allChunks.size(), CHUNK_RADIUS);
         }
-        testLog->logf("Total chunks in radius %d: %zu", CHUNK_RADIUS, allChunks.size());
 
         // 计算需要的 Region 数量
         std::unordered_set<int64_t> uniqueRegions;
@@ -2353,6 +3007,7 @@ namespace crust
             exportVEResults(outputData, regionX, regionZ, "ve_results_realir");
             testLog->logf("Exported VE results for region (%d, %d)", regionX, regionZ);
 
+#if CRUST_GPU_DEBUG_READBACK
             // 導出 Region Pool 中的 Cache2D 和 Surface Heights 數據
             auto slotIt = regionSlotMap.find(firstKey);
             if (slotIt != regionSlotMap.end())
@@ -2361,6 +3016,7 @@ namespace crust
               exportRegionPoolData(regionPool, slot, regionX, regionZ, "region_pool_realir");
               testLog->logf("Exported Region Pool data for slot %u", slot);
             }
+#endif
           }
         }
 
@@ -2796,82 +3452,122 @@ namespace crust
                   }
                 }
 
+                // ========================================================================
+                // [DEBUG] 導出 Phase 2.5 Aquifer Grid 結果
+                // ========================================================================
+#if CRUST_GPU_DEBUG_READBACK
+                {
+                  std::vector<AquiferGridPoint> aquiferData;
+                  GpuResult aquiferResult = sectionExecutor.debugReadbackAquiferGrid(aquiferData);
+                  if (aquiferResult == GpuResult::Success && !aquiferData.empty())
+                  {
+                    testLog->logf("[DEBUG] Aquifer Grid readback: %zu points", aquiferData.size());
+
+                    // 生成帶時間戳的文件名
+                    auto aquiferNow = std::chrono::system_clock::now();
+                    auto aquiferTimeT = std::chrono::system_clock::to_time_t(aquiferNow);
+                    auto aquiferMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         aquiferNow.time_since_epoch()) %
+                                     1000;
+                    std::tm aquiferTm;
+                    localtime_r(&aquiferTimeT, &aquiferTm);
+                    char aquiferTimestamp[64];
+                    snprintf(aquiferTimestamp, sizeof(aquiferTimestamp), "%04d%02d%02d_%02d%02d%02d_%03d",
+                             aquiferTm.tm_year + 1900, aquiferTm.tm_mon + 1, aquiferTm.tm_mday,
+                             aquiferTm.tm_hour, aquiferTm.tm_min, aquiferTm.tm_sec,
+                             static_cast<int>(aquiferMs.count()));
+
+                    const auto &buildResult = sectionExecutor.getLastAquiferBuildResult();
+                    const auto &flatTaskResult = sectionExecutor.getLastFlatTaskBuildResult();
+                    std::string aquiferPath = outputDir + "/aquifer_grid_realir_" + aquiferTimestamp + ".txt";
+                    std::ofstream aquiferFile(aquiferPath);
+                    aquiferFile << "=== Phase 2.5 Aquifer Grid Results Export ===" << std::endl;
+                    aquiferFile << "Timestamp: " << aquiferTimestamp << std::endl;
+                    aquiferFile << "Total grid points: " << aquiferData.size() << std::endl;
+                    aquiferFile << "Task count: " << buildResult.tasks.size() << std::endl;
+                    aquiferFile << std::endl;
+
+                    // 流體類型名稱
+                    const char *fluidTypeNames[] = {"WATER", "LAVA", "AIR", "NONE"};
+
+                    for (size_t taskIdx = 0; taskIdx < buildResult.tasks.size(); taskIdx++)
+                    {
+                      const auto &task = buildResult.tasks[taskIdx];
+                      uint32_t startOffset = buildResult.prefixSum[taskIdx];
+                      uint32_t endOffset = buildResult.prefixSum[taskIdx + 1];
+                      uint32_t pointCount = endOffset - startOffset;
+
+                      // 從 ColumnInfo 獲取 chunk 坐標
+                      const auto &colInfo = flatTaskResult.columnInfos[task.columnIdx];
+                      aquiferFile << "--- Column " << taskIdx << " (chunk: "
+                                  << colInfo.regionParams.currentChunkX << ", "
+                                  << colInfo.regionParams.currentChunkZ << ") ---" << std::endl;
+                      aquiferFile << "  GridY range: [" << task.minGridY << ", " << task.maxGridY << "]" << std::endl;
+                      aquiferFile << "  Grid points: " << pointCount << std::endl;
+
+                      if (pointCount == 0)
+                        continue;
+
+                      // 統計
+                      int waterCount = 0, lavaCount = 0, airCount = 0, noneCount = 0;
+                      for (uint32_t i = 0; i < pointCount && (startOffset + i) < aquiferData.size(); i++)
+                      {
+                        const auto &pt = aquiferData[startOffset + i];
+                        switch (pt.fluidType)
+                        {
+                        case 0:
+                          waterCount++;
+                          break;
+                        case 1:
+                          lavaCount++;
+                          break;
+                        case 2:
+                          airCount++;
+                          break;
+                        default:
+                          noneCount++;
+                          break;
+                        }
+                      }
+
+                      aquiferFile << "  Fluid stats: WATER=" << waterCount
+                                  << ", LAVA=" << lavaCount
+                                  << ", AIR=" << airCount
+                                  << ", NONE=" << noneCount << std::endl;
+
+                      // 輸出前幾個網格點
+                      uint32_t showCount = std::min(pointCount, 5u);
+                      for (uint32_t i = 0; i < showCount && (startOffset + i) < aquiferData.size(); i++)
+                      {
+                        const auto &pt = aquiferData[startOffset + i];
+                        const char *typeName = (pt.fluidType < 4) ? fluidTypeNames[pt.fluidType] : "UNKNOWN";
+                        aquiferFile << "    [" << i << "] grid=("
+                                    << pt.gridX << "," << pt.gridY << "," << pt.gridZ << ")"
+                                    << " center=(" << pt.centerX << "," << pt.centerY << "," << pt.centerZ << ")"
+                                    << " level=" << pt.fluidLevel
+                                    << " type=" << typeName << std::endl;
+                      }
+                      aquiferFile << std::endl;
+                    }
+
+                    aquiferFile.close();
+                    testLog->logf("[DEBUG] Aquifer Grid export completed: %s", aquiferPath.c_str());
+                  }
+                  else if (aquiferResult != GpuResult::Success)
+                  {
+                    testLog->logf("[DEBUG] Aquifer Grid readback failed: %d", static_cast<int>(aquiferResult));
+                  }
+                  else
+                  {
+                    testLog->log("[DEBUG] Aquifer Grid readback: no data (Phase 2.5 may be disabled or no points)");
+                  }
+                }
+#endif // CRUST_GPU_DEBUG_READBACK
+
                 // [NOTE] Phase 1 Debug SSBO readback 已移除 (binding 5 已刪除)
                 // Aquifer/OreVein SSBO debug readback 已移除
                 // 新架構中 Phase 3 直接計算這些噪聲，不再使用獨立 SSBO
-
-                // [DEBUG] 讀取 Depth (Climate) 3D 噪聲數據
-                if (depthIR)
-                {
-                  std::vector<float> depthBuffer(batchSections * samplesPerSection);
-                  size_t depthReadCount = sectionExecutor.debugReadbackDepthNoise(
-                      batchSections, depthBuffer.data(), samplesPerSection);
-
-                  if (depthReadCount > 0)
-                  {
-                    // 生成帶時間戳的文件名
-                    auto depthNow = std::chrono::system_clock::now();
-                    auto depthTimeT = std::chrono::system_clock::to_time_t(depthNow);
-                    auto depthMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                       depthNow.time_since_epoch()) %
-                                   1000;
-                    std::tm depthTm;
-                    localtime_r(&depthTimeT, &depthTm);
-                    char depthTimestamp[64];
-                    snprintf(depthTimestamp, sizeof(depthTimestamp), "%04d%02d%02d_%02d%02d%02d_%03d",
-                             depthTm.tm_year + 1900, depthTm.tm_mon + 1, depthTm.tm_mday,
-                             depthTm.tm_hour, depthTm.tm_min, depthTm.tm_sec,
-                             static_cast<int>(depthMs.count()));
-
-                    std::string depthPath = outputDir + "/depth_noise_debug_" + depthTimestamp + ".txt";
-                    std::ofstream depthFile(depthPath);
-                    depthFile << "=== Depth (Climate) 3D Noise Debug Readback ===" << std::endl;
-                    depthFile << "Timestamp: " << depthTimestamp << std::endl;
-                    depthFile << "Sections: " << batchSections << std::endl;
-                    depthFile << "Samples per section: " << samplesPerSection << std::endl;
-                    depthFile << "Total floats read: " << depthReadCount << std::endl;
-                    depthFile << std::endl;
-
-                    // 輸出前幾個 Section 的數據
-                    for (size_t secIdx = 0; secIdx < std::min(batchSections, size_t(4)); secIdx++)
-                    {
-                      depthFile << "--- Section " << secIdx << " ---" << std::endl;
-                      const float *noiseData = depthBuffer.data() + secIdx * samplesPerSection;
-
-                      // 統計
-                      float minVal = FLT_MAX, maxVal = -FLT_MAX;
-                      for (size_t i = 0; i < samplesPerSection; i++)
-                      {
-                        minVal = std::min(minVal, noiseData[i]);
-                        maxVal = std::max(maxVal, noiseData[i]);
-                      }
-
-                      depthFile << "  depth: min=" << minVal << ", max=" << maxVal << std::endl;
-
-                      // 按 Y 層輸出 (佈局: Y-Z-X, index = y*25 + z*5 + x)
-                      // CoordLUT 生成順序: for y { for z { for x } }
-                      for (int yLayer = 0; yLayer < 3; yLayer++)
-                      {
-                        int baseY = -64 + static_cast<int>(secIdx) * 16;
-                        int actualY = baseY + yLayer * 8;
-                        depthFile << "    Y=" << actualY << " (layer " << yLayer << "): ";
-                        for (int x = 0; x < 5; x++)
-                        {
-                          // Y-Z-X 順序: index = y * (pointsZ * pointsX) + z * pointsX + x
-                          // 對於 5x3x5: index = y * 25 + z * 5 + x
-                          size_t idx = yLayer * 25 + 0 * 5 + x; // z=0
-                          char buf[16];
-                          snprintf(buf, sizeof(buf), "%.4f ", noiseData[idx]);
-                          depthFile << buf;
-                        }
-                        depthFile << std::endl;
-                      }
-                      depthFile << std::endl;
-                    }
-                    depthFile.close();
-                    testLog->logf("[DEBUG] Depth noise export completed: %s", depthPath.c_str());
-                  }
-                }
+                // Depth Noise SSBO debug readback 已移除 (dead code, biome 使用 getClimate_depth)
 
                 // 導出 Biome 數據 (如果啟用)
                 if (sectionExecutor.isBiomeOutputEnabled())

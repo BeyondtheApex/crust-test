@@ -14,7 +14,7 @@
  *    - regionZ = floorDiv(chunkZ, 4)
  *
  * 2. **Slot 内容** (每 Region):
- *    - 16 Chunks × (7+N) 噪声 × 25 采样点 = 11,200+ bytes
+ *    - 16 Chunks × (7+N) 噪声 × 16 采样点 = 7,168+ bytes (4×4 网格)
  *    - 16 Chunks × 16 表面高度 (4×4 QuartPos) = 512 bytes (int16)
  *
  * 3. **优势**:
@@ -29,7 +29,7 @@
  * RegionSlot (SSBO):
  * ┌─────────────────────────────────────────────────────────────────────┐
  * │ Chunk[0,0] Cache2D │ Chunk[1,0] │ ... │ Chunk[3,3] │ SurfaceHeights │
- * │   (7+N)×25 floats  │            │     │            │  16×16 int16   │
+ * │   (7+N)×16 floats  │            │     │            │  16×16 int16   │
  * └─────────────────────────────────────────────────────────────────────┘
  *
  * =============================================================================
@@ -84,8 +84,8 @@ namespace crust
     /// 内置 2D 噪声总数 (11 = 7 标准 + 4 Large Biomes)
     constexpr uint32_t REGION_CACHE2D_BUILTIN_NOISE_COUNT = REGION_CACHE2D_STANDARD_NOISE_COUNT + REGION_CACHE2D_LARGE_NOISE_COUNT;
 
-    /// 每噪声采样点数 (5×5 = 25)
-    constexpr uint32_t REGION_CACHE2D_POINTS_PER_NOISE = 25;
+    /// 每噪声采样点数 (4×4 = 16)
+    constexpr uint32_t REGION_CACHE2D_POINTS_PER_NOISE = 16;
 
     /// 无效 Region Slot
     constexpr uint32_t REGION_INVALID_SLOT = 0xFFFFFFFF;
@@ -151,56 +151,6 @@ namespace crust
     };
 
     // ============================================================================
-    // Section Region 参数 (用于 GPU UBO)
-    // ============================================================================
-
-    /**
-     * @struct SectionRegionParamsGPU
-     * @brief GPU UBO 中的 Section 参数结构
-     *
-     * 与 GLSL 中的 SectionRegionParams 完全对齐 (96 bytes)
-     *
-     * 同一 Chunk Column 的所有 Sections 共享相同的 Region 字段值,
-     * C++ 端填充 UBO 时为每个 Section 复制这些值。
-     */
-    struct alignas(16) SectionRegionParamsGPU
-    {
-      // Section 世界坐标 (16 bytes)
-      int32_t sectionWorldX; ///< Section 世界坐标 X (方块)
-      int32_t sectionWorldY; ///< Section 世界坐标 Y (方块)
-      int32_t sectionWorldZ; ///< Section 世界坐标 Z (方块)
-      int32_t taskType;      ///< SectionTaskType 枚举值
-
-      // 世界参数 (16 bytes)
-      int32_t seaLevel;       ///< 海平面高度
-      int32_t minWorldY;      ///< 世界最小 Y
-      int32_t maxWorldY;      ///< 世界最大 Y
-      int32_t coarseSurfaceY; ///< 粗粒度表面 Y (从 VE 获取)
-
-      // Chunk 坐标 (16 bytes)
-      int32_t currentChunkX;  ///< 当前 Chunk X 坐标
-      int32_t currentChunkZ;  ///< 当前 Chunk Z 坐标
-      uint32_t sectionIndex;  ///< 批处理中的 Section 索引
-      uint32_t columnSlotIdx; ///< Column 在批次中的槽位索引 (用於 Interp Cache 讀取)
-
-      // Region Pool 访问参数 (48 bytes)
-      int32_t regionSlots[4];      ///< 4 个 Region Slot 索引, -1 表示无效
-      int32_t regionBaseChunks[8]; ///< 4 个 Region 的基准 Chunk 坐标 [i*2]=X, [i*2+1]=Z
-
-      SectionRegionParamsGPU()
-      {
-        std::memset(this, 0, sizeof(*this));
-        for (int i = 0; i < 4; ++i)
-        {
-          regionSlots[i] = -1; // 初始化为无效
-        }
-      }
-    };
-
-    static_assert(sizeof(SectionRegionParamsGPU) == 96, "SectionRegionParamsGPU must be 96 bytes");
-    static_assert(alignof(SectionRegionParamsGPU) == 16, "SectionRegionParamsGPU must be 16-byte aligned");
-
-    // ============================================================================
     // Slot 大小计算
     // ============================================================================
 
@@ -212,7 +162,7 @@ namespace crust
     }
 
     /// 计算 Region Slot 大小 (bytes)
-    /// = 16 Chunks × (11+N) × 25 floats × 4 + 256 × 2 bytes (表面高度) + 16 × 4 bytes (skipSamplingAboveY)
+    /// = 16 Chunks × (11+N) × 16 floats × 4 + 256 × 2 bytes (表面高度) + 16 × 4 bytes (skipSamplingAboveY)
     inline constexpr size_t calcRegionSlotSize(uint32_t customNoiseCount)
     {
       size_t cache2dSize = CHUNKS_PER_REGION * calcChunkCache2DFloats(customNoiseCount) * sizeof(float);
@@ -371,6 +321,23 @@ namespace crust
       /// 设置指定 Chunk 的 skipSamplingAboveY 值 (CPU 端，用于调试)
       void setChunkSkipSamplingY(uint32_t slot, int32_t localX, int32_t localZ, int32_t value);
 
+#if defined(CRUST_USE_VULKAN) && !CRUST_GPU_DEBUG_READBACK
+      /**
+       * @brief 刷新待初始化的 SkipSamplingY slot 列表 (Production 模式)
+       *
+       * 在 dispatch 前調用，將待初始化的 slot 的 SkipSamplingY 區域重置為 UNCOMPUTED。
+       * 使用 vkCmdFillBuffer 進行 GPU 端初始化。
+       *
+       * @param cmdBuffer 當前命令緩衝區
+       */
+      void flushPendingSkipSamplingYInit(VkCommandBuffer cmdBuffer);
+
+      /**
+       * @brief 檢查是否有待初始化的 slot
+       */
+      bool hasPendingSkipSamplingYInit() const { return !m_pendingInitSlots.empty(); }
+#endif
+
     private:
       // 槽位信息
       struct SlotInfo
@@ -403,6 +370,14 @@ namespace crust
       VkBuffer m_buffer = VK_NULL_HANDLE;
       VmaAllocation m_allocation = VK_NULL_HANDLE;
       void *m_mappedData = nullptr;
+
+#if !CRUST_GPU_DEBUG_READBACK
+      /// GPU 初始化 buffer (Production 模式使用)
+      bool initializeBufferGpu(VkDeviceSize bufferSize);
+
+      /// 待初始化 SkipSamplingY 的 slot 列表
+      std::vector<uint32_t> m_pendingInitSlots;
+#endif
 #endif
 
       uint32_t evictLRU();

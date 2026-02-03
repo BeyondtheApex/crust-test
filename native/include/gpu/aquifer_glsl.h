@@ -166,12 +166,12 @@ int floorMod(int a, int b) {
     {
       return R"GLSL(
 // ============================================================================
-// Xoroshiro128++ 随机数生成器 (纯 32 位实现)
+// Xoroshiro128++ 随机数生成器 (精确匹配 Java)
 // ============================================================================
 // 使用 uvec2 模拟 64 位: .x = 低 32 位, .y = 高 32 位
 
 // 64 位加法 (uvec2 模拟)
-uvec2 add64(uvec2 a, uvec2 b) {
+uvec2 aquifer_add64(uvec2 a, uvec2 b) {
     uint lo = a.x + b.x;
     uint carry = uint(lo < a.x);  // 检测进位
     uint hi = a.y + b.y + carry;
@@ -179,32 +179,122 @@ uvec2 add64(uvec2 a, uvec2 b) {
 }
 
 // 64 位异或
-uvec2 xor64(uvec2 a, uvec2 b) {
+uvec2 aquifer_xor64(uvec2 a, uvec2 b) {
     return uvec2(a.x ^ b.x, a.y ^ b.y);
 }
 
-// 64 位左移 (k < 32)
-uvec2 shl64(uvec2 v, int k) {
-    if (k == 0) return v;
-    if (k >= 32) return uvec2(0u, v.x << (k - 32));
-    return uvec2(v.x << k, (v.y << k) | (v.x >> (32 - k)));
+// 64 位左移
+uvec2 aquifer_shl64(uvec2 v, uint k) {
+    if (k == 0u) return v;
+    if (k >= 32u) return uvec2(0u, v.x << (k - 32u));
+    return uvec2(v.x << k, (v.y << k) | (v.x >> (32u - k)));
 }
 
-// 64 位右移 (k < 32)
-uvec2 shr64(uvec2 v, int k) {
-    if (k == 0) return v;
-    if (k >= 32) return uvec2(v.y >> (k - 32), 0u);
-    return uvec2((v.x >> k) | (v.y << (32 - k)), v.y >> k);
+// 64 位逻辑右移 (无符号)
+uvec2 aquifer_shr64(uvec2 v, uint k) {
+    if (k == 0u) return v;
+    if (k >= 32u) return uvec2(v.y >> (k - 32u), 0u);
+    return uvec2((v.x >> k) | (v.y << (32u - k)), v.y >> k);
+}
+
+// 64 位算术右移 (有符号) - 负数时高位补 1
+uvec2 aquifer_sar64(uvec2 a, uint shift) {
+    if (shift == 0u) return a;
+    
+    // 检查符号位 (最高位)
+    bool negative = (a.y & 0x80000000u) != 0u;
+    
+    if (shift >= 64u) {
+        return negative ? uvec2(0xFFFFFFFFu, 0xFFFFFFFFu) : uvec2(0u, 0u);
+    }
+    
+    if (shift >= 32u) {
+        uint lo = a.y >> (shift - 32u);
+        uint hi = negative ? 0xFFFFFFFFu : 0u;
+        if (negative && shift > 32u) {
+            lo |= (0xFFFFFFFFu << (64u - shift));
+        }
+        return uvec2(lo, hi);
+    }
+    
+    // shift < 32
+    uint lo = (a.x >> shift) | (a.y << (32u - shift));
+    uint hi = a.y >> shift;
+    if (negative) {
+        hi |= (0xFFFFFFFFu << (32u - shift));
+    }
+    return uvec2(lo, hi);
 }
 
 // 64 位左旋转
-uvec2 rotl64(uvec2 v, int k) {
-    return xor64(shl64(v, k), shr64(v, 64 - k));
+uvec2 aquifer_rotl64(uvec2 v, uint k) {
+    uvec2 left = aquifer_shl64(v, k);
+    uvec2 right = aquifer_shr64(v, 64u - k);
+    return uvec2(left.x | right.x, left.y | right.y);
+}
+
+// 64 位乘以 32 位常数
+uvec2 aquifer_mul64_const(uvec2 a, uint b) {
+    uint a_lo = a.x;
+    uint a_hi = a.y;
+    
+    uint lo_lo = a_lo & 0xFFFFu;
+    uint lo_hi = a_lo >> 16;
+    uint b_lo = b & 0xFFFFu;
+    uint b_hi = b >> 16;
+    
+    uint p0 = lo_lo * b_lo;
+    uint p1 = lo_lo * b_hi;
+    uint p2 = lo_hi * b_lo;
+    uint p3 = lo_hi * b_hi;
+    
+    uint mid = (p0 >> 16) + (p1 & 0xFFFFu) + (p2 & 0xFFFFu);
+    uint result_lo = (p0 & 0xFFFFu) | (mid << 16);
+    uint carry = mid >> 16;
+    uint result_hi = p3 + (p1 >> 16) + (p2 >> 16) + carry;
+    
+    result_hi += a_hi * b;
+    
+    return uvec2(result_lo, result_hi);
+}
+
+// 有符号扩展到 64 位
+uvec2 aquifer_signExtend64(int x) {
+    return uvec2(uint(x), (x < 0) ? 0xFFFFFFFFu : 0u);
+}
+
+// Mth.getSeed(x, y, z) - 完整 64 位实现 (精确匹配 Java)
+// Java: long i = (long)(x * 3129871) ^ (long)z * 116129781L ^ (long)y;
+//       i = i * i * 42317861L + i * 11L;
+//       return i >> 16;
+uvec2 aquifer_mthGetSeed(int x, int y, int z) {
+    uvec2 term_x = aquifer_mul64_const(aquifer_signExtend64(x), 3129871u);
+    uvec2 term_z = aquifer_mul64_const(aquifer_signExtend64(z), 116129781u);
+    uvec2 term_y = aquifer_signExtend64(y);
+    
+    uvec2 i = aquifer_xor64(aquifer_xor64(term_x, term_z), term_y);
+    
+    // i * i (64x64 -> 64 位低位)
+    uint i_lo = i.x;
+    uint i_hi = i.y;
+    uvec2 lo_sq = aquifer_mul64_const(uvec2(i_lo, 0u), i_lo);
+    uint cross = i_hi * i_lo;
+    lo_sq.y += cross * 2u;
+    
+    uvec2 i_squared = lo_sq;
+    uvec2 part1 = aquifer_mul64_const(i_squared, 42317861u);
+    uvec2 part2 = aquifer_mul64_const(i, 11u);
+    
+    uvec2 result = aquifer_add64(part1, part2);
+    
+    // >> 16 (算术右移，保留符号位！)
+    result = aquifer_sar64(result, 16u);
+    
+    return result;
 }
 
 // Xoroshiro128++ 状态 (使用 uvec4 存储两个 64 位值)
 // .xy = seedLo (低 64 位), .zw = seedHi (高 64 位)
-// 注意: 每个 64 位值的 .x 是低 32 位, .y 是高 32 位
 
 // Xoroshiro128++ nextLong (返回 uvec2)
 uvec2 xoroshiroNextLong(inout uvec4 state) {
@@ -212,44 +302,36 @@ uvec2 xoroshiroNextLong(inout uvec4 state) {
     uvec2 hi = state.zw;
     
     // result = rotl(lo + hi, 17) + lo
-    uvec2 sum = add64(lo, hi);
-    uvec2 result = add64(rotl64(sum, 17), lo);
+    uvec2 sum = aquifer_add64(lo, hi);
+    uvec2 result = aquifer_add64(aquifer_rotl64(sum, 17u), lo);
     
     // hi ^= lo
-    hi = xor64(hi, lo);
+    hi = aquifer_xor64(hi, lo);
     
     // state.lo = rotl(lo, 49) ^ hi ^ (hi << 21)
-    state.xy = xor64(xor64(rotl64(lo, 49), hi), shl64(hi, 21));
+    state.xy = aquifer_xor64(aquifer_xor64(aquifer_rotl64(lo, 49u), hi), aquifer_shl64(hi, 21u));
     
     // state.hi = rotl(hi, 28)
-    state.zw = rotl64(hi, 28);
+    state.zw = aquifer_rotl64(hi, 28u);
     
     return result;
 }
 
-// Mth.getSeed(x, y, z) - 与 Java 完全一致
-// 返回 uvec2 (模拟 long >> 16 的结果)
-// Java: long i = (long)(x * 3129871) ^ (long)z * 116129781L ^ (long)y;
-//       i = i * i * 42317861L + i * 11L;
-//       return i >> 16;
-// 
-// 简化实现: 直接返回 32 位哈希值 (对于随机偏移足够)
-uint mthGetSeedSimple(int x, int y, int z) {
-    // 简化的 32 位哈希，捕获原版算法的本质
-    uint h = uint(x) * 3129871u;
-    h ^= uint(z) * 116129781u;
-    h ^= uint(y);
-    h = h * h * 42317861u + h * 11u;
-    return h >> 16;
-}
-
-// 初始化 Xoroshiro128++ 状态
+// 初始化 Xoroshiro128++ 状态 (精确匹配 Java XoroshiroPositionalRandomFactory.at)
 // factorySeedLo/Hi: CPU 预计算的 positionalRandomFactory 种子
-// posHash: mthGetSeedSimple(gridX, gridY, gridZ) 的结果
-uvec4 xoroshiroInit(uint posHash, uvec2 factorySeedLo, uvec2 factorySeedHi) {
-    // lo = posHash ^ factorySeedLo (只影响低 32 位)
-    uvec2 lo = uvec2(posHash ^ factorySeedLo.x, factorySeedLo.y);
-    uvec2 hi = factorySeedHi;
+// gridX, gridY, gridZ: 网格坐标
+// 
+// Java: long i = Mth.getSeed(x, y, z);
+//       long j = i ^ this.seedLo;
+//       long k = i ^ this.seedHi;
+//       return new XoroshiroRandomSource(j, k);
+uvec4 xoroshiroInit(int gridX, int gridY, int gridZ, uvec2 factorySeedLo, uvec2 factorySeedHi) {
+    // 计算完整 64 位位置哈希
+    uvec2 posHash = aquifer_mthGetSeed(gridX, gridY, gridZ);
+    
+    // 两个种子都与 posHash XOR
+    uvec2 lo = aquifer_xor64(posHash, factorySeedLo);
+    uvec2 hi = aquifer_xor64(posHash, factorySeedHi);
     
     // 如果两个种子都为 0，使用默认值
     if ((lo.x | lo.y | hi.x | hi.y) == 0u) {
@@ -260,12 +342,53 @@ uvec4 xoroshiroInit(uint posHash, uvec2 factorySeedLo, uvec2 factorySeedHi) {
     return uvec4(lo, hi);
 }
 
-// nextInt(bound) - 使用简化的取模方法
-// 对于 Aquifer 的小范围 (9, 10)，直接取模足够
+// nextInt(bound) - 精确匹配 Java RandomSource.nextInt
+// Java 实现使用 rejection sampling 来避免 modulo bias:
+//   public int nextInt(int bound) {
+//       long i = Integer.toUnsignedLong(this.nextInt());
+//       long j = i * bound;
+//       long k = j & 4294967295L;  // j 的低 32 位
+//       if (k < bound) {
+//           for (int l = Integer.remainderUnsigned(~bound + 1, bound); k < l; ...) {
+//               // rejection loop
+//           }
+//       }
+//       return (int)(j >> 32);  // j 的高 32 位
+//   }
 int xoroshiroNextInt(inout uvec4 state, int bound) {
     if (bound <= 0) return 0;
-    uvec2 r = xoroshiroNextLong(state);
-    return int(r.x % uint(bound));  // 使用低 32 位
+    
+    // nextInt() = (int)(nextLong() >>> 32)，即取高 32 位
+    uvec2 longVal = xoroshiroNextLong(state);
+    uint i = longVal.y;  // 高 32 位作为无符号 32 位
+    
+    // j = i * bound (64 位结果)
+    // 使用 64 位乘法: i (32 位无符号) * bound
+    uvec2 j = aquifer_mul64_const(uvec2(i, 0u), uint(bound));
+    
+    // k = j & 0xFFFFFFFF (低 32 位)
+    uint k = j.x;
+    
+    // Rejection sampling: 如果 k < bound，可能需要重新采样
+    // threshold = Integer.remainderUnsigned(~bound + 1, bound)
+    //           = (-bound) % bound (无符号)
+    //           = (2^32 - bound) % bound
+    // 对于小 bound (9, 10)，这个 threshold 很小，几乎不会触发 rejection
+    if (k < uint(bound)) {
+        uint negBound = uint(-bound);  // 2^32 - bound (无符号溢出)
+        uint threshold = negBound % uint(bound);
+        
+        // Rejection loop
+        while (k < threshold) {
+            longVal = xoroshiroNextLong(state);
+            i = longVal.y;
+            j = aquifer_mul64_const(uvec2(i, 0u), uint(bound));
+            k = j.x;
+        }
+    }
+    
+    // 返回 j >> 32 (高 32 位)
+    return int(j.y);
 }
 
 )GLSL";
@@ -296,11 +419,8 @@ int xoroshiroNextInt(inout uvec4 state, int bound) {
 //   );
 ivec3 getAquiferCenter(int gridX, int gridY, int gridZ, 
                         uvec2 factorySeedLo, uvec2 factorySeedHi) {
-    // 计算位置哈希
-    uint posHash = mthGetSeedSimple(gridX, gridY, gridZ);
-    
-    // 初始化 RNG 状态
-    uvec4 rng = xoroshiroInit(posHash, factorySeedLo, factorySeedHi);
+    // 初始化 RNG 状态 (使用完整 64 位位置哈希)
+    uvec4 rng = xoroshiroInit(gridX, gridY, gridZ, factorySeedLo, factorySeedHi);
     
     // 与原版顺序完全一致: X, Y, Z
     int offsetX = xoroshiroNextInt(rng, AQUIFER_X_RANGE);  // nextInt(10)
@@ -392,7 +512,7 @@ int computePreliminarySurfaceLevel(float worldX, float worldZ) {
      * @brief 获取使用 Region Cache 的 preliminarySurfaceLevel 查询函数
      *
      * 从 Region Pool 读取预计算的表面高度，避免实时计算
-     * 需要 SectionRegionParams 参数传递 Region slot 信息
+     * 需要 RegionSlotParams 参数传递 Region slot 信息
      */
     inline std::string getAquiferSurfaceLevelCalcCached()
     {
@@ -403,13 +523,13 @@ int computePreliminarySurfaceLevel(float worldX, float worldZ) {
 
 // 从 Region Cache 读取表面高度 (主要版本)
 // worldX, worldZ: 世界坐标 (block)
-// regionParams: Section 的 Region 参数 (包含 slot 信息)
+// regionParams: Region 访问参数 (包含 slot 信息)
 // 
 // 内部处理:
 // 1. 世界坐标 → QuartPos 索引 (0-3)
 // 2. 世界坐标 → Chunk 坐标
 // 3. 从 Region Pool 读取缓存的表面高度
-int computePreliminarySurfaceLevelCached(int worldX, int worldZ, SectionRegionParams regionParams) {
+int computePreliminarySurfaceLevelCached(int worldX, int worldZ, RegionSlotParams regionParams) {
     // 计算 Chunk 坐标
     int chunkX = floorDiv(worldX, 16);
     int chunkZ = floorDiv(worldZ, 16);
@@ -424,11 +544,11 @@ int computePreliminarySurfaceLevelCached(int worldX, int worldZ, SectionRegionPa
     uint quartZ = uint((qz >> 2) & 3);
     
     // 使用 region_cache2d_glsl.h 提供的函数读取缓存
-    return readRegionSurfaceHeight(chunkX, chunkZ, quartX, quartZ, regionParams);
+    return readRegionSurfaceHeightWithParams(chunkX, chunkZ, quartX, quartZ, regionParams);
 }
 
 // 重载版本: float 参数
-int computePreliminarySurfaceLevelCached(float worldX, float worldZ, SectionRegionParams regionParams) {
+int computePreliminarySurfaceLevelCached(float worldX, float worldZ, RegionSlotParams regionParams) {
     return computePreliminarySurfaceLevelCached(int(floor(worldX)), int(floor(worldZ)), regionParams);
 }
 
@@ -437,7 +557,7 @@ int computePreliminarySurfaceLevelCached(float worldX, float worldZ, SectionRegi
 // chunkOffsetX, chunkOffsetZ: Chunk 偏移 (来自 SURFACE_SAMPLING_OFFSETS)
 // regionParams: Region 参数
 int getNeighborPreliminarySurfaceLevel(int baseX, int baseZ, int chunkOffsetX, int chunkOffsetZ, 
-                                        SectionRegionParams regionParams) {
+                                        RegionSlotParams regionParams) {
     // 采样点世界坐标 = 当前坐标 + chunk 偏移 * 16
     int sampleX = baseX + chunkOffsetX * 16;
     int sampleZ = baseZ + chunkOffsetZ * 16;
@@ -682,7 +802,7 @@ FluidStatus computeAquiferFluidCached(
     float lavaNoise,
     float erosion,
     float depth,
-    SectionRegionParams regionParams
+    RegionSlotParams regionParams
 ) {
     FluidStatus globalStatus = getGlobalFluidStatus(x, y, z);
     
@@ -1017,7 +1137,7 @@ uint computeAquiferBlock(
      * @brief 获取使用 Region Cache 的 Aquifer 主计算函数
      *
      * 从 Region Pool 读取预计算的表面高度，避免实时计算
-     * 需要 SectionRegionParams 参数传递 Region slot 信息
+     * 需要 RegionSlotParams 参数传递 Region slot 信息
      */
     inline std::string getAquiferMainFunctionCached()
     {
@@ -1034,7 +1154,7 @@ FluidStatus getOrComputeAquiferStatusCached(
     float lavaNoise,
     float erosion,
     float depth,
-    SectionRegionParams regionParams
+    RegionSlotParams regionParams
 ) {
     return computeAquiferFluidCached(
         center.x, center.y, center.z,
@@ -1058,7 +1178,7 @@ uint computeAquiferBlockCached(
     float depth,
     uvec2 factorySeedLo,
     uvec2 factorySeedHi,
-    SectionRegionParams regionParams,
+    RegionSlotParams regionParams,
     out float modifiedDensity
 ) {
     modifiedDensity = density;

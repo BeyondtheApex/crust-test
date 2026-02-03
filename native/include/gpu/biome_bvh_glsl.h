@@ -52,7 +52,7 @@ namespace crust
 //   uint16 biomeId     (2 bytes)
 //   uint16 pad         (2 bytes)
 
-layout(set = 1, binding = )GLSL" +
+layout(set = 0, binding = )GLSL" +
              std::to_string(bindingBase) + R"GLSL() readonly buffer BiomeBVHData {
     uint nodeCount;
     uint entryCount;

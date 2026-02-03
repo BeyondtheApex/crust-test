@@ -158,19 +158,17 @@ namespace crust
       // === 调试选项 ===
       bool debugOutputInterpCacheRaw = false; // 输出 InterpCache 原始值而非最终 density (调试用)
 
-      // === 群系计算配置 ===
-      bool enableBiomeOutput = false;       // 是否启用群系输出
-      uint32_t bvhBindingIndex = 5;         // BVH SSBO 绑定索引 (set = 1, binding = 5)
-      uint32_t biomeOutputBindingIndex = 8; // biome 输出 SSBO 绑定索引
-      uint32_t bvhStackSize = 32;           // BVH 搜索栈大小
+      // === 群系计算配置 (已廢棄，移至 Phase 1.5 BiomeGpuExecutor) ===
+      bool enableBiomeOutput = false;       // [已廢棄] Phase 2 不再處理群系
+      uint32_t bvhBindingIndex = 5;         // [已廢棄]
+      uint32_t biomeOutputBindingIndex = 8; // [已廢棄]
+      uint32_t bvhStackSize = 32;           // [已廢棄]
 
-      // === Aquifer/OreVein/Depth 噪声输出配置 ===
+      // === Aquifer/OreVein 噪声输出配置 ===
       bool enableAquiferNoiseOutput = true; // 是否输出 Aquifer 噪声 (用于 Phase 3)
       bool enableOreVeinNoiseOutput = true; // 是否输出 OreVein 噪声 (用于 Phase 3)
-      bool enableDepthNoiseOutput = false;  // 是否输出 Depth (Climate) 3D 噪声 (调试用)
       uint32_t aquiferNoiseBinding = 10;    // Aquifer 噪声 SSBO binding (set = 0)
       uint32_t oreVeinNoiseBinding = 11;    // OreVein 噪声 SSBO binding (set = 0)
-      uint32_t depthNoiseBinding = 9;       // Depth 噪声 SSBO binding (set = 0) - 与 SectionGpuExecutor 一致
     };
 
     // ============================================================================
@@ -751,6 +749,24 @@ namespace crust
                                                             uint32_t noiseIndexOffset = 0);
 
       /**
+       * @brief 为 Biome Phase (Phase 1.5) 编译 Depth IR
+       *
+       * 与 compileDensityFunctionBody 类似，但启用 Biome Phase 模式：
+       * - 设置 m_inBiomePhase = true
+       * - Cache2D 节点会使用 readCache2DFromPool() 读取
+       * - 需要调用者提前通过 setCacheAnalysis() 设置分析结果
+       *
+       * 生成的函数签名: float computeDepth(int qx, int qy, int qz)
+       * 使用 quart 坐标而非 block 坐标。
+       *
+       * @param ir Depth IR 对象
+       * @param noiseIndexOffset 噪声索引偏移量
+       * @return 编译结果
+       */
+      IRCompileResult compileDensityFunctionBodyForBiome(const generator::DensityIR &ir,
+                                                         uint32_t noiseIndexOffset = 0);
+
+      /**
        * @brief 设置 Climate IR 数据 (6 个参数)
        *
        * 在调用 compile() 之前设置，用于生成群系计算代码。
@@ -888,6 +904,7 @@ namespace crust
       // === 编译阶段状态 ===
       bool m_inPhase2 = false;       // 当前是否在 Phase 2 (密度计算阶段)
       bool m_inPhase1Interp = false; // 当前是否在 Phase 1 Interp (3D 角点预计算阶段)
+      bool m_inBiomePhase = false;   // 当前是否在 Phase 1.5 Biome (群系计算阶段)
 
       // Beardifier 状态
       bool m_hasBeardifier = false; // IR 中是否包含 Beardifier 节点
@@ -927,15 +944,7 @@ namespace crust
       const generator::DensityIR *getIRForSource(IRSource source) const; // 根据来源获取 IR 指针
       const generator::DensityIR *getIRForIRType(IRType irType) const;   // 根据 IRType 获取 IR 指针
 
-      // Climate 和 Biome 代码生成
-      void emitClimateCalculations(); // 生成 Climate 6 参数计算代码
-      void emitBiomeBVHSearch();      // 生成 BVH 搜索代码
-      void emitBiomeOutput();         // 生成 biome 输出写入代码
-
-      // Depth 噪声输出代码生成 (Phase 2)
-      // 注意: Aquifer/OreVein 噪声已移至 Phase 3 直接计算 (per-block 精度)
-      void emitDepthNoiseBindings(); // 生成 Depth SSBO 绑定
-      void emitDepthNoiseOutput();   // 生成 Depth 噪声输出写入代码
+      // 注意: Climate 和 Biome 代码生成已移至獨立的 Phase 1.5 BiomeGpuExecutor
 
       /**
        * @brief 访问并编译一个节点

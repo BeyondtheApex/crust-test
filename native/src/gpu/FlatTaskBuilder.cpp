@@ -147,28 +147,9 @@ namespace crust
         splitCoordinate(worldY, absIntY, absFracY);
         splitCoordinate(worldZ, absIntZ, absFracZ);
 
-        // 計算 Region 信息
-        uint32_t regionSlotIndex = 0;
-        uint32_t chunkLocalIdx = 0;
-
-        if (regionCache2dPool && regionCache2dPool->isInitialized())
-        {
-          regionSlotIndex = regionCache2dPool->getSlotFromChunk(col.chunkX, col.chunkZ);
-
-          int regionX = (col.chunkX >= 0) ? col.chunkX / REGION_SIZE
-                                          : (col.chunkX - REGION_SIZE + 1) / REGION_SIZE;
-          int regionZ = (col.chunkZ >= 0) ? col.chunkZ / REGION_SIZE
-                                          : (col.chunkZ - REGION_SIZE + 1) / REGION_SIZE;
-          int localX = col.chunkX - regionX * REGION_SIZE;
-          int localZ = col.chunkZ - regionZ * REGION_SIZE;
-          chunkLocalIdx = static_cast<uint32_t>(localZ * REGION_SIZE + localX);
-        }
-
         // 構建任務
         ColumnInterpTask task;
         task.columnIdx = static_cast<uint32_t>(i);
-        task.regionSlotIndex = regionSlotIndex;
-        task.chunkLocalIdx = chunkLocalIdx;
         task.sectionMask = sectionMask;
 
         task.minCellY = minCellY;
@@ -184,9 +165,8 @@ namespace crust
         task.absIntY = absIntY;
         task.absIntZ = absIntZ;
 
-        task.absFracX = absFracX;
-        task.absFracY = absFracY;
-        task.absFracZ = absFracZ;
+        // 注意: RegionSlotParams 現在通過 columnIdx 從 ColumnInfo SSBO 讀取
+        // 不再在 task 中重複存儲
 
         result.interpTasks.push_back(task);
 
@@ -205,6 +185,46 @@ namespace crust
 
       // 計算 Indirect Dispatch 參數 - 按空間點數 dispatch，每個線程處理一個位置的所有 node
       result.interpDispatch.computeFromTotalItems(result.totalSpatialPoints, PHASE1_INTERP_LOCAL_SIZE);
+
+      // ========================================================================
+      // Phase 1.5: 構建 BiomeSectionTask (每 Section 64 quarts)
+      // 注意: 與 Phase 2 採樣網格獨立，固定 4×4×4 quart 採樣
+      // ========================================================================
+      result.biomeTasks.reserve(totalSectionCount);
+      result.biomePrefixSum.reserve(totalSectionCount + 1);
+      result.biomePrefixSum.push_back(0);
+
+      uint32_t currentBiomeOffset = 0;
+      constexpr uint32_t QUARTS_PER_SECTION = 64; // 4×4×4
+
+      for (size_t i = 0; i < columnCount; i++)
+      {
+        const auto &col = columns[i];
+        uint32_t sectionMask = col.getReadySectionMask();
+
+        for (uint32_t sectionIdx = 0; sectionIdx < 24; sectionIdx++)
+        {
+          if (!(sectionMask & (1u << sectionIdx)))
+            continue;
+
+          BiomeSectionTask bTask;
+          bTask.columnIdx = static_cast<uint32_t>(i);
+          bTask.sectionY = sectionIdx;
+          bTask.biomeOutputOffset = currentBiomeOffset;
+          bTask._reserved = 0;
+          bTask.sectionWorldX = col.chunkX * 16;
+          bTask.sectionWorldY = m_config.minWorldY + static_cast<int32_t>(sectionIdx * 16);
+          bTask.sectionWorldZ = col.chunkZ * 16;
+          bTask._pad = 0;
+
+          result.biomeTasks.push_back(bTask);
+          currentBiomeOffset += QUARTS_PER_SECTION;
+          result.biomePrefixSum.push_back(currentBiomeOffset);
+        }
+      }
+
+      result.totalBiomeQuarts = currentBiomeOffset;
+      result.biomeDispatch.computeFromTotalItems(result.totalBiomeQuarts, PHASE15_BIOME_LOCAL_SIZE);
 
       // ========================================================================
       // Phase 2: 構建 ColumnInfo 和 SectionDensityTask
@@ -240,9 +260,47 @@ namespace crust
         info.interpNodeCount = interpTask.interpNodeCount;
         info.cellWidth = m_config.cellWidth;
         info.cellHeight = m_config.cellHeight;
-        // Cache2D Pool 索引 (從 interpTask 複製)
-        info.regionSlotIndex = interpTask.regionSlotIndex;
-        info.chunkLocalIdx = interpTask.chunkLocalIdx;
+
+        // 設置 Chunk 坐標到 RegionSlotParams
+        info.regionParams.currentChunkX = col.chunkX;
+        info.regionParams.currentChunkZ = col.chunkZ;
+
+        // 計算 4 個 Region Slots (當前、+X、+Z、+X+Z 方向)
+        // 對於 Cache2D 4×4 網格，當 gridX/Z = 4 時需要讀取相鄰 Chunk
+        if (regionCache2dPool && regionCache2dPool->isInitialized())
+        {
+          // 計算最多需要的 4 個 Region（2×2 Chunk 區域）
+          // 順序: [0]=當前, [1]=+X, [2]=+Z, [3]=+X+Z
+          const int32_t chunkOffsets[4][2] = {
+              {0, 0}, // 當前 Chunk
+              {1, 0}, // +X 方向
+              {0, 1}, // +Z 方向
+              {1, 1}  // +X+Z 方向
+          };
+
+          for (int r = 0; r < 4; r++)
+          {
+            int32_t targetChunkX = col.chunkX + chunkOffsets[r][0];
+            int32_t targetChunkZ = col.chunkZ + chunkOffsets[r][1];
+            RegionPos region = RegionPos::fromChunk(targetChunkX, targetChunkZ);
+
+            uint32_t slot = regionCache2dPool->getSlot(region);
+            info.regionParams.regionSlots[r] = (slot != REGION_INVALID_SLOT) ? static_cast<int32_t>(slot) : -1;
+            info.regionParams.regionBaseChunks[r * 2] = region.baseChunkX();
+            info.regionParams.regionBaseChunks[r * 2 + 1] = region.baseChunkZ();
+          }
+        }
+        else
+        {
+          // 沒有 Region Pool 時，所有 Slots 都設為無效
+          for (int r = 0; r < 4; r++)
+          {
+            info.regionParams.regionSlots[r] = -1;
+            info.regionParams.regionBaseChunks[r * 2] = 0;
+            info.regionParams.regionBaseChunks[r * 2 + 1] = 0;
+          }
+        }
+
         result.columnInfos.push_back(info);
 
         // 為每個需要生成的 Section 創建任務
@@ -275,6 +333,75 @@ namespace crust
       result.densityDispatch.computeFromTotalItems(result.totalBlocks, PHASE2_DENSITY_LOCAL_SIZE);
 
       // ========================================================================
+      // Aquifer Grid 佈局預計算 (為 Phase 3 提供偏移量)
+      // ========================================================================
+      // 計算每個 Column 的 Aquifer Grid 參數，與 Phase 2.5 保持一致
+      // 原版 gridY(y) = floorDiv(y + 1, 12) (SAMPLE_OFFSET_Y = 1)
+      constexpr int SAMPLE_OFFSET_Y = 1;
+      auto gridY = [](int y) -> int
+      {
+        int adjusted = y + SAMPLE_OFFSET_Y;
+        return (adjusted >= 0) ? (adjusted / AQUIFER_Y_SPACING)
+                               : ((adjusted - AQUIFER_Y_SPACING + 1) / AQUIFER_Y_SPACING);
+      };
+
+      // 存儲每個 Column 的 Aquifer Grid 信息
+      struct ColumnAquiferInfo
+      {
+        uint32_t gridOutputOffset;
+        int32_t minGridY;
+        int32_t maxGridY;
+        uint32_t gridSizeY;
+      };
+      std::vector<ColumnAquiferInfo> columnAquiferInfos(columnCount);
+
+      uint32_t currentAquiferGridOffset = 0;
+      for (size_t i = 0; i < columnCount; i++)
+      {
+        const auto &col = columns[i];
+        uint32_t sectionMask = col.getReadySectionMask();
+
+        if (sectionMask == 0)
+        {
+          columnAquiferInfos[i] = {0, 0, 0, 0};
+          continue;
+        }
+
+        // 計算 Section Y 區間
+        int minSectionY = -1, maxSectionY = -1;
+        for (int s = 0; s < 24; s++)
+        {
+          if (sectionMask & (1u << s))
+          {
+            if (minSectionY < 0)
+              minSectionY = s;
+            maxSectionY = s;
+          }
+        }
+
+        // 計算方塊 Y 區間
+        int minBlockY = m_config.minWorldY + minSectionY * 16;
+        int maxBlockY = m_config.minWorldY + (maxSectionY + 1) * 16;
+
+        // 計算網格 Y 區間 (與 AquiferGridGpuExecutor::buildTasks 一致)
+        int minGridY = gridY(minBlockY + 1) - 1;
+        int maxGridY = gridY(maxBlockY + 1) + 1;
+        int gridSizeY = maxGridY - minGridY + 1;
+
+        // 網格 X/Z 範圍固定為 3×3
+        constexpr int gridSizeX = 3;
+        constexpr int gridSizeZ = 3;
+        uint32_t gridPointCount = static_cast<uint32_t>(gridSizeX * gridSizeY * gridSizeZ);
+
+        columnAquiferInfos[i] = {
+            currentAquiferGridOffset,
+            minGridY,
+            maxGridY,
+            static_cast<uint32_t>(gridSizeY)};
+        currentAquiferGridOffset += gridPointCount;
+      }
+
+      // ========================================================================
       // Phase 3: 構建 SectionBlockTask
       // 每個 Section 生成 4096 個方塊
       // ========================================================================
@@ -289,42 +416,8 @@ namespace crust
       {
         const auto &col = columns[i];
         const auto &interpTask = result.interpTasks[i];
+        const auto &aquiferInfo = columnAquiferInfos[i];
         uint32_t sectionMask = col.getReadySectionMask();
-
-        // 計算 Region 信息 (與 Phase 2 相同)
-        int32_t regionSlots[4] = {-1, -1, -1, -1};
-        int32_t regionBaseChunks[8] = {0};
-
-        if (regionCache2dPool && regionCache2dPool->isInitialized())
-        {
-          // 獲取當前 Chunk 所在 Region 及其周圍 Regions 的 slot
-          // Aquifer 需要 dx∈[-3,+1], dz∈[-1,+1] 範圍的 Chunks
-          // 這意味著需要訪問最多 4 個 Regions
-
-          // 計算當前 Chunk 所在的 Region
-          int regionX = (col.chunkX >= 0) ? col.chunkX / REGION_SIZE
-                                          : (col.chunkX - REGION_SIZE + 1) / REGION_SIZE;
-          int regionZ = (col.chunkZ >= 0) ? col.chunkZ / REGION_SIZE
-                                          : (col.chunkZ - REGION_SIZE + 1) / REGION_SIZE;
-
-          // Region 偏移: 當前 Region 和相鄰 Regions
-          // [0] = 當前 Region (dx=0, dz=0)
-          // [1] = 左側 Region (dx=-1, dz=0) - 用於 dx∈[-3,-1] 的 Chunks
-          // [2] = 上方 Region (dx=0, dz=-1) - 用於 dz=-1 的 Chunks
-          // [3] = 左上 Region (dx=-1, dz=-1)
-          const int regionOffsets[4][2] = {{0, 0}, {-1, 0}, {0, -1}, {-1, -1}};
-
-          for (int r = 0; r < 4; r++)
-          {
-            int rx = regionX + regionOffsets[r][0];
-            int rz = regionZ + regionOffsets[r][1];
-            // 使用 RegionPos::fromRegion 構造 RegionPos
-            RegionPos rp(rx, rz);
-            regionSlots[r] = static_cast<int32_t>(regionCache2dPool->getSlot(rp));
-            regionBaseChunks[r * 2] = rp.baseChunkX();
-            regionBaseChunks[r * 2 + 1] = rp.baseChunkZ();
-          }
-        }
 
         // 為每個需要生成的 Section 創建 Phase 3 任務
         for (uint32_t sectionIdx = 0; sectionIdx < 24; sectionIdx++)
@@ -354,15 +447,14 @@ namespace crust
           bTask.maxWorldY = m_config.maxWorldY;
           bTask.coarseSurfaceY = 64; // TODO: 從 VE 數據獲取
 
-          // Chunk 坐標和索引
-          bTask.currentChunkX = col.chunkX;
-          bTask.currentChunkZ = col.chunkZ;
-          bTask.sectionIndex = phase3TaskIdx;
-          bTask.columnSlotIdx = static_cast<uint32_t>(i);
+          // Aquifer Grid 訪問參數 (從預計算的佈局獲取)
+          bTask.aquiferGridBaseOffset = aquiferInfo.gridOutputOffset;
+          bTask.aquiferGridMinY = aquiferInfo.minGridY;
+          bTask.aquiferGridMaxY = aquiferInfo.maxGridY;
+          bTask.aquiferGridSizeY = aquiferInfo.gridSizeY;
 
-          // Region 信息
-          std::memcpy(bTask.regionSlots, regionSlots, sizeof(regionSlots));
-          std::memcpy(bTask.regionBaseChunks, regionBaseChunks, sizeof(regionBaseChunks));
+          // 注意: RegionSlotParams 現在通過 columnIdx 從 ColumnInfo SSBO 讀取
+          // 不再在 task 中重複存儲
 
           result.blockGenTasks.push_back(bTask);
 

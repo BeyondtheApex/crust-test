@@ -119,10 +119,19 @@ namespace crust
 
       // ========================================================================
       // 第二遍：分析所有 IR 的 Cache2D/FlatCache 節點
+      // 注意：跳過 Phase3 IR (Aquifer/OreVein)，因為它們的網格與插值不匹配
       // ========================================================================
       for (int i = 0; i < static_cast<int>(IRType::COUNT); i++)
       {
         IRType irType = static_cast<IRType>(i);
+
+        // 跳過 Phase3 IR - 它們由 Phase3 自己處理
+        if (isPhase3IRType(irType))
+        {
+          GPU_LOG_DEBUG("[IRCacheAnalyzer] Skipping Phase3 IR %d (Aquifer/OreVein) for cache analysis", i);
+          continue;
+        }
+
         const auto *ir = irSet.get(irType);
         if (ir)
         {
@@ -132,6 +141,7 @@ namespace crust
 
       // ========================================================================
       // 第三遍：分析所有 IR 的 3D 緩存節點
+      // 注意：跳過 Phase3 IR (Aquifer/OreVein)，因為它們的網格與插值不匹配
       // ========================================================================
       uint32_t interpSlotIndex = 0;
       uint32_t cacheAllSlotIndex = 0;
@@ -139,6 +149,13 @@ namespace crust
       for (int i = 0; i < static_cast<int>(IRType::COUNT); i++)
       {
         IRType irType = static_cast<IRType>(i);
+
+        // 跳過 Phase3 IR - 它們由 Phase3 自己處理
+        if (isPhase3IRType(irType))
+        {
+          continue;
+        }
+
         const auto *ir = irSet.get(irType);
         if (ir)
         {

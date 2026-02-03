@@ -21,7 +21,6 @@
 #include "gpu/SectionBatchQueue.h"
 #include "gpu/VerticalExistenceGpuExecutor.h"
 #include "gpu/SectionGpuExecutor.h"
-#include "gpu/GpuCache2DPool.h"
 #include "gpu/GpuRegionCache2DPool.h"
 #include "gpu/VerticalExistenceMap.h"
 #include "gpu/IRCacheAnalyzer.h"
@@ -853,27 +852,7 @@ namespace crust
         return false;
       }
 
-      // 4. 从编译结果获取自定义噪声数量，创建 GpuCache2DPool
-      uint32_t customNoiseCount = sectionGpuExecutor_->getCustomCache2DCount();
-      if (!cache2DPool_)
-      {
-        cache2DPool_ = std::make_unique<gpu::GpuCache2DPool>();
-        if (!cache2DPool_->initialize(gpu::CACHE2D_POOL_DEFAULT_CAPACITY, customNoiseCount))
-        {
-          LOG_ERROR(LOG_CAT, "Failed to initialize GpuCache2DPool for world %d", worldId_);
-          cache2DPool_.reset();
-          sectionGpuExecutor_.reset();
-          return false;
-        }
-        LOG_INFO(LOG_CAT, "GpuCache2DPool initialized for world %d (slots=%u, customNoises=%u)",
-                 worldId_, gpu::CACHE2D_POOL_DEFAULT_CAPACITY, customNoiseCount);
-      }
-
-      // 5. 设置 Cache2DPool 给 SectionGpuExecutor
-      sectionGpuExecutor_->setCache2DPool(cache2DPool_.get());
-      LOG_INFO(LOG_CAT, "Cache2DPool bound to SectionGpuExecutor for world %d", worldId_);
-
-      // 6. 设置 Region Cache2D Pool 给 SectionGpuExecutor (用于 Phase1 Interp 读取 VE 预计算的数据)
+      // 4. 设置 Region Cache2D Pool 给 SectionGpuExecutor (用于 Phase1 Interp 读取 VE 预计算的数据)
       if (regionCache2DPool_)
       {
         sectionGpuExecutor_->setRegionCache2DPool(regionCache2DPool_.get());

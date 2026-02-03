@@ -49,6 +49,19 @@ if(ENABLE_ASAN)
 endif()
 
 # ============================================================================
+# GPU Debug Readback 支持
+# ============================================================================
+option(CRUST_GPU_DEBUG_READBACK "Enable GPU debug readback for intermediate data inspection" OFF)
+
+if(CRUST_GPU_DEBUG_READBACK)
+    message(STATUS "GPU Debug Readback ENABLED - Segmented execution with CPU intervention")
+    add_compile_definitions(CRUST_GPU_DEBUG_READBACK=1)
+else()
+    message(STATUS "GPU Debug Readback DISABLED - Chained execution for optimal performance")
+    add_compile_definitions(CRUST_GPU_DEBUG_READBACK=0)
+endif()
+
+# ============================================================================
 # Vulkan GPU 计算支持
 # ============================================================================
 option(USE_VULKAN "Enable Vulkan GPU compute support" ON)
@@ -439,7 +452,6 @@ if(USE_VULKAN AND Vulkan_FOUND)
         src/gpu/biome_bvh.cpp
         src/gpu/BiomeBVHGpuExecutor.cpp
         src/gpu/VerticalExistenceGpuExecutor.cpp
-        src/gpu/GpuCache2DPool.cpp
         src/gpu/GpuRegionCache2DPool.cpp
         src/gpu/SectionSchedulingHelper.cpp
         # Phase 1: GPU Section Generator Infrastructure
@@ -447,6 +459,10 @@ if(USE_VULKAN AND Vulkan_FOUND)
         src/gpu/CompletionTracker.cpp
         src/gpu/GpuGeneratorContext.cpp
         src/gpu/VERequestQueue.cpp
+        # Phase 1.5: Biome GPU Executor
+        src/gpu/BiomeGpuExecutor.cpp
+        # Phase 2.5: Aquifer Grid GPU Executor
+        src/gpu/AquiferGridGpuExecutor.cpp
         # Phase 3: Section Batch Generation Queue (New Design)
         src/gpu/SectionBatchQueue.cpp
         src/gpu/SectionGpuExecutor.cpp

@@ -55,8 +55,7 @@ namespace crust
   namespace gpu
   {
     class SectionBatchQueue;    // Section 批处理队列 (新设计)
-    class GpuCache2DPool;       // GPU 2D 噪声缓存池 (旧 Chunk 模式)
-    class GpuRegionCache2DPool; // GPU Region Cache2D 池 (新 Region 模式)
+    class GpuRegionCache2DPool; // GPU Region Cache2D 池 (Region 模式)
 
     class VerticalExistenceGpuExecutor; // VE GPU 执行器
     class SectionGpuExecutor;           // Section 生成 GPU 执行器
@@ -445,8 +444,7 @@ namespace crust
     // GPU 相关
     std::unique_ptr<VERequestQueue> veRequestQueue_;
     std::unique_ptr<gpu::SectionBatchQueue> sectionBatchQueue_;    // 新设计
-    std::unique_ptr<gpu::GpuCache2DPool> cache2DPool_;             // GPU 2D 噪声缓存池 (旧 Chunk 模式, 保留向后兼容)
-    std::unique_ptr<gpu::GpuRegionCache2DPool> regionCache2DPool_; // GPU Region Cache2D 池 (新 Region 模式)
+    std::unique_ptr<gpu::GpuRegionCache2DPool> regionCache2DPool_; // GPU Region Cache2D 池 (Region 模式)
     std::unique_ptr<generator::DensityIR> densityIR_;
     std::unique_ptr<gpu::VerticalExistenceGpuExecutor> veGpuExecutor_;
     std::unique_ptr<gpu::SectionGpuExecutor> sectionGpuExecutor_;

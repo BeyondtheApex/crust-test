@@ -325,8 +325,9 @@ namespace crust
      */
     float getVEErosion() const
     {
-      // 从 cache2dGrid_ 读取中心点 (2,2) 的 EROSION 噪声
-      return cache2dGrid_.get(gpu::Cache2DGrid::EROSION, 2, 2);
+      // 从 cache2dGrid_ 读取 (1,1) 对应 block (4,4) 的 EROSION 噪声
+      // 4×4 网格中这是最接近中心的点
+      return cache2dGrid_.get(gpu::Cache2DGrid::EROSION, 1, 1);
     }
 
     /**
@@ -752,18 +753,18 @@ namespace crust
     //     用于快速检查整列是否生成完毕
     uint64_t completedMask_[BITMASK_LONGS]; // 32 bytes
 
-    // 7.4 轻量化 VE 结果 (16 bytes)
+    // 7.4 轻量化 VE 结果 (8 bytes)
     //     存储 GPU VE 阶段预计算的 2D 信息
-    //     包含: surfaceY, erosion, depth, flags
+    //     包含: surfaceY, surfaceSectionY, flags, cache2dSlot
     //     使用 veResult_.isValid() 判断是否已计算
-    gpu::LightweightVEResult veResult_; // 16 bytes
+    gpu::LightweightVEResult veResult_; // 8 bytes
 
-    // 7.5 2D 噪声采样网格缓存 (1104 bytes)
-    //     存储 VE 阶段预计算的 11 个 2D 噪声的 5×5 采样网格
+    // 7.5 2D 噪声采样网格缓存 (704 bytes)
+    //     存储 VE 阶段预计算的 11 个 2D 噪声的 4×4 采样网格
     //     包含 7 种标准噪声 + 4 种 Large Biomes 噪声
     //     同一列的所有 Section 共享此缓存
     //     用于 GPU Section 生成时避免重复计算 2D 噪声
-    gpu::Cache2DGrid cache2dGrid_; // 1104 bytes (alignas(16))
+    gpu::Cache2DGrid cache2dGrid_; // 704 bytes (alignas(16))
 
     // 7.6 GPU 缓存槽位 (-1 表示未分配)
     //     当 Section 生成时,如果 gpuCacheSlot_ != -1,直接使用
