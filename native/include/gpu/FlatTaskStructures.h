@@ -37,61 +37,85 @@ namespace crust
     /// ColumnInterpTask 結構大小 (64 bytes) - 優化後移除 RegionSlotParams
     constexpr size_t COLUMN_INTERP_TASK_SIZE = 64;
 
-    /// ColumnInfo 結構大小 (96 bytes)
-    constexpr size_t COLUMN_INFO_SIZE = 96;
+    /// ColumnInfo 結構大小 (144 bytes) = 32 bytes interp info + 112 bytes RegionSlotParams
+    constexpr size_t COLUMN_INFO_SIZE = 144;
 
     /// SectionDensityTask 結構大小 (32 bytes)
     constexpr size_t SECTION_DENSITY_TASK_SIZE = 32;
 
     // ============================================================================
-    // 統一 Region Slot 參數結構 (Phase 1/2/3 共用)
+    // 統一 Region Slot 參數結構 (所有 Phase 共用，6 Slot 版本)
     // ============================================================================
 
     /**
      * @struct RegionSlotParams
-     * @brief 統一的 Region Slot 訪問參數 (48 bytes, std430 對齊)
+     * @brief 統一的 Region Slot 訪問參數 (96 bytes, std430 對齊)
      *
      * 這個結構包含訪問 Region Cache2D Pool 所需的所有參數：
      * - currentChunkX/Z: 當前 Chunk 坐標
-     * - regionSlots: 4 個 Region Slot 索引 (-1 表示無效)
-     * - regionBaseChunks: 4 個 Region 的基準 Chunk 坐標 [i*2]=X, [i*2+1]=Z
+     * - zOffsetBase: Z 方向偏移基準 (-1 或 0)
+     * - regionSlots: 6 個 Region Slot 索引 (-1 表示無效) + 2 padding
+     * - regionBaseChunks: 6 個 Region 的基準 Chunk 坐標 + 4 padding
      *
-     * Phase 1 (Interp), Phase 2 (Density), Phase 3 (Block) 都使用這個結構
-     * 進行跨 Region 邊界的 Cache2D 讀取。
+     * 3×2 Region 布局 (動態選擇，以當前 Region (rX, rZ) 為基準):
+     *
+     * 當 localZ < 2 (zOffsetBase = -1):
+     *   [0] [1] [2]    (rX-1,rZ-1) (rX,rZ-1) (rX+1,rZ-1)
+     *   [3] [4] [5]    (rX-1,rZ)   (rX,rZ)   (rX+1,rZ)
+     *
+     * 當 localZ >= 2 (zOffsetBase = 0):
+     *   [0] [1] [2]    (rX-1,rZ)   (rX,rZ)   (rX+1,rZ)
+     *   [3] [4] [5]    (rX-1,rZ+1) (rX,rZ+1) (rX+1,rZ+1)
+     *
+     * Phase 1/2/3 需要 (rX, rZ), (rX+1, rZ), (rX, rZ+1), (rX+1, rZ+1)
+     * 這些始終在 6 個 Slot 覆蓋範圍內
+     *
+     * Phase 2.5 (Aquifer Grid) 的 13 個採樣點經分析最多需要 3×2=6 個 Region
      */
     struct alignas(16) RegionSlotParams
     {
       // ========================================================================
-      // 當前 Chunk 坐標 (16 bytes)
+      // 當前 Chunk 坐標 + Z 偏移基準 (16 bytes)
       // ========================================================================
       int32_t currentChunkX; ///< 當前 Chunk X 坐標
       int32_t currentChunkZ; ///< 當前 Chunk Z 坐標
+      int32_t zOffsetBase;   ///< Z 方向偏移基準: -1 (localZ < 2) 或 0 (localZ >= 2)
       int32_t _pad0;         ///< padding for ivec4 alignment
-      int32_t _pad1;         ///< padding for ivec4 alignment
 
       // ========================================================================
-      // Region Slot 索引 (16 bytes) - ivec4
+      // Region Slot 索引 (32 bytes) - 2 × ivec4 (只用前 6 個)
       // ========================================================================
-      int32_t regionSlots[4]; ///< 4 個 Region Slot 索引, -1 表示無效
+      int32_t regionSlots[8]; ///< 6 個 Region Slot 索引 + 2 padding, -1 表示無效
+                              ///< [0-2] = row 0: (rX-1,rZ+zBase), (rX,rZ+zBase), (rX+1,rZ+zBase)
+                              ///< [3-5] = row 1: (rX-1,rZ+zBase+1), (rX,rZ+zBase+1), (rX+1,rZ+zBase+1)
+                              ///< [6-7] = padding
 
       // ========================================================================
-      // Region 基準 Chunk 坐標 (32 bytes) - 2 × ivec4
+      // Region 基準 Chunk 坐標 (48 bytes) - 6 × (X, Z) + 4 padding = 16 ints
       // ========================================================================
-      int32_t regionBaseChunks[8]; ///< 4 個 Region 的基準 Chunk 坐標
-                                   ///< [0]=R0.X, [1]=R0.Z, [2]=R1.X, [3]=R1.Z
-                                   ///< [4]=R2.X, [5]=R2.Z, [6]=R3.X, [7]=R3.Z
+      int32_t regionBaseChunks[16]; ///< 6 個 Region 的基準 Chunk 坐標 + padding
+                                    ///< [i*2]=Ri.X, [i*2+1]=Ri.Z for i in [0,5]
+                                    ///< [12-15] = padding
 
       RegionSlotParams()
       {
         std::memset(this, 0, sizeof(*this));
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < 8; ++i)
         {
           regionSlots[i] = -1;
         }
       }
     };
 
-    static_assert(sizeof(RegionSlotParams) == 64, "RegionSlotParams must be 64 bytes");
+    // 結構大小計算:
+    // - currentChunk group: 16 bytes (4 × int32)
+    // - regionSlots[8]: 32 bytes (8 × int32)
+    // - regionBaseChunks[16]: 64 bytes (16 × int32)
+    // 總計: 16 + 32 + 64 = 112 bytes, 對齊到 128 bytes? 不對，應該是 96 bytes
+    // 實際: 16 + 32 + 48 = 96 bytes (regionBaseChunks 只用 16 ints = 64 bytes，但需要 48)
+    // 修正: regionBaseChunks[16] = 64 bytes → 總計 16 + 32 + 64 = 112 bytes
+    // 為了 16 byte 對齊，padding 到 112 bytes (已滿足，112 % 16 = 0)
+    static_assert(sizeof(RegionSlotParams) == 112, "RegionSlotParams must be 112 bytes");
     static_assert(alignof(RegionSlotParams) == 16, "RegionSlotParams must be 16-byte aligned");
 
     // ============================================================================
@@ -197,12 +221,13 @@ namespace crust
 
     /**
      * @struct ColumnInfo
-     * @brief Column Interp 佈局信息 (96 bytes)
+     * @brief Column Interp 佈局信息 (144 bytes)
      *
-     * Phase 2 需要知道每個 Column 的 Interp 緩存佈局，用於三線性插值讀取。
-     * 使用統一的 RegionSlotParams 支持跨 Region 邊界的 Cache2D 讀取。
+     * 所有 Phase 共用的 Column 信息結構。
+     * 使用動態 RegionSlotParams (6 Slot) 支持 Phase 2.5 的大範圍訪問。
+     * 基於 localZ 動態選擇 Z 方向的兩行 Region。
      *
-     * 布局: 32 bytes (Interp info) + 64 bytes (RegionSlotParams) = 96 bytes
+     * 布局: 32 bytes (Interp info) + 112 bytes (RegionSlotParams) = 144 bytes
      */
     struct alignas(16) ColumnInfo
     {
@@ -220,9 +245,10 @@ namespace crust
       uint32_t cellHeight;      ///< cell 高度
 
       // ========================================================================
-      // Region Slot 訪問參數 (64 bytes) - 統一結構
+      // Region Slot 訪問參數 (112 bytes) - 動態 3×2 Slot 結構
       // ========================================================================
-      RegionSlotParams regionParams; ///< 統一的 Region Slot 參數
+      RegionSlotParams regionParams; ///< 統一的 Region Slot 參數 (6 個 Slot)
+                                     ///< 基於 zOffsetBase 動態選擇 Z 方向兩行
 
       ColumnInfo()
       {
@@ -230,7 +256,11 @@ namespace crust
       }
     };
 
-    static_assert(sizeof(ColumnInfo) == 96, "ColumnInfo must be 96 bytes");
+    // 結構大小計算:
+    // - Interp 佈局信息: 32 bytes (8 × uint32)
+    // - RegionSlotParams: 112 bytes
+    // 總計: 32 + 112 = 144 bytes
+    static_assert(sizeof(ColumnInfo) == 144, "ColumnInfo must be 144 bytes");
 
     // ============================================================================
     // PrefixSum Buffer 結構

@@ -41,7 +41,6 @@
 #include "gpu/PipelineSystem.h"
 #include "generator/density_ir.h"
 #include <cstring>
-#include <fstream>
 
 #ifdef CRUST_USE_VULKAN
 
@@ -541,6 +540,7 @@ namespace crust
 
       return GpuResult::Success;
     }
+
 #endif // CRUST_GPU_DEBUG_READBACK
 
     // ========================================================================
@@ -625,19 +625,6 @@ namespace crust
           m_compiledDepth);
 
       GPU_LOG_INFO("[AquiferGridGpuExecutor] Generated shader: %zu bytes", glslCode.size());
-
-      // [DEBUG] 導出 Shader 代碼
-#ifdef DEBUG_DUMP_AQUIFER_SHADER
-      {
-        std::ofstream ofs("crust_dumps/aquifer_grid_shader.glsl");
-        if (ofs.is_open())
-        {
-          ofs << glslCode;
-          ofs.close();
-          GPU_LOG_INFO("[AquiferGridGpuExecutor] Shader dumped to crust_dumps/aquifer_grid_shader.glsl");
-        }
-      }
-#endif
 
       // 編譯 GLSL -> SPIR-V
       auto &pipelineSystem = PipelineSystem::instance();
@@ -725,7 +712,8 @@ namespace crust
       //   4: NoiseDataSSBO (readonly storage)
       //   5: ColumnInfoSSBO (readonly storage) - shared RegionSlotParams
       // ========================================================================
-      VkDescriptorSetLayoutBinding bindings[6] = {};
+      constexpr uint32_t NUM_BINDINGS = 6;
+      VkDescriptorSetLayoutBinding bindings[NUM_BINDINGS] = {};
 
       // Binding 0: Task SSBO
       bindings[0].binding = 0;
@@ -765,7 +753,7 @@ namespace crust
 
       VkDescriptorSetLayoutCreateInfo layoutInfo = {};
       layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-      layoutInfo.bindingCount = 6;
+      layoutInfo.bindingCount = NUM_BINDINGS;
       layoutInfo.pBindings = bindings;
 
       VkResult vkResult = vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &m_descriptorSetLayout);
@@ -780,7 +768,7 @@ namespace crust
       // ========================================================================
       VkDescriptorPoolSize poolSizes[1] = {};
       poolSizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-      poolSizes[0].descriptorCount = 6; // 6 個 SSBO
+      poolSizes[0].descriptorCount = NUM_BINDINGS; // 6 個 SSBO
 
       VkDescriptorPoolCreateInfo poolInfo = {};
       poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -838,7 +826,7 @@ namespace crust
       // ColumnInfo SSBO
       VkDescriptorBufferInfo columnInfo = {columnInfoSSBO.buffer, 0, columnInfoSSBO.size};
 
-      VkWriteDescriptorSet writes[6] = {};
+      VkWriteDescriptorSet writes[NUM_BINDINGS] = {};
 
       writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
       writes[0].dstSet = m_descriptorSet;
@@ -882,7 +870,7 @@ namespace crust
       writes[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       writes[5].pBufferInfo = &columnInfo;
 
-      vkUpdateDescriptorSets(device, 6, writes, 0, nullptr);
+      vkUpdateDescriptorSets(device, NUM_BINDINGS, writes, 0, nullptr);
 
       GPU_LOG_INFO("[AquiferGridGpuExecutor] Descriptors created and updated successfully");
       return GpuResult::Success;

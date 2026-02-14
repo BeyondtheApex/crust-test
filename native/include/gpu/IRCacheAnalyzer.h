@@ -91,20 +91,33 @@ namespace crust
     };
 
     /**
-     * @brief 判斷是否為 Phase3 IR 類型
+     * @brief 判斷是否為 Phase3 直接採樣 IR 類型
      *
-     * Phase3 IR 包括 Aquifer 和 OreVein 相關的 IR，它們在 Phase3 Block Generation
-     * 階段使用，網格與插值階段不匹配，因此不應該被 IRCacheAnalyzer 分析。
-     * Phase3 自己負責這些 IR 的噪聲數據和編譯。
+     * Phase3 直接採樣 IR 是那些在 Phase3 Block Generation 階段直接從 NoiseData
+     * 採樣計算的 IR，它們沒有 Interpolated 節點包裝，網格與插值階段不匹配。
+     *
+     * 注意：veinToggle 和 veinRidged 雖然用於 OreVein 計算，但它們被
+     * yLimitedInterpolatable() 包裝，包含 Interpolated 節點。
+     * 這些 IR 在 Phase 2 計算完整的 DensityFunction，輸出到多通道採樣網格。
+     *
+     * Phase3 直接採樣 IR:
+     * - Aquifer 相關: LavaNoise, Floodedness, BarrierNoise, FluidSpread (無 Interpolated)
+     * - OreVein 相關: 只有 VeinGap (無 Interpolated)
+     *
+     * Phase2 多通道輸出 IR:
+     * - VeinToggle: yLimitedInterpolatable(noise(ORE_VEININESS)) → channel 1
+     * - VeinRidged: 包含 yLimitedInterpolatable(noise(ORE_VEIN_A/B)) → channel 2
      *
      * @param irType IR 類型
-     * @return 如果是 Phase3 IR 返回 true
+     * @return 如果是 Phase3 直接採樣 IR 返回 true
      */
     constexpr bool isPhase3IRType(IRType irType)
     {
       // Aquifer 相關 (IRType 8-11): LavaNoise, Floodedness, BarrierNoise, FluidSpread
-      // OreVein 相關 (IRType 12-14): VeinToggle, VeinRidged, VeinGap
-      return (irType >= IRType::LavaNoise && irType <= IRType::VeinGap);
+      // 只有 VeinGap (IRType 14) 是 Phase3 直接採樣
+      // VeinToggle (12) 和 VeinRidged (13) 在 Phase 2 計算，輸出到採樣網格
+      return (irType >= IRType::LavaNoise && irType <= IRType::FluidSpread) ||
+             (irType == IRType::VeinGap);
     }
 
     // ============================================================================

@@ -157,34 +157,48 @@ namespace crust
      *
      * 这个结构包含访问 Region Cache2D 所需的所有参数：
      * - currentChunkX/Z: 当前 Chunk 坐标
-     * - regionSlots: 4 个 Region Slot 索引
-     * - regionBaseChunks0/1: 4 个 Region 的基准 Chunk 坐标
+     * - zOffsetBase: Z 方向偏移基准 (-1 或 0)，用于动态选择 Region 行
+     * - regionSlots: 6 个 Region Slot 索引 (3×2 动态布局) + 2 padding
+     * - regionBaseChunks: 6 个 Region 的基准 Chunk 坐标 + padding
      *
-     * Phase 1 (Interp), Phase 2 (Density), Phase 3 (Block) 都使用这个结构
+     * 3×2 Region 动态布局 (基于 zOffsetBase):
      *
-     * C++ 布局 (64 bytes):
-     * - ivec4: currentChunkX, currentChunkZ, _pad0, _pad1 (16 bytes)
-     * - ivec4: regionSlots[4] (16 bytes)
-     * - ivec4: regionBaseChunks[0-3] (16 bytes) - R0.X, R0.Z, R1.X, R1.Z
-     * - ivec4: regionBaseChunks[4-7] (16 bytes) - R2.X, R2.Z, R3.X, R3.Z
+     * 当 zOffsetBase = -1 (localZ < 2):
+     *   [0] [1] [2]    (rX-1,rZ-1) (rX,rZ-1) (rX+1,rZ-1)
+     *   [3] [4] [5]    (rX-1,rZ)   (rX,rZ)   (rX+1,rZ)    ← 当前 Region 在 [4]
+     *
+     * 当 zOffsetBase = 0 (localZ >= 2):
+     *   [0] [1] [2]    (rX-1,rZ)   (rX,rZ)   (rX+1,rZ)    ← 当前 Region 在 [1]
+     *   [3] [4] [5]    (rX-1,rZ+1) (rX,rZ+1) (rX+1,rZ+1)
+     *
+     * Phase 1/2/3 需要右下 2×2: 索引 [1,2,4,5] (当 zOffsetBase=0) 或 [4,5] + 下一行
+     * Phase 2.5 的 13 个采样点都在 3×2 动态范围内
+     *
+     * C++ 布局 (112 bytes):
+     * - ivec4: currentChunkX, currentChunkZ, zOffsetBase, _pad0 (16 bytes)
+     * - ivec4[2]: regionSlots[8] (32 bytes) - 只用前 6 个
+     * - ivec4[4]: regionBaseChunks[16] (64 bytes) - 只用前 12 个
      */
     inline std::string getRegionSlotParamsStructGLSL()
     {
       std::ostringstream ss;
 
       ss << "// ============================================================================\n";
-      ss << "// 通用 RegionSlotParams 结构 (Phase 1/2/3 共用)\n";
-      ss << "// 与 C++ FlatTaskStructures.h::RegionSlotParams 一致 (64 bytes)\n";
+      ss << "// 通用 RegionSlotParams 结构 (所有 Phase 共用, 6 Slot 版本)\n";
+      ss << "// 与 C++ FlatTaskStructures.h::RegionSlotParams 一致 (112 bytes)\n";
       ss << "// ============================================================================\n\n";
 
       ss << "struct RegionSlotParams {\n";
-      ss << "    int currentChunkX;       // 当前 Chunk X 坐标\n";
-      ss << "    int currentChunkZ;       // 当前 Chunk Z 坐标\n";
-      ss << "    int _pad0;               // padding\n";
-      ss << "    int _pad1;               // padding\n";
-      ss << "    ivec4 regionSlots;       // 4 个 Region Slot 索引, -1 表示无效\n";
-      ss << "    ivec4 regionBaseChunks0; // Region 0,1 基准 Chunk: .xy=R0(X,Z), .zw=R1(X,Z)\n";
-      ss << "    ivec4 regionBaseChunks1; // Region 2,3 基准 Chunk: .xy=R2(X,Z), .zw=R3(X,Z)\n";
+      ss << "    int currentChunkX;        // 当前 Chunk X 坐标\n";
+      ss << "    int currentChunkZ;        // 当前 Chunk Z 坐标\n";
+      ss << "    int zOffsetBase;          // Z 方向偏移基准 (-1 或 0)\n";
+      ss << "    int _pad0;                // padding\n";
+      ss << "    ivec4 regionSlots0;       // Slot 0-3: 第一行 + 第二行第一个\n";
+      ss << "    ivec4 regionSlots1;       // Slot 4-7: 第二行剩余 + padding\n";
+      ss << "    ivec4 regionBaseChunks0;  // Region 0,1 基准 Chunk: .xy=R0(X,Z), .zw=R1(X,Z)\n";
+      ss << "    ivec4 regionBaseChunks1;  // Region 2,3 基准 Chunk: .xy=R2(X,Z), .zw=R3(X,Z)\n";
+      ss << "    ivec4 regionBaseChunks2;  // Region 4,5 基准 Chunk: .xy=R4(X,Z), .zw=R5(X,Z)\n";
+      ss << "    ivec4 regionBaseChunks3;  // padding\n";
       ss << "};\n\n";
 
       return ss.str();
@@ -214,18 +228,10 @@ namespace crust
       ss << "const uint CACHE2D_FLOATS_PER_CHUNK = " << config.floatsPerChunk() << "u;\n";
       ss << "const uint CACHE2D_POINTS_PER_NOISE = " << GLSL_POINTS_PER_NOISE << "u;\n\n";
 
-      // floorDiv / floorMod (如果尚未定义)
-      ss << "#ifndef FLOOR_DIV_DEFINED\n";
-      ss << "#define FLOOR_DIV_DEFINED\n";
-      ss << "int floorDivInt(int a, int b) {\n";
-      ss << "    return (a >= 0) ? (a / b) : ((a - b + 1) / b);\n";
-      ss << "}\n";
-      ss << "int floorModInt(int a, int b) {\n";
-      ss << "    return ((a % b) + b) % b;\n";
-      ss << "}\n";
-      ss << "#endif\n\n";
+      // 注意: floorDivInt / floorModInt 現在由調用方（如 generateAquiferGridShader）
+      // 通過 glsl::getMathUtilsGLSL() 提供，這裡不再定義
 
-      // ivec4 读取辅助
+      // ivec4 動態索引讀取輔助函數
       ss << "int ivec4GetRP(ivec4 v, int idx) {\n";
       ss << "    if (idx == 0) return v.x;\n";
       ss << "    if (idx == 1) return v.y;\n";
@@ -233,8 +239,26 @@ namespace crust
       ss << "    return v.w;\n";
       ss << "}\n\n";
 
-      // 查找 Region Slot
-      ss << "// 查找目标 Chunk 所属的 Region Slot 数组索引 (0-3)\n";
+      // ivec4 读取辅助 (支持 2 个 ivec4, 6 个有效 slot)
+      ss << "int getRegionSlot(RegionSlotParams p, int idx) {\n";
+      ss << "    if (idx < 4)  return ivec4GetRP(p.regionSlots0, idx);\n";
+      ss << "    if (idx < 8)  return ivec4GetRP(p.regionSlots1, idx - 4);\n";
+      ss << "    return -1;\n";
+      ss << "}\n\n";
+
+      ss << "ivec2 getRegionBaseChunk(RegionSlotParams p, int idx) {\n";
+      ss << "    // 每个 ivec4 存储 2 个 Region 的坐标 (共 6 个有效)\n";
+      ss << "    if (idx == 0) return p.regionBaseChunks0.xy;\n";
+      ss << "    if (idx == 1) return p.regionBaseChunks0.zw;\n";
+      ss << "    if (idx == 2) return p.regionBaseChunks1.xy;\n";
+      ss << "    if (idx == 3) return p.regionBaseChunks1.zw;\n";
+      ss << "    if (idx == 4) return p.regionBaseChunks2.xy;\n";
+      ss << "    if (idx == 5) return p.regionBaseChunks2.zw;\n";
+      ss << "    return ivec2(0, 0);\n";
+      ss << "}\n\n";
+
+      // 查找 Region Slot (支持 6 个 Slot)
+      ss << "// 查找目标 Chunk 所属的 Region Slot 数组索引 (0-5)\n";
       ss << "// 返回 -1 表示未找到\n";
       ss << "int findRegionSlotArrayIdx(int chunkX, int chunkZ, RegionSlotParams p) {\n";
       ss << "    int regionX = floorDivInt(chunkX, int(REGION_SIZE));\n";
@@ -242,14 +266,14 @@ namespace crust
       ss << "    int baseChunkX = regionX * int(REGION_SIZE);\n";
       ss << "    int baseChunkZ = regionZ * int(REGION_SIZE);\n";
       ss << "    \n";
-      ss << "    // Region 0: regionBaseChunks0.xy\n";
-      ss << "    if (p.regionSlots.x >= 0 && p.regionBaseChunks0.x == baseChunkX && p.regionBaseChunks0.y == baseChunkZ) return 0;\n";
-      ss << "    // Region 1: regionBaseChunks0.zw\n";
-      ss << "    if (p.regionSlots.y >= 0 && p.regionBaseChunks0.z == baseChunkX && p.regionBaseChunks0.w == baseChunkZ) return 1;\n";
-      ss << "    // Region 2: regionBaseChunks1.xy\n";
-      ss << "    if (p.regionSlots.z >= 0 && p.regionBaseChunks1.x == baseChunkX && p.regionBaseChunks1.y == baseChunkZ) return 2;\n";
-      ss << "    // Region 3: regionBaseChunks1.zw\n";
-      ss << "    if (p.regionSlots.w >= 0 && p.regionBaseChunks1.z == baseChunkX && p.regionBaseChunks1.w == baseChunkZ) return 3;\n";
+      ss << "    // 遍历 6 个 Slot 查找匹配的 Region\n";
+      ss << "    for (int i = 0; i < 6; i++) {\n";
+      ss << "        int slot = getRegionSlot(p, i);\n";
+      ss << "        if (slot >= 0) {\n";
+      ss << "            ivec2 base = getRegionBaseChunk(p, i);\n";
+      ss << "            if (base.x == baseChunkX && base.y == baseChunkZ) return i;\n";
+      ss << "        }\n";
+      ss << "    }\n";
       ss << "    return -1;\n";
       ss << "}\n\n";
 
@@ -269,7 +293,7 @@ namespace crust
       ss << "    int slotArrayIdx = findRegionSlotArrayIdx(targetChunkX, targetChunkZ, p);\n";
       ss << "    if (slotArrayIdx < 0) return 0.0;\n";
       ss << "    \n";
-      ss << "    int slotIdx = ivec4GetRP(p.regionSlots, slotArrayIdx);\n";
+      ss << "    int slotIdx = getRegionSlot(p, slotArrayIdx);\n";
       ss << "    if (slotIdx < 0) return 0.0;\n";
       ss << "    \n";
       ss << "    // 计算 Chunk 在 Region 内的位置\n";
@@ -296,7 +320,7 @@ namespace crust
       ss << "    int slotArrayIdx = findRegionSlotArrayIdx(chunkX, chunkZ, p);\n";
       ss << "    if (slotArrayIdx < 0) return 0.0;\n";
       ss << "    \n";
-      ss << "    int slotIdx = ivec4GetRP(p.regionSlots, slotArrayIdx);\n";
+      ss << "    int slotIdx = getRegionSlot(p, slotArrayIdx);\n";
       ss << "    if (slotIdx < 0) return 0.0;\n";
       ss << "    \n";
       ss << "    int localX = floorModInt(chunkX, int(REGION_SIZE));\n";
@@ -318,12 +342,12 @@ namespace crust
         ss << "// ============================================================================\n\n";
 
         // 读取表面高度 (使用 RegionSlotParams)
-        ss << "// 从 Region Pool 读取表面高度\n";
+        ss << "// 从 Region Pool 读取表面高度 (VE 使用偏移编码: value + 32768)\n";
         ss << "int readRegionSurfaceHeightWithParams(int chunkX, int chunkZ, uint qx, uint qz, RegionSlotParams p) {\n";
         ss << "    int slotArrayIdx = findRegionSlotArrayIdx(chunkX, chunkZ, p);\n";
         ss << "    if (slotArrayIdx < 0) return 64;  // 默认海平面\n";
         ss << "    \n";
-        ss << "    int slotIdx = ivec4GetRP(p.regionSlots, slotArrayIdx);\n";
+        ss << "    int slotIdx = getRegionSlot(p, slotArrayIdx);\n";
         ss << "    if (slotIdx < 0) return 64;\n";
         ss << "    \n";
         ss << "    int localX = floorModInt(chunkX, int(REGION_SIZE));\n";
@@ -333,10 +357,11 @@ namespace crust
         ss << "    uint surfaceIdx = chunkIdx * 16u + quartIdx;\n"; // 16 = 4x4 QuartPos per chunk
         ss << "    \n";
         ss << "    uint globalUintOffset = uint(slotIdx) * CACHE2D_SLOT_SIZE_UINTS + CACHE2D_FLOATS_PER_CHUNK * 16u + surfaceIdx / 2u;\n";
-        ss << "    uint packed = uRegionPool.data[globalUintOffset];\n";
+        ss << "    uint packed = floatBitsToUint(uRegionPool.data[globalUintOffset]);\n";
         ss << "    \n";
         ss << "    uint raw16 = ((surfaceIdx & 1u) == 0u) ? (packed & 0xFFFFu) : (packed >> 16u);\n";
-        ss << "    return ((raw16 & 0x8000u) != 0u) ? int(raw16 | 0xFFFF0000u) : int(raw16);\n";
+        ss << "    // VE 写入时加了 32768 偏移，读取时需要减去\n";
+        ss << "    return int(raw16) - 32768;\n";
         ss << "}\n\n";
 
         // 读取 skipSamplingAboveY (使用 RegionSlotParams)
@@ -345,7 +370,7 @@ namespace crust
         ss << "    int slotArrayIdx = findRegionSlotArrayIdx(chunkX, chunkZ, p);\n";
         ss << "    if (slotArrayIdx < 0) return 64;  // 默认值\n";
         ss << "    \n";
-        ss << "    int slotIdx = ivec4GetRP(p.regionSlots, slotArrayIdx);\n";
+        ss << "    int slotIdx = getRegionSlot(p, slotArrayIdx);\n";
         ss << "    if (slotIdx < 0) return 64;\n";
         ss << "    \n";
         ss << "    int localX = floorModInt(chunkX, int(REGION_SIZE));\n";
@@ -362,7 +387,7 @@ namespace crust
         ss << "    int slotArrayIdx = findRegionSlotArrayIdx(chunkX, chunkZ, p);\n";
         ss << "    if (slotArrayIdx < 0) return value;\n";
         ss << "    \n";
-        ss << "    int slotIdx = ivec4GetRP(p.regionSlots, slotArrayIdx);\n";
+        ss << "    int slotIdx = getRegionSlot(p, slotArrayIdx);\n";
         ss << "    if (slotIdx < 0) return value;\n";
         ss << "    \n";
         ss << "    int localX = floorModInt(chunkX, int(REGION_SIZE));\n";
@@ -525,7 +550,7 @@ namespace crust
       ss << "    int slotArrayIdx = findRegionSlotArrayIdx(chunkX, chunkZ, p);\n";
       ss << "    if (slotArrayIdx < 0) return 64;  // 默认值 (海平面)\n";
       ss << "    \n";
-      ss << "    int slotIdx = ivec4GetRP(p.regionSlots, slotArrayIdx);\n";
+      ss << "    int slotIdx = getRegionSlot(p, slotArrayIdx);\n";
       ss << "    if (slotIdx < 0) return 64;\n";
       ss << "    \n";
       ss << "    int localX = floorModInt(chunkX, int(REGION_SIZE));\n";

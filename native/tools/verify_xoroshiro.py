@@ -544,17 +544,18 @@ def test_orevein_seed_chain():
         pos_seed = java_mth_get_seed(x, y, z)
         # 注意: Java Mth.getSeed 返回的是有符號 64 位，需要作為有符號數處理
 
-        # Java 的完整 at():
-        #   long i = Mth.getSeed(x, y, z);
-        #   long j = i ^ this.seedLo;  // factory seed lo
-        #   long k = i ^ this.seedHi;  // factory seed hi
-        #   return new XoroshiroRandomSource(j, k);
+        # Java 的完整 at() - 來源: XoroshiroRandomSource.java 第 119-123 行:
+        #   public RandomSource at(int x, int y, int z) {
+        #       long i = Mth.getSeed(x, y, z);
+        #       long j = i ^ this.seedLo;
+        #       return new XoroshiroRandomSource(j, this.seedHi);  // 注意: seedHi 不做 XOR！
+        #   }
 
         # 注意：這裡 i 是有符號的！需要擴展到完整 64 位
         # pos_seed 已經是 Python 有符號數，XOR 時自動處理
         i = pos_seed & MASK64  # 轉為無符號進行 XOR
         j = (i ^ factory_seed_lo) & MASK64
-        k = (i ^ factory_seed_hi) & MASK64
+        k = factory_seed_hi  # 修正: seedHi 直接使用，不做 XOR！
 
         # Java nextFloat
         java_state_pos = [j, k]
@@ -571,7 +572,7 @@ def test_orevein_seed_chain():
         # 方案：比較 GLSL 的無符號結果與 Java 的無符號結果
 
         glsl_j = glsl_pos_seed ^ factory_seed_lo
-        glsl_k = glsl_pos_seed ^ factory_seed_hi
+        glsl_k = factory_seed_hi  # 修正: seedHi 直接使用，不做 XOR！
 
         glsl_state_pos = [long_to_uvec2(glsl_j), long_to_uvec2(glsl_k)]
         glsl_float, _ = glsl_xoroshiro_next_float(glsl_state_pos)

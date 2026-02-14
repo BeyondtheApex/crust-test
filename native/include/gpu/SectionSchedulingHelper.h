@@ -13,18 +13,17 @@
  * 3. **就绪检查**: 检查所需 Region 是否已缓存
  *
  * =============================================================================
- * Aquifer 邻居依赖
+ * Aquifer 邻居依赖 (Phase 2.5)
  * =============================================================================
  *
- * 对于 Chunk (cx, cz), Aquifer 需要访问:
- *   dx ∈ [-3, +1], dz ∈ [-1, +1]
+ * 对于 Chunk (cx, cz), Aquifer 的 13 个采样点需要访问:
+ *   dx ∈ [-3, +1], dz ∈ [-1, +1] (chunk 单位偏移)
  *
- * 这跨越最多 4 个 Region (2×2 Region 网格):
- * - 如果 Chunk 在 Region 的 localX=0: 需要左边 Region
- * - 如果 Chunk 在 Region 的 localZ=0 或 2: 需要上/下 Region
- *
- * 保守估计: Section 生成前确保 [regionX-1, regionX] × [regionZ-1, regionZ]
- * 共 4 个 Region 已就绪
+ * 经分析，这最多跨越 3×2 = 6 个 Region:
+ * - X 方向: 始终需要 [rX-1, rX, rX+1] (3 个)
+ * - Z 方向: 根据 localZ (= chunkZ mod 4) 动态选择:
+ *   - localZ < 2: 需要 [rZ-1, rZ] (2 个)
+ *   - localZ >= 2: 需要 [rZ, rZ+1] (2 个)
  *
  * =============================================================================
  */
@@ -46,8 +45,8 @@ namespace crust
     // 常量
     // ============================================================================
 
-    /// Section 生成最多需要的 Region 数量 (2×2 = 4)
-    constexpr uint32_t MAX_REGIONS_PER_SECTION = 4;
+    /// Section 生成最多需要的 Region 数量 (3×2 = 6)
+    constexpr uint32_t MAX_REGIONS_PER_SECTION = 6;
 
     // ============================================================================
     // 辅助结构
@@ -56,6 +55,16 @@ namespace crust
     /**
      * @struct SectionRegionDependency
      * @brief Section 生成所需的 Region 依赖信息
+     *
+     * 使用 3×2 Region 布局 (动态选择):
+     *
+     * 當 localZ < 2 (zOffsetBase = -1):
+     *   [0] [1] [2]    (rX-1,rZ-1) (rX,rZ-1) (rX+1,rZ-1)
+     *   [3] [4] [5]    (rX-1,rZ)   (rX,rZ)   (rX+1,rZ)
+     *
+     * 當 localZ >= 2 (zOffsetBase = 0):
+     *   [0] [1] [2]    (rX-1,rZ)   (rX,rZ)   (rX+1,rZ)
+     *   [3] [4] [5]    (rX-1,rZ+1) (rX,rZ+1) (rX+1,rZ+1)
      */
     struct SectionRegionDependency
     {
@@ -64,7 +73,10 @@ namespace crust
       int32_t chunkZ;
       int32_t sectionY;
 
-      /// 所需的 Region 列表 (最多 4 个)
+      /// Z 方向偏移基准 (-1 或 0)
+      int32_t zOffsetBase;
+
+      /// 所需的 Region 列表 (固定 6 个, 3×2 布局)
       std::array<RegionPos, MAX_REGIONS_PER_SECTION> requiredRegions;
       uint32_t regionCount;
 
@@ -140,12 +152,23 @@ namespace crust
 
     private:
       /**
-       * 计算 Chunk 需要的 Region 列表
+       * 计算 Chunk 需要的 Region 列表 (3×2 动态布局)
        *
-       * 对于 Aquifer dx∈[-3,+1], dz∈[-1,+1]:
-       * - 需要覆盖 Chunk [cx-3, cx+1] × [cz-1, cz+1]
-       * - 转换为 Region: [regionX-1, regionX] × [regionZ-1, regionZ]
-       *   (保守估计，实际某些 Chunk 可能只需 1-2 个 Region)
+       * 3×2 Region 动态布局基于 localZ 选择 Z 方向的两行。
+       * 覆盖足以支持 Phase 2.5 (Aquifer Grid) 的 dx ∈ [-3, +1], dz ∈ [-1, +1] 需求。
+       *
+       * 当 localZ < 2 (zOffsetBase = -1):
+       *   [0] [1] [2]    (rX-1,rZ-1) (rX,rZ-1) (rX+1,rZ-1)
+       *   [3] [4] [5]    (rX-1,rZ)   (rX,rZ)   (rX+1,rZ)
+       *
+       * 当 localZ >= 2 (zOffsetBase = 0):
+       *   [0] [1] [2]    (rX-1,rZ)   (rX,rZ)   (rX+1,rZ)
+       *   [3] [4] [5]    (rX-1,rZ+1) (rX,rZ+1) (rX+1,rZ+1)
+       *
+       * @param chunkX 当前 Chunk X 坐标
+       * @param chunkZ 当前 Chunk Z 坐标
+       * @param outRegions 输出: Region 列表 (固定 6 个)
+       * @param outCount 输出: Region 数量 (固定 6)
        */
       static void computeRequiredRegions(
           int32_t chunkX, int32_t chunkZ,

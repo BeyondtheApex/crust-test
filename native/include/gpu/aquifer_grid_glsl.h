@@ -34,6 +34,7 @@
 #include <sstream>
 #include <cstdint>
 #include "region_cache2d_glsl.h" // for getRegionSlotParamsStructGLSL
+#include "glsl_math_utils.h"     // for getMathUtilsGLSL
 
 namespace crust
 {
@@ -76,7 +77,7 @@ namespace crust
       // custom_noise_count 從 VE Compiler 獲取
       uint32_t regionBuiltinNoiseCount = 11; // 內置噪聲數量
       uint32_t regionCustomNoiseCount = 0;   // 自定義噪聲數量 (從 Region Pool 獲取)
-      uint32_t regionPointsPerNoise = 25;    // 每種噪聲的採樣點數 (5×5)
+      uint32_t regionPointsPerNoise = 16;    // 每種噪聲的採樣點數 (4×4, 與 GLSL_POINTS_PER_NOISE 一致)
 
       /// 總噪聲數量
       uint32_t regionNoiseCount() const
@@ -160,7 +161,9 @@ namespace crust
       ss << "const int WORLD_MAX_Y = " << config.maxWorldY << ";\n";
       ss << "const int SEA_LEVEL = " << config.seaLevel << ";\n";
       ss << "const int LAVA_LEVEL = " << config.lavaLevel << ";\n";
-      ss << "const int WAY_BELOW_MIN_Y = -2147483648;\n\n";
+      // WAY_BELOW_MIN_Y = MIN_Y << 4, where MIN_Y = -2032 (from DimensionType.java)
+      // = -2032 * 16 = -32512
+      ss << "const int WAY_BELOW_MIN_Y = -32512;\n\n";
 
       // 流體類型
       ss << "const uint FLUID_WATER = 0u;\n";
@@ -183,14 +186,8 @@ namespace crust
       // 工作組大小
       ss << "const uint LOCAL_SIZE = " << config.localSize << "u;\n\n";
 
-      // ========================================================================
-      // Region Pool 常量 (只定義 getRegionConstantsGLSL 沒有的常量)
-      // 其他常量由 getRegionConstantsGLSL() 定義
-      // ========================================================================
-      uint32_t slotSizeUints = static_cast<uint32_t>(config.slotSizeBytes() / sizeof(uint32_t));
-
-      ss << "// Region Pool 額外常量 (Aquifer Grid 特有)\n";
-      ss << "const uint REGION_SLOT_SIZE_UINTS = " << slotSizeUints << "u;\n\n";
+      // 注意: Region Pool 相關常量 (CACHE2D_SLOT_SIZE_UINTS, REGION_SKIP_SAMPLING_Y_OFFSET_UINTS)
+      // 已由 getRegionConstantsGLSL() 定義，這裡不再重複定義
 
       return ss.str();
     }
@@ -233,7 +230,7 @@ struct AquiferGridTask {
     float _padFrac;
 };
 
-// ColumnInfo 結構 (96 bytes) - 與 FlatTaskStructures.h 一致
+// ColumnInfo 結構 (144 bytes) - 與 FlatTaskStructures.h 一致 (6 Slot 版本)
 struct ColumnInfo {
     // Interp 佈局信息 (32 bytes)
     uint cornerOutputOffset;
@@ -244,7 +241,7 @@ struct ColumnInfo {
     uint interpNodeCount;
     uint cellWidth;
     uint cellHeight;
-    // Region Slot 訪問參數 (64 bytes)
+    // Region Slot 訪問參數 (112 bytes)
     RegionSlotParams regionParams;
 };
 
@@ -340,30 +337,18 @@ uint binarySearchTask(uint globalId) {
     }
 
     // ============================================================================
-    // 數學輔助函數
+    // 數學輔助函數 (Aquifer 特有)
+    // 注意: floorDivInt/floorModInt 現在由 glsl_math_utils.h 統一提供
     // ============================================================================
 
     inline std::string getAquiferGridMathUtilsGLSL()
     {
       return R"GLSL(
 // ============================================================================
-// 數學輔助函數
+// Aquifer 網格坐標轉換函數
 // ============================================================================
 
-// Java Math.floorDiv 的正確實現 (使用條件編譯避免重複定義)
-#ifndef FLOOR_DIV_DEFINED
-#define FLOOR_DIV_DEFINED
-int floorDivInt(int a, int b) {
-    int q = a / b;
-    int r = a - q * b;
-    return q - int((r != 0) && ((r ^ b) < 0));
-}
-int floorModInt(int a, int b) {
-    return ((a % b) + b) % b;
-}
-#endif
-
-// 網格坐標轉換
+// 網格坐標轉換 (依賴 floorDivInt，已由 getMathUtilsGLSL 提供)
 int aquiferGridX(int x) { return floorDivInt(x - 5, AQUIFER_X_SPACING); }
 int aquiferGridY(int y) { return floorDivInt(y + 1, AQUIFER_Y_SPACING); }
 int aquiferGridZ(int z) { return floorDivInt(z - 5, AQUIFER_Z_SPACING); }
@@ -493,8 +478,12 @@ uvec2 xoroshiroNextLong(inout uvec4 state) {
 
 uvec4 xoroshiroInit(int gridX, int gridY, int gridZ, uvec2 factorySeedLo, uvec2 factorySeedHi) {
     uvec2 posHash = aquifer_mthGetSeed(gridX, gridY, gridZ);
+    // Java XoroshiroPositionalRandomFactory.at():
+    //   long j = i ^ this.seedLo;
+    //   return new XoroshiroRandomSource(j, this.seedHi);
+    // 注意：只有 lo 被 XOR，hi 直接使用 seedHi！
     uvec2 lo = aquifer_xor64(posHash, factorySeedLo);
-    uvec2 hi = aquifer_xor64(posHash, factorySeedHi);
+    uvec2 hi = factorySeedHi;  // 修復: hi 直接使用 factorySeedHi，不需要 XOR
     if ((lo.x | lo.y | hi.x | hi.y) == 0u) {
         lo = uvec2(0x7F4A7C15u, 0x9E3779B9u);
         hi = uvec2(0xF3BCC909u, 0x6A09E667u);
@@ -505,7 +494,9 @@ uvec4 xoroshiroInit(int gridX, int gridY, int gridZ, uvec2 factorySeedLo, uvec2 
 int xoroshiroNextInt(inout uvec4 state, int bound) {
     if (bound <= 0) return 0;
     uvec2 longVal = xoroshiroNextLong(state);
-    uint i = longVal.y;
+    // Java: (int)nextLong() 取低 32 位，不是高 32 位!
+    // Integer.toUnsignedLong 將低 32 位作為無符號數擴展
+    uint i = longVal.x;  // 修復: 使用低 32 位 (與 aquifer_glsl.h 一致)
     uvec2 j = aquifer_mul64_const(uvec2(i, 0u), uint(bound));
     uint k = j.x;
     if (k < uint(bound)) {
@@ -513,7 +504,7 @@ int xoroshiroNextInt(inout uvec4 state, int bound) {
         uint threshold = negBound % uint(bound);
         while (k < threshold) {
             longVal = xoroshiroNextLong(state);
-            i = longVal.y;
+            i = longVal.x;  // 修復: 使用低 32 位
             j = aquifer_mul64_const(uvec2(i, 0u), uint(bound));
             k = j.x;
         }
@@ -932,13 +923,10 @@ int readSurfaceHeightForTask(int chunkX, int chunkZ, uint qx, uint qz, RegionSlo
     int slotArrayIdx = findRegionSlotArrayIdx(chunkX, chunkZ, p);
     if (slotArrayIdx < 0) return 64;  // 默認海平面
     
-    int slotIdx = p.regionSlots[slotArrayIdx];
-    int baseX = (slotArrayIdx == 0) ? p.regionBaseChunks0.x :
-                (slotArrayIdx == 1) ? p.regionBaseChunks0.z :
-                (slotArrayIdx == 2) ? p.regionBaseChunks1.x : p.regionBaseChunks1.z;
-    int baseZ = (slotArrayIdx == 0) ? p.regionBaseChunks0.y :
-                (slotArrayIdx == 1) ? p.regionBaseChunks0.w :
-                (slotArrayIdx == 2) ? p.regionBaseChunks1.y : p.regionBaseChunks1.w;
+    int slotIdx = getRegionSlot(p, slotArrayIdx);
+    ivec2 base = getRegionBaseChunk(p, slotArrayIdx);
+    int baseX = base.x;
+    int baseZ = base.y;
     
     int localX = chunkX - baseX;
     int localZ = chunkZ - baseZ;
@@ -948,11 +936,13 @@ int readSurfaceHeightForTask(int chunkX, int chunkZ, uint qx, uint qz, RegionSlo
     uint quartIdx = qz * 4u + qx;
     uint surfaceIdx = chunkIdx * REGION_SURFACE_HEIGHTS_PER_CHUNK + quartIdx;
     
-    // 每個 uint 包含 2 個 int16
-    uint globalUintOffset = uint(slotIdx) * REGION_SLOT_SIZE_UINTS + REGION_FLOATS_PER_REGION + surfaceIdx / 2u;
+    // 每個 uint 包含 2 個 int16 (VE 使用偏移編碼: value + 32768)
+    // 使用 CACHE2D_SLOT_SIZE_UINTS 作為 slot 大小，與 region_cache2d_glsl.h 一致
+    uint globalUintOffset = uint(slotIdx) * CACHE2D_SLOT_SIZE_UINTS + REGION_FLOATS_PER_REGION + surfaceIdx / 2u;
+    // 注意: uRegionPool.data 是 uint[]，直接讀取即可，不需要 floatBitsToUint
     uint packed = uRegionPool.data[globalUintOffset];
     
-    // 提取 int16 並符號擴展
+    // 提取 uint16 並解碼 (VE 寫入時加了 32768 偏移)
     uint raw16;
     if ((surfaceIdx & 1u) == 0u) {
         raw16 = packed & 0xFFFFu;
@@ -960,11 +950,8 @@ int readSurfaceHeightForTask(int chunkX, int chunkZ, uint qx, uint qz, RegionSlo
         raw16 = packed >> 16u;
     }
     
-    if ((raw16 & 0x8000u) != 0u) {
-        return int(raw16 | 0xFFFF0000u);  // 負數
-    } else {
-        return int(raw16);  // 正數
-    }
+    // 減去偏移量恢復原始 int16 值
+    return int(raw16) - 32768;
 }
 
 // ============================================================================
@@ -998,12 +985,13 @@ int readSkipSamplingAboveYForTask(int chunkX, int chunkZ, RegionSlotParams p) {
     int slotArrayIdx = findRegionSlotArrayIdx(chunkX, chunkZ, p);
     if (slotArrayIdx < 0) return 64;  // 默認值
     
-    int slotIdx = p.regionSlots[slotArrayIdx];
+    int slotIdx = getRegionSlot(p, slotArrayIdx);
     int localX = ((chunkX % 4) + 4) % 4;
     int localZ = ((chunkZ % 4) + 4) % 4;
     uint chunkIdx = uint(localZ * 4 + localX);
     
-    uint globalOffset = uint(slotIdx) * REGION_SLOT_SIZE_UINTS + REGION_SKIP_SAMPLING_Y_OFFSET_UINTS + chunkIdx;
+    // 使用 CACHE2D_SLOT_SIZE_UINTS 而不是 REGION_SLOT_SIZE_UINTS，與 REGION_SKIP_SAMPLING_Y_OFFSET_UINTS 一致
+    uint globalOffset = uint(slotIdx) * CACHE2D_SLOT_SIZE_UINTS + REGION_SKIP_SAMPLING_Y_OFFSET_UINTS + chunkIdx;
     return int(atomicOr(uRegionPool.data[globalOffset], 0u));
 }
 
@@ -1012,12 +1000,13 @@ int writeSkipSamplingAboveYForTask(int chunkX, int chunkZ, int value, RegionSlot
     int slotArrayIdx = findRegionSlotArrayIdx(chunkX, chunkZ, p);
     if (slotArrayIdx < 0) return value;
     
-    int slotIdx = p.regionSlots[slotArrayIdx];
+    int slotIdx = getRegionSlot(p, slotArrayIdx);
     int localX = ((chunkX % 4) + 4) % 4;
     int localZ = ((chunkZ % 4) + 4) % 4;
     uint chunkIdx = uint(localZ * 4 + localX);
     
-    uint globalOffset = uint(slotIdx) * REGION_SLOT_SIZE_UINTS + REGION_SKIP_SAMPLING_Y_OFFSET_UINTS + chunkIdx;
+    // 使用 CACHE2D_SLOT_SIZE_UINTS 而不是 REGION_SLOT_SIZE_UINTS，與 REGION_SKIP_SAMPLING_Y_OFFSET_UINTS 一致
+    uint globalOffset = uint(slotIdx) * CACHE2D_SLOT_SIZE_UINTS + REGION_SKIP_SAMPLING_Y_OFFSET_UINTS + chunkIdx;
     
     // atomicCompSwap: 如果當前值 == UNCOMPUTED, 則寫入 value, 返回舊值
     uint oldVal = atomicCompSwap(uRegionPool.data[globalOffset], uint(SKIP_SAMPLING_Y_UNCOMPUTED), uint(value));
@@ -1184,6 +1173,8 @@ FluidStatus computeFluid(int x, int y, int z, RegionSlotParams regionParams) {
     float depth = computeDepth(float(x), float(y), float(z));
     
     int minSurfaceLevel = 2147483647;
+    int centerSurfaceY = 0;  // 記錄中心點的 surfaceY
+    int centerSlotIdx = -999;  // 記錄中心點的 slot index
     int j = y + 12;
     int k = y - 12;
     bool fluidPresent = false;
@@ -1198,6 +1189,15 @@ FluidStatus computeFluid(int x, int y, int z, RegionSlotParams regionParams) {
         int surfaceYPlus8 = surfaceY + 8;
         
         bool isCurrentPoint = (offset.x == 0 && offset.y == 0);
+        
+        // 記錄中心點的值用於調試
+        if (isCurrentPoint) {
+            centerSurfaceY = surfaceY;
+            // 計算 slot index 用於調試
+            int chunkX = floorDivInt(sampleX, 16);
+            int chunkZ = floorDivInt(sampleZ, 16);
+            centerSlotIdx = findRegionSlotArrayIdx(chunkX, chunkZ, regionParams);
+        }
         
         if (isCurrentPoint && k > surfaceYPlus8) {
             return globalStatus;
@@ -1283,9 +1283,15 @@ void main() {
     int currentChunkZ = regionParams.currentChunkZ;
     
     // 計算實際網格索引
-    // 網格覆蓋範圍: 基於 chunk 的 aquiferGridX/Z 擴展 ±1
-    int baseGridX = aquiferGridX(currentChunkX * 16) - 1;
-    int baseGridZ = aquiferGridZ(currentChunkZ * 16) - 1;
+    // 原版 Aquifer.java 構造函數:
+    //   minGridX = gridX(chunkPos.getMinBlockX() - 5) = gridX(chunkX * 16 - 5)
+    //   maxGridX = gridX(chunkPos.getMaxBlockX() - 5) + 1 = gridX(chunkX * 16 + 15 - 5) + 1
+    //   gridSizeX = maxGridX - minGridX + 1 = 3 (對於單個 chunk)
+    // 
+    // 但這裡我們處理 3×3 的網格，所以需要擴展範圍
+    // 實際上原版的 minGridX 已經覆蓋了所需範圍，不需要額外 -1
+    int baseGridX = aquiferGridX(currentChunkX * 16);  // 修復：移除 -1
+    int baseGridZ = aquiferGridZ(currentChunkZ * 16);  // 修復：移除 -1
     
     int gridX = baseGridX + localX;
     int gridY = task.minGridY + localY;
@@ -1370,17 +1376,16 @@ void main() {
 
       ss << getAquiferGridStructsGLSL();
 
-      // SSBO 布局
+      // SSBO 布局 (必須在 Region Access 函數之前，因為 uRegionPool 被 readCache2DByGrid 使用)
       ss << getAquiferGridSSBOLayoutGLSL(config);
       ss << getAquiferGridNoiseSSBOGLSL(config); // NoiseData SSBO
 
-      // 輔助函數
-      ss << getAquiferGridBinarySearchGLSL();
-      ss << getAquiferGridMathUtilsGLSL();
-      ss << getAquiferGridXoroshiroGLSL();
+      // 統一的數學輔助函數 (floorDivInt, floorModInt)
+      // 必須在 Region Access 函數之前定義
+      ss << glsl::getMathUtilsGLSL();
 
       // 添加 Region Cache2D 訪問函數 (使用 RegionSlotParams)
-      // 常量已在開頭由 getRegionConstantsGLSL 生成
+      // 必須在 SSBO 布局之後，因為使用 uRegionPool
       {
         RegionCache2DConfig regionConfig;
         regionConfig.customNoiseCount = config.regionCustomNoiseCount;
@@ -1388,6 +1393,11 @@ void main() {
         // 所以這裡設置 includeSkipSamplingY=false 避免重複定義
         ss << getRegionAccessFunctionsWithParamsGLSL(regionConfig, false);
       }
+
+      // Aquifer 特有輔助函數
+      ss << getAquiferGridBinarySearchGLSL();
+      ss << getAquiferGridMathUtilsGLSL();
+      ss << getAquiferGridXoroshiroGLSL();
 
       // 噪聲採樣函數庫
       ss << getAquiferGridNoiseLibraryGLSL();

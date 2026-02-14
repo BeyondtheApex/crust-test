@@ -102,15 +102,18 @@ namespace crust
     {
       std::ostringstream ss;
 
-      ss << "// === RegionSlotParams 結構 (與 C++ 一致, 64 bytes) ===\n";
+      ss << "// === RegionSlotParams 結構 (與 C++ 一致, 112 bytes, 6 Slot 版本) ===\n";
       ss << "struct RegionSlotParams {\n";
       ss << "    int currentChunkX;\n";
       ss << "    int currentChunkZ;\n";
+      ss << "    int zOffsetBase;          // Z 方向偏移基准 (-1 或 0)\n";
       ss << "    int _pad0;\n";
-      ss << "    int _pad1;\n";
-      ss << "    ivec4 regionSlots;\n";
-      ss << "    ivec4 regionBaseChunks0;\n";
-      ss << "    ivec4 regionBaseChunks1;\n";
+      ss << "    ivec4 regionSlots0;       // Slot 0-3\n";
+      ss << "    ivec4 regionSlots1;       // Slot 4-7 (only 4-5 used, 6-7 padding)\n";
+      ss << "    ivec4 regionBaseChunks0;  // Region 0,1 base chunks\n";
+      ss << "    ivec4 regionBaseChunks1;  // Region 2,3 base chunks\n";
+      ss << "    ivec4 regionBaseChunks2;  // Region 4,5 base chunks\n";
+      ss << "    ivec4 regionBaseChunks3;  // padding\n";
       ss << "};\n\n";
 
       ss << "// === BiomeSectionTask 結構 (32 bytes) ===\n";
@@ -125,7 +128,7 @@ namespace crust
       ss << "    uint _pad;\n";
       ss << "};\n\n";
 
-      ss << "// === ColumnInfo 結構 (96 bytes) ===\n";
+      ss << "// === ColumnInfo 結構 (144 bytes) ===\n";
       ss << "struct ColumnInfo {\n";
       ss << "    uint cornerOutputOffset;\n";
       ss << "    uint minCellY;\n";
@@ -222,18 +225,38 @@ namespace crust
       ss << "    return v.w;\n";
       ss << "}\n\n";
 
-      // 查找 Region Slot
-      ss << "// 查找 Chunk 所屬的 Region Slot 索引\n";
+      // 獲取 Region Slot (支持 6 Slot)
+      ss << "int getRegionSlotBiome(RegionSlotParams p, int idx) {\n";
+      ss << "    if (idx < 4)  return ivec4Get(p.regionSlots0, idx);\n";
+      ss << "    if (idx < 8)  return ivec4Get(p.regionSlots1, idx - 4);\n";
+      ss << "    return -1;\n";
+      ss << "}\n\n";
+
+      ss << "ivec2 getRegionBaseChunkBiome(RegionSlotParams p, int idx) {\n";
+      ss << "    if (idx == 0) return p.regionBaseChunks0.xy;\n";
+      ss << "    if (idx == 1) return p.regionBaseChunks0.zw;\n";
+      ss << "    if (idx == 2) return p.regionBaseChunks1.xy;\n";
+      ss << "    if (idx == 3) return p.regionBaseChunks1.zw;\n";
+      ss << "    if (idx == 4) return p.regionBaseChunks2.xy;\n";
+      ss << "    if (idx == 5) return p.regionBaseChunks2.zw;\n";
+      ss << "    return ivec2(0, 0);\n";
+      ss << "}\n\n";
+
+      // 查找 Region Slot (支持 6 Slot)
+      ss << "// 查找 Chunk 所屬的 Region Slot 索引 (0-5)\n";
       ss << "int findRegionSlotIdx(int chunkX, int chunkZ, RegionSlotParams p) {\n";
       ss << "    int regionX = floorDivInt(chunkX, int(REGION_SIZE));\n";
       ss << "    int regionZ = floorDivInt(chunkZ, int(REGION_SIZE));\n";
       ss << "    int baseX = regionX * int(REGION_SIZE);\n";
       ss << "    int baseZ = regionZ * int(REGION_SIZE);\n";
       ss << "    \n";
-      ss << "    if (p.regionSlots.x >= 0 && p.regionBaseChunks0.x == baseX && p.regionBaseChunks0.y == baseZ) return 0;\n";
-      ss << "    if (p.regionSlots.y >= 0 && p.regionBaseChunks0.z == baseX && p.regionBaseChunks0.w == baseZ) return 1;\n";
-      ss << "    if (p.regionSlots.z >= 0 && p.regionBaseChunks1.x == baseX && p.regionBaseChunks1.y == baseZ) return 2;\n";
-      ss << "    if (p.regionSlots.w >= 0 && p.regionBaseChunks1.z == baseX && p.regionBaseChunks1.w == baseZ) return 3;\n";
+      ss << "    for (int i = 0; i < 6; i++) {\n";
+      ss << "        int slot = getRegionSlotBiome(p, i);\n";
+      ss << "        if (slot >= 0) {\n";
+      ss << "            ivec2 base = getRegionBaseChunkBiome(p, i);\n";
+      ss << "            if (base.x == baseX && base.y == baseZ) return i;\n";
+      ss << "        }\n";
+      ss << "    }\n";
       ss << "    return -1;\n";
       ss << "}\n\n";
 
@@ -243,7 +266,7 @@ namespace crust
       ss << "    int slotArrayIdx = findRegionSlotIdx(chunkX, chunkZ, p);\n";
       ss << "    if (slotArrayIdx < 0) return 0.0;\n";
       ss << "    \n";
-      ss << "    int slotIdx = ivec4Get(p.regionSlots, slotArrayIdx);\n";
+      ss << "    int slotIdx = getRegionSlotBiome(p, slotArrayIdx);\n";
       ss << "    if (slotIdx < 0) return 0.0;\n";
       ss << "    \n";
       ss << "    int localX = floorModInt(chunkX, int(REGION_SIZE));\n";
@@ -456,7 +479,7 @@ namespace crust
       ss << "        // 查找 Region Slot\n";
       ss << "        int slotArrayIdx = findRegionSlotIdx(chunkX, chunkZ, regionParams);\n";
       ss << "        if (slotArrayIdx >= 0) {\n";
-      ss << "            s_slotIdx = ivec4Get(regionParams.regionSlots, slotArrayIdx);\n";
+      ss << "            s_slotIdx = getRegionSlotBiome(regionParams, slotArrayIdx);\n";
       ss << "        } else {\n";
       ss << "            s_slotIdx = -1;\n";
       ss << "        }\n";

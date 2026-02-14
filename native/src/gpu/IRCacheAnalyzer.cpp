@@ -119,16 +119,17 @@ namespace crust
 
       // ========================================================================
       // 第二遍：分析所有 IR 的 Cache2D/FlatCache 節點
-      // 注意：跳過 Phase3 IR (Aquifer/OreVein)，因為它們的網格與插值不匹配
+      // 注意：只跳過 Phase3 直接採樣 IR (Aquifer + VeinGap)
+      // VeinToggle 和 VeinRidged 有 Interpolated 節點，需要分析
       // ========================================================================
       for (int i = 0; i < static_cast<int>(IRType::COUNT); i++)
       {
         IRType irType = static_cast<IRType>(i);
 
-        // 跳過 Phase3 IR - 它們由 Phase3 自己處理
+        // 跳過 Phase3 直接採樣 IR (Aquifer + VeinGap)
         if (isPhase3IRType(irType))
         {
-          GPU_LOG_DEBUG("[IRCacheAnalyzer] Skipping Phase3 IR %d (Aquifer/OreVein) for cache analysis", i);
+          GPU_LOG_DEBUG("[IRCacheAnalyzer] Skipping Phase3 direct-sample IR %d for cache analysis", i);
           continue;
         }
 
@@ -140,8 +141,9 @@ namespace crust
       }
 
       // ========================================================================
-      // 第三遍：分析所有 IR 的 3D 緩存節點
-      // 注意：跳過 Phase3 IR (Aquifer/OreVein)，因為它們的網格與插值不匹配
+      // 第三遍：分析所有 IR 的 3D 緩存節點 (Interpolated / CacheAllInCell)
+      // 注意：只跳過 Phase3 直接採樣 IR
+      // VeinToggle 和 VeinRidged 包含 Interpolated 節點，需要分析
       // ========================================================================
       uint32_t interpSlotIndex = 0;
       uint32_t cacheAllSlotIndex = 0;
@@ -150,7 +152,7 @@ namespace crust
       {
         IRType irType = static_cast<IRType>(i);
 
-        // 跳過 Phase3 IR - 它們由 Phase3 自己處理
+        // 跳過 Phase3 直接採樣 IR
         if (isPhase3IRType(irType))
         {
           continue;

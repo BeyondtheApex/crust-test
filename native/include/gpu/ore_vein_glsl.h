@@ -293,11 +293,23 @@ uvec2 signExtend64(int x) {
     return uvec2(uint(x), (x < 0) ? 0xFFFFFFFFu : 0u);
 }
 
-// Mth.getSeed 完整实现
+// Mth.getSeed 完整实现 - 精确匹配 Java
+// Java 原版:
+//   long i = (long)(x * 3129871) ^ (long)z * 116129781L ^ (long)y;
+//   i = i * i * 42317861L + i * 11L;
+//   return i >> 16;
+//
+// 关键点: x * 3129871 是 **int 乘法** (没有 L 后缀)!
+// 这意味着它在 32 位范围内计算，可能溢出，然后符号扩展到 long。
 uvec2 mthGetSeed(int x, int y, int z) {
-    // i = x * 3129871 ^ z * 116129781 ^ y
-    uvec2 term_x = mul64_const(signExtend64(x), 3129871u);
+    // term_x: (long)(x * 3129871) - int 乘法后符号扩展
+    int temp_x = x * 3129871;  // int 乘法，32 位溢出行为
+    uvec2 term_x = signExtend64(temp_x);
+    
+    // term_z: (long)z * 116129781L - long 乘法
     uvec2 term_z = mul64_const(signExtend64(z), 116129781u);
+    
+    // term_y: (long)y - 直接符号扩展
     uvec2 term_y = signExtend64(y);
     
     uvec2 i = xor64(xor64(term_x, term_z), term_y);
@@ -334,15 +346,16 @@ uvec2 mthGetSeed(int x, int y, int z) {
 }
 
 // 为给定位置创建 RNG 状态
-// 匹配 XoroshiroPositionalRandomFactory.at(x, y, z):
-//   long i = Mth.getSeed(x, y, z);
-//   long j = i ^ this.seedLo;
-//   long k = i ^ this.seedHi;
-//   return new XoroshiroRandomSource(j, k);
+// 匹配 XoroshiroPositionalRandomFactory.at(x, y, z) - 來源: XoroshiroRandomSource.java 第 119-123 行:
+//   public RandomSource at(int x, int y, int z) {
+//       long i = Mth.getSeed(x, y, z);
+//       long j = i ^ this.seedLo;
+//       return new XoroshiroRandomSource(j, this.seedHi);  // 注意: seedHi 不做 XOR！
+//   }
 Xoroshiro128 oreVeinCreateRNG(int x, int y, int z, uvec2 factorySeedLo, uvec2 factorySeedHi) {
     uvec2 posHash = mthGetSeed(x, y, z);
     uvec2 seedLo = xor64(posHash, factorySeedLo);
-    uvec2 seedHi = xor64(posHash, factorySeedHi);
+    uvec2 seedHi = factorySeedHi;  // 修正: seedHi 直接使用，不做 XOR！
     
     Xoroshiro128 state;
     state.s0 = seedLo;

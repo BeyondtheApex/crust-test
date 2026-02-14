@@ -10,6 +10,8 @@
 #include "gpu/GpuCommon.h"
 #include "gpu/biome_bvh_glsl.h"
 #include "gpu/region_cache2d_glsl.h"
+#include "gpu/glsl_math_utils.h"
+#include "gpu/SectionBatchSSBO.h" // for SectionBatchLimits::MAX_SECTIONS_PER_BATCH
 #include <iomanip>
 #include <algorithm>
 
@@ -195,8 +197,8 @@ namespace crust
       emit("");
 
       // 坐标查找表 - 预计算所有采样点的 (x,y,z) 坐标
-      // 最大支持 17×17×17 = 4913 个点 (极端情况: cellWidth=1, cellHeight=1)
-      // 实际最常用的是 5×3×5=75 点，所以这个 LUT 很小
+      // Phase 1 Corner Sampling: 最大支持 17×17×17 = 4913 个角点
+      // 常见配置: cellWidth=4,cellHeight=8 → 5×3×5=75 个角点
       emitComment("--- 坐标查找表 (避免除法) ---");
       emitComment("u_coordLUT[i] = (localX, localY, localZ, 0)");
       emitComment("i = 0..totalPoints-1 的预计算坐标");
@@ -1479,8 +1481,8 @@ float computeBeardifier(float fx, float fy, float fz) {
       ss << "    int _padInt;\n";
       ss << "};\n\n";
 
-      // ColumnInfo 结构定义 (96 bytes, 与 FlatTaskStructures.h 一致)
-      ss << "// === ColumnInfo 结构 (96 bytes) ===\n";
+      // ColumnInfo 结构定义 (144 bytes, 与 FlatTaskStructures.h 一致)
+      ss << "// === ColumnInfo 结构 (144 bytes) ===\n";
       ss << "// 与 C++ FlatTaskStructures.h::ColumnInfo 一致\n";
       ss << "struct ColumnInfo {\n";
       ss << "    // Interp 布局信息 (32 bytes)\n";
@@ -1492,7 +1494,7 @@ float computeBeardifier(float fx, float fy, float fz) {
       ss << "    uint interpNodeCount;\n";
       ss << "    uint cellWidth;\n";
       ss << "    uint cellHeight;\n";
-      ss << "    // Region Slot 访问参数 (64 bytes)\n";
+      ss << "    // Region Slot 访问参数 (112 bytes)\n";
       ss << "    RegionSlotParams regionParams;\n";
       ss << "};\n\n";
 
@@ -1849,9 +1851,11 @@ float computeBeardifier(float fx, float fy, float fz) {
         cache2dConfig.customNoiseCount = m_cache2dLayout.customNoiseCount;
         cache2dConfig.regionPoolBinding = 3; // Phase 1 Interp 使用 binding 3
 
-        // 先生成 Region 常量 (REGION_SIZE, SKIP_SAMPLING_Y_UNCOMPUTED 等)
+        // 先生成數學輔助函數 (floorDivInt, floorModInt)
+        phase1 << glsl::getMathUtilsGLSL();
+        // 再生成 Region 常量 (REGION_SIZE, SKIP_SAMPLING_Y_UNCOMPUTED 等)
         phase1 << getRegionConstantsGLSL(cache2dConfig);
-        // 再生成访问函数 (不包含 skipSamplingY 函数, 因为 Phase 1 使用 readonly buffer)
+        // 最后生成访问函数 (不包含 skipSamplingY 函数, 因为 Phase 1 使用 readonly buffer)
         phase1 << getRegionAccessFunctionsWithParamsGLSL(cache2dConfig, false);
 
         // 全局变量和便捷函数
@@ -2092,7 +2096,7 @@ float computeBeardifier(float fx, float fy, float fz) {
       emit("};");
       emit("");
 
-      emit("// === ColumnInfo 结构 (96 bytes) ===");
+      emit("// === ColumnInfo 结构 (144 bytes) ===");
       emit("// 与 C++ FlatTaskStructures.h::ColumnInfo 一致");
       emit("struct ColumnInfo {");
       emit("    // Interp 布局信息 (32 bytes)");
@@ -2104,7 +2108,7 @@ float computeBeardifier(float fx, float fy, float fz) {
       emit("    uint interpNodeCount;     // Interpolated 节点数量");
       emit("    uint cellWidth;           // cell 宽度");
       emit("    uint cellHeight;          // cell 高度");
-      emit("    // RegionSlotParams (64 bytes)");
+      emit("    // RegionSlotParams (112 bytes)");
       emit("    RegionSlotParams regionParams;  // 统一的 Region Slot 参数");
       emit("};");
       emit("");
@@ -2158,10 +2162,10 @@ float computeBeardifier(float fx, float fy, float fz) {
       emit("    uint cellHeight;          // Cell 高度 (offset 4)");
       emit("    uint cellCountXZ;         // 16 / cellWidth (offset 8)");
       emit("    uint interpNodeCount;     // Interpolated 节点数量 (offset 12)");
-      emit("    uint pointsX;             // 采样点 X: (16/cellWidth)+1 (offset 16)");
-      emit("    uint pointsY;             // 采样点 Y: (16/cellHeight)+1 (offset 20)");
-      emit("    uint pointsZ;             // 采样点 Z: (16/cellWidth)+1 (offset 24)");
-      emit("    uint totalPoints;         // 总采样点: pointsX*pointsY*pointsZ (offset 28)");
+      emit("    uint pointsX;             // 16 (per-block 模式, 保留用於佈局對齊) (offset 16)");
+      emit("    uint pointsY;             // 16 (offset 20)");
+      emit("    uint pointsZ;             // 16 (offset 24)");
+      emit("    uint totalPoints;         // 4096 (offset 28)");
       emit("    uint totalFloatsPerSlot;  // Cache2D slot 大小 (offset 32)");
       emit("    uint fixedNoiseCount;     // Cache2D 固定噪声数量 (offset 36)");
       emit("    uint _pad0, _pad1;        // padding (offset 40, 44)");
@@ -2362,16 +2366,18 @@ float computeBeardifier(float fx, float fy, float fz) {
       cache2dConfig.customNoiseCount = m_cache2dLayout.customNoiseCount;
       cache2dConfig.regionPoolBinding = 4; // Phase 2 使用 binding 4
 
+      // 先生成數學輔助函數 (floorDivInt, floorModInt)
+      m_code << glsl::getMathUtilsGLSL();
       // 生成 Region 常量 (REGION_SIZE, SKIP_SAMPLING_Y_UNCOMPUTED 等)
       m_code << getRegionConstantsGLSL(cache2dConfig);
       // 生成访问函数 (RegionSlotParams 已在 emitBindingsPhase2 开头定义)
       // Phase 2 使用 readonly buffer，不需要 skipSamplingY 函数
       m_code << getRegionAccessFunctionsWithParamsGLSL(cache2dConfig, false);
 
-      // 全局变量: 当前 RegionSlotParams 和网格坐标
+      // 全局变量: 当前 RegionSlotParams 和 Cache2D 网格坐标
       emit("// === 全局变量 (由 main 函数设置) ===");
       emit("RegionSlotParams g_regionAccess;  // 当前 Region 访问参数");
-      emit("uvec3 g_gridPos;                  // 当前采样点网格坐标 (0-4)");
+      emit("uvec3 g_gridPos;                  // Cache2D 网格坐标 (localPos / cellWidth, 0-3)");
       emit("");
 
       // 便捷函数: 从全局变量读取 Cache2D
@@ -2385,12 +2391,14 @@ float computeBeardifier(float fx, float fy, float fz) {
     void DensityIRCompiler::emitMainFunctionPhase2()
     {
       // =========================================================================
-      // Phase 2 輸出採樣網格密度 (不是每個方塊)
-      // Phase 3 會對採樣網格進行三線性插值得到每個方塊的密度
+      // Phase 2 per-block 密度求值 (4096 invocations per Section)
       //
-      // 採樣網格佈局: Y-Z-X 順序
-      // idx = gridY * pointsZ * pointsX + gridZ * pointsX + gridX
-      // 其中 pointsX = pointsZ = (16/cellWidth) + 1, pointsY = (16/cellHeight) + 1
+      // 每個 invocation 對應一個方塊位置，Interpolated 節點從 InterpCache
+      // 做三線性插值得到精確值，外層非線性操作 (Abs, Max, Add 等) 在 per-block
+      // 精度下執行，確保與 Java 版行為一致。
+      //
+      // 輸出佈局: X-Z-Y 順序 (與 Phase 3 localBlockIdx 一致)
+      // idx = localX + localZ * 16 + localY * 256
       // =========================================================================
 
       emit("// === Shared Memory (Group-Level Task Lookup) ===");
@@ -2452,34 +2460,27 @@ float computeBeardifier(float fx, float fy, float fz) {
       emit("    g_regionAccess = colInfo.regionParams;");
       emit("    ");
 
-      emitComment("=== 计算局部采样点索引和网格坐标 ===");
+      emitComment("=== 计算方塊局部坐標 (X-Z-Y order, 0-15) ===");
       emit("    uint localSampleIdx = globalID - uPrefixSum.prefixSum[myTaskID];");
       emit("    ");
-      emit("    // 采样网格布局: Y-Z-X 顺序 (与 Phase 3 readDensitySample 一致)");
-      emit("    // idx = gridY * pointsZ * pointsX + gridZ * pointsX + gridX");
-      emit("    uint pointsX = uGlobalConfig.pointsX;");
-      emit("    uint pointsZ = uGlobalConfig.pointsZ;");
-      emit("    uvec3 gridPos;");
-      emit("    gridPos.x = localSampleIdx % pointsX;");
-      emit("    gridPos.z = (localSampleIdx / pointsX) % pointsZ;");
-      emit("    gridPos.y = localSampleIdx / (pointsX * pointsZ);");
-      emit("    g_gridPos = gridPos;  // 设置全局变量供 Cache2D 读取使用");
+      emit("    // Per-block 佈局: X-Z-Y 順序 (與 Phase 3 localBlockIdx 一致)");
+      emit("    uint localX = localSampleIdx & 15u;");
+      emit("    uint localZ = (localSampleIdx >> 4u) & 15u;");
+      emit("    uint localY = (localSampleIdx >> 8u) & 15u;");
+      emit("    uvec3 localPos = uvec3(localX, localY, localZ);");
+      emit("    ");
+      emit("    // Cache2D 網格坐標 (block pos / cellWidth, 0-3)");
+      emit("    g_gridPos = uvec3(localX / uGlobalConfig.cellWidth, 0u, localZ / uGlobalConfig.cellWidth);");
       emit("    ");
 
-      emitComment("=== 计算采样点世界坐标 ===");
-      emit("    // 每个 cell 的宽度/高度决定采样点间距");
-      emit("    float x = float(task.sectionWorldX) + float(gridPos.x) * float(uGlobalConfig.cellWidth);");
-      emit("    float y = float(task.sectionWorldY) + float(gridPos.y) * float(uGlobalConfig.cellHeight);");
-      emit("    float z = float(task.sectionWorldZ) + float(gridPos.z) * float(uGlobalConfig.cellWidth);");
+      emitComment("=== 计算方塊世界坐標 ===");
+      emit("    float x = float(task.sectionWorldX) + float(localX);");
+      emit("    float y = float(task.sectionWorldY) + float(localY);");
+      emit("    float z = float(task.sectionWorldZ) + float(localZ);");
       emit("    ");
 
-      emitComment("=== Interp/Cache2D 参数 (从 ColumnInfo 读取) ===");
+      emitComment("=== Section 索引 (供 InterpCache 查找使用) ===");
       emit("    uint sectionIdx = task.sectionY;");
-      emit("    ");
-
-      emitComment("=== Cache2D 索引计算 ===");
-      emit("    // 采样点网格坐标直接对应 5x5 grid 的 2D 索引");
-      emit("    uint idx2d = gridPos.x + gridPos.z * pointsX;");
       emit("    ");
 
       emitComment("=== 计算密度函数 ===");
@@ -2499,13 +2500,84 @@ float computeBeardifier(float fx, float fy, float fz) {
       std::string resultVar = visitNode(rootIdx);
 
       emit("    ");
-      emitComment("=== 输出采样点密度 ===");
-      emit("    // 扁平化架构: 使用任务的 densityOutputOffset + localSampleIdx");
+      emitComment("=== 输出 per-block 密度 (Channel 0) ===");
       emit("    uint outIdx = task.densityOutputOffset + localSampleIdx;");
       emit("    uOutput.density[outIdx] = " + resultVar + ";");
 
-      // 注意: 群系計算已移至獨立的 Phase 1.5 BiomeGpuExecutor
-      // Phase 2 現在只負責密度計算，不再處理群系
+      // ========================================================================
+      // Phase 2 多通道輸出: veinToggle 和 veinRidged
+      // ========================================================================
+      if (m_config.enableVeinOutputChannels)
+      {
+        emit("    ");
+        emitComment("=== 計算並輸出 veinToggle/veinRidged (Channel 1, 2) ===");
+        emit("    // 多通道輸出: density[0..N-1], veinToggle[N..2N-1], veinRidged[2N..3N-1]");
+        emit("    uint channelStride = 4096u * " + std::to_string(SectionBatchLimits::MAX_SECTIONS_PER_BATCH) + "u;");
+
+        // 保存當前 IR 狀態
+        const DensityIR *savedIR = m_currentIR;
+        IRType savedIRType = m_currentIRType;
+        uint32_t savedNoiseOffset = m_noiseIndexOffset;
+
+        // === 計算 veinToggle ===
+        if (m_config.veinToggleIR)
+        {
+          emit("    ");
+          emitComment("--- veinToggle (Channel 1) ---");
+
+          // 切換到 veinToggle IR
+          m_nodeVarMap.clear();
+          m_currentIR = m_config.veinToggleIR;
+          m_currentIRType = IRType::VeinToggle;
+          if (m_cache2dAnalysis)
+          {
+            m_noiseIndexOffset = m_cache2dAnalysis->getNoiseOffset(IRType::VeinToggle);
+          }
+
+          // 編譯 veinToggle IR
+          uint32_t veinToggleRoot = m_config.veinToggleIR->rootIndex;
+          std::string veinToggleVar = visitNode(veinToggleRoot);
+
+          emit("    uOutput.density[channelStride + outIdx] = " + veinToggleVar + ";");
+        }
+        else
+        {
+          emit("    // veinToggle IR not set, output 0.0");
+          emit("    uOutput.density[channelStride + outIdx] = 0.0;");
+        }
+
+        // === 計算 veinRidged ===
+        if (m_config.veinRidgedIR)
+        {
+          emit("    ");
+          emitComment("--- veinRidged (Channel 2) ---");
+
+          // 切換到 veinRidged IR
+          m_nodeVarMap.clear();
+          m_currentIR = m_config.veinRidgedIR;
+          m_currentIRType = IRType::VeinRidged;
+          if (m_cache2dAnalysis)
+          {
+            m_noiseIndexOffset = m_cache2dAnalysis->getNoiseOffset(IRType::VeinRidged);
+          }
+
+          // 編譯 veinRidged IR
+          uint32_t veinRidgedRoot = m_config.veinRidgedIR->rootIndex;
+          std::string veinRidgedVar = visitNode(veinRidgedRoot);
+
+          emit("    uOutput.density[channelStride * 2u + outIdx] = " + veinRidgedVar + ";");
+        }
+        else
+        {
+          emit("    // veinRidged IR not set, output 0.0");
+          emit("    uOutput.density[channelStride * 2u + outIdx] = 0.0;");
+        }
+
+        // 恢復原始 IR 狀態
+        m_currentIR = savedIR;
+        m_currentIRType = savedIRType;
+        m_noiseIndexOffset = savedNoiseOffset;
+      }
 
       emit("}");
     }
@@ -2516,38 +2588,79 @@ float computeBeardifier(float fx, float fy, float fz) {
 
     std::string DensityIRCompiler::emitInterpTrilinearLookup(const InterpolatedNodeInfo &info)
     {
-      // 从 InterpCache 直接读取 (Phase 2 采样网格与 InterpCache 对齐，无需插值)
+      // Per-block 三線性插值: 從 InterpCache 讀取 8 個角點並插值
       //
-      // Phase 2 采样网格与 InterpCache 角点完全对齐:
-      // - gridPos.x/y/z 是采样网格坐标 (0 到 pointsX-1, 0 到 pointsY-1, 0 到 pointsZ-1)
-      // - InterpCache 角点数 = pointsX × pointsY × pointsZ (相同分辨率)
-      // - 因此采样点总是在角点位置，frac = 0.0
+      // Phase 2 現在在每個方塊位置 (4096 per Section) 求值
+      // Interpolated 節點需要從 InterpCache 做真正的三線性插值
       //
       // Point-First 内存布局:
       // interpData[cornerOutputOffset + pointInColumn * interpNodeCount + slotIndex]
       // - pointInColumn = sliceX * sliceSize + z * (activeCellCountY + 1) + relCellY
 
-      std::string resultVar = newTempVar();
+      std::string rv = newTempVar();
 
-      emitComment("InterpCache 直接读取 (node=" + std::to_string(info.nodeIndex) +
+      emitComment("InterpCache 三線性插值 (node=" + std::to_string(info.nodeIndex) +
                   ", slot=" + std::to_string(info.slotIndex) + ")");
 
-      uint32_t nodeSlotIndex = info.slotIndex;
+      uint32_t slot = info.slotIndex;
 
-      // 采样网格坐标直接对应 InterpCache 的角点索引
-      emit("    uint cellX_" + resultVar + " = gridPos.x;");
-      emit("    uint cellZ_" + resultVar + " = gridPos.z;");
-      emit("    // Column 内 Y 坐标: sectionIdx * (16/cellHeight) + gridPos.y");
-      emit("    uint cellY_" + resultVar + " = sectionIdx * (16u / colInfo.cellHeight) + gridPos.y;");
-      emit("    uint relCellY_" + resultVar + " = cellY_" + resultVar + " - colInfo.minCellY;");
+      // 計算方塊所在的 cell 角點索引和插值因子
+      emit("    uint cellX_" + rv + " = localX / colInfo.cellWidth;");
+      emit("    uint cellZ_" + rv + " = localZ / colInfo.cellWidth;");
+      emit("    uint cellYInSection_" + rv + " = localY / colInfo.cellHeight;");
+      emit("    uint cellY_" + rv + " = sectionIdx * (16u / colInfo.cellHeight) + cellYInSection_" + rv + ";");
+      emit("    uint relCellY_" + rv + " = cellY_" + rv + " - colInfo.minCellY;");
+      emit("    ");
+      emit("    // 插值因子 (0.0 - 1.0)");
+      emit("    float fracX_" + rv + " = float(localX % colInfo.cellWidth) / float(colInfo.cellWidth);");
+      emit("    float fracY_" + rv + " = float(localY % colInfo.cellHeight) / float(colInfo.cellHeight);");
+      emit("    float fracZ_" + rv + " = float(localZ % colInfo.cellWidth) / float(colInfo.cellWidth);");
+      emit("    ");
 
-      // Point-First 内存布局: pointInColumn * interpNodeCount + slotIndex
-      emit("    // Point-First 布局: interpData[cornerOutputOffset + pointInColumn * interpNodeCount + slotIndex]");
-      emit("    uint cornerInSlice_" + resultVar + " = cellZ_" + resultVar + " * (colInfo.activeCellCountY + 1u) + relCellY_" + resultVar + ";");
-      emit("    uint pointInColumn_" + resultVar + " = cellX_" + resultVar + " * colInfo.sliceSize + cornerInSlice_" + resultVar + ";");
-      emit("    float " + resultVar + " = uInterpCache.interpData[colInfo.cornerOutputOffset + pointInColumn_" + resultVar + " * colInfo.interpNodeCount + " + std::to_string(nodeSlotIndex) + "u];");
+      // Point-First 内存布局的步進值
+      emit("    // Point-First 角點索引計算");
+      emit("    uint yStride_" + rv + " = 1u;");
+      emit("    uint zStride_" + rv + " = colInfo.activeCellCountY + 1u;");
+      emit("    uint xStride_" + rv + " = colInfo.sliceSize;");
+      emit("    uint base_" + rv + " = colInfo.cornerOutputOffset;");
+      emit("    uint interpN_" + rv + " = colInfo.interpNodeCount;");
+      emit("    ");
 
-      return resultVar;
+      // 計算 8 個角點的 pointInColumn
+      emit("    // 8 個角點的 pointInColumn");
+      emit("    uint p000_" + rv + " = cellX_" + rv + " * xStride_" + rv + " + cellZ_" + rv + " * zStride_" + rv + " + relCellY_" + rv + ";");
+      emit("    uint p100_" + rv + " = (cellX_" + rv + " + 1u) * xStride_" + rv + " + cellZ_" + rv + " * zStride_" + rv + " + relCellY_" + rv + ";");
+      emit("    uint p010_" + rv + " = cellX_" + rv + " * xStride_" + rv + " + cellZ_" + rv + " * zStride_" + rv + " + (relCellY_" + rv + " + 1u);");
+      emit("    uint p110_" + rv + " = (cellX_" + rv + " + 1u) * xStride_" + rv + " + cellZ_" + rv + " * zStride_" + rv + " + (relCellY_" + rv + " + 1u);");
+      emit("    uint p001_" + rv + " = cellX_" + rv + " * xStride_" + rv + " + (cellZ_" + rv + " + 1u) * zStride_" + rv + " + relCellY_" + rv + ";");
+      emit("    uint p101_" + rv + " = (cellX_" + rv + " + 1u) * xStride_" + rv + " + (cellZ_" + rv + " + 1u) * zStride_" + rv + " + relCellY_" + rv + ";");
+      emit("    uint p011_" + rv + " = cellX_" + rv + " * xStride_" + rv + " + (cellZ_" + rv + " + 1u) * zStride_" + rv + " + (relCellY_" + rv + " + 1u);");
+      emit("    uint p111_" + rv + " = (cellX_" + rv + " + 1u) * xStride_" + rv + " + (cellZ_" + rv + " + 1u) * zStride_" + rv + " + (relCellY_" + rv + " + 1u);");
+      emit("    ");
+
+      // 讀取 8 個角點值
+      emit("    // 讀取 InterpCache 角點值");
+      emit("    float c000_" + rv + " = uInterpCache.interpData[base_" + rv + " + p000_" + rv + " * interpN_" + rv + " + " + std::to_string(slot) + "u];");
+      emit("    float c100_" + rv + " = uInterpCache.interpData[base_" + rv + " + p100_" + rv + " * interpN_" + rv + " + " + std::to_string(slot) + "u];");
+      emit("    float c010_" + rv + " = uInterpCache.interpData[base_" + rv + " + p010_" + rv + " * interpN_" + rv + " + " + std::to_string(slot) + "u];");
+      emit("    float c110_" + rv + " = uInterpCache.interpData[base_" + rv + " + p110_" + rv + " * interpN_" + rv + " + " + std::to_string(slot) + "u];");
+      emit("    float c001_" + rv + " = uInterpCache.interpData[base_" + rv + " + p001_" + rv + " * interpN_" + rv + " + " + std::to_string(slot) + "u];");
+      emit("    float c101_" + rv + " = uInterpCache.interpData[base_" + rv + " + p101_" + rv + " * interpN_" + rv + " + " + std::to_string(slot) + "u];");
+      emit("    float c011_" + rv + " = uInterpCache.interpData[base_" + rv + " + p011_" + rv + " * interpN_" + rv + " + " + std::to_string(slot) + "u];");
+      emit("    float c111_" + rv + " = uInterpCache.interpData[base_" + rv + " + p111_" + rv + " * interpN_" + rv + " + " + std::to_string(slot) + "u];");
+      emit("    ");
+
+      // 三線性插值 (X → Y → Z, 與 Java Mth.lerp3 一致)
+      emit("    // 三線性插值: X → Y → Z");
+      emit("    float vX_y0z0_" + rv + " = mix(c000_" + rv + ", c100_" + rv + ", fracX_" + rv + ");");
+      emit("    float vX_y1z0_" + rv + " = mix(c010_" + rv + ", c110_" + rv + ", fracX_" + rv + ");");
+      emit("    float vX_y0z1_" + rv + " = mix(c001_" + rv + ", c101_" + rv + ", fracX_" + rv + ");");
+      emit("    float vX_y1z1_" + rv + " = mix(c011_" + rv + ", c111_" + rv + ", fracX_" + rv + ");");
+      emit("    float vXY_z0_" + rv + " = mix(vX_y0z0_" + rv + ", vX_y1z0_" + rv + ", fracY_" + rv + ");");
+      emit("    float vXY_z1_" + rv + " = mix(vX_y0z1_" + rv + ", vX_y1z1_" + rv + ", fracY_" + rv + ");");
+      emit("    float " + rv + " = mix(vXY_z0_" + rv + ", vXY_z1_" + rv + ", fracZ_" + rv + ");");
+
+      return rv;
     }
 
     std::string DensityIRCompiler::emitCacheAllLookup(const CacheAllInCellNodeInfo &info)

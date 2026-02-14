@@ -1024,29 +1024,32 @@ namespace crust
         // (不使用已刪除的 buildSectionRegionParams())
         int32_t currentChunkX = dep.chunkX;
         int32_t currentChunkZ = dep.chunkZ;
+        int32_t zOffsetBase = dep.zOffsetBase;
         RegionPos currentRegion = RegionPos::fromChunk(dep.chunkX, dep.chunkZ);
 
-        // 初始化 Region 槽位
-        int32_t regionSlots[4] = {-1, -1, -1, -1};
-        int32_t regionBaseChunks[8] = {0};
+        // 初始化 6 個 Region 槽位 (3×2 動態布局)
+        int32_t regionSlots[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+        int32_t regionBaseChunks[16] = {0};
 
-        // 填充 4 個 Region 槽位
-        // 布局: [rX-1,rZ-1], [rX,rZ-1], [rX-1,rZ], [rX,rZ]
-        for (uint32_t i = 0; i < dep.regionCount && i < 4; i++)
+        // 填充 3×2 Region 動態布局
+        // 當 zOffsetBase = -1 (localZ < 2):
+        //   [0] [1] [2]    (rX-1,rZ-1) (rX,rZ-1) (rX+1,rZ-1)
+        //   [3] [4] [5]    (rX-1,rZ)   (rX,rZ)   (rX+1,rZ)
+        // 當 zOffsetBase = 0 (localZ >= 2):
+        //   [0] [1] [2]    (rX-1,rZ)   (rX,rZ)   (rX+1,rZ)
+        //   [3] [4] [5]    (rX-1,rZ+1) (rX,rZ+1) (rX+1,rZ+1)
+        int slotIdx = 0;
+        for (int dz = zOffsetBase; dz <= zOffsetBase + 1; dz++)
         {
-          const RegionPos &rp = dep.requiredRegions[i];
-          int32_t slot = static_cast<int32_t>(dep.regionSlots[i]);
-
-          // 確定這個 Region 在 2×2 網格中的位置
-          int dx = rp.x - (currentRegion.x - 1); // 0 或 1
-          int dz = rp.z - (currentRegion.z - 1); // 0 或 1
-
-          if (dx >= 0 && dx <= 1 && dz >= 0 && dz <= 1)
+          for (int dx = -1; dx <= 1; dx++)
           {
-            int idx = dz * 2 + dx;
-            regionSlots[idx] = slot;
-            regionBaseChunks[idx * 2] = rp.baseChunkX();
-            regionBaseChunks[idx * 2 + 1] = rp.baseChunkZ();
+            RegionPos rp = {currentRegion.x + dx, currentRegion.z + dz};
+            uint32_t slot = m_regionCache2dPool->getSlot(rp);
+
+            regionSlots[slotIdx] = (slot != REGION_INVALID_SLOT) ? static_cast<int32_t>(slot) : -1;
+            regionBaseChunks[slotIdx * 2] = rp.baseChunkX();
+            regionBaseChunks[slotIdx * 2 + 1] = rp.baseChunkZ();
+            slotIdx++;
           }
         }
 
@@ -1069,18 +1072,18 @@ namespace crust
           // Region Pool 参数
           params[sectionIdx].currentChunkX = currentChunkX;
           params[sectionIdx].currentChunkZ = currentChunkZ;
+          params[sectionIdx].zOffsetBase = zOffsetBase;
 
-          // 4 个 Region Slot
-          for (int i = 0; i < 4; i++)
+          // 8 个 Region Slot (6 有效 + 2 padding)
+          for (int i = 0; i < 8; i++)
           {
             params[sectionIdx].regionSlots[i] = regionSlots[i];
           }
 
-          // 8 个 Region 基准 Chunk 坐标 (X, Z 交替)
-          for (int i = 0; i < 4; i++)
+          // 16 个 Region 基准 Chunk 坐标 (12 有效 + 4 padding)
+          for (int i = 0; i < 16; i++)
           {
-            params[sectionIdx].regionBaseChunks[i * 2] = regionBaseChunks[i * 2];
-            params[sectionIdx].regionBaseChunks[i * 2 + 1] = regionBaseChunks[i * 2 + 1];
+            params[sectionIdx].regionBaseChunks[i] = regionBaseChunks[i];
           }
 
           sectionIdx++;
@@ -1439,6 +1442,22 @@ namespace crust
       compilerConfig.enableAquiferNoiseOutput = hasAquiferIR;
       compilerConfig.enableOreVeinNoiseOutput = hasOreVeinIR;
 
+      // ========================================================================
+      // Phase 2 多通道輸出配置 (veinToggle/veinRidged)
+      // 當 veinToggle 或 veinRidged IR 存在時，Phase 2 會同時輸出這些 per-block 值
+      // Phase 3 直接讀取 per-block 值
+      // ========================================================================
+      bool hasVeinToggleIR = (m_oreVeinNoiseIRs[0] != nullptr);
+      bool hasVeinRidgedIR = (m_oreVeinNoiseIRs[1] != nullptr);
+      if (hasVeinToggleIR || hasVeinRidgedIR)
+      {
+        compilerConfig.enableVeinOutputChannels = true;
+        compilerConfig.veinToggleIR = m_oreVeinNoiseIRs[0]; // veinToggle
+        compilerConfig.veinRidgedIR = m_oreVeinNoiseIRs[1]; // veinRidged
+        GPU_LOG_INFO("[SectionGpuExecutor] Phase 2 vein output enabled: veinToggle={}, veinRidged={}",
+                     hasVeinToggleIR, hasVeinRidgedIR);
+      }
+
       // 注意: Biome 計算已移至獨立的 Phase 1.5 BiomeGpuExecutor
       // Phase 2 不再處理群系
       compilerConfig.enableBiomeOutput = false;
@@ -1720,25 +1739,28 @@ namespace crust
       }
 
       // ========================================================================
-      // Phase 3 直接计算 Aquifer/OreVein 噪声，不再需要 SSBO
+      // Phase 3 直接讀取 Phase 2 的 per-block 輸出，不再需要三線性插值
       // ========================================================================
 
-      // 计算 totalPoints (每 Section 的采样点数)
-      uint32_t cellWidth = compilerConfig.noiseSettings.cellWidth();
-      uint32_t cellHeight = compilerConfig.noiseSettings.cellHeight();
-      uint32_t pointsX = (16 / cellWidth) + 1;
-      uint32_t pointsY = (16 / cellHeight) + 1;
-      uint32_t pointsZ = pointsX;
-      uint32_t totalPoints = pointsX * pointsY * pointsZ;
+      // Phase 2 per-block 模式: 每個 Section 輸出 4096 個值
+      uint32_t totalPoints = 4096; // 16×16×16 per-block evaluation
 
       // ========================================================================
       // Density 输出 SSBO (Phase 2 → Phase 3)
       // ========================================================================
 
-      // Density SSBO: totalPoints × maxSections × sizeof(float)
-      // 用于存储 Phase 2 计算的 density 采样点，供 Phase 3 三线性插值
+      // Density SSBO: 4096 × maxSections × channels × sizeof(float)
+      // Phase 2 输出 per-block 密度值，Phase 3 直接读取
+      // 通道布局: [density...][veinToggle...][veinRidged...] (如果啟用多通道)
       {
-        size_t densitySsboSize = totalPoints * SectionBatchLimits::MAX_SECTIONS_PER_BATCH * sizeof(float);
+        // 計算通道數: 基本 density + 可選的 veinToggle + veinRidged
+        uint32_t channelCount = 1; // density
+        if (compilerConfig.enableVeinOutputChannels)
+        {
+          channelCount = 3; // density + veinToggle + veinRidged
+        }
+
+        size_t densitySsboSize = totalPoints * SectionBatchLimits::MAX_SECTIONS_PER_BATCH * channelCount * sizeof(float);
 
         // 中間數據 SSBO: Debug 模式使用 ReadbackBuffer (可讀回)，Production 使用 DeviceLocal (性能最優)
 #if CRUST_GPU_DEBUG_READBACK
@@ -1758,8 +1780,11 @@ namespace crust
           return GpuResult::ErrorBufferAllocationFailed;
         }
 
-        GPU_LOG_INFO("[SectionGpuExecutor] Density output SSBO: {} KB ({} points × {} sections)",
-                     densitySsboSize / 1024, totalPoints, SectionBatchLimits::MAX_SECTIONS_PER_BATCH);
+        GPU_LOG_INFO("[SectionGpuExecutor] Density output SSBO: {} KB ({} points × {} sections × {} channels)",
+                     densitySsboSize / 1024, totalPoints, SectionBatchLimits::MAX_SECTIONS_PER_BATCH, channelCount);
+
+        // 記錄多通道配置供 Phase 3 使用
+        m_densityOutputChannelCount = channelCount;
       }
 
       // ========================================================================
@@ -1950,10 +1975,10 @@ namespace crust
           //     uint cellHeight;         // Cell 高度 (4, 8, 12, 16)
           //     uint cellCountXZ;        // 16 / cellWidth
           //     uint interpNodeCount;    // Interpolated 节点数量
-          //     uint pointsX;            // (16 / cellWidth) + 1
-          //     uint pointsY;            // (16 / cellHeight) + 1
-          //     uint pointsZ;            // (16 / cellWidth) + 1
-          //     uint totalPoints;        // pointsX * pointsY * pointsZ
+          //     uint pointsX;            // 16 (per-block 模式, 保留用於佈局對齊)
+          //     uint pointsY;            // 16
+          //     uint pointsZ;            // 16
+          //     uint totalPoints;        // 4096
           //     uint totalFloatsPerSlot; // Cache2D: (fixedCount + customCount) * 25
           //     uint fixedNoiseCount;    // Cache2D 固定噪声数量 (11)
           //     uint _pad0, _pad1;
@@ -2431,6 +2456,22 @@ namespace crust
             {
               size_t columnInfoSize = buildResult.columnInfos.size() * COLUMN_INFO_SIZE;
               std::memcpy(mapped, buildResult.columnInfos.data(), columnInfoSize);
+
+#if CRUST_GPU_DEBUG_READBACK
+              // 驗證上傳的數據
+              if (!buildResult.columnInfos.empty())
+              {
+                const auto &firstCol = buildResult.columnInfos[0];
+                GPU_LOG_INFO("[SectionGpuExecutor] ColumnInfo[0] uploaded: "
+                             "currentChunkX={}, currentChunkZ={}, "
+                             "regionSlots[0]={}, regionSlots[4]={}",
+                             firstCol.regionParams.currentChunkX,
+                             firstCol.regionParams.currentChunkZ,
+                             firstCol.regionParams.regionSlots[0],
+                             firstCol.regionParams.regionSlots[4]);
+              }
+#endif
+
               ResourceSystem::instance().unmapBuffer(m_columnInfoSSBO);
             }
           }
@@ -2635,7 +2676,8 @@ namespace crust
       // ========================================================================
       // Phase 2: Density 計算 (依賴 Phase 1 InterpCache)
       //
-      // 從 InterpCache SSBO 讀取預計算的 3D 角點值進行三線性插值。
+      // 對每個方塊位置 (4096) 計算完整 IR 樹，
+      // Interpolated 節點從 InterpCache 做三線性插值。
       // 注意: Phase 1.5 和 Phase 2.5 可以與 Phase 2 並行執行!
       //
       // 依賴: Phase 1 (InterpCache) → Phase 2
@@ -2737,11 +2779,11 @@ namespace crust
             cfg->cellCountXZ = cellCountXZ;
             cfg->interpNodeCount = m_config.interpolatedNodeCount;
 
-            // Points per Section
-            cfg->pointsX = (16 / cellWidth) + 1;
-            cfg->pointsY = (16 / cellHeight) + 1;
-            cfg->pointsZ = (16 / cellWidth) + 1;
-            cfg->totalPoints = cfg->pointsX * cfg->pointsY * cfg->pointsZ;
+            // Per-block 模式: 16×16×16 = 4096 per Section
+            cfg->pointsX = 16;
+            cfg->pointsY = 16;
+            cfg->pointsZ = 16;
+            cfg->totalPoints = 4096;
 
             // Cache2D 配置
             constexpr uint32_t FIXED_NOISE_COUNT = 11;
@@ -2927,8 +2969,80 @@ namespace crust
     }
 
     // ============================================================================
-    // [DEBUG] Interpolated Cache 读取
+    // 多通道 Density 結果讀取 (用於調試)
     // ============================================================================
+
+    SectionGpuExecutor::DensityChannelInfo SectionGpuExecutor::getDensityChannelInfo() const
+    {
+      DensityChannelInfo info{};
+      info.channelCount = m_densityOutputChannelCount;
+      info.samplesPerSection = 4096; // 16×16×16 per-block evaluation
+      info.channelStride = static_cast<size_t>(info.samplesPerSection) * SectionBatchLimits::MAX_SECTIONS_PER_BATCH;
+      info.totalFloats = info.channelStride * info.channelCount;
+      return info;
+    }
+
+    GpuResult SectionGpuExecutor::readbackDensityAllChannels(
+        size_t sectionCount,
+        float *outData,
+        size_t samplesPerSection)
+    {
+#if !CRUST_GPU_DEBUG_READBACK
+      // Production 模式: Density SSBO 是 DeviceLocal，無法直接讀回
+      GPU_LOG_WARN("[SectionGpuExecutor] readbackDensityAllChannels not available in Production mode");
+      (void)sectionCount;
+      (void)outData;
+      (void)samplesPerSection;
+      return GpuResult::ErrorInvalidParameter;
+#else
+      if (!m_densityOutputSSBO.isValid())
+      {
+        GPU_LOG_ERROR("[SectionGpuExecutor] Density output SSBO invalid");
+        return GpuResult::ErrorNotInitialized;
+      }
+
+      if (sectionCount == 0 || outData == nullptr)
+      {
+        return GpuResult::Success;
+      }
+
+      auto &core = VulkanCore::instance();
+      VmaAllocator allocator = core.getVmaAllocator();
+
+      // Map density output SSBO
+      void *mappedData = nullptr;
+      vmaMapMemory(allocator, m_densityOutputSSBO.allocation, &mappedData);
+
+      const float *gpuData = static_cast<const float *>(mappedData);
+
+      // SSBO 佈局: [density...][veinToggle...][veinRidged...]
+      // 每個通道: samplesPerSection × MAX_SECTIONS_PER_BATCH
+      size_t channelStride = samplesPerSection * SectionBatchLimits::MAX_SECTIONS_PER_BATCH;
+
+      // 為每個通道複製數據
+      for (uint32_t channel = 0; channel < m_densityOutputChannelCount; channel++)
+      {
+        size_t srcOffset = channel * channelStride;
+        size_t dstOffset = channel * sectionCount * samplesPerSection;
+        size_t copySize = sectionCount * samplesPerSection;
+
+        std::memcpy(outData + dstOffset, gpuData + srcOffset, copySize * sizeof(float));
+      }
+
+      vmaUnmapMemory(allocator, m_densityOutputSSBO.allocation);
+
+      GPU_LOG_DEBUG("[SectionGpuExecutor] Multi-channel density readback completed: %zu sections × %zu samples × %u channels",
+                    sectionCount, samplesPerSection, m_densityOutputChannelCount);
+      return GpuResult::Success;
+#endif
+    }
+
+    // ============================================================================
+    // [DEBUG] Interpolated Cache 读取 (Legacy - 當前架構不再使用)
+    // ============================================================================
+    // Note: 此函數保留供調試用途，但當前架構中 Phase 3 不再使用
+    // Phase 1 的 Interpolated Cache。Density、veinToggle、veinRidged 均從
+    // Phase 2 多通道輸出讀取。
 
     size_t SectionGpuExecutor::debugReadbackInterpCache(float *outData, size_t maxFloats)
     {
@@ -3013,6 +3127,7 @@ namespace crust
       GPU_LOG_DEBUG("[SectionGpuExecutor] AquiferGrid readback completed: %zu points", outData.size());
       return GpuResult::Success;
     }
+
 #endif // CRUST_GPU_DEBUG_READBACK
 
     // ============================================================================
@@ -3030,11 +3145,9 @@ namespace crust
       // 配置 Phase 3
       m_blockGenConfig.cellWidth = m_config.densityCellWidth;
       m_blockGenConfig.cellHeight = m_config.densityCellHeight;
-      m_blockGenConfig.updatePointCounts();
       m_blockGenConfig.enableAquifer = m_config.enableAquifer;
       m_blockGenConfig.enableOreVein = m_config.enableOreVein;
       m_blockGenConfig.maxSections = static_cast<uint32_t>(m_config.maxBatchSize);
-      m_blockGenConfig.debugDensityMode = m_config.debugDensityMode;
 
       // Region Pool 是必需的 (Phase 3 只有 Region Cache 模式)
       if (m_regionPool == nullptr)
@@ -3092,50 +3205,76 @@ namespace crust
       {
         const auto &cache2dResult = m_cacheAnalyzer->getCache2DResult();
 
-        // --- Aquifer 噪聲索引 ---
-        // 直接使用 NoiseData 中的偏移量 (不使用 Interpolated Cache)
+        // --- 編譯 BarrierNoise IR ---
+        // 使用 IRCacheAnalyzer 分析得到的 IR 和噪聲偏移量
+        // IR 中已包含正確的 yScale=0.5，無需手動套用
+        // 含水層 IR 不使用緩存 (m_inPhase2=false，跳過 Cache2D)
         if (m_config.enableAquifer)
         {
-          m_blockGenConfig.aquiferBarrierNoiseIdx = cache2dResult.getNoiseOffset(IRType::BarrierNoise);
-          m_blockGenConfig.aquiferFloodednessNoiseIdx = cache2dResult.getNoiseOffset(IRType::Floodedness);
-          m_blockGenConfig.aquiferSpreadNoiseIdx = cache2dResult.getNoiseOffset(IRType::FluidSpread);
-          m_blockGenConfig.aquiferLavaNoiseIdx = cache2dResult.getNoiseOffset(IRType::LavaNoise);
+          const auto &irSet = m_cacheAnalyzer->getIRSet();
+          const generator::DensityIR *barrierIR = irSet.get(IRType::BarrierNoise);
+          uint32_t barrierNoiseOffset = cache2dResult.getNoiseOffset(IRType::BarrierNoise);
 
-          GPU_LOG_INFO("[SectionGpuExecutor] Aquifer noise indices (direct compute):");
-          GPU_LOG_INFO("  barrier: %u, floodedness: %u, spread: %u, lava: %u",
-                       m_blockGenConfig.aquiferBarrierNoiseIdx,
-                       m_blockGenConfig.aquiferFloodednessNoiseIdx,
-                       m_blockGenConfig.aquiferSpreadNoiseIdx,
-                       m_blockGenConfig.aquiferLavaNoiseIdx);
+          if (barrierIR && !barrierIR->nodes.empty())
+          {
+            DensityIRCompiler barrierCompiler;
+            IRCompileResult barrierResult = barrierCompiler.compileDensityFunctionBody(*barrierIR, barrierNoiseOffset);
+
+            if (barrierResult.success)
+            {
+              // 重命名: computeDensity -> computeBarrierNoise
+              std::string code = barrierResult.glslCode;
+              size_t pos = code.find("float computeDensity(");
+              if (pos != std::string::npos)
+              {
+                code.replace(pos, 21, "float computeBarrierNoise(");
+              }
+              m_blockGenConfig.compiledBarrierNoiseIR = code;
+
+              GPU_LOG_INFO("[SectionGpuExecutor] Compiled BarrierNoise IR for Phase 3: %u nodes, offset=%u",
+                           barrierResult.nodeCount, barrierNoiseOffset);
+            }
+            else
+            {
+              GPU_LOG_ERROR("[SectionGpuExecutor] Failed to compile BarrierNoise IR: %s",
+                            barrierResult.errorMessage.c_str());
+              return GpuResult::ErrorShaderCompileFailed;
+            }
+          }
+          else
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] BarrierNoise IR not available from analyzer");
+            return GpuResult::ErrorInvalidParameter;
+          }
         }
 
-        // --- OreVein 噪聲索引 ---
-        // 直接使用 NoiseData 中的偏移量 (不使用 Interpolated Cache)
+        // --- OreVein 配置 ---
+        // veinToggle 和 veinRidged 使用 Phase 2 多通道輸出
+        // Phase 2 已計算完整 IR 樹 (per-block 精度)
+        // Phase 3 直接讀取 per-block 值
+        // veinGap 直接計算
         if (m_config.enableOreVein)
         {
-          m_blockGenConfig.veinToggleNoiseIdx = cache2dResult.getNoiseOffset(IRType::VeinToggle);
-          m_blockGenConfig.veinRidgedNoiseIdx = cache2dResult.getNoiseOffset(IRType::VeinRidged);
+          // 啟用 Phase 2 多通道輸出模式
+          m_blockGenConfig.usePhase2VeinChannels = (m_densityOutputChannelCount >= 3);
+          m_blockGenConfig.densityChannelCount = m_densityOutputChannelCount;
+
+          // veinGap 直接計算
           m_blockGenConfig.veinGapNoiseIdx = cache2dResult.getNoiseOffset(IRType::VeinGap);
 
-          GPU_LOG_INFO("[SectionGpuExecutor] OreVein noise indices (direct compute):");
-          GPU_LOG_INFO("  veinToggle: %u, veinRidged: %u, veinGap: %u",
-                       m_blockGenConfig.veinToggleNoiseIdx,
-                       m_blockGenConfig.veinRidgedNoiseIdx,
-                       m_blockGenConfig.veinGapNoiseIdx);
+          GPU_LOG_INFO("[SectionGpuExecutor] OreVein config:");
+          GPU_LOG_INFO("  usePhase2VeinChannels: %s (channelCount=%u)",
+                       m_blockGenConfig.usePhase2VeinChannels ? "true" : "false",
+                       m_blockGenConfig.densityChannelCount);
+          GPU_LOG_INFO("  veinGap: noiseIdx=%u (direct compute)", m_blockGenConfig.veinGapNoiseIdx);
         }
 
-        // --- Interpolated Cache 布局参数 ---
-        // 用于主密度函数的插值（不用于 Aquifer/OreVein）
-        m_blockGenConfig.interpSliceSize = m_interpCacheInfo.sliceSize;
-        m_blockGenConfig.interpTotalCorners = m_interpCacheInfo.floatsPerNode;
-        m_blockGenConfig.interpActiveCellCountY = m_interpCacheInfo.activeCellCountY;
-        m_blockGenConfig.interpMinCellY = m_interpCacheInfo.minCellY;
-        m_blockGenConfig.interpNodeCount = m_interpCacheInfo.interpNodeCount;
-        m_blockGenConfig.interpTotalSlices = m_interpCacheInfo.totalSlices;
-        GPU_LOG_INFO("[SectionGpuExecutor] Interp layout: sliceSize=%u, totalCorners=%u, activeCellY=%u, minCellY=%u, nodeCount=%u, totalSlices=%u",
-                     m_blockGenConfig.interpSliceSize, m_blockGenConfig.interpTotalCorners,
-                     m_blockGenConfig.interpActiveCellCountY, m_blockGenConfig.interpMinCellY,
-                     m_blockGenConfig.interpNodeCount, m_blockGenConfig.interpTotalSlices);
+        // Note: Interpolated Cache 布局参数已移除
+        // 當前架構中 Phase 3 不再使用 Phase 1 的 Interpolated Cache:
+        // - Density 從 Phase 2 SSBO 讀取
+        // - veinToggle/veinRidged 從 Phase 2 多通道輸出讀取
+        // - BarrierNoise 由 IR 編譯生成
+        // - 其他 Aquifer 噪聲已在 Phase 2.5 計算並存入 AquiferGridPoint
       }
       else
       {
@@ -3145,7 +3284,6 @@ namespace crust
       // 更新方块 ID 配置
       m_blockIds.seaLevel = m_config.seaLevel;
       m_blockIds.lavaLevel = m_config.lavaLevel;
-      m_blockIds.deepslateY = m_config.deepslateY;
       m_blockIds.minWorldY = m_config.minWorldY;
       m_blockIds.worldSeed = m_config.worldSeed;
 
@@ -3256,8 +3394,8 @@ namespace crust
       // binding 1: DensityBuffer (Phase 2 输出的 density 数据)
       // binding 2: BlockOutputBuffer (输出)
       // binding 3: RegionPool SSBO (Cache2D 数据)
-      // binding 4: Interpolated Cache SSBO (Phase 1 角点缓存)
-      // binding 5: CacheAllInCell SSBO (可选)
+      // binding 4: (已移除 - Interpolated Cache)
+      // binding 5: (已移除 - CacheAllInCell)
       // binding 6: TaskBuffer SSBO (扁平化任務列表)
       // binding 7: PrefixSumBuffer SSBO (方塊數量前綴和)
       // binding 8: AquiferGridBuffer SSBO (Phase 2.5 Aquifer Grid)
@@ -3272,9 +3410,9 @@ namespace crust
           {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
           // binding 3: RegionPool SSBO
           {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-          // binding 4: Interpolated Cache SSBO
+          // binding 4: (已移除 - Interpolated Cache SSBO)
           {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-          // binding 5: CacheAllInCell SSBO (預留)
+          // binding 5: (已移除 - CacheAllInCell SSBO)
           {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
           // binding 6: TaskBuffer SSBO (扁平化任務)
           {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
@@ -3476,8 +3614,8 @@ namespace crust
       // binding 1: DensityBuffer
       // binding 2: BlockOutputBuffer
       // binding 3: RegionPool SSBO
-      // binding 4: Interpolated Cache SSBO
-      // binding 5: CacheAllInCell SSBO
+      // binding 4: (已移除 - Interpolated Cache SSBO)
+      // binding 5: (已移除 - CacheAllInCell SSBO)
       // binding 8: AquiferGridBuffer SSBO (Phase 2.5)
 
       std::vector<VkWriteDescriptorSet> writes;
@@ -3542,41 +3680,12 @@ namespace crust
         }
       }
 
-      // binding 4: Interpolated Cache SSBO (Phase 1 角点缓存)
-      if (m_interpCacheSSBO.isValid())
-      {
-        bufferInfos.push_back({m_interpCacheSSBO.buffer, 0, m_interpCacheSSBO.size});
-        VkWriteDescriptorSet write = {};
-        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstSet = m_phase3Descriptor;
-        write.dstBinding = 4;
-        write.descriptorCount = 1;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        write.pBufferInfo = &bufferInfos.back();
-        writes.push_back(write);
-      }
-      else
-      {
-        GPU_LOG_DEBUG("[SectionGpuExecutor] Interpolated Cache SSBO not available (may not be needed)");
-      }
-
-      // binding 5: CacheAllInCell SSBO (可选)
-      if (m_cacheAllInCellSSBO.isValid())
-      {
-        bufferInfos.push_back({m_cacheAllInCellSSBO.buffer, 0, m_cacheAllInCellSSBO.size});
-        VkWriteDescriptorSet write = {};
-        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstSet = m_phase3Descriptor;
-        write.dstBinding = 5;
-        write.descriptorCount = 1;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        write.pBufferInfo = &bufferInfos.back();
-        writes.push_back(write);
-      }
-      else
-      {
-        GPU_LOG_DEBUG("[SectionGpuExecutor] CacheAllInCell SSBO not available (may not be needed)");
-      }
+      // Note: binding 4 (Interpolated Cache) 和 binding 5 (CacheAllInCell) 已移除
+      // 當前架構中 Phase 3 不再使用 Phase 1 的 Interpolated Cache:
+      // - Density 從 Phase 2 SSBO (binding 1) 讀取
+      // - veinToggle/veinRidged 從 Phase 2 多通道輸出讀取
+      // - Aquifer 噪聲直接計算
+      // 保留 binding 4/5 的描述符佈局定義以維持向後兼容性，但不再綁定實際緩衝區
 
       // binding 6: TaskBuffer SSBO (扁平化任務)
       if (m_phase3TaskSSBO.isValid())
@@ -3662,9 +3771,7 @@ namespace crust
                    blockSsboSize / 1024, m_blockGenConfig.maxSections);
       GPU_LOG_INFO("  - Task SSBO: {} KB, PrefixSum SSBO: {} KB",
                    m_phase3TaskSSBO.size / 1024, m_phase3PrefixSumSSBO.size / 1024);
-      GPU_LOG_INFO("  - Interpolated Cache: {}, CacheAllInCell: {}",
-                   m_interpCacheSSBO.isValid() ? "available" : "not available",
-                   m_cacheAllInCellSSBO.isValid() ? "available" : "not available");
+      // Note: Interpolated Cache 和 CacheAllInCell 已不再使用
 
       return GpuResult::Success;
     }

@@ -148,15 +148,8 @@ namespace crust
       /// 岩浆层 Y 坐标
       int32_t lavaLevel = -54;
 
-      /// 深板岩 Y 阈值
-      int32_t deepslateY = 0;
-
       /// 世界种子 (用于 OreVein 随机)
       uint32_t worldSeed = 0;
-
-      /// 调试模式: 0=正常, 1=密度调试 (直接把密度值映射为 block ID)
-      /// 用于诊断 Phase 3 读取密度数据是否正确
-      uint32_t debugDensityMode = 0;
     };
 
     // ============================================================================
@@ -170,6 +163,19 @@ namespace crust
      * 包含:
      * - Section 基本信息
      * - Region Pool 槽位 (Aquifer 邻居查询)
+     *
+     * 3×2 Region 动态布局 (基于 zOffsetBase):
+     *
+     * 当 zOffsetBase = -1 (localZ < 2):
+     *   [0] [1] [2]    (rX-1,rZ-1) (rX,rZ-1) (rX+1,rZ-1)
+     *   [3] [4] [5]    (rX-1,rZ)   (rX,rZ)   (rX+1,rZ)    ← 当前 Region 在 [4]
+     *
+     * 当 zOffsetBase = 0 (localZ >= 2):
+     *   [0] [1] [2]    (rX-1,rZ)   (rX,rZ)   (rX+1,rZ)    ← 当前 Region 在 [1]
+     *   [3] [4] [5]    (rX-1,rZ+1) (rX,rZ+1) (rX+1,rZ+1)
+     *
+     * Phase 3 (Block Generator) 需要右下 2×2
+     * Phase 2.5 (Aquifer Grid) 使用全部 6 個動態選擇的 Slot
      */
     struct alignas(16) SectionGenParamsUBO
     {
@@ -188,30 +194,35 @@ namespace crust
       int32_t maxWorldY;      // 世界最大 Y
 
       // ========================================================================
-      // Region Pool 参数 (Aquifer 邻居查询) (48 bytes)
+      // Region Pool 参数 (Aquifer 邻居查询) (80 bytes)
       // ========================================================================
 
       int32_t currentChunkX; // 当前 Section 所属 Chunk X
       int32_t currentChunkZ; // 当前 Section 所属 Chunk Z
+      int32_t zOffsetBase;   // Z 方向偏移基准 (-1 或 0)
       uint32_t sectionIndex; // 批处理中的 Section 索引
-      uint32_t _pad0;        // 对齐
 
-      // 4 个 Region Slot 索引 (布局: [rX-1,rZ-1], [rX,rZ-1], [rX-1,rZ], [rX,rZ])
+      // 6 个 Region Slot 索引 + 2 padding (2 × ivec4 = 32 bytes)
+      // 布局基于 zOffsetBase 动态选择:
+      //   当 zOffsetBase=-1: [rX-1,rZ-1], [rX,rZ-1], [rX+1,rZ-1], [rX-1,rZ], [rX,rZ], [rX+1,rZ]
+      //   当 zOffsetBase=0:  [rX-1,rZ], [rX,rZ], [rX+1,rZ], [rX-1,rZ+1], [rX,rZ+1], [rX+1,rZ+1]
       // -1 = 不需要此 Region
-      int32_t regionSlots[4];
+      int32_t regionSlots[8];
 
-      // 4 个 Region 基准 Chunk 坐标 (X 和 Z 交替)
-      // 用于 Shader 计算 Chunk local 索引
-      int32_t regionBaseChunks[8]; // [baseX0, baseZ0, baseX1, baseZ1, ...]
+      // 6 个 Region 基准 Chunk 坐标 + padding (4 × ivec4 = 64 bytes)
+      // (X 和 Z 交替) 用于 Shader 计算 Chunk local 索引
+      int32_t regionBaseChunks[16]; // [baseX0, baseZ0, baseX1, baseZ1, ...]
     };
 
     // ============================================================================
-    // Phase 1 Interp 調試輸出布局
+    // Phase 1 Interp 調試輸出布局 (Legacy - 當前架構中 Phase 3 不再使用)
     // ============================================================================
+    // Note: Phase 3 現在從 Phase 2 多通道輸出讀取 Density/veinToggle/veinRidged。
+    // InterpCacheInfo 保留供調試 Phase 1 輸出使用。
 
     /**
      * @struct InterpCacheInfo
-     * @brief Phase 1 Interp 緩存的元數據信息
+     * @brief Phase 1 Interp 緩存的元數據信息 (Legacy)
      *
      * 用於正確解析從 GPU 讀回的 InterpCache 數據。
      * 布局: [node][column][sliceX][z][y] -> float
@@ -543,12 +554,11 @@ namespace crust
       /**
        * 读回 Phase 2 Density 輸出数据 (用于调试)
        *
-       * 每个 Section 的 Density 采样点数量取决于采样精度配置。
-       * 默认 4x8x4 配置: 5x3x5 = 75 个采样点
+       * Phase 2 對每個方塊位置 (4096 per section) 求值。
        *
        * @param sectionCount 要读取的 Section 数量
        * @param outDensity 输出缓冲区，大小为 sectionCount * samplesPerSection
-       * @param samplesPerSection 每个 Section 的采样点数量 (默认 75)
+       * @param samplesPerSection 每个 Section 的采样点数量 (4096)
        * @return GpuResult 成功或错误码
        */
       GpuResult readbackDensityResults(
@@ -557,7 +567,45 @@ namespace crust
           size_t samplesPerSection = 75);
 
       /**
+       * 多通道密度輸出信息結構體
+       */
+      struct DensityChannelInfo
+      {
+        uint32_t channelCount;      // 通道數 (1 或 3)
+        uint32_t samplesPerSection; // 每個 Section 的採樣點數
+        size_t channelStride;       // 每個通道的 float 數量 (samplesPerSection * maxSections)
+        size_t totalFloats;         // SSBO 總 float 數量
+      };
+
+      /**
+       * [DEBUG] 獲取密度輸出 SSBO 的多通道信息
+       *
+       * @return DensityChannelInfo 結構，包含通道數和佈局信息
+       */
+      DensityChannelInfo getDensityChannelInfo() const;
+
+      /**
+       * [DEBUG] 读回 Phase 2 所有通道的輸出数据 (density + veinToggle + veinRidged)
+       *
+       * SSBO 佈局: [density_ch0...][veinToggle_ch1...][veinRidged_ch2...]
+       * 每個通道大小 = samplesPerSection × maxSections
+       *
+       * @param sectionCount 要读取的 Section 数量
+       * @param outData 输出缓冲区，大小为 channelCount * sectionCount * samplesPerSection
+       * @param samplesPerSection 每个 Section 的采样点数量 (默认 75)
+       * @return GpuResult 成功或错误码
+       */
+      GpuResult readbackDensityAllChannels(
+          size_t sectionCount,
+          float *outData,
+          size_t samplesPerSection = 75);
+
+      /**
        * [DEBUG] 读回 Phase 1 Interp 输出数据 (Interpolated Cache)
+       *
+       * Note: 當前架構中 Phase 3 不再使用 Phase 1 的 Interpolated Cache。
+       * Density、veinToggle、veinRidged 均從 Phase 2 多通道輸出讀取。
+       * 此函數保留供調試用途。
        *
        * @param outData 输出缓冲区
        * @param maxFloats 最大读取的 float 数量
@@ -567,6 +615,9 @@ namespace crust
 
       /**
        * [DEBUG] 獲取 InterpCache 的元數據信息
+       *
+       * Note: 當前架構中 Phase 3 不再使用 Phase 1 的 Interpolated Cache。
+       * 此函數保留供調試用途。
        *
        * 返回布局信息，用於正確解析 debugReadbackInterpCache 返回的數據。
        *
@@ -733,9 +784,12 @@ namespace crust
       VkDescriptorSet m_phase2Descriptor = VK_NULL_HANDLE;
 
       /// Phase 2 Density 输出 SSBO (供 Phase 3 读取)
-      /// 布局: [sectionIdx * totalSamplePoints + samplePointIdx] = float density
-      /// totalSamplePoints = pointsX * pointsY * pointsZ (默认 5*3*5 = 75)
+      /// 布局: [sectionIdx * 4096 + blockIdx] = float density (per-block)
+      /// 多通道布局: [density...][veinToggle...][veinRidged...] (如果啟用)
       GpuBuffer m_densityOutputSSBO;
+
+      /// Density 輸出 SSBO 的通道數 (1=只有 density, 3=density+veinToggle+veinRidged)
+      uint32_t m_densityOutputChannelCount = 1;
 
       // ========================================================================
       // 3D 缓存资源 (Interpolated / CacheAllInCell) - 扁平化架构

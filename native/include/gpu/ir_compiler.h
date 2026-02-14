@@ -169,6 +169,13 @@ namespace crust
       bool enableOreVeinNoiseOutput = true; // 是否输出 OreVein 噪声 (用于 Phase 3)
       uint32_t aquiferNoiseBinding = 10;    // Aquifer 噪声 SSBO binding (set = 0)
       uint32_t oreVeinNoiseBinding = 11;    // OreVein 噪声 SSBO binding (set = 0)
+
+      // === Phase 2 多通道輸出配置 (veinToggle/veinRidged) ===
+      // 當啟用時，Phase 2 會同時輸出 density, veinToggle, veinRidged 三個 per-block 通道
+      // Phase 3 直接讀取 per-block 值
+      bool enableVeinOutputChannels = false;              // 是否啟用 vein 多通道輸出
+      const generator::DensityIR *veinToggleIR = nullptr; // veinToggle IR (IRType::VeinToggle)
+      const generator::DensityIR *veinRidgedIR = nullptr; // veinRidged IR (IRType::VeinRidged)
     };
 
     // ============================================================================

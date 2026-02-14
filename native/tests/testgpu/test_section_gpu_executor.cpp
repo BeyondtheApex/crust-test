@@ -28,6 +28,7 @@
 #include "gpu/SectionBatchQueue.h"
 #include "gpu/VerticalExistenceGpuExecutor.h"
 #include "gpu/GpuRegionCache2DPool.h"
+#include "gpu/SectionSchedulingHelper.h" // For computeRequiredRegions
 #include "gpu/ir_compiler.h"
 #include "gpu/IRCacheAnalyzer.h"
 #include "gpu/block_generator_glsl.h"
@@ -105,10 +106,10 @@ namespace crust
         int centerZ = 0;
         int radius = 0;
         int chunkCount = 0;
-        std::vector<std::pair<int, int>> chunks; // (x, z) pairs
-        BlockStateIdMap blockIds;                // 从 blockStateRegistry.json 加载
-        PositionalRandomSeeds aquiferSeeds;      // Aquifer 隨機種子
-        PositionalRandomSeeds oreSeeds;          // OreVein 隨機種子
+        // 不再解析 chunks 列表，統一使用 center/radius 正方形區域生成
+        BlockStateIdMap blockIds;           // 从 blockStateRegistry.json 加载
+        PositionalRandomSeeds aquiferSeeds; // Aquifer 隨機種子
+        PositionalRandomSeeds oreSeeds;     // OreVein 隨機種子
       };
 
       /**
@@ -277,7 +278,8 @@ namespace crust
 
       /**
        * @brief 簡單 JSON 解析 (metadata.json)
-       * 僅解析需要的字段：seed, centerX, centerZ, radius, chunks
+       * 解析字段：seed, centerX, centerZ, radius
+       * 區塊列表由 center/radius 動態生成（正方形區域，與 Java 一致）
        */
       BenchmarkConfig loadBenchmarkConfig(const std::string &benchmarkDir)
       {
@@ -353,58 +355,7 @@ namespace crust
         config.radius = parseInt("radius");
         config.chunkCount = parseInt("chunkCount");
 
-        // 解析 chunks 數組
-        size_t chunksPos = content.find("\"chunks\":");
-        if (chunksPos != std::string::npos)
-        {
-          size_t arrayStart = content.find('[', chunksPos);
-          size_t arrayEnd = content.find(']', arrayStart);
-          if (arrayStart != std::string::npos && arrayEnd != std::string::npos)
-          {
-            std::string chunksStr = content.substr(arrayStart + 1, arrayEnd - arrayStart - 1);
-
-            // 解析每個 chunk 對象
-            size_t objStart = 0;
-            while ((objStart = chunksStr.find('{', objStart)) != std::string::npos)
-            {
-              size_t objEnd = chunksStr.find('}', objStart);
-              if (objEnd == std::string::npos)
-                break;
-
-              std::string chunkObj = chunksStr.substr(objStart, objEnd - objStart + 1);
-
-              // 解析 x 和 z
-              int x = 0, z = 0;
-              size_t xPos = chunkObj.find("\"x\":");
-              size_t zPos = chunkObj.find("\"z\":");
-
-              if (xPos != std::string::npos)
-              {
-                size_t valStart = xPos + 4;
-                while (valStart < chunkObj.size() && (chunkObj[valStart] == ' ' || chunkObj[valStart] == '\t'))
-                  valStart++;
-                size_t valEnd = valStart;
-                while (valEnd < chunkObj.size() && (std::isdigit(chunkObj[valEnd]) || chunkObj[valEnd] == '-'))
-                  valEnd++;
-                x = std::stoi(chunkObj.substr(valStart, valEnd - valStart));
-              }
-
-              if (zPos != std::string::npos)
-              {
-                size_t valStart = zPos + 4;
-                while (valStart < chunkObj.size() && (chunkObj[valStart] == ' ' || chunkObj[valStart] == '\t'))
-                  valStart++;
-                size_t valEnd = valStart;
-                while (valEnd < chunkObj.size() && (std::isdigit(chunkObj[valEnd]) || chunkObj[valEnd] == '-'))
-                  valEnd++;
-                z = std::stoi(chunkObj.substr(valStart, valEnd - valStart));
-              }
-
-              config.chunks.push_back({x, z});
-              objStart = objEnd + 1;
-            }
-          }
-        }
+        // 不再解析 chunks 數組 - 統一使用 center/radius 正方形區域生成
 
         // 加載 blockStateRegistry.json
         std::string registryPath = benchmarkDir + "/ir/blockStateRegistry.json";
@@ -438,7 +389,6 @@ namespace crust
 
           config.blockIds.air = parseBlockId("air");
           config.blockIds.stone = parseBlockId("stone");
-          config.blockIds.deepslate = parseBlockId("deepslate");
           config.blockIds.bedrock = parseBlockId("bedrock");
           config.blockIds.water = parseBlockId("water");
           config.blockIds.lava = parseBlockId("lava");
@@ -629,7 +579,9 @@ namespace crust
             testLog->logf("  Seed: %lld", benchmarkConfig.seed);
             testLog->logf("  Center: (%d, %d), Radius: %d",
                           benchmarkConfig.centerX, benchmarkConfig.centerZ, benchmarkConfig.radius);
-            testLog->logf("  Chunks: %d", benchmarkConfig.chunkCount);
+            testLog->logf("  ChunkCount (from metadata): %d", benchmarkConfig.chunkCount);
+            int expectedChunks = (2 * benchmarkConfig.radius + 1) * (2 * benchmarkConfig.radius + 1);
+            testLog->logf("  Expected chunks (square region): %d", expectedChunks);
           }
 
           // 如果沒有 benchmark，查找默認 ir_export 目录
@@ -1097,6 +1049,100 @@ namespace crust
 
           testLog->logf("Exported Aquifer Grid results: %s, %s", txtPath.c_str(), binPath.c_str());
         }
+
+        /**
+         * @brief 導出 GPU Aquifer Grid 結果為 CSV 格式 (與原版 aquifer_results 相同格式)
+         *
+         * 這個函數將 GPU 計算的 Aquifer Grid 結果按 Chunk 分組，
+         * 導出為與原版 Minecraft 相同格式的 CSV 文件，便於對比驗證。
+         *
+         * 原版 CSV 格式: gridX,gridY,gridZ,centerX,centerY,centerZ,fluidLevel,fluidType
+         *
+         * @param aquiferData Aquifer 網格點數據 (GPU readback)
+         * @param tasks 任務列表
+         * @param prefixSum 前綴和數組
+         * @param columnInfos ColumnInfo 列表
+         * @param csvOutputDir CSV 輸出目錄
+         */
+        void exportAquiferGridAsCSV(
+            const std::vector<AquiferGridPoint> &aquiferData,
+            const std::vector<AquiferGridTask> &tasks,
+            const std::vector<uint32_t> &prefixSum,
+            const std::vector<ColumnInfo> &columnInfos,
+            const std::string &csvOutputDir)
+        {
+          // 創建輸出目錄 (如果不存在)
+          std::filesystem::create_directories(csvOutputDir);
+
+          testLog->logf("Exporting Aquifer Grid as CSV to: %s", csvOutputDir.c_str());
+
+          // 按 Chunk 分組數據 - 使用 map<(chunkX, chunkZ), vector<AquiferGridPoint>>
+          std::map<std::pair<int32_t, int32_t>, std::vector<AquiferGridPoint>> chunkData;
+
+          for (size_t taskIdx = 0; taskIdx < tasks.size(); taskIdx++)
+          {
+            const auto &task = tasks[taskIdx];
+            uint32_t startOffset = prefixSum[taskIdx];
+            uint32_t endOffset = prefixSum[taskIdx + 1];
+            uint32_t pointCount = endOffset - startOffset;
+
+            if (pointCount == 0)
+              continue;
+
+            // 從 ColumnInfo 獲取 chunk 坐標
+            const auto &colInfo = columnInfos[task.columnIdx];
+            int32_t chunkX = colInfo.regionParams.currentChunkX;
+            int32_t chunkZ = colInfo.regionParams.currentChunkZ;
+
+            auto key = std::make_pair(chunkX, chunkZ);
+
+            // 收集該 Chunk 的所有網格點
+            for (uint32_t i = 0; i < pointCount && (startOffset + i) < aquiferData.size(); i++)
+            {
+              chunkData[key].push_back(aquiferData[startOffset + i]);
+            }
+          }
+
+          // 為每個 Chunk 生成 CSV 文件
+          size_t fileCount = 0;
+          for (const auto &[coord, points] : chunkData)
+          {
+            int32_t chunkX = coord.first;
+            int32_t chunkZ = coord.second;
+
+            std::string csvPath = csvOutputDir + "/chunk_" +
+                                  std::to_string(chunkX) + "_" +
+                                  std::to_string(chunkZ) + ".csv";
+
+            std::ofstream csvFile(csvPath);
+            // 與原版相同的 CSV 標頭
+            csvFile << "gridX,gridY,gridZ,centerX,centerY,centerZ,fluidLevel,fluidType\n";
+
+            // 按 gridX, gridY, gridZ 排序 (與原版輸出順序一致)
+            std::vector<AquiferGridPoint> sortedPoints = points;
+            std::sort(sortedPoints.begin(), sortedPoints.end(),
+                      [](const AquiferGridPoint &a, const AquiferGridPoint &b)
+                      {
+                        if (a.gridX != b.gridX)
+                          return a.gridX < b.gridX;
+                        if (a.gridY != b.gridY)
+                          return a.gridY < b.gridY;
+                        return a.gridZ < b.gridZ;
+                      });
+
+            for (const auto &pt : sortedPoints)
+            {
+              csvFile << pt.gridX << "," << pt.gridY << "," << pt.gridZ << ","
+                      << pt.centerX << "," << pt.centerY << "," << pt.centerZ << ","
+                      << pt.fluidLevel << "," << pt.fluidType << "\n";
+            }
+
+            csvFile.close();
+            fileCount++;
+          }
+
+          testLog->logf("Exported %zu Chunk CSV files to %s", fileCount, csvOutputDir.c_str());
+        }
 #endif // CRUST_GPU_DEBUG_READBACK
 
         /**
@@ -1126,8 +1172,8 @@ namespace crust
           txtFile << "Base Y: " << baseY << std::endl;
           txtFile << std::endl;
 
-          // 假設默認的采样精度是 5x3x5
-          uint32_t pointsX = 5, pointsY = 3, pointsZ = 5;
+          // Per-block 佈局: X-Z-Y 順序, idx = localX + localZ*16 + localY*256
+          uint32_t blockDimX = 16, blockDimY = 16, blockDimZ = 16;
 
           for (size_t secIdx = 0; secIdx < sectionCount; secIdx++)
           {
@@ -1157,17 +1203,17 @@ namespace crust
             txtFile << "  Min: " << minVal << ", Max: " << maxVal << ", Avg: " << avg << std::endl;
             txtFile << "  Positive (solid): " << positiveCount << ", Negative (air): " << negativeCount << std::endl;
 
-            // 輸出完整的采样点數據 (按 Z-Y-X 順序)
-            txtFile << "  Sample grid (Z × Y × X = " << pointsZ << " × " << pointsY << " × " << pointsX << "):" << std::endl;
-            for (uint32_t z = 0; z < pointsZ; z++)
+            // 輸出 per-block 數據 (按 X-Z-Y 順序: idx = localX + localZ*16 + localY*256)
+            txtFile << "  Block grid (Y × Z × X = " << blockDimY << " × " << blockDimZ << " × " << blockDimX << "):" << std::endl;
+            for (uint32_t y = 0; y < blockDimY; y++)
             {
-              txtFile << "    Z=" << z << ":" << std::endl;
-              for (uint32_t y = 0; y < pointsY; y++)
+              txtFile << "    Y=" << y << ":" << std::endl;
+              for (uint32_t z = 0; z < blockDimZ; z++)
               {
-                txtFile << "      Y=" << y << ": ";
-                for (uint32_t x = 0; x < pointsX; x++)
+                txtFile << "      Z=" << z << ": ";
+                for (uint32_t x = 0; x < blockDimX; x++)
                 {
-                  uint32_t idx = z * pointsY * pointsX + y * pointsX + x;
+                  uint32_t idx = x + z * 16 + y * 256;
                   if (idx < samplesPerSection)
                   {
                     char buf[16];
@@ -2127,31 +2173,64 @@ namespace crust
           GTEST_SKIP() << "Executor initialization failed";
         }
 
-        // 暂时禁用 VE 阶段以诊断内存问题
         // 启用 VE 阶段，填充 Cache2D 数据 (在 initialize 之后)
+        // 使用 SectionSchedulingHelper 计算 Chunk (0,0) 所需的所有 Region
         if (regionPool.isInitialized())
         {
-          veSlot = setupVEStage(regionPool, 0, 0); // Chunk (0, 0)
-          if (veSlot != REGION_INVALID_SLOT)
+          // 使用调度器计算 Chunk (0,0) 的 Region 依赖
+          SectionRegionDependency dep = SectionSchedulingHelper::computeDependency(
+              0, 0, 4, // chunkX, chunkZ, sectionY
+              &regionPool);
+
+          // 收集缺失的 Region
+          std::vector<RegionPos> missingRegions;
+          for (uint32_t i = 0; i < dep.regionCount; i++)
           {
-            testLog->logf("VE stage completed, slot=%u", veSlot);
+            if (dep.regionSlots[i] == REGION_INVALID_SLOT)
+            {
+              missingRegions.push_back(dep.requiredRegions[i]);
+            }
           }
-          else
+          testLog->logf("Need to initialize %zu regions for Chunk (0,0)", missingRegions.size());
+
+          // 为每个缺失的 Region 执行 VE 阶段
+          int successCount = 0;
+          for (const RegionPos &rp : missingRegions)
           {
-            testLog->log("Warning: VE stage failed, continuing without VE data");
+            // 计算 Region 中任意一个 Chunk 坐标
+            int chunkX = rp.x * 4; // Region size = 4
+            int chunkZ = rp.z * 4;
+            uint32_t slot = setupVEStage(regionPool, chunkX, chunkZ);
+            if (slot != REGION_INVALID_SLOT)
+            {
+              testLog->logf("VE stage completed for region (%d, %d), slot=%u", rp.x, rp.z, slot);
+              successCount++;
+              if (rp.x == 0 && rp.z == 0)
+              {
+                veSlot = slot; // 保存中心 Region 的 slot
+              }
+            }
+            else
+            {
+              testLog->logf("Warning: VE stage failed for region (%d, %d)", rp.x, rp.z);
+            }
           }
+          testLog->logf("Initialized %d/%zu regions for Aquifer Grid", successCount, missingRegions.size());
+
+          // 重新检查依赖是否全部就绪
+          std::vector<SectionRegionDependency> deps = {dep};
+          bool allReady = SectionSchedulingHelper::checkAndFillSlots(deps, &regionPool);
+          testLog->logf("All regions ready: %s", allReady ? "YES" : "NO");
         }
         // 设置 Block IDs 并启用 Block Generation
         BlockGenBlockIds blockIds;
         blockIds.air = 0;
         blockIds.stone = 1;
-        blockIds.deepslate = 2;
-        blockIds.bedrock = 3;
-        blockIds.water = 4;
-        blockIds.lava = 5;
+        blockIds.bedrock = 2;
+        blockIds.water = 3;
+        blockIds.lava = 4;
         blockIds.seaLevel = 63;
         blockIds.lavaLevel = -54;
-        blockIds.deepslateY = 0;
         blockIds.minWorldY = -64;
         blockIds.worldSeed = 12345;
 
@@ -2209,7 +2288,7 @@ namespace crust
         // 導出 Phase 2 Density 結果 (用於調試)
         // ========================================================================
         {
-          constexpr size_t SAMPLES_PER_SECTION = 75; // 5x3x5 = 75 (默認采样精度)
+          constexpr size_t SAMPLES_PER_SECTION = 4096; // 16×16×16 per-block evaluation
           std::vector<float> densityData(SAMPLES_PER_SECTION);
           GpuResult densityResult = executor.readbackDensityResults(1, densityData.data(), SAMPLES_PER_SECTION);
           if (densityResult == GpuResult::Success)
@@ -2460,13 +2539,11 @@ namespace crust
         BlockGenBlockIds blockIds;
         blockIds.air = 0;
         blockIds.stone = 1;
-        blockIds.deepslate = 2;
-        blockIds.bedrock = 3;
-        blockIds.water = 4;
-        blockIds.lava = 5;
+        blockIds.bedrock = 2;
+        blockIds.water = 3;
+        blockIds.lava = 4;
         blockIds.seaLevel = 63;
         blockIds.lavaLevel = -54;
-        blockIds.deepslateY = 0;
         blockIds.minWorldY = -64;
         blockIds.worldSeed = 12345;
 
@@ -2564,7 +2641,7 @@ namespace crust
         // ========================================================================
         // 测试参数
         // ========================================================================
-        constexpr int CHUNK_RADIUS = 128;                          // 区块半径
+        constexpr int CHUNK_RADIUS = 32;                          // 区块半径
         constexpr int REGION_POOL_CAPACITY = 256;                 // Region Pool 容量
         constexpr int VE_BATCH_SIZE = 16;                         // VE 批量大小
         constexpr int SECTION_BATCH_SIZE = 64;                    // Section 批量大小 (受限于 SECTION_BATCH_MAX)
@@ -2709,8 +2786,6 @@ namespace crust
         testLog->logf("[DEBUG] config.enableBiomeOutput = %s (entries=%zu)",
                       config.enableBiomeOutput ? "true" : "false",
                       densityIR->biomeSearchTree.entries.size());
-        // 调试模式: 0=正常, 1=密度调试, 2=worldY, 3=skipSamplingY(raw), 4=worldY>skipY, 5=aquiferResult
-        config.debugDensityMode = 0; // 正常模式
         config.customCache2dCount = cache2dCount;
         config.interpolatedNodeCount = interpCount;
         config.cacheAllInCellNodeCount = cacheAllCount;
@@ -2753,7 +2828,6 @@ namespace crust
           // 使用從 blockStateRegistry.json 載入的真實 BlockState ID
           blockIds.air = benchmarkConfig.blockIds.air;
           blockIds.stone = benchmarkConfig.blockIds.stone;
-          blockIds.deepslate = benchmarkConfig.blockIds.deepslate;
           blockIds.bedrock = benchmarkConfig.blockIds.bedrock;
           blockIds.water = benchmarkConfig.blockIds.water;
           blockIds.lava = benchmarkConfig.blockIds.lava;
@@ -2764,8 +2838,8 @@ namespace crust
           blockIds.rawIronBlock = benchmarkConfig.blockIds.rawIronBlock;
           blockIds.tuff = benchmarkConfig.blockIds.tuff;
           testLog->log("Using BlockState IDs from blockStateRegistry.json");
-          testLog->logf("  air=%u, stone=%u, deepslate=%u, bedrock=%u, water=%u, lava=%u",
-                        blockIds.air, blockIds.stone, blockIds.deepslate, blockIds.bedrock,
+          testLog->logf("  air=%u, stone=%u, bedrock=%u, water=%u, lava=%u",
+                        blockIds.air, blockIds.stone, blockIds.bedrock,
                         blockIds.water, blockIds.lava);
           testLog->logf("  copperOre=%u, rawCopperBlock=%u, granite=%u",
                         blockIds.copperOre, blockIds.rawCopperBlock, blockIds.granite);
@@ -2777,21 +2851,19 @@ namespace crust
           // 使用默認測試 ID
           blockIds.air = 0;
           blockIds.stone = 1;
-          blockIds.deepslate = 2;
-          blockIds.bedrock = 3;
-          blockIds.water = 4;
-          blockIds.lava = 5;
-          blockIds.copperOre = 6;
-          blockIds.rawCopperBlock = 7;
-          blockIds.granite = 8;
-          blockIds.deepslateIronOre = 9;
-          blockIds.rawIronBlock = 10;
-          blockIds.tuff = 11;
+          blockIds.bedrock = 2;
+          blockIds.water = 3;
+          blockIds.lava = 4;
+          blockIds.copperOre = 5;
+          blockIds.rawCopperBlock = 6;
+          blockIds.granite = 7;
+          blockIds.deepslateIronOre = 8;
+          blockIds.rawIronBlock = 9;
+          blockIds.tuff = 10;
           testLog->log("Using default test BlockState IDs (not loaded from registry)");
         }
         blockIds.seaLevel = 63;
         blockIds.lavaLevel = -54;
-        blockIds.deepslateY = 0;
         blockIds.minWorldY = -64;
         blockIds.worldSeed = worldSeed;
 
@@ -2843,10 +2915,10 @@ namespace crust
                       REGION_POOL_CAPACITY, VE_BATCH_SIZE, SECTION_BATCH_SIZE);
 
         // ========================================================================
-        // Step 3: 生成 Chunk 列表
+        // Step 3: 生成 Chunk 列表 (正方形區域，與 Java 統一)
         // ========================================================================
         testLog->log("");
-        testLog->log("[Step 3] Generating chunk list...");
+        testLog->log("[Step 3] Generating chunk list (square region, same as Java)...");
 
         struct ChunkPos
         {
@@ -2854,36 +2926,24 @@ namespace crust
         };
         std::vector<ChunkPos> allChunks;
 
-        if (useBenchmark && !benchmarkConfig.chunks.empty())
-        {
-          // 使用 benchmark metadata 中的 chunks
-          allChunks.reserve(benchmarkConfig.chunks.size());
-          for (const auto &[cx, cz] : benchmarkConfig.chunks)
-          {
-            allChunks.push_back({cx, cz});
-          }
-          testLog->logf("Loaded %zu chunks from benchmark metadata", allChunks.size());
-        }
-        else
-        {
-          // 使用圓形區域生成
-          allChunks.reserve(static_cast<size_t>(3.14159 * CHUNK_RADIUS * CHUNK_RADIUS));
+        // 統一使用正方形區域生成，與 Java BiomeNoiseBenchmark 相同的邏輯
+        const int32_t cx = useBenchmark ? benchmarkConfig.centerX : 0;
+        const int32_t cz = useBenchmark ? benchmarkConfig.centerZ : 0;
+        const int32_t actualRadius = useBenchmark && benchmarkConfig.radius > 0 ? benchmarkConfig.radius : CHUNK_RADIUS;
+        const int32_t sideLength = 2 * actualRadius + 1;
+        allChunks.reserve(static_cast<size_t>(sideLength * sideLength));
 
-          const int32_t radiusSq = CHUNK_RADIUS * CHUNK_RADIUS;
-          for (int32_t z = -CHUNK_RADIUS; z <= CHUNK_RADIUS; z++)
+        for (int32_t dx = -actualRadius; dx <= actualRadius; dx++)
+        {
+          for (int32_t dz = -actualRadius; dz <= actualRadius; dz++)
           {
-            for (int32_t x = -CHUNK_RADIUS; x <= CHUNK_RADIUS; x++)
-            {
-              if (x * x + z * z <= radiusSq)
-              {
-                allChunks.push_back({x, z});
-              }
-            }
+            allChunks.push_back({cx + dx, cz + dz});
           }
-          testLog->logf("Generated %zu chunks in radius %d", allChunks.size(), CHUNK_RADIUS);
         }
+        testLog->logf("Generated %zu chunks (center=(%d,%d), radius=%d, square region)",
+                      allChunks.size(), cx, cz, actualRadius);
 
-        // 计算需要的 Region 数量
+        // 使用 SectionSchedulingHelper 計算所需 Region (自動擴展到 3×3)
         std::unordered_set<int64_t> uniqueRegions;
         auto regionKey = [](int32_t rx, int32_t rz) -> int64_t
         {
@@ -2892,10 +2952,17 @@ namespace crust
 
         for (const auto &chunk : allChunks)
         {
-          RegionPos rp = RegionPos::fromChunk(chunk.x, chunk.z);
-          uniqueRegions.insert(regionKey(rp.x, rp.z));
+          // 使用調度器計算依賴 (內部會計算 3×3 Region)
+          // pool=nullptr 時所有 Region 都會被標記為 missing
+          SectionRegionDependency dep = SectionSchedulingHelper::computeDependency(
+              chunk.x, chunk.z, 0, nullptr);
+
+          for (uint32_t i = 0; i < dep.regionCount; i++)
+          {
+            uniqueRegions.insert(regionKey(dep.requiredRegions[i].x, dep.requiredRegions[i].z));
+          }
         }
-        testLog->logf("Unique regions needed: %zu", uniqueRegions.size());
+        testLog->logf("Unique regions needed: %zu (via SectionSchedulingHelper)", uniqueRegions.size());
 
         // ========================================================================
         // Step 4: VE 预计算 (Region 批处理 + Pool 管理)
@@ -3021,744 +3088,1093 @@ namespace crust
         }
 
         // ========================================================================
-        // Step 5: Section 批量执行
+        // Step 5: Section 批量执行 (兩階段: 輸出 + 純性能測試)
         // ========================================================================
-        testLog->log("");
-        testLog->log("[Step 5] Section Batch Execution...");
 
-        const size_t outputSize = SECTION_OUTPUT_SIZE * SECTION_BATCH_SIZE;
-        std::vector<uint8_t> outputBuffer(outputSize, 0);
-
-        // 统计数据
-        size_t totalSections = 0;
-        size_t totalChunks = 0;
-        uint64_t totalNonAirBlocks = 0;
-        bool abortDueToDeviceLost = false; // 设备丢失标志
-
-        auto sectionStartTime = std::chrono::high_resolution_clock::now();
-
-        // 按批次处理 Chunk
-        std::vector<ChunkColumnTaskGroup> columnBatch;
-        columnBatch.reserve(SECTION_BATCH_SIZE);
-
-        for (size_t chunkIdx = 0; chunkIdx < allChunks.size() && !abortDueToDeviceLost; chunkIdx++)
+        // 創建 block_results 和 biome_results 目錄 (僅在 benchmark 模式)
+        std::string blockResultsDir;
+        std::string biomeResultsDir;
+        if (useBenchmark)
         {
-          const auto &chunk = allChunks[chunkIdx];
-          RegionPos rp = RegionPos::fromChunk(chunk.x, chunk.z);
-          int64_t key = regionKey(rp.x, rp.z);
-
-          // 查找对应的 VE 数据
-          auto veIt = regionVEData.find(key);
-          if (veIt == regionVEData.end())
-          {
-            testLog->logf("Warning: No VE data for chunk (%d, %d)", chunk.x, chunk.z);
-            continue;
-          }
-
-          // 计算 chunk 在 region 中的本地索引
-          int localX = chunk.x - rp.baseChunkX();
-          int localZ = chunk.z - rp.baseChunkZ();
-          int localIdx = localZ * VE_REGION_SIZE + localX;
-
-          const LightweightVEResult &veResult = veIt->second[localIdx].lightweightResult;
-
-          // 获取 Region Pool slot (用于 Cache2D 读取)
-          auto slotIt = regionSlotMap.find(key);
-          int32_t regionSlot = (slotIt != regionSlotMap.end())
-                                   ? static_cast<int32_t>(slotIt->second)
-                                   : -1;
-
-          // 创建 ChunkColumnTaskGroup
-          ChunkColumnTaskGroup column;
-          std::memset(&column, 0, sizeof(column));
-          column.chunkX = chunk.x;
-          column.chunkZ = chunk.z;
-          column.sectionMask = 0x00FFFFFF; // 所有 24 个 Section
-          column.veData = veResult;
-          column.veData.cache2dSlot = regionSlot; // 设置 Region Pool slot，用于 Cache2D 读取
-
-          for (int s = 0; s < 24; s++)
-          {
-            column.sections[s].taskType = crust::SectionTaskType::NORMAL;
-            column.sections[s].outputOffset = static_cast<uint32_t>(
-                (columnBatch.size() * 24 + s) * SECTION_OUTPUT_SIZE);
-          }
-
-          columnBatch.push_back(column);
-
-          // 批次满了或最后一个 chunk
-          if (columnBatch.size() >= CHUNKS_PER_BATCH || chunkIdx == allChunks.size() - 1)
-          {
-            // 执行批次
-            GpuResult result = sectionExecutor.executeBatch(
-                columnBatch.data(), columnBatch.size(), outputBuffer.data(), 0);
-            GpuResult waitResult = sectionExecutor.waitIdle();
-
-            if (result != GpuResult::Success || waitResult != GpuResult::Success)
-            {
-              testLog->logf("Section batch failed at chunk %zu (exec=%d, wait=%d)",
-                            chunkIdx, static_cast<int>(result), static_cast<int>(waitResult));
-
-              // 如果是设备丢失，立即停止
-              if (result == GpuResult::ErrorDeviceLost || waitResult == GpuResult::ErrorDeviceLost)
-              {
-                testLog->log("GPU device lost - aborting test");
-                abortDueToDeviceLost = true;
-                columnBatch.clear();
-                break;
-              }
-            }
-
-            // 诊断: 第一批输出详细分析
-            static bool firstBatchAnalyzed = false;
-            if (!firstBatchAnalyzed && columnBatch.size() > 0)
-            {
-              firstBatchAnalyzed = true;
-              testLog->log("");
-              testLog->log("=== DIAGNOSTIC: First batch output analysis ===");
-
-              // 先查看原始 buffer 的前 100 個 uint16_t
-              testLog->log("Raw block data (first 100 uint16_t):");
-              const uint16_t *rawBlocks = reinterpret_cast<const uint16_t *>(
-                  outputBuffer.data() + 128); // 跳過 header
-              std::string rawStr;
-              for (int r = 0; r < 100 && r < 4096; r++)
-              {
-                rawStr += std::to_string(rawBlocks[r]) + " ";
-                if ((r + 1) % 20 == 0)
-                {
-                  testLog->logf("  [%d-%d]: %s", r - 19, r, rawStr.c_str());
-                  rawStr.clear();
-                }
-              }
-              if (!rawStr.empty())
-              {
-                testLog->logf("  [...]: %s", rawStr.c_str());
-              }
-
-              // 分析第一个 chunk 的所有 24 个 sections
-              for (int s = 0; s < 24; s++)
-              {
-                const SectionOutputData *sectionData =
-                    reinterpret_cast<const SectionOutputData *>(
-                        outputBuffer.data() + s * SECTION_OUTPUT_SIZE);
-
-                // 统计该 section 的方块分布
-                int airCount = 0, nonAirCount = 0;
-                std::map<uint16_t, int> blockCounts;
-                for (size_t i = 0; i < 4096; i++)
-                {
-                  uint16_t blockId = sectionData->blocks[i];
-                  if (blockId == 0)
-                    airCount++;
-                  else
-                    nonAirCount++;
-                  blockCounts[blockId]++;
-                }
-
-                // Section Y 范围
-                int sectionWorldY = -64 + s * 16;
-                testLog->logf("Section %d (Y=%d~%d): air=%d, non-air=%d (%.1f%%)",
-                              s, sectionWorldY, sectionWorldY + 15,
-                              airCount, nonAirCount, nonAirCount * 100.0 / 4096);
-
-                // 列出所有方块 ID (不仅是 size>1)
-                {
-                  std::string blockList;
-                  int shown = 0;
-                  for (const auto &pair : blockCounts)
-                  {
-                    if (shown++ < 5)
-                    {
-                      blockList += "id" + std::to_string(pair.first) + ":" + std::to_string(pair.second) + " ";
-                    }
-                  }
-                  testLog->logf("  Block types: %s", blockList.c_str());
-                }
-              }
-              testLog->log("=== END DIAGNOSTIC ===");
-              testLog->log("");
-
-              // 導出第一批的 Density 數據
-              testLog->log("[DEBUG] Exporting density results for first batch...");
-              size_t batchSections = columnBatch.size() * 24;
-              size_t samplesPerSection = 75; // 5x3x5 points per section
-              std::vector<float> densityBuffer(batchSections * samplesPerSection);
-              GpuResult readResult = sectionExecutor.readbackDensityResults(
-                  batchSections,
-                  densityBuffer.data(),
-                  samplesPerSection);
-              if (readResult == GpuResult::Success)
-              {
-                // 生成帶時間戳的文件名
-                auto densityNow = std::chrono::system_clock::now();
-                auto densityTimeT = std::chrono::system_clock::to_time_t(densityNow);
-                auto densityMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                     densityNow.time_since_epoch()) %
-                                 1000;
-                std::tm densityTm;
-                localtime_r(&densityTimeT, &densityTm);
-                char densityTimestamp[64];
-                snprintf(densityTimestamp, sizeof(densityTimestamp), "%04d%02d%02d_%02d%02d%02d_%03d",
-                         densityTm.tm_year + 1900, densityTm.tm_mon + 1, densityTm.tm_mday,
-                         densityTm.tm_hour, densityTm.tm_min, densityTm.tm_sec,
-                         static_cast<int>(densityMs.count()));
-
-                std::string exportPrefix = "density_results_realir_" + std::string(densityTimestamp);
-                std::string txtPath = outputDir + "/" + exportPrefix + ".txt";
-                std::string binPath = outputDir + "/" + exportPrefix + "_data.bin";
-
-                // 文本格式輸出
-                std::ofstream txtFile(txtPath);
-                txtFile << "=== Phase 2 Density Results Export (Real IR) ===" << std::endl;
-                txtFile << "Timestamp: " << densityTimestamp << std::endl;
-                txtFile << "First Chunk: (" << columnBatch[0].chunkX << ", " << columnBatch[0].chunkZ << ")" << std::endl;
-                txtFile << "Section count: " << batchSections << std::endl;
-                txtFile << "Samples per section: " << samplesPerSection << std::endl;
-                txtFile << "Base Y: -64" << std::endl;
-                txtFile << std::endl;
-
-                uint32_t pointsX = 5, pointsY = 3, pointsZ = 5;
-
-                for (size_t secIdx = 0; secIdx < std::min(batchSections, size_t(24)); secIdx++)
-                {
-                  int32_t worldYMin = -64 + static_cast<int32_t>(secIdx * 16);
-                  int32_t worldYMax = worldYMin + 15;
-
-                  const float *sectionData = densityBuffer.data() + secIdx * samplesPerSection;
-
-                  // 統計
-                  float minVal = FLT_MAX, maxVal = -FLT_MAX, sum = 0;
-                  int positiveCount = 0, negativeCount = 0;
-                  for (size_t i = 0; i < samplesPerSection; i++)
-                  {
-                    float val = sectionData[i];
-                    minVal = std::min(minVal, val);
-                    maxVal = std::max(maxVal, val);
-                    sum += val;
-                    if (val > 0)
-                      positiveCount++;
-                    else
-                      negativeCount++;
-                  }
-                  float avg = sum / samplesPerSection;
-
-                  txtFile << "--- Section " << secIdx << " (Y=" << worldYMin << "~" << worldYMax << ") ---" << std::endl;
-                  txtFile << "  Min: " << minVal << ", Max: " << maxVal << ", Avg: " << avg << std::endl;
-                  txtFile << "  Positive (solid): " << positiveCount << ", Negative (air): " << negativeCount << std::endl;
-
-                  // 輸出完整的采样点數據
-                  txtFile << "  Sample grid (Z × Y × X = " << pointsZ << " × " << pointsY << " × " << pointsX << "):" << std::endl;
-                  for (uint32_t z = 0; z < pointsZ; z++)
-                  {
-                    txtFile << "    Z=" << z << ":" << std::endl;
-                    for (uint32_t y = 0; y < pointsY; y++)
-                    {
-                      txtFile << "      Y=" << y << ": ";
-                      for (uint32_t x = 0; x < pointsX; x++)
-                      {
-                        uint32_t idx = z * pointsY * pointsX + y * pointsX + x;
-                        if (idx < samplesPerSection)
-                        {
-                          char buf[16];
-                          snprintf(buf, sizeof(buf), "%8.4f ", sectionData[idx]);
-                          txtFile << buf;
-                        }
-                      }
-                      txtFile << std::endl;
-                    }
-                  }
-                  txtFile << std::endl;
-                }
-                txtFile.close();
-
-                // 二進制格式
-                std::ofstream binFile(binPath, std::ios::binary);
-                binFile.write(reinterpret_cast<const char *>(densityBuffer.data()),
-                              batchSections * samplesPerSection * sizeof(float));
-                binFile.close();
-
-                testLog->logf("[DEBUG] Density export completed: %s", txtPath.c_str());
-
-                // [DEBUG] 讀取 InterpCache 來驗證 Phase 1 Interp 執行
-                // 使用新的 getInterpCacheInfo API 獲取布局信息
-                auto interpInfo = sectionExecutor.getInterpCacheInfo();
-                if (interpInfo.ssboSize > 0)
-                {
-                  // 讀取完整的 InterpCache
-                  size_t totalFloats = interpInfo.ssboSize / sizeof(float);
-                  std::vector<float> interpCacheBuffer(totalFloats);
-                  size_t interpReadCount = sectionExecutor.debugReadbackInterpCache(
-                      interpCacheBuffer.data(), interpCacheBuffer.size());
-
-                  if (interpReadCount > 0)
-                  {
-                    // 生成帶時間戳的文件名
-                    auto now = std::chrono::system_clock::now();
-                    auto nowTime = std::chrono::system_clock::to_time_t(now);
-                    auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                     now.time_since_epoch()) %
-                                 1000;
-                    std::tm nowTm;
-                    localtime_r(&nowTime, &nowTm);
-                    char interpTimestamp[32];
-                    snprintf(interpTimestamp, sizeof(interpTimestamp), "%04d%02d%02d_%02d%02d%02d_%03d",
-                             nowTm.tm_year + 1900, nowTm.tm_mon + 1, nowTm.tm_mday,
-                             nowTm.tm_hour, nowTm.tm_min, nowTm.tm_sec,
-                             static_cast<int>(nowMs.count()));
-
-                    std::string interpPath = outputDir + "/interp_cache_debug_" + interpTimestamp + ".txt";
-                    std::ofstream interpFile(interpPath);
-                    interpFile << "=== Phase 1 InterpCache Debug Readback ===" << std::endl;
-                    interpFile << "Timestamp: " << interpTimestamp << std::endl;
-                    interpFile << std::endl;
-
-                    // 輸出布局信息
-                    interpFile << "Layout Info:" << std::endl;
-                    interpFile << "  cellCountXZ: " << interpInfo.cellCountXZ << std::endl;
-                    interpFile << "  cellWidth: " << interpInfo.cellWidth << std::endl;
-                    interpFile << "  cellHeight: " << interpInfo.cellHeight << std::endl;
-                    interpFile << "  minCellY: " << interpInfo.minCellY << std::endl;
-                    interpFile << "  activeCellCountY: " << interpInfo.activeCellCountY << std::endl;
-                    interpFile << "  totalSlices: " << interpInfo.totalSlices << std::endl;
-                    interpFile << "  sliceSize: " << interpInfo.sliceSize << std::endl;
-                    interpFile << "  floatsPerNode: " << interpInfo.floatsPerNode << std::endl;
-                    interpFile << "  interpNodeCount: " << interpInfo.interpNodeCount << std::endl;
-                    interpFile << "  maxColumns: " << interpInfo.maxColumns << std::endl;
-                    interpFile << "  ssboSize: " << interpInfo.ssboSize << " bytes" << std::endl;
-                    interpFile << "  Read " << interpReadCount << " floats" << std::endl;
-                    interpFile << std::endl;
-
-                    // 分析每個節點的數據
-                    for (uint32_t node = 0; node < interpInfo.interpNodeCount; node++)
-                    {
-                      interpFile << "=== Node " << node << " ===" << std::endl;
-
-                      // 只分析第一個 Column (columnIdx = 0)
-                      // Point-First 布局: [column][point][node]
-                      // 其中 point = sliceX * sliceSize + z * (activeCellCountY + 1) + y
-                      uint32_t columnIdx = 0;
-                      uint32_t pointCount = interpInfo.floatsPerNode; // floatsPerNode 實際是 pointCount
-                      uint32_t floatsPerColumn = pointCount * interpInfo.interpNodeCount;
-                      size_t columnOffset = columnIdx * floatsPerColumn;
-
-                      // Point-First 布局下，每個節點的數據不是連續的
-                      // 需要遍歷所有點並提取對應節點的值
-                      std::vector<float> nodeValues;
-                      nodeValues.reserve(pointCount);
-                      for (uint32_t pt = 0; pt < pointCount; pt++)
-                      {
-                        size_t offset = columnOffset + pt * interpInfo.interpNodeCount + node;
-                        if (offset < interpCacheBuffer.size())
-                        {
-                          nodeValues.push_back(interpCacheBuffer[offset]);
-                        }
-                      }
-
-                      // 統計該節點的數據
-                      float minVal = FLT_MAX, maxVal = -FLT_MAX;
-                      int zeroCount = 0, nonZeroCount = 0, nanCount = 0, infCount = 0;
-                      for (float val : nodeValues)
-                      {
-                        if (std::isnan(val))
-                        {
-                          nanCount++;
-                          continue;
-                        }
-                        if (std::isinf(val))
-                        {
-                          infCount++;
-                          continue;
-                        }
-                        minVal = std::min(minVal, val);
-                        maxVal = std::max(maxVal, val);
-                        if (val == 0.0f)
-                          zeroCount++;
-                        else
-                          nonZeroCount++;
-                      }
-
-                      interpFile << "  Statistics (Column 0):" << std::endl;
-                      interpFile << "    Min: " << minVal << ", Max: " << maxVal << std::endl;
-                      interpFile << "    Zero: " << zeroCount << ", Non-zero: " << nonZeroCount << std::endl;
-                      interpFile << "    NaN: " << nanCount << ", Inf: " << infCount << std::endl;
-
-                      // 輸出采樣點 (Y=0, Z=0, 所有 X slices)
-                      interpFile << "  Sample (Y=0, Z=0, all X slices):" << std::endl;
-                      interpFile << "    ";
-                      for (uint32_t sliceX = 0; sliceX < interpInfo.totalSlices; sliceX++)
-                      {
-                        size_t offset = interpInfo.getCornerOffset(node, columnIdx, sliceX, 0, 0);
-                        if (offset < interpReadCount)
-                        {
-                          char buf[16];
-                          snprintf(buf, sizeof(buf), "%8.4f ", interpCacheBuffer[offset]);
-                          interpFile << buf;
-                        }
-                      }
-                      interpFile << std::endl;
-
-                      // 輸出采樣點 (X=0, Z=0, 所有 Y cells)
-                      interpFile << "  Sample (X=0, Z=0, all Y cells):" << std::endl;
-                      interpFile << "    ";
-                      for (uint32_t cy = 0; cy <= interpInfo.activeCellCountY && cy < 10; cy++)
-                      {
-                        size_t offset = interpInfo.getCornerOffset(node, columnIdx, 0, 0, cy);
-                        if (offset < interpReadCount)
-                        {
-                          char buf[16];
-                          snprintf(buf, sizeof(buf), "%8.4f ", interpCacheBuffer[offset]);
-                          interpFile << buf;
-                        }
-                      }
-                      interpFile << std::endl;
-                      interpFile << std::endl;
-                    }
-
-                    // [DEBUG] 輸出原始數據（前 128 個 float，對應前 16 個空間點 × 8 nodes）
-                    interpFile << "=== Raw Data (first 128 floats = 16 points × 8 nodes) ===" << std::endl;
-                    interpFile << "Format: [point:node] value" << std::endl;
-                    for (size_t i = 0; i < 128 && i < interpReadCount; i++)
-                    {
-                      size_t pointIdx = i / 8;
-                      size_t nodeIdx = i % 8;
-                      char buf[32];
-                      snprintf(buf, sizeof(buf), "[%zu:%zu] %+.6f  ", pointIdx, nodeIdx, interpCacheBuffer[i]);
-                      interpFile << buf;
-                      if ((i + 1) % 8 == 0)
-                        interpFile << std::endl; // 每 8 個換行
-                    }
-                    interpFile << std::endl;
-
-                    // [DEBUG] 輸出 point 980 附近的數據（對應 sliceX=4, Z=0, Y=0 的位置）
-                    interpFile << "=== Raw Data around point 980 (sliceX=4, Z=0, Y=0) ===" << std::endl;
-                    for (size_t pt = 975; pt <= 985 && pt * 8 + 7 < interpReadCount; pt++)
-                    {
-                      interpFile << "Point " << pt << ": ";
-                      for (size_t n = 0; n < 8; n++)
-                      {
-                        char buf[16];
-                        snprintf(buf, sizeof(buf), "%+.6f ", interpCacheBuffer[pt * 8 + n]);
-                        interpFile << buf;
-                      }
-                      interpFile << std::endl;
-                    }
-                    interpFile << std::endl;
-
-                    interpFile.close();
-                    testLog->logf("[DEBUG] InterpCache debug export completed: %s", interpPath.c_str());
-                    testLog->logf("[DEBUG] InterpCache: %u nodes, %u floats/node, %zu total floats",
-                                  interpInfo.interpNodeCount, interpInfo.floatsPerNode, interpReadCount);
-                  }
-                }
-
-                // ========================================================================
-                // [DEBUG] 導出 Phase 2.5 Aquifer Grid 結果
-                // ========================================================================
-#if CRUST_GPU_DEBUG_READBACK
-                {
-                  std::vector<AquiferGridPoint> aquiferData;
-                  GpuResult aquiferResult = sectionExecutor.debugReadbackAquiferGrid(aquiferData);
-                  if (aquiferResult == GpuResult::Success && !aquiferData.empty())
-                  {
-                    testLog->logf("[DEBUG] Aquifer Grid readback: %zu points", aquiferData.size());
-
-                    // 生成帶時間戳的文件名
-                    auto aquiferNow = std::chrono::system_clock::now();
-                    auto aquiferTimeT = std::chrono::system_clock::to_time_t(aquiferNow);
-                    auto aquiferMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                         aquiferNow.time_since_epoch()) %
-                                     1000;
-                    std::tm aquiferTm;
-                    localtime_r(&aquiferTimeT, &aquiferTm);
-                    char aquiferTimestamp[64];
-                    snprintf(aquiferTimestamp, sizeof(aquiferTimestamp), "%04d%02d%02d_%02d%02d%02d_%03d",
-                             aquiferTm.tm_year + 1900, aquiferTm.tm_mon + 1, aquiferTm.tm_mday,
-                             aquiferTm.tm_hour, aquiferTm.tm_min, aquiferTm.tm_sec,
-                             static_cast<int>(aquiferMs.count()));
-
-                    const auto &buildResult = sectionExecutor.getLastAquiferBuildResult();
-                    const auto &flatTaskResult = sectionExecutor.getLastFlatTaskBuildResult();
-                    std::string aquiferPath = outputDir + "/aquifer_grid_realir_" + aquiferTimestamp + ".txt";
-                    std::ofstream aquiferFile(aquiferPath);
-                    aquiferFile << "=== Phase 2.5 Aquifer Grid Results Export ===" << std::endl;
-                    aquiferFile << "Timestamp: " << aquiferTimestamp << std::endl;
-                    aquiferFile << "Total grid points: " << aquiferData.size() << std::endl;
-                    aquiferFile << "Task count: " << buildResult.tasks.size() << std::endl;
-                    aquiferFile << std::endl;
-
-                    // 流體類型名稱
-                    const char *fluidTypeNames[] = {"WATER", "LAVA", "AIR", "NONE"};
-
-                    for (size_t taskIdx = 0; taskIdx < buildResult.tasks.size(); taskIdx++)
-                    {
-                      const auto &task = buildResult.tasks[taskIdx];
-                      uint32_t startOffset = buildResult.prefixSum[taskIdx];
-                      uint32_t endOffset = buildResult.prefixSum[taskIdx + 1];
-                      uint32_t pointCount = endOffset - startOffset;
-
-                      // 從 ColumnInfo 獲取 chunk 坐標
-                      const auto &colInfo = flatTaskResult.columnInfos[task.columnIdx];
-                      aquiferFile << "--- Column " << taskIdx << " (chunk: "
-                                  << colInfo.regionParams.currentChunkX << ", "
-                                  << colInfo.regionParams.currentChunkZ << ") ---" << std::endl;
-                      aquiferFile << "  GridY range: [" << task.minGridY << ", " << task.maxGridY << "]" << std::endl;
-                      aquiferFile << "  Grid points: " << pointCount << std::endl;
-
-                      if (pointCount == 0)
-                        continue;
-
-                      // 統計
-                      int waterCount = 0, lavaCount = 0, airCount = 0, noneCount = 0;
-                      for (uint32_t i = 0; i < pointCount && (startOffset + i) < aquiferData.size(); i++)
-                      {
-                        const auto &pt = aquiferData[startOffset + i];
-                        switch (pt.fluidType)
-                        {
-                        case 0:
-                          waterCount++;
-                          break;
-                        case 1:
-                          lavaCount++;
-                          break;
-                        case 2:
-                          airCount++;
-                          break;
-                        default:
-                          noneCount++;
-                          break;
-                        }
-                      }
-
-                      aquiferFile << "  Fluid stats: WATER=" << waterCount
-                                  << ", LAVA=" << lavaCount
-                                  << ", AIR=" << airCount
-                                  << ", NONE=" << noneCount << std::endl;
-
-                      // 輸出前幾個網格點
-                      uint32_t showCount = std::min(pointCount, 5u);
-                      for (uint32_t i = 0; i < showCount && (startOffset + i) < aquiferData.size(); i++)
-                      {
-                        const auto &pt = aquiferData[startOffset + i];
-                        const char *typeName = (pt.fluidType < 4) ? fluidTypeNames[pt.fluidType] : "UNKNOWN";
-                        aquiferFile << "    [" << i << "] grid=("
-                                    << pt.gridX << "," << pt.gridY << "," << pt.gridZ << ")"
-                                    << " center=(" << pt.centerX << "," << pt.centerY << "," << pt.centerZ << ")"
-                                    << " level=" << pt.fluidLevel
-                                    << " type=" << typeName << std::endl;
-                      }
-                      aquiferFile << std::endl;
-                    }
-
-                    aquiferFile.close();
-                    testLog->logf("[DEBUG] Aquifer Grid export completed: %s", aquiferPath.c_str());
-                  }
-                  else if (aquiferResult != GpuResult::Success)
-                  {
-                    testLog->logf("[DEBUG] Aquifer Grid readback failed: %d", static_cast<int>(aquiferResult));
-                  }
-                  else
-                  {
-                    testLog->log("[DEBUG] Aquifer Grid readback: no data (Phase 2.5 may be disabled or no points)");
-                  }
-                }
-#endif // CRUST_GPU_DEBUG_READBACK
-
-                // [NOTE] Phase 1 Debug SSBO readback 已移除 (binding 5 已刪除)
-                // Aquifer/OreVein SSBO debug readback 已移除
-                // 新架構中 Phase 3 直接計算這些噪聲，不再使用獨立 SSBO
-                // Depth Noise SSBO debug readback 已移除 (dead code, biome 使用 getClimate_depth)
-
-                // 導出 Biome 數據 (如果啟用)
-                if (sectionExecutor.isBiomeOutputEnabled())
-                {
-                  testLog->log("[DEBUG] Exporting biome results for first batch...");
-                  size_t biomeBatchSections = columnBatch.size() * 24;
-
-                  // 每個 Section 64 個 quart (4x4x4)
-                  // 輸出: palette[16] + indices[64] + paletteSize
-                  std::vector<uint16_t> biomePalettes(biomeBatchSections * 16);
-                  std::vector<uint8_t> biomeIndices(biomeBatchSections * 64);
-                  std::vector<uint16_t> biomePaletteSizes(biomeBatchSections);
-
-                  GpuResult biomeResult = sectionExecutor.readbackBiomeResults(
-                      biomeBatchSections,
-                      biomePalettes.data(),
-                      biomeIndices.data(),
-                      biomePaletteSizes.data());
-
-                  if (biomeResult == GpuResult::Success)
-                  {
-                    // 生成帶時間戳的文件名
-                    auto biomeNow = std::chrono::system_clock::now();
-                    auto biomeTimeT = std::chrono::system_clock::to_time_t(biomeNow);
-                    auto biomeMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                       biomeNow.time_since_epoch()) %
-                                   1000;
-                    std::tm biomeTm;
-                    localtime_r(&biomeTimeT, &biomeTm);
-                    char biomeTimestamp[64];
-                    snprintf(biomeTimestamp, sizeof(biomeTimestamp), "%04d%02d%02d_%02d%02d%02d_%03d",
-                             biomeTm.tm_year + 1900, biomeTm.tm_mon + 1, biomeTm.tm_mday,
-                             biomeTm.tm_hour, biomeTm.tm_min, biomeTm.tm_sec,
-                             static_cast<int>(biomeMs.count()));
-
-                    std::string biomePath = outputDir + "/biome_results_" + biomeTimestamp + ".txt";
-                    std::ofstream biomeFile(biomePath);
-                    biomeFile << "=== Biome Results Export ===" << std::endl;
-                    biomeFile << "Timestamp: " << biomeTimestamp << std::endl;
-                    biomeFile << "Batch size: " << columnBatch.size() << " chunks" << std::endl;
-                    biomeFile << "Total sections: " << biomeBatchSections << std::endl;
-                    biomeFile << std::endl;
-
-                    // 輸出所有區塊的 biome 信息
-                    size_t maxChunksToOutput = std::min(columnBatch.size(), size_t(16)); // 最多輸出 16 個區塊
-                    for (size_t chunkIdx = 0; chunkIdx < maxChunksToOutput; chunkIdx++)
-                    {
-                      int32_t chunkX = columnBatch[chunkIdx].chunkX;
-                      int32_t chunkZ = columnBatch[chunkIdx].chunkZ;
-                      biomeFile << "========================================" << std::endl;
-                      biomeFile << "Chunk [" << chunkIdx << "]: (" << chunkX << ", " << chunkZ << ")" << std::endl;
-                      biomeFile << "========================================" << std::endl;
-
-                      // 每個區塊的統計
-                      std::map<uint16_t, int> chunkBiomeCounts;
-
-                      for (size_t localSecIdx = 0; localSecIdx < 24; localSecIdx++)
-                      {
-                        size_t secIdx = chunkIdx * 24 + localSecIdx;
-                        int32_t worldYMin = -64 + static_cast<int32_t>(localSecIdx * 16);
-                        uint16_t paletteSize = biomePaletteSizes[secIdx];
-                        const uint16_t *palette = biomePalettes.data() + secIdx * 16;
-                        const uint8_t *indices = biomeIndices.data() + secIdx * 64;
-
-                        biomeFile << "  Section " << localSecIdx << " (Y=" << worldYMin << "~" << (worldYMin + 15) << "): ";
-                        biomeFile << "Palette[";
-                        for (int i = 0; i < paletteSize && i < 16; i++)
-                        {
-                          if (i > 0)
-                            biomeFile << ",";
-                          biomeFile << palette[i];
-                        }
-                        biomeFile << "] ";
-
-                        // 統計每個 biome 的出現次數
-                        std::map<uint16_t, int> biomeCounts;
-                        for (int i = 0; i < 64; i++)
-                        {
-                          uint8_t idx = indices[i];
-                          if (idx < paletteSize)
-                          {
-                            biomeCounts[palette[idx]]++;
-                            chunkBiomeCounts[palette[idx]]++;
-                          }
-                        }
-                        for (const auto &pair : biomeCounts)
-                        {
-                          biomeFile << "id" << pair.first << ":" << pair.second << " ";
-                        }
-                        biomeFile << std::endl;
-                      }
-
-                      // 輸出整個區塊的 biome 統計
-                      biomeFile << "  --- Chunk Summary ---" << std::endl;
-                      biomeFile << "  Total biome quarts: " << 24 * 64 << std::endl;
-                      biomeFile << "  Distribution: ";
-                      for (const auto &pair : chunkBiomeCounts)
-                      {
-                        double percentage = 100.0 * pair.second / (24.0 * 64.0);
-                        biomeFile << "id" << pair.first << ":" << pair.second << "(" << std::fixed << std::setprecision(1) << percentage << "%) ";
-                      }
-                      biomeFile << std::endl
-                                << std::endl;
-                    }
-
-                    biomeFile.close();
-                    testLog->logf("[DEBUG] Biome results export completed: %s", biomePath.c_str());
-                  }
-                  else
-                  {
-                    testLog->logf("[DEBUG] Failed to readback biome results: %d", static_cast<int>(biomeResult));
-                  }
-                }
-              }
-              else
-              {
-                testLog->logf("[DEBUG] Failed to readback density results: %d", static_cast<int>(readResult));
-              }
-            }
-
-            // 统计非空气方块
-            // 注意: executor 按顺序写入数据，偏移为 sectionIdx * SECTION_OUTPUT_SIZE
-            size_t outputSectionIdx = 0;
-            for (size_t c = 0; c < columnBatch.size(); c++)
-            {
-              for (int s = 0; s < 24; s++)
-              {
-                const SectionOutputData *sectionData =
-                    reinterpret_cast<const SectionOutputData *>(
-                        outputBuffer.data() + outputSectionIdx * SECTION_OUTPUT_SIZE);
-                for (size_t i = 0; i < 4096; i++)
-                {
-                  if (sectionData->blocks[i] != 0)
-                    totalNonAirBlocks++;
-                }
-                totalSections++;
-                outputSectionIdx++;
-              }
-            }
-
-            totalChunks += columnBatch.size();
-            columnBatch.clear();
-          }
+          blockResultsDir = outputDir + "/gpu_block_results";
+          biomeResultsDir = outputDir + "/gpu_biome_results";
+          fs::create_directories(blockResultsDir);
+          fs::create_directories(biomeResultsDir);
         }
 
-        auto sectionEndTime = std::chrono::high_resolution_clock::now();
-        auto sectionDuration = std::chrono::duration_cast<std::chrono::milliseconds>(
-            sectionEndTime - sectionStartTime);
+#if CRUST_GPU_DEBUG_READBACK
+        // 累積收集所有批次的 Aquifer 數據 (用於最終輸出完整 CSV)
+        // 聲明在 pass 循環外部，以便在循環結束後使用
+        std::vector<AquiferGridPoint> allAquiferData;
+        std::vector<AquiferGridTask> allAquiferTasks;
+        std::vector<uint32_t> allAquiferPrefixSum;
+        std::vector<ColumnInfo> allColumnInfos;
+        allAquiferPrefixSum.push_back(0); // 初始前綴和
+#endif
+
+        // 性能數據結構
+        struct PassStats
+        {
+          double veTimeMs;
+          double sectionTimeMs;
+          double totalTimeMs;
+          double veThroughputRegions;
+          double veThroughputChunks;
+          double sectionThroughputChunks;
+          double sectionThroughputSections;
+          size_t totalChunks;
+          size_t totalSections;
+          uint64_t totalNonAirBlocks;
+        };
+        PassStats pass1Stats = {}, pass2Stats = {};
+
+        // 運行兩個 Pass
+        for (int pass = 1; pass <= 2; pass++)
+        {
+          const bool enableOutput = (pass == 1);   // 只有 Pass 1 輸出文件
+          const bool enableDebugLog = (pass == 1); // 只有 Pass 1 輸出 debug log
+
+          testLog->log("");
+          testLog->logf("========================================");
+          testLog->logf("[Step 5] Pass %d: %s", pass,
+                        enableOutput ? "Output + Statistics" : "Pure Performance Test");
+          testLog->logf("========================================");
+
+          const size_t outputSize = SECTION_OUTPUT_SIZE * SECTION_BATCH_SIZE;
+          std::vector<uint8_t> outputBuffer(outputSize, 0);
+
+          // 统计数据
+          size_t totalSections = 0;
+          size_t totalChunks = 0;
+          uint64_t totalNonAirBlocks = 0;
+          bool abortDueToDeviceLost = false; // 设备丢失标志
+
+          auto sectionStartTime = std::chrono::high_resolution_clock::now();
+
+          // 按批次处理 Chunk
+          std::vector<ChunkColumnTaskGroup> columnBatch;
+          columnBatch.reserve(SECTION_BATCH_SIZE);
+
+          for (size_t chunkIdx = 0; chunkIdx < allChunks.size() && !abortDueToDeviceLost; chunkIdx++)
+          {
+            const auto &chunk = allChunks[chunkIdx];
+            RegionPos rp = RegionPos::fromChunk(chunk.x, chunk.z);
+            int64_t key = regionKey(rp.x, rp.z);
+
+            // 查找对应的 VE 数据
+            auto veIt = regionVEData.find(key);
+            if (veIt == regionVEData.end())
+            {
+              testLog->logf("Warning: No VE data for chunk (%d, %d)", chunk.x, chunk.z);
+              continue;
+            }
+
+            // 计算 chunk 在 region 中的本地索引
+            int localX = chunk.x - rp.baseChunkX();
+            int localZ = chunk.z - rp.baseChunkZ();
+            int localIdx = localZ * VE_REGION_SIZE + localX;
+
+            const LightweightVEResult &veResult = veIt->second[localIdx].lightweightResult;
+
+            // 获取 Region Pool slot (用于 Cache2D 读取)
+            auto slotIt = regionSlotMap.find(key);
+            int32_t regionSlot = (slotIt != regionSlotMap.end())
+                                     ? static_cast<int32_t>(slotIt->second)
+                                     : -1;
+
+            // 创建 ChunkColumnTaskGroup
+            ChunkColumnTaskGroup column;
+            std::memset(&column, 0, sizeof(column));
+            column.chunkX = chunk.x;
+            column.chunkZ = chunk.z;
+            column.sectionMask = 0x00FFFFFF; // 所有 24 个 Section
+            column.veData = veResult;
+            column.veData.cache2dSlot = regionSlot; // 设置 Region Pool slot，用于 Cache2D 读取
+
+            for (int s = 0; s < 24; s++)
+            {
+              column.sections[s].taskType = crust::SectionTaskType::NORMAL;
+              column.sections[s].outputOffset = static_cast<uint32_t>(
+                  (columnBatch.size() * 24 + s) * SECTION_OUTPUT_SIZE);
+            }
+
+            columnBatch.push_back(column);
+
+            // 批次满了或最后一个 chunk
+            if (columnBatch.size() >= CHUNKS_PER_BATCH || chunkIdx == allChunks.size() - 1)
+            {
+              // 执行批次
+              GpuResult result = sectionExecutor.executeBatch(
+                  columnBatch.data(), columnBatch.size(), outputBuffer.data(), 0);
+              GpuResult waitResult = sectionExecutor.waitIdle();
+
+              if (result != GpuResult::Success || waitResult != GpuResult::Success)
+              {
+                testLog->logf("Section batch failed at chunk %zu (exec=%d, wait=%d)",
+                              chunkIdx, static_cast<int>(result), static_cast<int>(waitResult));
+
+                // 如果是设备丢失，立即停止
+                if (result == GpuResult::ErrorDeviceLost || waitResult == GpuResult::ErrorDeviceLost)
+                {
+                  testLog->log("GPU device lost - aborting test");
+                  abortDueToDeviceLost = true;
+                  columnBatch.clear();
+                  break;
+                }
+              }
+
+              // 诊断: 第一批输出详细分析 (僅在 Pass 1)
+              static bool firstBatchAnalyzed = false;
+              if (enableDebugLog && !firstBatchAnalyzed && columnBatch.size() > 0)
+              {
+                firstBatchAnalyzed = true;
+                testLog->log("");
+                testLog->log("=== DIAGNOSTIC: First batch output analysis ===");
+
+                // 先查看原始 buffer 的前 100 個 uint16_t
+                testLog->log("Raw block data (first 100 uint16_t):");
+                const uint16_t *rawBlocks = reinterpret_cast<const uint16_t *>(
+                    outputBuffer.data() + 128); // 跳過 header
+                std::string rawStr;
+                for (int r = 0; r < 100 && r < 4096; r++)
+                {
+                  rawStr += std::to_string(rawBlocks[r]) + " ";
+                  if ((r + 1) % 20 == 0)
+                  {
+                    testLog->logf("  [%d-%d]: %s", r - 19, r, rawStr.c_str());
+                    rawStr.clear();
+                  }
+                }
+                if (!rawStr.empty())
+                {
+                  testLog->logf("  [...]: %s", rawStr.c_str());
+                }
+
+                // 分析第一个 chunk 的所有 24 个 sections
+                for (int s = 0; s < 24; s++)
+                {
+                  const SectionOutputData *sectionData =
+                      reinterpret_cast<const SectionOutputData *>(
+                          outputBuffer.data() + s * SECTION_OUTPUT_SIZE);
+
+                  // 统计该 section 的方块分布
+                  int airCount = 0, nonAirCount = 0;
+                  std::map<uint16_t, int> blockCounts;
+                  for (size_t i = 0; i < 4096; i++)
+                  {
+                    uint16_t blockId = sectionData->blocks[i];
+                    if (blockId == 0)
+                      airCount++;
+                    else
+                      nonAirCount++;
+                    blockCounts[blockId]++;
+                  }
+
+                  // Section Y 范围
+                  int sectionWorldY = -64 + s * 16;
+                  testLog->logf("Section %d (Y=%d~%d): air=%d, non-air=%d (%.1f%%)",
+                                s, sectionWorldY, sectionWorldY + 15,
+                                airCount, nonAirCount, nonAirCount * 100.0 / 4096);
+
+                  // 列出所有方块 ID (不仅是 size>1)
+                  {
+                    std::string blockList;
+                    int shown = 0;
+                    for (const auto &pair : blockCounts)
+                    {
+                      if (shown++ < 5)
+                      {
+                        blockList += "id" + std::to_string(pair.first) + ":" + std::to_string(pair.second) + " ";
+                      }
+                    }
+                    testLog->logf("  Block types: %s", blockList.c_str());
+                  }
+                }
+                testLog->log("=== END DIAGNOSTIC ===");
+                testLog->log("");
+
+                // 導出第一批的 Density 數據
+                testLog->log("[DEBUG] Exporting density results for first batch...");
+                size_t batchSections = columnBatch.size() * 24;
+                size_t samplesPerSection = 4096; // 16×16×16 per-block evaluation
+                std::vector<float> densityBuffer(batchSections * samplesPerSection);
+                GpuResult readResult = sectionExecutor.readbackDensityResults(
+                    batchSections,
+                    densityBuffer.data(),
+                    samplesPerSection);
+                if (readResult == GpuResult::Success)
+                {
+                  // 生成帶時間戳的文件名
+                  auto densityNow = std::chrono::system_clock::now();
+                  auto densityTimeT = std::chrono::system_clock::to_time_t(densityNow);
+                  auto densityMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       densityNow.time_since_epoch()) %
+                                   1000;
+                  std::tm densityTm;
+                  localtime_r(&densityTimeT, &densityTm);
+                  char densityTimestamp[64];
+                  snprintf(densityTimestamp, sizeof(densityTimestamp), "%04d%02d%02d_%02d%02d%02d_%03d",
+                           densityTm.tm_year + 1900, densityTm.tm_mon + 1, densityTm.tm_mday,
+                           densityTm.tm_hour, densityTm.tm_min, densityTm.tm_sec,
+                           static_cast<int>(densityMs.count()));
+
+                  std::string exportPrefix = "density_results_realir_" + std::string(densityTimestamp);
+                  std::string txtPath = outputDir + "/" + exportPrefix + ".txt";
+                  std::string binPath = outputDir + "/" + exportPrefix + "_data.bin";
+
+                  // 文本格式輸出
+                  std::ofstream txtFile(txtPath);
+                  txtFile << "=== Phase 2 Density Results Export (Real IR) ===" << std::endl;
+                  txtFile << "Timestamp: " << densityTimestamp << std::endl;
+                  txtFile << "First Chunk: (" << columnBatch[0].chunkX << ", " << columnBatch[0].chunkZ << ")" << std::endl;
+                  txtFile << "Section count: " << batchSections << std::endl;
+                  txtFile << "Samples per section: " << samplesPerSection << std::endl;
+                  txtFile << "Base Y: -64" << std::endl;
+                  txtFile << std::endl;
+
+                  // Per-block 佈局: X-Z-Y 順序, idx = localX + localZ*16 + localY*256
+                  uint32_t blockDimX = 16, blockDimY = 16, blockDimZ = 16;
+
+                  for (size_t secIdx = 0; secIdx < std::min(batchSections, size_t(24)); secIdx++)
+                  {
+                    int32_t worldYMin = -64 + static_cast<int32_t>(secIdx * 16);
+                    int32_t worldYMax = worldYMin + 15;
+
+                    const float *sectionData = densityBuffer.data() + secIdx * samplesPerSection;
+
+                    // 統計
+                    float minVal = FLT_MAX, maxVal = -FLT_MAX, sum = 0;
+                    int positiveCount = 0, negativeCount = 0;
+                    for (size_t i = 0; i < samplesPerSection; i++)
+                    {
+                      float val = sectionData[i];
+                      minVal = std::min(minVal, val);
+                      maxVal = std::max(maxVal, val);
+                      sum += val;
+                      if (val > 0)
+                        positiveCount++;
+                      else
+                        negativeCount++;
+                    }
+                    float avg = sum / samplesPerSection;
+
+                    txtFile << "--- Section " << secIdx << " (Y=" << worldYMin << "~" << worldYMax << ") ---" << std::endl;
+                    txtFile << "  Min: " << minVal << ", Max: " << maxVal << ", Avg: " << avg << std::endl;
+                    txtFile << "  Positive (solid): " << positiveCount << ", Negative (air): " << negativeCount << std::endl;
+
+                    // 輸出 per-block 數據 (X-Z-Y 順序: idx = localX + localZ*16 + localY*256)
+                    txtFile << "  Block grid (Y × Z × X = " << blockDimY << " × " << blockDimZ << " × " << blockDimX << "):" << std::endl;
+                    for (uint32_t y = 0; y < blockDimY; y++)
+                    {
+                      txtFile << "    Y=" << y << ":" << std::endl;
+                      for (uint32_t z = 0; z < blockDimZ; z++)
+                      {
+                        txtFile << "      Z=" << z << ": ";
+                        for (uint32_t x = 0; x < blockDimX; x++)
+                        {
+                          uint32_t idx = x + z * 16 + y * 256;
+                          if (idx < samplesPerSection)
+                          {
+                            char buf[16];
+                            snprintf(buf, sizeof(buf), "%8.4f ", sectionData[idx]);
+                            txtFile << buf;
+                          }
+                        }
+                        txtFile << std::endl;
+                      }
+                    }
+                    txtFile << std::endl;
+                  }
+                  txtFile.close();
+
+                  // 二進制格式
+                  std::ofstream binFile(binPath, std::ios::binary);
+                  binFile.write(reinterpret_cast<const char *>(densityBuffer.data()),
+                                batchSections * samplesPerSection * sizeof(float));
+                  binFile.close();
+
+                  testLog->logf("[DEBUG] Density export completed: %s", txtPath.c_str());
+
+                  // ========================================================
+                  // 導出多通道數據 (density + veinToggle + veinRidged)
+                  // ========================================================
+                  auto channelInfo = sectionExecutor.getDensityChannelInfo();
+                  testLog->logf("[DEBUG] Density SSBO has %u channels", channelInfo.channelCount);
+
+                  if (channelInfo.channelCount >= 3)
+                  {
+                    // 讀取所有通道數據
+                    std::vector<float> allChannelsBuffer(channelInfo.channelCount * batchSections * samplesPerSection);
+                    GpuResult multiResult = sectionExecutor.readbackDensityAllChannels(
+                        batchSections,
+                        allChannelsBuffer.data(),
+                        samplesPerSection);
+
+                    if (multiResult == GpuResult::Success)
+                    {
+                      std::string veinPath = outputDir + "/vein_results_" + std::string(densityTimestamp) + ".txt";
+                      std::ofstream veinFile(veinPath);
+                      veinFile << "=== Phase 2 Multi-Channel Results (density + veinToggle + veinRidged) ===" << std::endl;
+                      veinFile << "Timestamp: " << densityTimestamp << std::endl;
+                      veinFile << "First Chunk: (" << columnBatch[0].chunkX << ", " << columnBatch[0].chunkZ << ")" << std::endl;
+                      veinFile << "Section count: " << batchSections << std::endl;
+                      veinFile << "Samples per section: " << samplesPerSection << std::endl;
+                      veinFile << "Channel count: " << channelInfo.channelCount << std::endl;
+                      veinFile << "Base Y: -64" << std::endl;
+                      veinFile << std::endl;
+
+                      const char *channelNames[] = {"density", "veinToggle", "veinRidged"};
+
+                      for (size_t secIdx = 0; secIdx < std::min(batchSections, size_t(24)); secIdx++)
+                      {
+                        int32_t worldYMin = -64 + static_cast<int32_t>(secIdx * 16);
+                        int32_t worldYMax = worldYMin + 15;
+
+                        veinFile << "--- Section " << secIdx << " (Y=" << worldYMin << "~" << worldYMax << ") ---" << std::endl;
+
+                        for (uint32_t channel = 0; channel < channelInfo.channelCount; channel++)
+                        {
+                          const float *channelData = allChannelsBuffer.data() +
+                                                     channel * batchSections * samplesPerSection +
+                                                     secIdx * samplesPerSection;
+
+                          // 統計
+                          float minVal = FLT_MAX, maxVal = -FLT_MAX, sum = 0;
+                          for (size_t i = 0; i < samplesPerSection; i++)
+                          {
+                            float val = channelData[i];
+                            minVal = std::min(minVal, val);
+                            maxVal = std::max(maxVal, val);
+                            sum += val;
+                          }
+                          float avg = sum / samplesPerSection;
+
+                          veinFile << "  [" << channelNames[channel] << "] Min: " << minVal
+                                   << ", Max: " << maxVal << ", Avg: " << avg << std::endl;
+
+                          // 輸出 per-block 數據 (只對 veinToggle 和 veinRidged)
+                          if (channel > 0)
+                          {
+                            veinFile << "    Block grid:" << std::endl;
+                            for (uint32_t y = 0; y < blockDimY; y++)
+                            {
+                              for (uint32_t z = 0; z < blockDimZ; z++)
+                              {
+                                veinFile << "      Y=" << y << ",Z=" << z << ": ";
+                                for (uint32_t x = 0; x < blockDimX; x++)
+                                {
+                                  uint32_t idx = x + z * 16 + y * 256;
+                                  if (idx < samplesPerSection)
+                                  {
+                                    char buf[16];
+                                    snprintf(buf, sizeof(buf), "%8.4f ", channelData[idx]);
+                                    veinFile << buf;
+                                  }
+                                }
+                                veinFile << std::endl;
+                              }
+                            }
+                          }
+                        }
+                        veinFile << std::endl;
+                      }
+                      veinFile.close();
+                      testLog->logf("[DEBUG] Multi-channel vein export completed: %s", veinPath.c_str());
+                    }
+                    else
+                    {
+                      testLog->log("[DEBUG] Failed to read multi-channel data");
+                    }
+                  }
+
+                  // [DEBUG] 讀取 InterpCache 來驗證 Phase 1 Interp 執行
+                  // 使用新的 getInterpCacheInfo API 獲取布局信息
+                  auto interpInfo = sectionExecutor.getInterpCacheInfo();
+                  if (interpInfo.ssboSize > 0)
+                  {
+                    // 讀取完整的 InterpCache
+                    size_t totalFloats = interpInfo.ssboSize / sizeof(float);
+                    std::vector<float> interpCacheBuffer(totalFloats);
+                    size_t interpReadCount = sectionExecutor.debugReadbackInterpCache(
+                        interpCacheBuffer.data(), interpCacheBuffer.size());
+
+                    if (interpReadCount > 0)
+                    {
+                      // 生成帶時間戳的文件名
+                      auto now = std::chrono::system_clock::now();
+                      auto nowTime = std::chrono::system_clock::to_time_t(now);
+                      auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       now.time_since_epoch()) %
+                                   1000;
+                      std::tm nowTm;
+                      localtime_r(&nowTime, &nowTm);
+                      char interpTimestamp[32];
+                      snprintf(interpTimestamp, sizeof(interpTimestamp), "%04d%02d%02d_%02d%02d%02d_%03d",
+                               nowTm.tm_year + 1900, nowTm.tm_mon + 1, nowTm.tm_mday,
+                               nowTm.tm_hour, nowTm.tm_min, nowTm.tm_sec,
+                               static_cast<int>(nowMs.count()));
+
+                      std::string interpPath = outputDir + "/interp_cache_debug_" + interpTimestamp + ".txt";
+                      std::ofstream interpFile(interpPath);
+                      interpFile << "=== Phase 1 InterpCache Debug Readback ===" << std::endl;
+                      interpFile << "Timestamp: " << interpTimestamp << std::endl;
+                      interpFile << std::endl;
+
+                      // 輸出布局信息
+                      interpFile << "Layout Info:" << std::endl;
+                      interpFile << "  cellCountXZ: " << interpInfo.cellCountXZ << std::endl;
+                      interpFile << "  cellWidth: " << interpInfo.cellWidth << std::endl;
+                      interpFile << "  cellHeight: " << interpInfo.cellHeight << std::endl;
+                      interpFile << "  minCellY: " << interpInfo.minCellY << std::endl;
+                      interpFile << "  activeCellCountY: " << interpInfo.activeCellCountY << std::endl;
+                      interpFile << "  totalSlices: " << interpInfo.totalSlices << std::endl;
+                      interpFile << "  sliceSize: " << interpInfo.sliceSize << std::endl;
+                      interpFile << "  floatsPerNode: " << interpInfo.floatsPerNode << std::endl;
+                      interpFile << "  interpNodeCount: " << interpInfo.interpNodeCount << std::endl;
+                      interpFile << "  maxColumns: " << interpInfo.maxColumns << std::endl;
+                      interpFile << "  ssboSize: " << interpInfo.ssboSize << " bytes" << std::endl;
+                      interpFile << "  Read " << interpReadCount << " floats" << std::endl;
+                      interpFile << std::endl;
+
+                      // 分析每個節點的數據
+                      for (uint32_t node = 0; node < interpInfo.interpNodeCount; node++)
+                      {
+                        interpFile << "=== Node " << node << " ===" << std::endl;
+
+                        // 只分析第一個 Column (columnIdx = 0)
+                        // Point-First 布局: [column][point][node]
+                        // 其中 point = sliceX * sliceSize + z * (activeCellCountY + 1) + y
+                        uint32_t columnIdx = 0;
+                        uint32_t pointCount = interpInfo.floatsPerNode; // floatsPerNode 實際是 pointCount
+                        uint32_t floatsPerColumn = pointCount * interpInfo.interpNodeCount;
+                        size_t columnOffset = columnIdx * floatsPerColumn;
+
+                        // Point-First 布局下，每個節點的數據不是連續的
+                        // 需要遍歷所有點並提取對應節點的值
+                        std::vector<float> nodeValues;
+                        nodeValues.reserve(pointCount);
+                        for (uint32_t pt = 0; pt < pointCount; pt++)
+                        {
+                          size_t offset = columnOffset + pt * interpInfo.interpNodeCount + node;
+                          if (offset < interpCacheBuffer.size())
+                          {
+                            nodeValues.push_back(interpCacheBuffer[offset]);
+                          }
+                        }
+
+                        // 統計該節點的數據
+                        float minVal = FLT_MAX, maxVal = -FLT_MAX;
+                        int zeroCount = 0, nonZeroCount = 0, nanCount = 0, infCount = 0;
+                        for (float val : nodeValues)
+                        {
+                          if (std::isnan(val))
+                          {
+                            nanCount++;
+                            continue;
+                          }
+                          if (std::isinf(val))
+                          {
+                            infCount++;
+                            continue;
+                          }
+                          minVal = std::min(minVal, val);
+                          maxVal = std::max(maxVal, val);
+                          if (val == 0.0f)
+                            zeroCount++;
+                          else
+                            nonZeroCount++;
+                        }
+
+                        interpFile << "  Statistics (Column 0):" << std::endl;
+                        interpFile << "    Min: " << minVal << ", Max: " << maxVal << std::endl;
+                        interpFile << "    Zero: " << zeroCount << ", Non-zero: " << nonZeroCount << std::endl;
+                        interpFile << "    NaN: " << nanCount << ", Inf: " << infCount << std::endl;
+
+                        // 輸出采樣點 (Y=0, Z=0, 所有 X slices)
+                        interpFile << "  Sample (Y=0, Z=0, all X slices):" << std::endl;
+                        interpFile << "    ";
+                        for (uint32_t sliceX = 0; sliceX < interpInfo.totalSlices; sliceX++)
+                        {
+                          size_t offset = interpInfo.getCornerOffset(node, columnIdx, sliceX, 0, 0);
+                          if (offset < interpReadCount)
+                          {
+                            char buf[16];
+                            snprintf(buf, sizeof(buf), "%8.4f ", interpCacheBuffer[offset]);
+                            interpFile << buf;
+                          }
+                        }
+                        interpFile << std::endl;
+
+                        // 輸出采樣點 (X=0, Z=0, 所有 Y cells)
+                        interpFile << "  Sample (X=0, Z=0, all Y cells):" << std::endl;
+                        interpFile << "    ";
+                        for (uint32_t cy = 0; cy <= interpInfo.activeCellCountY && cy < 10; cy++)
+                        {
+                          size_t offset = interpInfo.getCornerOffset(node, columnIdx, 0, 0, cy);
+                          if (offset < interpReadCount)
+                          {
+                            char buf[16];
+                            snprintf(buf, sizeof(buf), "%8.4f ", interpCacheBuffer[offset]);
+                            interpFile << buf;
+                          }
+                        }
+                        interpFile << std::endl;
+                        interpFile << std::endl;
+                      }
+
+                      // [DEBUG] 輸出原始數據（前 128 個 float，對應前 16 個空間點 × 8 nodes）
+                      interpFile << "=== Raw Data (first 128 floats = 16 points × 8 nodes) ===" << std::endl;
+                      interpFile << "Format: [point:node] value" << std::endl;
+                      for (size_t i = 0; i < 128 && i < interpReadCount; i++)
+                      {
+                        size_t pointIdx = i / 8;
+                        size_t nodeIdx = i % 8;
+                        char buf[32];
+                        snprintf(buf, sizeof(buf), "[%zu:%zu] %+.6f  ", pointIdx, nodeIdx, interpCacheBuffer[i]);
+                        interpFile << buf;
+                        if ((i + 1) % 8 == 0)
+                          interpFile << std::endl; // 每 8 個換行
+                      }
+                      interpFile << std::endl;
+
+                      // [DEBUG] 輸出 point 980 附近的數據（對應 sliceX=4, Z=0, Y=0 的位置）
+                      interpFile << "=== Raw Data around point 980 (sliceX=4, Z=0, Y=0) ===" << std::endl;
+                      for (size_t pt = 975; pt <= 985 && pt * 8 + 7 < interpReadCount; pt++)
+                      {
+                        interpFile << "Point " << pt << ": ";
+                        for (size_t n = 0; n < 8; n++)
+                        {
+                          char buf[16];
+                          snprintf(buf, sizeof(buf), "%+.6f ", interpCacheBuffer[pt * 8 + n]);
+                          interpFile << buf;
+                        }
+                        interpFile << std::endl;
+                      }
+                      interpFile << std::endl;
+
+                      interpFile.close();
+                      testLog->logf("[DEBUG] InterpCache debug export completed: %s", interpPath.c_str());
+                      testLog->logf("[DEBUG] InterpCache: %u nodes, %u floats/node, %zu total floats",
+                                    interpInfo.interpNodeCount, interpInfo.floatsPerNode, interpReadCount);
+                    }
+                  }
+
+                  // ========================================================================
+                  // [DEBUG] 導出 Phase 2.5 Aquifer Grid 結果
+                  // ========================================================================
+#if CRUST_GPU_DEBUG_READBACK
+                  {
+                    std::vector<AquiferGridPoint> aquiferData;
+                    GpuResult aquiferResult = sectionExecutor.debugReadbackAquiferGrid(aquiferData);
+                    if (aquiferResult == GpuResult::Success && !aquiferData.empty())
+                    {
+                      testLog->logf("[DEBUG] Aquifer Grid readback: %zu points", aquiferData.size());
+
+                      // 生成帶時間戳的文件名
+                      auto aquiferNow = std::chrono::system_clock::now();
+                      auto aquiferTimeT = std::chrono::system_clock::to_time_t(aquiferNow);
+                      auto aquiferMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           aquiferNow.time_since_epoch()) %
+                                       1000;
+                      std::tm aquiferTm;
+                      localtime_r(&aquiferTimeT, &aquiferTm);
+                      char aquiferTimestamp[64];
+                      snprintf(aquiferTimestamp, sizeof(aquiferTimestamp), "%04d%02d%02d_%02d%02d%02d_%03d",
+                               aquiferTm.tm_year + 1900, aquiferTm.tm_mon + 1, aquiferTm.tm_mday,
+                               aquiferTm.tm_hour, aquiferTm.tm_min, aquiferTm.tm_sec,
+                               static_cast<int>(aquiferMs.count()));
+
+                      const auto &buildResult = sectionExecutor.getLastAquiferBuildResult();
+                      const auto &flatTaskResult = sectionExecutor.getLastFlatTaskBuildResult();
+                      std::string aquiferPath = outputDir + "/aquifer_grid_realir_" + aquiferTimestamp + ".txt";
+                      std::ofstream aquiferFile(aquiferPath);
+                      aquiferFile << "=== Phase 2.5 Aquifer Grid Results Export ===" << std::endl;
+                      aquiferFile << "Timestamp: " << aquiferTimestamp << std::endl;
+                      aquiferFile << "Total grid points: " << aquiferData.size() << std::endl;
+                      aquiferFile << "Task count: " << buildResult.tasks.size() << std::endl;
+                      aquiferFile << std::endl;
+
+                      // 流體類型名稱
+                      const char *fluidTypeNames[] = {"WATER", "LAVA", "AIR", "NONE"};
+
+                      for (size_t taskIdx = 0; taskIdx < buildResult.tasks.size(); taskIdx++)
+                      {
+                        const auto &task = buildResult.tasks[taskIdx];
+                        uint32_t startOffset = buildResult.prefixSum[taskIdx];
+                        uint32_t endOffset = buildResult.prefixSum[taskIdx + 1];
+                        uint32_t pointCount = endOffset - startOffset;
+
+                        // 從 ColumnInfo 獲取 chunk 坐標
+                        const auto &colInfo = flatTaskResult.columnInfos[task.columnIdx];
+                        aquiferFile << "--- Column " << taskIdx << " (chunk: "
+                                    << colInfo.regionParams.currentChunkX << ", "
+                                    << colInfo.regionParams.currentChunkZ << ") ---" << std::endl;
+                        aquiferFile << "  GridY range: [" << task.minGridY << ", " << task.maxGridY << "]" << std::endl;
+                        aquiferFile << "  Grid points: " << pointCount << std::endl;
+
+                        if (pointCount == 0)
+                          continue;
+
+                        // 統計
+                        int waterCount = 0, lavaCount = 0, airCount = 0, noneCount = 0;
+                        for (uint32_t i = 0; i < pointCount && (startOffset + i) < aquiferData.size(); i++)
+                        {
+                          const auto &pt = aquiferData[startOffset + i];
+                          switch (pt.fluidType)
+                          {
+                          case 0:
+                            waterCount++;
+                            break;
+                          case 1:
+                            lavaCount++;
+                            break;
+                          case 2:
+                            airCount++;
+                            break;
+                          default:
+                            noneCount++;
+                            break;
+                          }
+                        }
+
+                        aquiferFile << "  Fluid stats: WATER=" << waterCount
+                                    << ", LAVA=" << lavaCount
+                                    << ", AIR=" << airCount
+                                    << ", NONE=" << noneCount << std::endl;
+
+                        // 輸出前幾個網格點
+                        uint32_t showCount = std::min(pointCount, 5u);
+                        for (uint32_t i = 0; i < showCount && (startOffset + i) < aquiferData.size(); i++)
+                        {
+                          const auto &pt = aquiferData[startOffset + i];
+                          const char *typeName = (pt.fluidType < 4) ? fluidTypeNames[pt.fluidType] : "UNKNOWN";
+                          aquiferFile << "    [" << i << "] grid=("
+                                      << pt.gridX << "," << pt.gridY << "," << pt.gridZ << ")"
+                                      << " center=(" << pt.centerX << "," << pt.centerY << "," << pt.centerZ << ")"
+                                      << " level=" << pt.fluidLevel
+                                      << " type=" << typeName << std::endl;
+                        }
+                        aquiferFile << std::endl;
+                      }
+
+                      aquiferFile.close();
+                      testLog->logf("[DEBUG] Aquifer Grid export completed: %s", aquiferPath.c_str());
+
+                      // ========================================================================
+                      // [DEBUG] 導出 CSV 格式 (與原版相同，便於對比驗證)
+                      // ========================================================================
+                      std::string csvOutputDir = outputDir + "/aquifer_results_gpu";
+                      exportAquiferGridAsCSV(aquiferData, buildResult.tasks, buildResult.prefixSum,
+                                             flatTaskResult.columnInfos, csvOutputDir);
+                    }
+                    else if (aquiferResult != GpuResult::Success)
+                    {
+                      testLog->logf("[DEBUG] Aquifer Grid readback failed: %d", static_cast<int>(aquiferResult));
+                    }
+                    else
+                    {
+                      testLog->log("[DEBUG] Aquifer Grid readback: no data (Phase 2.5 may be disabled or no points)");
+                    }
+                  }
+#endif // CRUST_GPU_DEBUG_READBACK
+
+                  // [NOTE] Phase 1 Debug SSBO readback 已移除 (binding 5 已刪除)
+                  // Aquifer/OreVein SSBO debug readback 已移除
+                  // 新架構中 Phase 3 直接計算這些噪聲，不再使用獨立 SSBO
+                  // Depth Noise SSBO debug readback 已移除 (dead code, biome 使用 getClimate_depth)
+
+                  // 導出 Biome 數據 (如果啟用)
+                  if (sectionExecutor.isBiomeOutputEnabled())
+                  {
+                    testLog->log("[DEBUG] Exporting biome results for first batch...");
+                    size_t biomeBatchSections = columnBatch.size() * 24;
+
+                    // 每個 Section 64 個 quart (4x4x4)
+                    // 輸出: palette[16] + indices[64] + paletteSize
+                    std::vector<uint16_t> biomePalettes(biomeBatchSections * 16);
+                    std::vector<uint8_t> biomeIndices(biomeBatchSections * 64);
+                    std::vector<uint16_t> biomePaletteSizes(biomeBatchSections);
+
+                    GpuResult biomeResult = sectionExecutor.readbackBiomeResults(
+                        biomeBatchSections,
+                        biomePalettes.data(),
+                        biomeIndices.data(),
+                        biomePaletteSizes.data());
+
+                    if (biomeResult == GpuResult::Success)
+                    {
+                      // 生成帶時間戳的文件名
+                      auto biomeNow = std::chrono::system_clock::now();
+                      auto biomeTimeT = std::chrono::system_clock::to_time_t(biomeNow);
+                      auto biomeMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         biomeNow.time_since_epoch()) %
+                                     1000;
+                      std::tm biomeTm;
+                      localtime_r(&biomeTimeT, &biomeTm);
+                      char biomeTimestamp[64];
+                      snprintf(biomeTimestamp, sizeof(biomeTimestamp), "%04d%02d%02d_%02d%02d%02d_%03d",
+                               biomeTm.tm_year + 1900, biomeTm.tm_mon + 1, biomeTm.tm_mday,
+                               biomeTm.tm_hour, biomeTm.tm_min, biomeTm.tm_sec,
+                               static_cast<int>(biomeMs.count()));
+
+                      std::string biomePath = outputDir + "/biome_results_" + biomeTimestamp + ".txt";
+                      std::ofstream biomeFile(biomePath);
+                      biomeFile << "=== Biome Results Export ===" << std::endl;
+                      biomeFile << "Timestamp: " << biomeTimestamp << std::endl;
+                      biomeFile << "Batch size: " << columnBatch.size() << " chunks" << std::endl;
+                      biomeFile << "Total sections: " << biomeBatchSections << std::endl;
+                      biomeFile << std::endl;
+
+                      // 輸出所有區塊的 biome 信息
+                      size_t maxChunksToOutput = std::min(columnBatch.size(), size_t(16)); // 最多輸出 16 個區塊
+                      for (size_t chunkIdx = 0; chunkIdx < maxChunksToOutput; chunkIdx++)
+                      {
+                        int32_t chunkX = columnBatch[chunkIdx].chunkX;
+                        int32_t chunkZ = columnBatch[chunkIdx].chunkZ;
+                        biomeFile << "========================================" << std::endl;
+                        biomeFile << "Chunk [" << chunkIdx << "]: (" << chunkX << ", " << chunkZ << ")" << std::endl;
+                        biomeFile << "========================================" << std::endl;
+
+                        // 每個區塊的統計
+                        std::map<uint16_t, int> chunkBiomeCounts;
+
+                        for (size_t localSecIdx = 0; localSecIdx < 24; localSecIdx++)
+                        {
+                          size_t secIdx = chunkIdx * 24 + localSecIdx;
+                          int32_t worldYMin = -64 + static_cast<int32_t>(localSecIdx * 16);
+                          uint16_t paletteSize = biomePaletteSizes[secIdx];
+                          const uint16_t *palette = biomePalettes.data() + secIdx * 16;
+                          const uint8_t *indices = biomeIndices.data() + secIdx * 64;
+
+                          biomeFile << "  Section " << localSecIdx << " (Y=" << worldYMin << "~" << (worldYMin + 15) << "): ";
+                          biomeFile << "Palette[";
+                          for (int i = 0; i < paletteSize && i < 16; i++)
+                          {
+                            if (i > 0)
+                              biomeFile << ",";
+                            biomeFile << palette[i];
+                          }
+                          biomeFile << "] ";
+
+                          // 統計每個 biome 的出現次數
+                          std::map<uint16_t, int> biomeCounts;
+                          for (int i = 0; i < 64; i++)
+                          {
+                            uint8_t idx = indices[i];
+                            if (idx < paletteSize)
+                            {
+                              biomeCounts[palette[idx]]++;
+                              chunkBiomeCounts[palette[idx]]++;
+                            }
+                          }
+                          for (const auto &pair : biomeCounts)
+                          {
+                            biomeFile << "id" << pair.first << ":" << pair.second << " ";
+                          }
+                          biomeFile << std::endl;
+                        }
+
+                        // 輸出整個區塊的 biome 統計
+                        biomeFile << "  --- Chunk Summary ---" << std::endl;
+                        biomeFile << "  Total biome quarts: " << 24 * 64 << std::endl;
+                        biomeFile << "  Distribution: ";
+                        for (const auto &pair : chunkBiomeCounts)
+                        {
+                          double percentage = 100.0 * pair.second / (24.0 * 64.0);
+                          biomeFile << "id" << pair.first << ":" << pair.second << "(" << std::fixed << std::setprecision(1) << percentage << "%) ";
+                        }
+                        biomeFile << std::endl
+                                  << std::endl;
+                      }
+
+                      biomeFile.close();
+                      testLog->logf("[DEBUG] Biome results export completed: %s", biomePath.c_str());
+                    }
+                    else
+                    {
+                      testLog->logf("[DEBUG] Failed to readback biome results: %d", static_cast<int>(biomeResult));
+                    }
+                  }
+                }
+                else
+                {
+                  testLog->logf("[DEBUG] Failed to readback density results: %d", static_cast<int>(readResult));
+                }
+              }
+
+              // 统计非空气方块 + 輸出區塊結果 (benchmark 模式)
+              // 注意: executor 按顺序写入数据，偏移为 sectionIdx * SECTION_OUTPUT_SIZE
+              size_t outputSectionIdx = 0;
+              for (size_t c = 0; c < columnBatch.size(); c++)
+              {
+                // 收集該區塊的所有 24 個 section 的方塊數據
+                std::vector<uint16_t> chunkBlockData(24 * 4096);
+
+                for (int s = 0; s < 24; s++)
+                {
+                  const SectionOutputData *sectionData =
+                      reinterpret_cast<const SectionOutputData *>(
+                          outputBuffer.data() + outputSectionIdx * SECTION_OUTPUT_SIZE);
+
+                  // 複製方塊數據到 chunkBlockData
+                  // Java 格式: blockIds[sectionY * 4096 + localY * 256 + localZ * 16 + localX]
+                  // GPU 輸出格式: sectionData->blocks[localY * 256 + localZ * 16 + localX]
+                  std::memcpy(chunkBlockData.data() + s * 4096, sectionData->blocks, 4096 * sizeof(uint16_t));
+
+                  for (size_t i = 0; i < 4096; i++)
+                  {
+                    if (sectionData->blocks[i] != 0)
+                      totalNonAirBlocks++;
+                  }
+                  totalSections++;
+                  outputSectionIdx++;
+                }
+
+                // 輸出區塊結果 (benchmark 模式, 僅 Pass 1)
+                if (enableOutput && useBenchmark && !blockResultsDir.empty())
+                {
+                  int32_t chunkX = columnBatch[c].chunkX;
+                  int32_t chunkZ = columnBatch[c].chunkZ;
+                  std::string blockPath = blockResultsDir + "/chunk_" + std::to_string(chunkX) + "_" + std::to_string(chunkZ) + ".bin";
+                  std::ofstream blockFile(blockPath, std::ios::binary);
+                  if (blockFile)
+                  {
+                    // Little-endian uint16_t array, 與 Java 格式相同
+                    blockFile.write(reinterpret_cast<const char *>(chunkBlockData.data()), chunkBlockData.size() * sizeof(uint16_t));
+                  }
+                }
+              }
+
+              // 輸出 Biome 結果 (benchmark 模式, 僅 Pass 1)
+              if (enableOutput && useBenchmark && !biomeResultsDir.empty() && sectionExecutor.isBiomeOutputEnabled())
+              {
+                size_t biomeBatchSections = columnBatch.size() * 24;
+                std::vector<uint16_t> biomePalettes(biomeBatchSections * 16);
+                std::vector<uint8_t> biomeIndices(biomeBatchSections * 64);
+                std::vector<uint16_t> biomePaletteSizes(biomeBatchSections);
+
+                GpuResult biomeResult = sectionExecutor.readbackBiomeResults(
+                    biomeBatchSections,
+                    biomePalettes.data(),
+                    biomeIndices.data(),
+                    biomePaletteSizes.data());
+
+                if (biomeResult == GpuResult::Success)
+                {
+                  // 為每個區塊輸出 biome 數據
+                  for (size_t c = 0; c < columnBatch.size(); c++)
+                  {
+                    int32_t chunkX = columnBatch[c].chunkX;
+                    int32_t chunkZ = columnBatch[c].chunkZ;
+
+                    // 轉換 palette + indices 為直接的 biome IDs
+                    // Java 格式: biomeIds[sectionY * 64 + qy * 16 + qz * 4 + qx]
+                    std::vector<uint16_t> biomeIds(24 * 64);
+                    for (size_t s = 0; s < 24; s++)
+                    {
+                      size_t secIdx = c * 24 + s;
+                      const uint16_t *palette = biomePalettes.data() + secIdx * 16;
+                      const uint8_t *indices = biomeIndices.data() + secIdx * 64;
+
+                      for (size_t i = 0; i < 64; i++)
+                      {
+                        uint8_t paletteIdx = indices[i];
+                        biomeIds[s * 64 + i] = (paletteIdx < 16) ? palette[paletteIdx] : 0;
+                      }
+                    }
+
+                    std::string biomePath = biomeResultsDir + "/chunk_" + std::to_string(chunkX) + "_" + std::to_string(chunkZ) + ".bin";
+                    std::ofstream biomeFile(biomePath, std::ios::binary);
+                    if (biomeFile)
+                    {
+                      biomeFile.write(reinterpret_cast<const char *>(biomeIds.data()), biomeIds.size() * sizeof(uint16_t));
+                    }
+                  }
+                }
+              }
+
+#if CRUST_GPU_DEBUG_READBACK
+              // 累積收集每個批次的 Aquifer Grid 數據 (僅 Pass 1)
+              if (enableOutput && useBenchmark)
+              {
+                std::vector<AquiferGridPoint> batchAquiferData;
+                GpuResult aquiferResult = sectionExecutor.debugReadbackAquiferGrid(batchAquiferData);
+                if (aquiferResult == GpuResult::Success && !batchAquiferData.empty())
+                {
+                  const auto &buildResult = sectionExecutor.getLastAquiferBuildResult();
+                  const auto &flatTaskResult = sectionExecutor.getLastFlatTaskBuildResult();
+
+                  // 計算當前累積數據的偏移量
+                  uint32_t currentOffset = allAquiferData.size();
+
+                  // 累積 AquiferGridPoint 數據
+                  allAquiferData.insert(allAquiferData.end(), batchAquiferData.begin(), batchAquiferData.end());
+
+                  // 累積 Tasks (調整 columnIdx 偏移量)
+                  size_t taskOffset = allAquiferTasks.size();
+                  size_t colInfoOffset = allColumnInfos.size();
+                  for (const auto &task : buildResult.tasks)
+                  {
+                    AquiferGridTask adjustedTask = task;
+                    adjustedTask.columnIdx += colInfoOffset; // 調整 columnIdx
+                    allAquiferTasks.push_back(adjustedTask);
+                  }
+
+                  // 累積前綴和 (需要加上偏移量)
+                  for (size_t i = 1; i < buildResult.prefixSum.size(); i++)
+                  {
+                    allAquiferPrefixSum.push_back(buildResult.prefixSum[i] + currentOffset);
+                  }
+
+                  // 累積 ColumnInfo
+                  allColumnInfos.insert(allColumnInfos.end(),
+                                        flatTaskResult.columnInfos.begin(),
+                                        flatTaskResult.columnInfos.end());
+                }
+              }
+#endif
+
+              totalChunks += columnBatch.size();
+              columnBatch.clear();
+            }
+          }
+
+          auto sectionEndTime = std::chrono::high_resolution_clock::now();
+          auto sectionDuration = std::chrono::duration_cast<std::chrono::milliseconds>(
+              sectionEndTime - sectionStartTime);
+
+          // 記錄當前 pass 的統計數據 (VE 時間只記錄在 Pass 1，Pass 2 使用 Pass 1 的值)
+          PassStats &currentStats = (pass == 1) ? pass1Stats : pass2Stats;
+          currentStats.veTimeMs = static_cast<double>(veDuration.count()); // VE 只執行一次，兩個 pass 使用相同值
+          currentStats.sectionTimeMs = static_cast<double>(sectionDuration.count());
+          currentStats.totalTimeMs = currentStats.veTimeMs + currentStats.sectionTimeMs; // 總時間 = VE + Section
+          currentStats.veThroughputRegions = veRegionCount * 1000.0 / veDuration.count();
+          currentStats.veThroughputChunks = veRegionCount * VE_CHUNKS_PER_REGION * 1000.0 / veDuration.count();
+          currentStats.sectionThroughputChunks = totalChunks * 1000.0 / sectionDuration.count();
+          currentStats.sectionThroughputSections = totalSections * 1000.0 / sectionDuration.count();
+          currentStats.totalChunks = totalChunks;
+          currentStats.totalSections = totalSections;
+          currentStats.totalNonAirBlocks = totalNonAirBlocks;
+
+          // 僅 Pass 1 輸出詳細 log
+          if (enableDebugLog)
+          {
+            testLog->log("");
+            testLog->logf("Pass %d Statistics:", pass);
+            testLog->logf("  Section Time: %.1f ms", currentStats.sectionTimeMs);
+            testLog->logf("  Section Throughput: %.1f chunks/sec, %.1f sections/sec",
+                          currentStats.sectionThroughputChunks, currentStats.sectionThroughputSections);
+          }
+          else
+          {
+            testLog->logf("Pass %d: Section Time = %.1f ms, Throughput = %.1f chunks/sec",
+                          pass, currentStats.sectionTimeMs, currentStats.sectionThroughputChunks);
+          }
+
+        } // End of pass loop
+
+#if CRUST_GPU_DEBUG_READBACK
+        // ========================================================================
+        // 導出完整的 Aquifer Grid CSV (所有批次累積的數據)
+        // ========================================================================
+        if (useBenchmark && !allAquiferData.empty())
+        {
+          testLog->log("");
+          testLog->log("========================================");
+          testLog->log("Exporting Full Aquifer Grid CSV");
+          testLog->log("========================================");
+          testLog->logf("Total accumulated aquifer points: %zu", allAquiferData.size());
+          testLog->logf("Total tasks: %zu", allAquiferTasks.size());
+          testLog->logf("Total column infos: %zu", allColumnInfos.size());
+
+          std::string csvOutputDir = outputDir + "/aquifer_results_gpu";
+          exportAquiferGridAsCSV(allAquiferData, allAquiferTasks, allAquiferPrefixSum,
+                                 allColumnInfos, csvOutputDir);
+          testLog->logf("Full Aquifer Grid CSV exported to: %s", csvOutputDir.c_str());
+        }
+#endif
 
         // ========================================================================
-        // Step 6: 性能统计
+        // Step 6: 輸出性能統計 (JSON 格式)
         // ========================================================================
         testLog->log("");
         testLog->log("========================================");
-        testLog->log("PERFORMANCE STATISTICS");
+        testLog->log("PERFORMANCE STATISTICS (Pass 2 - Pure Performance)");
         testLog->log("========================================");
 
-        auto totalDuration = std::chrono::duration_cast<std::chrono::milliseconds>(
-            sectionEndTime - veStartTime);
-
-        testLog->logf("Test Area: radius %d chunks (diameter %d)", CHUNK_RADIUS, CHUNK_RADIUS * 2);
-        testLog->logf("Total Chunks: %zu", allChunks.size());
+        testLog->logf("Test Area: radius %d chunks (diameter %d)", actualRadius, actualRadius * 2);
+        testLog->logf("Total Chunks: %zu", pass2Stats.totalChunks);
         testLog->logf("Total Regions: %zu", uniqueRegions.size());
-        testLog->logf("Total Sections: %zu", totalSections);
+        testLog->logf("Total Sections: %zu", pass2Stats.totalSections);
 
         testLog->log("");
         testLog->log("VE Stage:");
-        testLog->logf("  Time: %.1f ms", static_cast<double>(veDuration.count()));
-        testLog->logf("  Throughput: %.1f regions/sec", veRegionCount * 1000.0 / veDuration.count());
-        testLog->logf("  Throughput: %.1f chunks/sec",
-                      veRegionCount * VE_CHUNKS_PER_REGION * 1000.0 / veDuration.count());
+        testLog->logf("  Time: %.1f ms", pass2Stats.veTimeMs);
+        testLog->logf("  Throughput: %.1f regions/sec", pass2Stats.veThroughputRegions);
+        testLog->logf("  Throughput: %.1f chunks/sec", pass2Stats.veThroughputChunks);
 
         testLog->log("");
         testLog->log("Section Stage:");
-        testLog->logf("  Time: %.1f ms", static_cast<double>(sectionDuration.count()));
-        testLog->logf("  Throughput: %.1f chunks/sec", totalChunks * 1000.0 / sectionDuration.count());
-        testLog->logf("  Throughput: %.1f sections/sec", totalSections * 1000.0 / sectionDuration.count());
+        testLog->logf("  Time: %.1f ms", pass2Stats.sectionTimeMs);
+        testLog->logf("  Throughput: %.1f chunks/sec", pass2Stats.sectionThroughputChunks);
+        testLog->logf("  Throughput: %.1f sections/sec", pass2Stats.sectionThroughputSections);
 
         testLog->log("");
         testLog->log("Total Pipeline:");
-        testLog->logf("  Time: %.1f ms", static_cast<double>(totalDuration.count()));
-        testLog->logf("  Throughput: %.1f chunks/sec", totalChunks * 1000.0 / totalDuration.count());
+        testLog->logf("  Time: %.1f ms", pass2Stats.totalTimeMs);
+        testLog->logf("  Throughput: %.1f chunks/sec", pass2Stats.totalChunks * 1000.0 / pass2Stats.totalTimeMs);
         testLog->logf("  Non-air blocks: %llu (%.1f%%)",
-                      totalNonAirBlocks,
-                      totalNonAirBlocks * 100.0 / (totalSections * 4096));
+                      pass2Stats.totalNonAirBlocks,
+                      pass2Stats.totalNonAirBlocks * 100.0 / (pass2Stats.totalSections * 4096));
 
         testLog->log("");
         testLog->log("Pool Statistics:");
         testLog->logf("  Pool capacity: %d slots", REGION_POOL_CAPACITY);
         testLog->logf("  Total regions processed: %zu", uniqueRegions.size());
         testLog->logf("  Current pool usage: %u slots", regionPool.getUsedSlots());
+
+        // 輸出 JSON 格式的性能統計
+        if (useBenchmark)
+        {
+          std::string jsonPath = outputDir + "/performance_stats.json";
+          std::ofstream jsonFile(jsonPath);
+          if (jsonFile)
+          {
+            jsonFile << "{\n";
+            jsonFile << "  \"testArea\": {\n";
+            jsonFile << "    \"centerX\": " << benchmarkConfig.centerX << ",\n";
+            jsonFile << "    \"centerZ\": " << benchmarkConfig.centerZ << ",\n";
+            jsonFile << "    \"radius\": " << actualRadius << ",\n";
+            jsonFile << "    \"totalChunks\": " << pass2Stats.totalChunks << ",\n";
+            jsonFile << "    \"totalRegions\": " << uniqueRegions.size() << ",\n";
+            jsonFile << "    \"totalSections\": " << pass2Stats.totalSections << "\n";
+            jsonFile << "  },\n";
+            jsonFile << "  \"pass1\": {\n";
+            jsonFile << "    \"description\": \"Output + Statistics\",\n";
+            jsonFile << "    \"veTimeMs\": " << pass1Stats.veTimeMs << ",\n";
+            jsonFile << "    \"sectionTimeMs\": " << pass1Stats.sectionTimeMs << ",\n";
+            jsonFile << "    \"totalTimeMs\": " << pass1Stats.totalTimeMs << ",\n";
+            jsonFile << "    \"veThroughputRegions\": " << pass1Stats.veThroughputRegions << ",\n";
+            jsonFile << "    \"veThroughputChunks\": " << pass1Stats.veThroughputChunks << ",\n";
+            jsonFile << "    \"sectionThroughputChunks\": " << pass1Stats.sectionThroughputChunks << ",\n";
+            jsonFile << "    \"sectionThroughputSections\": " << pass1Stats.sectionThroughputSections << "\n";
+            jsonFile << "  },\n";
+            jsonFile << "  \"pass2\": {\n";
+            jsonFile << "    \"description\": \"Pure Performance Test\",\n";
+            jsonFile << "    \"veTimeMs\": " << pass2Stats.veTimeMs << ",\n";
+            jsonFile << "    \"sectionTimeMs\": " << pass2Stats.sectionTimeMs << ",\n";
+            jsonFile << "    \"totalTimeMs\": " << pass2Stats.totalTimeMs << ",\n";
+            jsonFile << "    \"veThroughputRegions\": " << pass2Stats.veThroughputRegions << ",\n";
+            jsonFile << "    \"veThroughputChunks\": " << pass2Stats.veThroughputChunks << ",\n";
+            jsonFile << "    \"sectionThroughputChunks\": " << pass2Stats.sectionThroughputChunks << ",\n";
+            jsonFile << "    \"sectionThroughputSections\": " << pass2Stats.sectionThroughputSections << "\n";
+            jsonFile << "  },\n";
+            jsonFile << "  \"nonAirBlocks\": " << pass2Stats.totalNonAirBlocks << ",\n";
+            jsonFile << "  \"nonAirBlocksPercent\": " << (pass2Stats.totalNonAirBlocks * 100.0 / (pass2Stats.totalSections * 4096)) << "\n";
+            jsonFile << "}\n";
+            testLog->logf("Performance stats exported to: %s", jsonPath.c_str());
+          }
+        }
 
         // 清理
         sectionExecutor.shutdown();

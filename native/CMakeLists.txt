@@ -659,7 +659,7 @@ endif()
 # ============================================================================
 # 测试构建（可选）
 # ============================================================================
-option(BUILD_TESTS "Build unit tests" OFF)
+option(BUILD_TESTS "Build unit tests" ON)
 
 if(BUILD_TESTS)
     message(STATUS "Building tests enabled")

@@ -1,6 +1,7 @@
 package com.beyondtheapex.crust.benchmark;
 
 import net.minecraft.util.Util;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.QuartPos;
 import net.minecraft.core.Registry;
@@ -18,9 +19,11 @@ import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
 import net.minecraft.world.level.levelgen.*;
 import net.minecraft.world.level.levelgen.blending.Blender;
+import net.minecraft.util.RandomSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.BufferedWriter;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -134,6 +137,8 @@ public class BiomeNoiseBenchmark {
             Files.createDirectories(exportDir);
             Files.createDirectories(exportDir.resolve("biome_results"));
             Files.createDirectories(exportDir.resolve("block_results"));
+            Files.createDirectories(exportDir.resolve("aquifer_results"));
+            Files.createDirectories(exportDir.resolve("vein_noise_grid"));
             Files.createDirectories(exportDir.resolve("ir"));
         } catch (IOException e) {
             throw new RuntimeException("Failed to create export directory", e);
@@ -482,6 +487,7 @@ public class BiomeNoiseBenchmark {
         
         Path biomeDir = exportDir.resolve("biome_results");
         Path blockDir = exportDir.resolve("block_results");
+        Path aquiferDir = exportDir.resolve("aquifer_results");
         
         for (ChunkPos pos : chunks) {
             ChunkBenchmarkResult result = new ChunkBenchmarkResult();
@@ -524,6 +530,16 @@ public class BiomeNoiseBenchmark {
                 
                 Path blockPath = blockDir.resolve(String.format("chunk_%d_%d.bin", pos.x, pos.z));
                 exportShortArray(blockPath, blockData);
+                
+                // ======== 導出 Aquifer Grid 數據 (用於偵錯) ========
+                Path aquiferPath = aquiferDir.resolve(String.format("chunk_%d_%d.csv", pos.x, pos.z));
+                exportAquiferGrid(noiseChunk, pos, aquiferPath, noiseSettings);
+                
+                // ======== 導出 OreVein 噪聲網格 (用於 CPU vs GPU 比較) ========
+                Path veinDir = exportDir.resolve("vein_noise_grid");
+                Files.createDirectories(veinDir);
+                Path veinPath = veinDir.resolve(String.format("chunk_%d_%d.txt", pos.x, pos.z));
+                exportVeinNoiseGrid(randomState, pos, veinPath, noiseSettings);
             } catch (IOException e) {
                 LOGGER.error("Failed to export chunk {},{}: {}", pos.x, pos.z, e.getMessage());
             }
@@ -559,6 +575,249 @@ public class BiomeNoiseBenchmark {
         return (x, y, z) -> y < Math.min(-54, seaLevel) ? lava : water;
     }
     
+    /**
+     * 導出 Aquifer Grid 數據到 CSV 文件
+     * 
+     * 格式與 GPU 導出一致，用於比較:
+     * gridX,gridY,gridZ,centerX,centerY,centerZ,fluidLevel,fluidType
+     * 
+     * fluidType: WATER=0, LAVA=1, AIR=2, NONE=3
+     * 
+     * @param noiseChunk NoiseChunk 實例 (包含 Aquifer)
+     * @param chunkPos Chunk 坐標
+     * @param outputPath 輸出文件路徑
+     * @param noiseSettings 噪聲設置
+     */
+    private void exportAquiferGrid(NoiseChunk noiseChunk, ChunkPos chunkPos, 
+                                    Path outputPath, NoiseSettings noiseSettings) throws IOException {
+        Aquifer aquifer = noiseChunk.aquifer();
+        
+        // 確保是 NoiseBasedAquifer
+        if (!(aquifer instanceof Aquifer.NoiseBasedAquifer noiseBasedAquifer)) {
+            LOGGER.warn("Chunk {},{}: Aquifer is not NoiseBasedAquifer, skipping export", 
+                chunkPos.x, chunkPos.z);
+            return;
+        }
+        
+        // 使用 Mixin Accessor 訪問內部字段
+        var accessor = (com.beyondtheapex.crust.mixin.server.NoiseBasedAquiferAccessor) noiseBasedAquifer;
+        
+        int minGridX = accessor.getMinGridX();
+        int minGridY = accessor.getMinGridY();
+        int minGridZ = accessor.getMinGridZ();
+        int gridSizeX = accessor.getGridSizeX();
+        int gridSizeZ = accessor.getGridSizeZ();
+        
+        // 計算 gridSizeY (與 Aquifer 構造函數邏輯一致)
+        int minY = noiseSettings.minY();
+        int height = noiseSettings.height();
+        int maxGridY = gridY(minY + height + 1) + 1;
+        int gridSizeY = maxGridY - minGridY + 1;
+        
+        long[] locationCache = accessor.getAquiferLocationCache();
+        Aquifer.FluidStatus[] statusCache = accessor.getAquiferCache();
+        PositionalRandomFactory randomFactory = accessor.getPositionalRandomFactory();
+        
+        try (BufferedWriter writer = Files.newBufferedWriter(outputPath, 
+                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
+            
+            // 寫入標題行
+            writer.write("gridX,gridY,gridZ,centerX,centerY,centerZ,fluidLevel,fluidType\n");
+            
+            int totalPoints = 0;
+            
+            // 遍歷所有 grid 點
+            for (int gx = 0; gx < gridSizeX; gx++) {
+                for (int gy = 0; gy < gridSizeY; gy++) {
+                    for (int gz = 0; gz < gridSizeZ; gz++) {
+                        int gridX = minGridX + gx;
+                        int gridY = minGridY + gy;
+                        int gridZ = minGridZ + gz;
+                        
+                        int index = getAquiferIndex(gx, gy, gz, gridSizeX, gridSizeZ);
+                        if (index < 0 || index >= locationCache.length) continue;
+                        
+                        // 獲取或計算中心座標
+                        long packedPos = locationCache[index];
+                        int centerX, centerY, centerZ;
+                        
+                        if (packedPos == Long.MAX_VALUE) {
+                            // 未初始化，需要計算
+                            RandomSource random = randomFactory.at(gridX, gridY, gridZ);
+                            centerX = fromGridX(gridX, random.nextInt(10));
+                            centerY = fromGridY(gridY, random.nextInt(9));
+                            centerZ = fromGridZ(gridZ, random.nextInt(10));
+                        } else {
+                            centerX = BlockPos.getX(packedPos);
+                            centerY = BlockPos.getY(packedPos);
+                            centerZ = BlockPos.getZ(packedPos);
+                        }
+                        
+                        // 獲取 FluidStatus
+                        Aquifer.FluidStatus status = statusCache[index];
+                        int fluidLevel;
+                        int fluidType; // 0=WATER, 1=LAVA, 2=AIR, 3=NONE
+                        
+                        if (status == null) {
+                            // 未計算的 grid 點，使用 computeFluid 進行正確計算
+                            // 注意：必須使用 invokeComputeFluid 而非 globalFluidPicker.computeFluid
+                            // 因為後者只返回簡化的全局流體狀態（63, WATER 或 -54, LAVA）
+                            // 而 computeFluid 會考慮地形、floodednessNoise 等因素
+                            Aquifer.FluidStatus computedStatus = accessor.invokeComputeFluid(centerX, centerY, centerZ);
+                            fluidLevel = computedStatus.fluidLevel();
+                            fluidType = getFluidTypeId(computedStatus.fluidType());
+                        } else {
+                            fluidLevel = status.fluidLevel();
+                            fluidType = getFluidTypeId(status.fluidType());
+                        }
+                        
+                        // 寫入 CSV 行
+                        writer.write(String.format("%d,%d,%d,%d,%d,%d,%d,%d\n",
+                            gridX, gridY, gridZ, centerX, centerY, centerZ, fluidLevel, fluidType));
+                        totalPoints++;
+                    }
+                }
+            }
+            
+            LOGGER.debug("Exported {} aquifer grid points for chunk {},{}", 
+                totalPoints, chunkPos.x, chunkPos.z);
+        }
+    }
+    
+    // Aquifer grid 座標轉換函數 (與 Aquifer.NoiseBasedAquifer 一致)
+    private static int gridX(int x) { return x >> 4; }
+    private static int gridY(int y) { return Math.floorDiv(y, 12); }
+    private static int gridZ(int z) { return z >> 4; }
+    private static int fromGridX(int gridX, int offset) { return (gridX << 4) + offset; }
+    private static int fromGridY(int gridY, int offset) { return gridY * 12 + offset; }
+    private static int fromGridZ(int gridZ, int offset) { return (gridZ << 4) + offset; }
+    
+    private static int getAquiferIndex(int gx, int gy, int gz, int gridSizeX, int gridSizeZ) {
+        return (gy * gridSizeZ + gz) * gridSizeX + gx;
+    }
+    
+    private static int getFluidTypeId(BlockState fluidType) {
+        if (fluidType.is(Blocks.WATER)) return 0;
+        if (fluidType.is(Blocks.LAVA)) return 1;
+        if (fluidType.isAir()) return 2;
+        return 3; // NONE or unknown
+    }
+
+    /**
+     * 導出 OreVein 噪聲網格 (veinToggle, veinRidged, veinGap)
+     * 
+     * 在與 GPU Phase 2 相同的採樣網格位置評估這三個 DensityFunction，
+     * 用於偵錯 CPU vs GPU 的礦脈差異。
+     * 
+     * 採樣網格:
+     *   cellWidth = 4, cellHeight = 8
+     *   X: 5 points (minX + 0, 4, 8, 12, 16)
+     *   Z: 5 points (minZ + 0, 4, 8, 12, 16)  
+     *   Y per section: 3 points (sectionBaseY + 0, 8, 16)
+     *   Total: 5 × 3 × 5 = 75 samples per section
+     * 
+     * @param randomState RandomState (提供 router)
+     * @param chunkPos Chunk 坐標
+     * @param outputPath 輸出文件路徑
+     * @param noiseSettings 噪聲設置
+     */
+    private void exportVeinNoiseGrid(RandomState randomState, ChunkPos chunkPos,
+                                     Path outputPath, NoiseSettings noiseSettings) throws IOException {
+        NoiseRouter router = randomState.router();
+        DensityFunction veinToggleFn = router.veinToggle();
+        DensityFunction veinRidgedFn = router.veinRidged();
+        DensityFunction veinGapFn = router.veinGap();
+        
+        int minX = chunkPos.getMinBlockX();
+        int minZ = chunkPos.getMinBlockZ();
+        int minY = noiseSettings.minY();       // -64
+        int height = noiseSettings.height();    // 384
+        int cellWidth = noiseSettings.getCellWidth();   // 4
+        int cellHeight = noiseSettings.getCellHeight(); // 8
+        
+        int pointsX = 16 / cellWidth + 1;  // 5
+        int pointsZ = 16 / cellWidth + 1;  // 5
+        int pointsY = 16 / cellHeight + 1; // 3
+        int sectionCount = height / 16;     // 24
+        int samplesPerSection = pointsX * pointsY * pointsZ; // 75
+        
+        try (BufferedWriter writer = Files.newBufferedWriter(outputPath,
+                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
+            
+            writer.write("=== Java Vein Noise Grid (veinToggle + veinRidged + veinGap) ===\n");
+            writer.write(String.format("Chunk: (%d, %d)\n", chunkPos.x, chunkPos.z));
+            writer.write(String.format("Section count: %d\n", sectionCount));
+            writer.write(String.format("Samples per section: %d\n", samplesPerSection));
+            writer.write(String.format("Channel count: 3\n"));
+            writer.write(String.format("Base Y: %d\n", minY));
+            writer.write(String.format("Grid: X=%d, Y=%d, Z=%d (cellW=%d, cellH=%d)\n",
+                pointsX, pointsY, pointsZ, cellWidth, cellHeight));
+            writer.write("\n");
+            
+            String[] channelNames = {"veinToggle", "veinRidged", "veinGap"};
+            DensityFunction[] functions = {veinToggleFn, veinRidgedFn, veinGapFn};
+            
+            for (int secIdx = 0; secIdx < sectionCount; secIdx++) {
+                int sectionBaseY = minY + secIdx * 16;
+                int worldYMin = sectionBaseY;
+                int worldYMax = sectionBaseY + 15;
+                
+                writer.write(String.format("--- Section %d (Y=%d~%d) ---\n", secIdx, worldYMin, worldYMax));
+                
+                for (int ch = 0; ch < 3; ch++) {
+                    DensityFunction fn = functions[ch];
+                    
+                    // 收集此 section 的所有採樣值
+                    double[] samples = new double[samplesPerSection];
+                    double minVal = Double.MAX_VALUE, maxVal = -Double.MAX_VALUE, sum = 0;
+                    int idx = 0;
+                    
+                    // 遍歷順序: Z → Y → X (與 GPU Phase 2 一致)
+                    for (int pz = 0; pz < pointsZ; pz++) {
+                        for (int py = 0; py < pointsY; py++) {
+                            for (int px = 0; px < pointsX; px++) {
+                                int worldX = minX + px * cellWidth;
+                                int worldY = sectionBaseY + py * cellHeight;
+                                int worldZ = minZ + pz * cellWidth;
+                                
+                                DensityFunction.SinglePointContext ctx =
+                                    new DensityFunction.SinglePointContext(worldX, worldY, worldZ);
+                                double val = fn.compute(ctx);
+                                
+                                samples[idx] = val;
+                                minVal = Math.min(minVal, val);
+                                maxVal = Math.max(maxVal, val);
+                                sum += val;
+                                idx++;
+                            }
+                        }
+                    }
+                    double avg = sum / samplesPerSection;
+                    
+                    writer.write(String.format("  [%s] Min: %g, Max: %g, Avg: %g\n",
+                        channelNames[ch], minVal, maxVal, avg));
+                    
+                    // 輸出採樣網格 (與 GPU vein_results 格式一致)
+                    writer.write("    Sample grid:\n");
+                    for (int pz = 0; pz < pointsZ; pz++) {
+                        for (int py = 0; py < pointsY; py++) {
+                            writer.write(String.format("      Z=%d,Y=%d: ", pz, py));
+                            for (int px = 0; px < pointsX; px++) {
+                                int sampleIdx = pz * pointsY * pointsX + py * pointsX + px;
+                                writer.write(String.format("%8.4f ", samples[sampleIdx]));
+                            }
+                            writer.write("\n");
+                        }
+                    }
+                }
+                writer.write("\n");
+            }
+        }
+        
+        LOGGER.info("Exported vein noise grid for chunk {},{} to: {}", 
+            chunkPos.x, chunkPos.z, outputPath);
+    }
+
     /**
      * 採樣群系 (收集數據)
      * 每個 section 有 4x4x4=64 個 biome quarts
@@ -870,6 +1129,8 @@ public class BiomeNoiseBenchmark {
             Files.createDirectories(exportDir);
             Files.createDirectories(exportDir.resolve("biome_results"));
             Files.createDirectories(exportDir.resolve("block_results"));
+            Files.createDirectories(exportDir.resolve("aquifer_results"));
+            Files.createDirectories(exportDir.resolve("vein_noise_grid"));
             Files.createDirectories(exportDir.resolve("ir"));
         } catch (IOException e) {
             throw new RuntimeException("Failed to create export directory", e);
@@ -1032,6 +1293,7 @@ public class BiomeNoiseBenchmark {
         
         Path biomeDir = exportDir.resolve("biome_results");
         Path blockDir = exportDir.resolve("block_results");
+        Path aquiferDir = exportDir.resolve("aquifer_results");
         
         List<CompletableFuture<ChunkBenchmarkResult>> futures = new ArrayList<>();
         
@@ -1072,6 +1334,16 @@ public class BiomeNoiseBenchmark {
                                 String.format("chunk_%d_%d.bin", pos.x, pos.z)), biomeData);
                             exportShortArray(blockDir.resolve(
                                 String.format("chunk_%d_%d.bin", pos.x, pos.z)), blockData);
+                            
+                            // 導出 Aquifer Grid 數據 (用於偵錯)
+                            Path aquiferPath = aquiferDir.resolve(String.format("chunk_%d_%d.csv", pos.x, pos.z));
+                            exportAquiferGrid(noiseChunk, pos, aquiferPath, noiseSettings);
+                            
+                            // 導出 OreVein 噪聲網格 (用於 CPU vs GPU 比較)
+                            Path veinDir = exportDir.resolve("vein_noise_grid");
+                            Files.createDirectories(veinDir);
+                            Path veinPath = veinDir.resolve(String.format("chunk_%d_%d.txt", pos.x, pos.z));
+                            exportVeinNoiseGrid(randomState, pos, veinPath, noiseSettings);
                         } catch (IOException e) {
                             LOGGER.error("Failed to export chunk {},{}: {}", pos.x, pos.z, e.getMessage());
                         }

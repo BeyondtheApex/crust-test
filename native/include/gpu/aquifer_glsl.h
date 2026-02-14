@@ -96,7 +96,9 @@ const int AQUIFER_Z_RANGE = 10;
 // 流体参数 - 原版 Overworld 固定值
 const int SEA_LEVEL = 63;
 const int LAVA_LEVEL = -54;
-const int WAY_BELOW_MIN_Y = -2147483648;  // Integer.MIN_VALUE
+// WAY_BELOW_MIN_Y = MIN_Y << 4, where MIN_Y = -2032 (from DimensionType.java)
+// = -2032 * 16 = -32512
+const int WAY_BELOW_MIN_Y = -32512;
 
 // 流体类型常量
 const uint FLUID_WATER = 0u;
@@ -263,15 +265,29 @@ uvec2 aquifer_signExtend64(int x) {
     return uvec2(uint(x), (x < 0) ? 0xFFFFFFFFu : 0u);
 }
 
-// Mth.getSeed(x, y, z) - 完整 64 位实现 (精确匹配 Java)
-// Java: long i = (long)(x * 3129871) ^ (long)z * 116129781L ^ (long)y;
-//       i = i * i * 42317861L + i * 11L;
-//       return i >> 16;
+// Mth.getSeed(x, y, z) - 精确匹配 Java 实现
+// Java 原版:
+//   long i = (long)(x * 3129871) ^ (long)z * 116129781L ^ (long)y;
+//   i = i * i * 42317861L + i * 11L;
+//   return i >> 16;
+// 
+// 关键点: x * 3129871 是 **int 乘法** (没有 L 后缀)!
+// 这意味着它在 32 位范围内计算，可能溢出，然后符号扩展到 long。
+// z * 116129781L 是 **long 乘法** (有 L 后缀)!
 uvec2 aquifer_mthGetSeed(int x, int y, int z) {
-    uvec2 term_x = aquifer_mul64_const(aquifer_signExtend64(x), 3129871u);
+    // term_x: (long)(x * 3129871) - int 乘法后符号扩展
+    // 先做 32 位乘法 (可能溢出)，然后符号扩展到 64 位
+    int temp_x = x * 3129871;  // int 乘法，32 位溢出行为
+    uvec2 term_x = aquifer_signExtend64(temp_x);
+    
+    // term_z: (long)z * 116129781L - long 乘法
+    // z 先符号扩展到 64 位，然后做 64 位乘法
     uvec2 term_z = aquifer_mul64_const(aquifer_signExtend64(z), 116129781u);
+    
+    // term_y: (long)y - 直接符号扩展
     uvec2 term_y = aquifer_signExtend64(y);
     
+    // i = term_x ^ term_z ^ term_y
     uvec2 i = aquifer_xor64(aquifer_xor64(term_x, term_z), term_y);
     
     // i * i (64x64 -> 64 位低位)
@@ -323,15 +339,14 @@ uvec2 xoroshiroNextLong(inout uvec4 state) {
 // 
 // Java: long i = Mth.getSeed(x, y, z);
 //       long j = i ^ this.seedLo;
-//       long k = i ^ this.seedHi;
-//       return new XoroshiroRandomSource(j, k);
+//       return new XoroshiroRandomSource(j, this.seedHi);  // 注意: seedHi 没有 XOR!
 uvec4 xoroshiroInit(int gridX, int gridY, int gridZ, uvec2 factorySeedLo, uvec2 factorySeedHi) {
     // 计算完整 64 位位置哈希
     uvec2 posHash = aquifer_mthGetSeed(gridX, gridY, gridZ);
     
-    // 两个种子都与 posHash XOR
+    // 只有 lo 与 posHash XOR，hi 直接使用 factorySeedHi
     uvec2 lo = aquifer_xor64(posHash, factorySeedLo);
-    uvec2 hi = aquifer_xor64(posHash, factorySeedHi);
+    uvec2 hi = factorySeedHi;  // 修复: hi 直接使用 factorySeedHi
     
     // 如果两个种子都为 0，使用默认值
     if ((lo.x | lo.y | hi.x | hi.y) == 0u) {
@@ -343,9 +358,12 @@ uvec4 xoroshiroInit(int gridX, int gridY, int gridZ, uvec2 factorySeedLo, uvec2 
 }
 
 // nextInt(bound) - 精确匹配 Java RandomSource.nextInt
-// Java 实现使用 rejection sampling 来避免 modulo bias:
+// Java 实现:
+//   public int nextInt() {
+//       return (int)this.randomNumberGenerator.nextLong();  // 低 32 位!
+//   }
 //   public int nextInt(int bound) {
-//       long i = Integer.toUnsignedLong(this.nextInt());
+//       long i = Integer.toUnsignedLong(this.nextInt());  // 低 32 位，无符号扩展
 //       long j = i * bound;
 //       long k = j & 4294967295L;  // j 的低 32 位
 //       if (k < bound) {
@@ -358,9 +376,10 @@ uvec4 xoroshiroInit(int gridX, int gridY, int gridZ, uvec2 factorySeedLo, uvec2 
 int xoroshiroNextInt(inout uvec4 state, int bound) {
     if (bound <= 0) return 0;
     
-    // nextInt() = (int)(nextLong() >>> 32)，即取高 32 位
+    // nextInt() = (int)nextLong()，即取低 32 位
+    // 注意: Java 的 (int)long 取的是低 32 位，不是高 32 位!
     uvec2 longVal = xoroshiroNextLong(state);
-    uint i = longVal.y;  // 高 32 位作为无符号 32 位
+    uint i = longVal.x;  // 低 32 位作为无符号 32 位 (Integer.toUnsignedLong)
     
     // j = i * bound (64 位结果)
     // 使用 64 位乘法: i (32 位无符号) * bound
@@ -381,7 +400,7 @@ int xoroshiroNextInt(inout uvec4 state, int bound) {
         // Rejection loop
         while (k < threshold) {
             longVal = xoroshiroNextLong(state);
-            i = longVal.y;
+            i = longVal.x;  // 低 32 位
             j = aquifer_mul64_const(uvec2(i, 0u), uint(bound));
             k = j.x;
         }

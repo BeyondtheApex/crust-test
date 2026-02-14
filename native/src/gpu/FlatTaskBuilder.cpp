@@ -228,19 +228,15 @@ namespace crust
 
       // ========================================================================
       // Phase 2: 構建 ColumnInfo 和 SectionDensityTask
-      // 注意: Phase 2 輸出是採樣網格密度 (totalPoints per Section)，不是每個方塊
-      // Phase 3 會對採樣網格進行三線性插值得到每個方塊的密度
+      // Phase 2 對每個方塊位置求值 (4096 per Section)，Interpolated 節點在 Phase 2 做三線性插值
+      // Phase 3 直接讀取 per-block 值，不再進行插值
       // ========================================================================
       result.densityTasks.reserve(totalSectionCount);
       result.densityPrefixSum.reserve(totalSectionCount + 1);
       result.densityPrefixSum.push_back(0);
 
-      // 計算每個 Section 的採樣點數
-      // pointsX = (16 / cellWidth) + 1, pointsY = (16 / cellHeight) + 1, pointsZ = pointsX
-      uint32_t pointsX = (16 / m_config.cellWidth) + 1;
-      uint32_t pointsY = (16 / m_config.cellHeight) + 1;
-      uint32_t pointsZ = pointsX;
-      uint32_t totalPointsPerSection = pointsX * pointsY * pointsZ;
+      // 每個 Section 的採樣點數 = 16×16×16 = 4096 (per-block 精度)
+      uint32_t totalPointsPerSection = BLOCKS_PER_SECTION; // 4096
 
       uint32_t currentDensityOffset = 0;
 
@@ -265,35 +261,53 @@ namespace crust
         info.regionParams.currentChunkX = col.chunkX;
         info.regionParams.currentChunkZ = col.chunkZ;
 
-        // 計算 4 個 Region Slots (當前、+X、+Z、+X+Z 方向)
-        // 對於 Cache2D 4×4 網格，當 gridX/Z = 4 時需要讀取相鄰 Chunk
+        GPU_LOG_INFO("[FlatTaskBuilder] ColumnInfo[{}]: chunk=({}, {}), regionParams.currentChunkX/Z=({}, {})",
+                     i, col.chunkX, col.chunkZ, info.regionParams.currentChunkX, info.regionParams.currentChunkZ);
+
+        // 計算 6 個 Region Slots (3×2 Region 布局，動態選擇)
+        // 基於 localZ 動態選擇 Z 方向的兩行
+        //
+        // 當 localZ < 2 (zOffsetBase = -1):
+        //   [0] [1] [2]    (rX-1,rZ-1) (rX,rZ-1) (rX+1,rZ-1)
+        //   [3] [4] [5]    (rX-1,rZ)   (rX,rZ)   (rX+1,rZ)
+        //
+        // 當 localZ >= 2 (zOffsetBase = 0):
+        //   [0] [1] [2]    (rX-1,rZ)   (rX,rZ)   (rX+1,rZ)
+        //   [3] [4] [5]    (rX-1,rZ+1) (rX,rZ+1) (rX+1,rZ+1)
+        //
+        // Phase 1/2/3 需要右下 2×2 = 索引 [1,2,4,5] 當 zOffsetBase=0，或 [4,5] + 下一行當 zOffsetBase=-1
+        // Phase 2.5 的 13 個採樣點都在 3×2 範圍內
         if (regionCache2dPool && regionCache2dPool->isInitialized())
         {
-          // 計算最多需要的 4 個 Region（2×2 Chunk 區域）
-          // 順序: [0]=當前, [1]=+X, [2]=+Z, [3]=+X+Z
-          const int32_t chunkOffsets[4][2] = {
-              {0, 0}, // 當前 Chunk
-              {1, 0}, // +X 方向
-              {0, 1}, // +Z 方向
-              {1, 1}  // +X+Z 方向
-          };
+          // 計算當前 Chunk 所在的 Region
+          RegionPos currentRegion = RegionPos::fromChunk(col.chunkX, col.chunkZ);
 
-          for (int r = 0; r < 4; r++)
+          // 計算 localZ 以確定 Z 方向偏移基準
+          int32_t localZ = ((col.chunkZ % REGION_SIZE) + REGION_SIZE) % REGION_SIZE;
+          int32_t zOffsetBase = (localZ < 2) ? -1 : 0;
+          info.regionParams.zOffsetBase = zOffsetBase;
+
+          // 填充 3×2 Region 布局 (動態選擇)
+          int slotIdx = 0;
+          for (int dz = zOffsetBase; dz <= zOffsetBase + 1; dz++)
           {
-            int32_t targetChunkX = col.chunkX + chunkOffsets[r][0];
-            int32_t targetChunkZ = col.chunkZ + chunkOffsets[r][1];
-            RegionPos region = RegionPos::fromChunk(targetChunkX, targetChunkZ);
+            for (int dx = -1; dx <= 1; dx++)
+            {
+              RegionPos region = {currentRegion.x + dx, currentRegion.z + dz};
 
-            uint32_t slot = regionCache2dPool->getSlot(region);
-            info.regionParams.regionSlots[r] = (slot != REGION_INVALID_SLOT) ? static_cast<int32_t>(slot) : -1;
-            info.regionParams.regionBaseChunks[r * 2] = region.baseChunkX();
-            info.regionParams.regionBaseChunks[r * 2 + 1] = region.baseChunkZ();
+              uint32_t slot = regionCache2dPool->getSlot(region);
+              info.regionParams.regionSlots[slotIdx] = (slot != REGION_INVALID_SLOT) ? static_cast<int32_t>(slot) : -1;
+              info.regionParams.regionBaseChunks[slotIdx * 2] = region.baseChunkX();
+              info.regionParams.regionBaseChunks[slotIdx * 2 + 1] = region.baseChunkZ();
+              slotIdx++;
+            }
           }
         }
         else
         {
           // 沒有 Region Pool 時，所有 Slots 都設為無效
-          for (int r = 0; r < 4; r++)
+          info.regionParams.zOffsetBase = 0;
+          for (int r = 0; r < 6; r++)
           {
             info.regionParams.regionSlots[r] = -1;
             info.regionParams.regionBaseChunks[r * 2] = 0;
@@ -313,7 +327,7 @@ namespace crust
           dTask.columnIdx = static_cast<uint32_t>(i);
           dTask.sectionY = sectionIdx;
           dTask.densityOutputOffset = currentDensityOffset;
-          dTask.blockCount = totalPointsPerSection; // 採樣點數，不是方塊數
+          dTask.blockCount = totalPointsPerSection; // 4096 per-block
           dTask.sectionWorldX = col.chunkX * 16;
           dTask.sectionWorldY = m_config.minWorldY + static_cast<int32_t>(sectionIdx * 16);
           dTask.sectionWorldZ = col.chunkZ * 16;
@@ -325,8 +339,7 @@ namespace crust
         }
       }
 
-      // 重命名: totalBlocks 改為 totalSamplingPoints
-      result.totalBlocks = currentDensityOffset; // 注意: 這裡實際是 totalSamplingPoints
+      result.totalBlocks = currentDensityOffset; // totalSamplingPoints = sectionCount × 4096
       result.sectionCount = static_cast<uint32_t>(result.densityTasks.size());
 
       // 計算 Density Dispatch 參數
