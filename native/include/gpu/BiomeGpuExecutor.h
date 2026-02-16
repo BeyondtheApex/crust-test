@@ -53,15 +53,17 @@ namespace crust
 
     /**
      * @brief Biome 執行器配置
+     *
+     * 注意: 世界高度參數必須從 WorldGeneratorConfig 顯式設置
      */
     struct BiomeGpuExecutorConfig
     {
-      /// 世界 Y 範圍
-      int32_t minWorldY = -64;
-      int32_t maxWorldY = 320;
+      /// 世界 Y 範圍 - 必須設置
+      int32_t minWorldY;
+      int32_t maxWorldY;
 
-      /// 海平面
-      int32_t seaLevel = 63;
+      /// 海平面 - 必須設置
+      int32_t seaLevel;
 
       /// 自定義噪聲數量 (從 Cache2D 分析獲取)
       uint32_t customNoiseCount = 0;

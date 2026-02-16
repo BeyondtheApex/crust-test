@@ -470,6 +470,8 @@ if(USE_VULKAN AND Vulkan_FOUND)
         src/gpu/FlatTaskBuilder.cpp
         # Phase 4: Beardifier Buffer Management
         src/gpu/BeardifierBuffer.cpp
+        # Unified World Generator
+        src/gpu/WorldGenerator.cpp
     )
     list(APPEND CRUST_SOURCES ${GPU_SOURCES})
     message(STATUS "GPU compute sources added to build")

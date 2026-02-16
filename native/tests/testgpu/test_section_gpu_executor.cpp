@@ -1946,9 +1946,12 @@ namespace crust
         config.maxWorldY = 320;
         config.worldHeight = 384;
         config.seaLevel = 63;
+        config.lavaLevel = -54; // Minecraft Overworld 默認岩漿層
         config.maxBatchSize = 64;
         config.densityCellWidth = 4;
         config.densityCellHeight = 8;
+        config.noiseSizeHorizontal = 1; // cellWidth = 4
+        config.noiseSizeVertical = 2;   // cellHeight = 8
         config.useTwoPhaseDispatch = true;
         config.customCache2dCount = cache2dCount;
         config.interpolatedNodeCount = interpCount;
@@ -2034,6 +2037,7 @@ namespace crust
         config.maxWorldY = 320;
         config.worldHeight = 384;
         config.seaLevel = 63;
+        config.lavaLevel = -54; // Minecraft Overworld 默認岩漿層
         config.maxBatchSize = 64;
         config.densityCellWidth = 4;
         config.densityCellHeight = 8;
@@ -2284,6 +2288,7 @@ namespace crust
 
         ASSERT_EQ(result, GpuResult::Success) << "Failed to execute batch";
 
+#if CRUST_GPU_DEBUG_READBACK
         // ========================================================================
         // 導出 Phase 2 Density 結果 (用於調試)
         // ========================================================================
@@ -2304,7 +2309,6 @@ namespace crust
         // ========================================================================
         // 導出 Phase 2.5 Aquifer Grid 結果 (用於調試)
         // ========================================================================
-#if CRUST_GPU_DEBUG_READBACK
         {
           std::vector<AquiferGridPoint> aquiferData;
           GpuResult aquiferResult = executor.debugReadbackAquiferGrid(aquiferData);
@@ -2482,6 +2486,7 @@ namespace crust
         config.maxWorldY = 320;
         config.worldHeight = 384;
         config.seaLevel = 63;
+        config.lavaLevel = -54; // Minecraft Overworld 默認岩漿層
         config.maxBatchSize = 64;
         config.densityCellWidth = 4;
         config.densityCellHeight = 8;
@@ -2771,6 +2776,7 @@ namespace crust
         config.maxWorldY = 320;
         config.worldHeight = 384;
         config.seaLevel = 63;
+        config.lavaLevel = -54; // Minecraft Overworld 默認岩漿層
         config.maxBatchSize = SECTION_BATCH_SIZE;
         config.densityCellWidth = 4;
         config.densityCellHeight = 8;
@@ -3293,6 +3299,7 @@ namespace crust
                 testLog->log("=== END DIAGNOSTIC ===");
                 testLog->log("");
 
+#if CRUST_GPU_DEBUG_READBACK
                 // 導出第一批的 Density 數據
                 testLog->log("[DEBUG] Exporting density results for first batch...");
                 size_t batchSections = columnBatch.size() * 24;
@@ -3662,7 +3669,6 @@ namespace crust
                   // ========================================================================
                   // [DEBUG] 導出 Phase 2.5 Aquifer Grid 結果
                   // ========================================================================
-#if CRUST_GPU_DEBUG_READBACK
                   {
                     std::vector<AquiferGridPoint> aquiferData;
                     GpuResult aquiferResult = sectionExecutor.debugReadbackAquiferGrid(aquiferData);

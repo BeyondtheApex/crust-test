@@ -71,14 +71,16 @@ namespace crust
 
     /**
      * @brief Aquifer Grid 執行器配置
+     *
+     * 注意: 世界參數必須從 WorldGeneratorConfig 顯式設置
      */
     struct AquiferGridConfig
     {
-      // 世界參數
-      int32_t minWorldY = -64;
-      int32_t maxWorldY = 320;
-      int32_t seaLevel = 63;
-      int32_t lavaLevel = -54;
+      // 世界參數 - 必須設置
+      int32_t minWorldY;
+      int32_t maxWorldY;
+      int32_t seaLevel;
+      int32_t lavaLevel;
 
       // Aquifer positionalRandomFactory 種子 (從 Java 傳入)
       uint32_t factorySeedLoX = 0;

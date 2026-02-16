@@ -41,7 +41,9 @@
 #include "ore_vein_glsl.h"
 #include "region_cache2d_glsl.h"
 #include "glsl_math_utils.h"  // for getMathUtilsGLSL (floorDivInt, floorModInt)
+#include "glsl_task_search.h" // for getSharedMemoryDeclGLSL, getGroupLevelSearchCodeGLSL, etc.
 #include "SectionBatchSSBO.h" // for SectionBatchLimits::MAX_SECTIONS_PER_BATCH
+#include "ir_compiler.h"      // for getNoiseLibraryGLSL (統一的噪聲庫)
 
 namespace crust
 {
@@ -56,6 +58,8 @@ namespace crust
      * @brief GPU 使用的方块 ID 映射表
      *
      * 在初始化时从 Minecraft BlockRegistry 获取并固化
+     *
+     * 注意: 世界參數必須從 WorldGeneratorConfig 顯式設置
      */
     struct BlockGenBlockIds
     {
@@ -78,10 +82,10 @@ namespace crust
       uint16_t rawIronBlock = 10;
       uint16_t tuff = 11;
 
-      // Y 坐标阈值
-      int32_t seaLevel = 63;   // 海平面
-      int32_t lavaLevel = -54; // 岩浆层
-      int32_t minWorldY = -64; // 世界最低 Y
+      // Y 坐标阈值 - 必須設置
+      int32_t seaLevel;  // 海平面
+      int32_t lavaLevel; // 岩浆层
+      int32_t minWorldY; // 世界最低 Y
 
       // 世界种子 (用于 OreVein 随机)
       uint32_t worldSeed = 0;
@@ -144,15 +148,18 @@ namespace crust
     // Phase 3 配置
     // ============================================================================
 
+    /**
+     * 注意: 世界參數必須從 WorldGeneratorConfig 顯式設置
+     */
     struct BlockGenConfig
     {
-      // 采样配置 (来自 NoiseSettings)
-      uint32_t cellWidth = 4;  // X/Z 方向单元格大小 (4, 8, 12, 16)
-      uint32_t cellHeight = 8; // Y 方向单元格大小 (4, 8, 12, 16)
+      // 采样配置 (来自 NoiseSettings) - 必須設置
+      uint32_t cellWidth;  // X/Z 方向单元格大小 (4, 8, 12, 16)
+      uint32_t cellHeight; // Y 方向单元格大小 (4, 8, 12, 16)
 
-      // 世界参数 (用于 Aquifer 等)
-      int32_t minWorldY = -64;   // 世界最低 Y
-      int32_t worldHeight = 384; // 世界高度
+      // 世界参数 (用于 Aquifer 等) - 必須設置
+      int32_t minWorldY;   // 世界最低 Y
+      int32_t worldHeight; // 世界高度
 
       // 功能开关
       bool enableAquifer = true;
@@ -182,14 +189,15 @@ namespace crust
       // - Phase 2 對每個方塊位置 (4096) 計算完整 IR 樹
       // - Phase 2 輸出 per-block 值: density[channel 0], veinToggle[channel 1], veinRidged[channel 2]
       // - Phase 3 直接讀取 per-block 值
-      // veinGap 沒有 Interpolated，直接從 NoiseData 計算
+      // veinGap 由 IR 編譯生成 GLSL 函數（與 BarrierNoise 相同方式）
 
       // Phase 2 輸出通道配置
       bool usePhase2VeinChannels = false; // 是否從 Phase 2 多通道輸出讀取 veinToggle/veinRidged
       uint32_t densityChannelCount = 1;   // Phase 2 輸出通道數 (1=只有 density, 3=density+veinToggle+veinRidged)
 
-      // veinGap 噪聲索引 (直接從 NoiseData 計算)
-      uint32_t veinGapNoiseIdx = 0;
+      // IR 編譯的 veinGap 函數代碼 (由 IRCacheAnalyzer 分析後編譯)
+      // Phase 3 使用 IR 編譯的 computeVeinGap(x,y,z) 函數
+      std::string compiledVeinGapIR;
 
       // ============================================================================
       // Aquifer 配置
@@ -203,7 +211,7 @@ namespace crust
       // Note: Phase 2 per-block 架構
       // - Density 從 Phase 2 SSBO 直接讀取 (per-block 精度)
       // - veinToggle/veinRidged 從 Phase 2 多通道輸出讀取 (per-block 精度)
-      // - BarrierNoise 由 IR 編譯生成 (Phase 3 即時計算)
+      // - BarrierNoise/VeinGap 由 IR 編譯生成 (Phase 3 即時計算)
       // - 其他 Aquifer 噪聲在 Phase 2.5 計算並存入 AquiferGridPoint
 
       // Region Cache 配置 (仅当 useAquiferRegionCache = true 时使用)
@@ -338,123 +346,8 @@ namespace crust
       return ss.str();
     }
 
-    /**
-     * @brief 生成噪声采样函数库 (Perlin, NormalNoise)
-     */
-    inline std::string getBlockGenNoiseLibraryGLSL()
-    {
-      return R"GLSL(
-// ============================================================================
-// 噪声采样函数库
-// ============================================================================
-
-const float PERLIN_ROUND_OFF = 3.3554432e7;
-
-float perlinWrap(float value) {
-    return value - floor(value / PERLIN_ROUND_OFF + 0.5) * PERLIN_ROUND_OFF;
-}
-
-float fade(float t) {
-    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
-}
-
-float noiseLerp(float a, float b, float t) {
-    return mix(a, b, t);
-}
-
-float grad(int hash, float x, float y, float z) {
-    int h = hash & 15;
-    float u = (h < 8) ? x : y;
-    float v = (h < 4) ? y : ((h == 12 || h == 14) ? x : z);
-    return (((h & 1) == 0) ? u : -u) + (((h & 2) == 0) ? v : -v);
-}
-
-float sampleOctave(uint octaveIdx, float inX, float inY, float inZ) {
-    vec4 octaveData = getOctaveData(octaveIdx);
-    
-    float x = inX + octaveData.x;
-    float y = inY + octaveData.y;
-    float z = inZ + octaveData.z;
-    
-    int ix = int(floor(x)) & 255;
-    int iy = int(floor(y)) & 255;
-    int iz = int(floor(z)) & 255;
-    float fx = x - floor(x);
-    float fy = y - floor(y);
-    float fz = z - floor(z);
-    
-    float u = fade(fx);
-    float v = fade(fy);
-    float w = fade(fz);
-    
-    int A  = (getOctavePerm(octaveIdx, ix) + iy) & 255;
-    int AA = (getOctavePerm(octaveIdx, A) + iz) & 255;
-    int AB = (getOctavePerm(octaveIdx, (A + 1) & 255) + iz) & 255;
-    int B  = (getOctavePerm(octaveIdx, (ix + 1) & 255) + iy) & 255;
-    int BA = (getOctavePerm(octaveIdx, B) + iz) & 255;
-    int BB = (getOctavePerm(octaveIdx, (B + 1) & 255) + iz) & 255;
-    
-    float g000 = grad(getOctavePerm(octaveIdx, AA),           fx,       fy,       fz);
-    float g100 = grad(getOctavePerm(octaveIdx, BA),           fx - 1.0, fy,       fz);
-    float g010 = grad(getOctavePerm(octaveIdx, AB),           fx,       fy - 1.0, fz);
-    float g110 = grad(getOctavePerm(octaveIdx, BB),           fx - 1.0, fy - 1.0, fz);
-    float g001 = grad(getOctavePerm(octaveIdx, (AA + 1) & 255), fx,       fy,       fz - 1.0);
-    float g101 = grad(getOctavePerm(octaveIdx, (BA + 1) & 255), fx - 1.0, fy,       fz - 1.0);
-    float g011 = grad(getOctavePerm(octaveIdx, (AB + 1) & 255), fx,       fy - 1.0, fz - 1.0);
-    float g111 = grad(getOctavePerm(octaveIdx, (BB + 1) & 255), fx - 1.0, fy - 1.0, fz - 1.0);
-    
-    float x00 = noiseLerp(g000, g100, u);
-    float x10 = noiseLerp(g010, g110, u);
-    float x01 = noiseLerp(g001, g101, u);
-    float x11 = noiseLerp(g011, g111, u);
-    
-    float y0 = noiseLerp(x00, x10, v);
-    float y1 = noiseLerp(x01, x11, v);
-    
-    return noiseLerp(y0, y1, w);
-}
-
-float samplePerlinNoise(PerlinNoiseDef def, float x, float y, float z) {
-    float result = 0.0;
-    float inputFactor = def.lowestFreqInputFactor;
-    float valueFactor = def.lowestFreqValueFactor;
-    
-    for (uint i = 0u; i < def.octaveCount; i++) {
-        uint octaveIdx = def.octaveOffset + i;
-        vec4 octaveData = getOctaveData(octaveIdx);
-        float amplitude = octaveData.w;
-        
-        if (amplitude != 0.0) {
-            float octaveVal = sampleOctave(octaveIdx, 
-                                           perlinWrap(x * inputFactor), 
-                                           perlinWrap(y * inputFactor), 
-                                           perlinWrap(z * inputFactor));
-            result += amplitude * valueFactor * octaveVal;
-        }
-        
-        inputFactor *= 2.0;
-        valueFactor *= 0.5;
-    }
-    
-    return result;
-}
-
-const float NORMAL_NOISE_INPUT_FACTOR = 1.0181268882175227;
-
-float sampleNormalNoise(uint noiseIdx, float x, float y, float z) {
-    NormalNoiseDef def = getNormalNoiseDef(noiseIdx);
-    
-    float firstVal = samplePerlinNoise(def.first, x, y, z);
-    float secondVal = samplePerlinNoise(def.second,
-                                        x * NORMAL_NOISE_INPUT_FACTOR,
-                                        y * NORMAL_NOISE_INPUT_FACTOR,
-                                        z * NORMAL_NOISE_INPUT_FACTOR);
-    
-    return (firstVal + secondVal) * def.valueFactor;
-}
-
-)GLSL";
-    }
+    // 噪声采样函数库已移至 ir_compiler.h::getNoiseLibraryGLSL()
+    // 避免代码重复，统一使用 IR 编译器提供的噪声库
 
     /**
      * @brief 生成 Set 0 SSBO 布局定义
@@ -494,20 +387,23 @@ float sampleNormalNoise(uint noiseIdx, float x, float y, float z) {
      *
      * Aquifer BarrierNoise: 使用 IR 編譯生成的 computeBarrierNoise(x,y,z)
      * OreVein: veinToggle/veinRidged 使用 Phase 2 多通道輸出，veinGap 直接計算
+     *
+     * BarrierNoise IR 由 SectionGpuExecutor 強制編譯
      */
     inline std::string getBlockGenDirectNoiseComputeGLSL(const BlockGenConfig &config)
     {
       std::ostringstream ss;
 
       ss << "// ============================================================================\n";
-      ss << "// 直接噪声计算函数 (使用 Set 1 NoiseData)\n";
+      ss << "// 直接噪声计算函数 (使用 Set 1 NoiseData) - 強制使用 IR\n";
       ss << "// ============================================================================\n\n";
 
       if (config.enableAquifer)
       {
         // BarrierNoise: 使用 IR 編譯結果 (包含正確的 yScale)
         // 由 IRCacheAnalyzer 分析得到 IR，由 DensityIRCompiler 編譯為 GLSL
-        ss << "// BarrierNoise IR 編譯結果 (yScale 已嵌入 IR 中)\n";
+        // IR 由 SectionGpuExecutor 強制編譯
+        ss << "// BarrierNoise IR 編譯結果 (yScale 已嵌入 IR 中) - 從 Java 端編譯\n";
         ss << config.compiledBarrierNoiseIR << "\n\n";
       }
 
@@ -545,9 +441,9 @@ float getPerBlockDensity(uint sectionOffset, uint localBlockIdx) {
      *   - veinToggle/veinRidged 從 Phase 2 per-block 輸出直接讀取
      *   - Phase 2 已在 per-block 精度下計算完整 DensityFunction (Interpolated 插值 + 外層非線性操作)
      *
-     * veinGap 沒有 Interpolated，直接從 NoiseData 計算
+     * veinGap 由 IR 編譯生成 computeVeinGap(x,y,z) 函數
      *
-     * @note 如果 usePhase2VeinChannels = false，會返回錯誤訊息
+     * @note 如果 usePhase2VeinChannels = false 或 compiledVeinGapIR 為空，會返回錯誤訊息
      */
     inline std::string getBlockGenOreVeinWrapperGLSL(const BlockGenConfig &config)
     {
@@ -561,12 +457,24 @@ float getPerBlockDensity(uint sectionOffset, uint localBlockIdx) {
         return ss.str();
       }
 
+      // 檢查 veinGap IR 是否已編譯
+      if (config.compiledVeinGapIR.empty())
+      {
+        ss << "// ERROR: VeinGap IR not compiled\n";
+        ss << "// VeinGap requires compiled IR function\n";
+        return ss.str();
+      }
+
       ss << "// ============================================================================\n";
       ss << "// OreVein 包装函数\n";
       ss << "// veinToggle/veinRidged: 從 Phase 2 per-block 輸出直接讀取\n";
       ss << "// Phase 2 已在 per-block 精度下完成 Interpolated 插值 + 外層非線性操作\n";
-      ss << "// veinGap: 直接從 NoiseData 計算 (per-block 精度)\n";
+      ss << "// veinGap: 由 IR 編譯生成 (與 BarrierNoise 相同方式)\n";
       ss << "// ============================================================================\n\n";
+
+      // 插入編譯後的 computeVeinGap() 函數
+      ss << "// IR 編譯的 veinGap 函數\n";
+      ss << config.compiledVeinGapIR << "\n\n";
 
       // 生成 per-block 通道讀取函數
       // 布局: [density_ch0...][veinToggle_ch1...][veinRidged_ch2...]
@@ -597,10 +505,9 @@ float getPerBlockDensity(uint sectionOffset, uint localBlockIdx) {
       ss << "    // veinRidged: 從 Phase 2 per-block 輸出直接讀取 (channel 2)\n";
       ss << "    float veinRidged = readDensityChannel(2u, localBlockIdx, task);\n\n";
 
-      // veinGap 始終直接計算
-      ss << "    // veinGap: 直接計算 (NoiseData 偏移 " << config.veinGapNoiseIdx << ")\n";
-      ss << "    float veinGap = sampleNormalNoise(" << config.veinGapNoiseIdx
-         << "u, float(worldX), float(worldY), float(worldZ));\n\n";
+      // veinGap: 使用 IR 編譯的函數
+      ss << "    // veinGap: 由 IR 編譯生成函數計算\n";
+      ss << "    float veinGap = computeVeinGap(float(worldX), float(worldY), float(worldZ));\n\n";
 
       ss << R"GLSL(
     // 调用完整的 OreVein 计算函数 (来自 ore_vein_glsl.h)
@@ -1245,42 +1152,14 @@ uint computeAquiferFromGrid(
     }
 
     /**
-     * @brief 生成 Group-Level 二分查找函數
+     * @brief 生成 Group-Level Shared Memory 聲明
+     *
+     * 注意: 現在使用 glsl_task_search.h 統一提供的實現
      */
-    inline std::string getBlockGenBinarySearchGLSL()
+    inline std::string getBlockGenSharedMemoryGLSL()
     {
-      return R"GLSL(
-// ============================================================================
-// Group-Level 二分查找 (查找 globalBlockIdx 對應的任務索引)
-// ============================================================================
-
-// 全局方塊索引到任務索引的二分查找
-// 使用 shared memory 進行 Group-Level 查找
-shared uint s_taskIdx;
-shared uint s_taskStartBlock;
-
-// 二分查找: 找到包含 globalBlockIdx 的任務
-uint binarySearchTaskIndex(uint globalBlockIdx, uint taskCount) {
-    // PrefixSum 布局: prefixSum[i] = 前 i 個任務的累計方塊數
-    // prefixSum[0] = 0
-    // 要找的是最大的 i 使得 prefixSum[i] <= globalBlockIdx
-    
-    uint left = 0u;
-    uint right = taskCount;
-    
-    while (left < right) {
-        uint mid = (left + right + 1u) / 2u;
-        if (uPrefixSum.prefixSum[mid] <= globalBlockIdx) {
-            left = mid;
-        } else {
-            right = mid - 1u;
-        }
-    }
-    
-    return left;
-}
-
-)GLSL";
+      // 使用公共的 shared memory 聲明
+      return glsl::getSharedMemoryDeclGLSL();
     }
 
     /**
@@ -1320,28 +1199,20 @@ void main() {
     // ========================================================================
     // Step 1: 計算全局方塊索引
     // ========================================================================
-    uint globalBlockIdx = gl_GlobalInvocationID.x;
+    uint globalId = gl_GlobalInvocationID.x;  // 使用統一命名
     
-    // 從 PrefixSum SSBO 讀取任務數量
-    uint taskCount = uPrefixSum.taskCount;
-    
-    // ========================================================================
-    // Step 2: Group-Level 二分查找 (由 thread 0 執行)
-    // ========================================================================
-    if (gl_LocalInvocationID.x == 0u) {
-        s_taskIdx = binarySearchTaskIndex(globalBlockIdx, taskCount);
-        s_taskStartBlock = uPrefixSum.prefixSum[s_taskIdx];
-    }
-    barrier();
-    
-    uint taskIdx = s_taskIdx;
-    uint taskStartBlock = s_taskStartBlock;
-    
+)GLSL";
+
+      // 使用公共的 Group-Level 查找代碼
+      ss << glsl::getGroupLevelSearchCodeGLSL();
+      ss << glsl::getTaskBoundaryResolveCodeGLSL();
+
+      ss << R"GLSL(
     // ========================================================================
     // Step 3: 邊界檢查
     // ========================================================================
     uint taskEndBlock = uPrefixSum.prefixSum[taskIdx + 1u];
-    if (globalBlockIdx >= taskEndBlock) {
+    if (globalId >= taskEndBlock) {
         return;
     }
     
@@ -1349,7 +1220,7 @@ void main() {
     // Step 4: 獲取任務數據
     // ========================================================================
     SectionBlockTask task = uTasks.tasks[taskIdx];
-    uint localBlockIdx = globalBlockIdx - taskStartBlock;
+    uint localBlockIdx = globalId - taskStartOffset;
     
     // ========================================================================
     // Step 5: 解碼方塊坐標
@@ -1444,8 +1315,8 @@ void main() {
       ss << getBlockGenSet1NoiseBindingsGLSL();
       ss << "\n";
 
-      // 噪聲採樣函數庫 (Perlin, NormalNoise)
-      ss << getBlockGenNoiseLibraryGLSL();
+      // 噪聲採樣函數庫 (使用 IR 編譯器統一的噪聲庫)
+      ss << getNoiseLibraryGLSL();
       ss << "\n";
 
       // Set 0 SSBO 布局 (Density, BlockOutput, Caches)
@@ -1486,8 +1357,8 @@ void main() {
         ss << "\n";
       }
 
-      // Group-Level 二分查找函數
-      ss << getBlockGenBinarySearchGLSL();
+      // Shared Memory + 二分查找函數 (統一使用公共實現)
+      ss << glsl::getSharedMemoryTaskSearchGLSL();
 
       // OreVein 庫和包裝函數 (如果啟用)
       if (config.enableOreVein)

@@ -11,6 +11,7 @@
 #include "gpu/biome_bvh_glsl.h"
 #include "gpu/region_cache2d_glsl.h"
 #include "gpu/glsl_math_utils.h"
+#include "gpu/glsl_task_search.h"
 #include "gpu/SectionBatchSSBO.h" // for SectionBatchLimits::MAX_SECTIONS_PER_BATCH
 #include <iomanip>
 #include <algorithm>
@@ -40,7 +41,6 @@ namespace crust
       m_cacheAllLayout = CacheAllInCellLayout{};
       m_inPhase2 = false;
       m_hasBeardifier = false;
-      m_phase1Code.clear();
       m_phase1InterpCode.clear();
       m_currentIR = &ir;
       m_mainIR = &ir;         // 保存主 IR 引用
@@ -219,9 +219,10 @@ namespace crust
 
       emitComment("--- Set 0, Binding 5: Cache2D 预计算数据 (SSBO) ---");
       emitComment("VE 阶段预计算的 (7 + customCount) 种 2D 噪声");
-      emitComment("布局: [slot][noiseType][pointIndex], 每 slot (7+N)*25 floats");
+      emitComment("布局: [slot][noiseType][pointIndex], 每 slot (11+N)*16 floats");
+      emitComment("边界点 (grid=4) 从相邻 Chunk 读取");
       emit("layout(set = 0, binding = 5) readonly buffer Cache2DPool {");
-      emit("    float data[];  // slotBase + noiseType * 25 + idx2d");
+      emit("    float data[];  // slotBase + noiseType * 16 + idx2d");
       emit("} uCache2D;");
       emit("");
 
@@ -1171,270 +1172,8 @@ float computeBeardifier(float fx, float fy, float fz) {
     }
 
     // ============================================================================
-    // 两阶段编译 - Phase 1 Shader
+    // 两阶段编译 - Phase 1 Interpolated Shader (3D 角点预计算)
     // ============================================================================
-
-    void DensityIRCompiler::compilePhase1Shader()
-    {
-      // Phase 1: Column 级别计算 Cache2D
-      // 每个 Column 用 25 个线程 (5x5 grid) 计算所有 Cache2D 值
-      // 输出到 SSBO 扩展布局
-
-      std::ostringstream phase1;
-
-      phase1 << "#version 450\n\n";
-
-      phase1 << "// ==========================================\n";
-      phase1 << "// Phase 1 Shader: Cache2D 预计算 (Column 级)\n";
-      phase1 << "// ==========================================\n\n";
-
-      // WorkGroup: 25 threads per Column (5x5 grid)
-      phase1 << "layout(local_size_x = 25, local_size_y = 1, local_size_z = 1) in;\n\n";
-
-      // 生成 bindings
-      phase1 << emitBindingsPhase1();
-
-      // 生成噪声库代码
-      {
-        // 临时保存当前 code stream
-        std::ostringstream savedCode;
-        savedCode << m_code.str();
-        m_code.str("");
-        m_code.clear();
-
-        emitNoiseLibrary();
-        phase1 << m_code.str();
-
-        // 恢复
-        m_code.str("");
-        m_code.clear();
-        m_code << savedCode.str();
-      }
-
-      // 生成 main 函数
-      phase1 << emitMainFunctionPhase1();
-
-      m_phase1Code = phase1.str();
-    }
-
-    std::string DensityIRCompiler::emitBindingsPhase1()
-    {
-      std::ostringstream ss;
-
-      // =========================================================================
-      // Set 0: Phase 1 专用绑定
-      // =========================================================================
-
-      ss << "// =========================================================================\n";
-      ss << "// Set 0: Phase 1 专用绑定\n";
-      ss << "// =========================================================================\n\n";
-
-      ss << "// === Set 0, Binding 0: 配置 UBO ===\n";
-      ss << "layout(std140, set = 0, binding = 0) uniform DensityConfig {\n";
-      ss << "    uvec4 pointsPerAxis;      // x, y, z, totalPoints\n";
-      ss << "    uvec4 batchConfig;        // sectionsPerBatch, cellWidth, cellHeight, pad\n";
-      ss << "} uDensityConfig;\n\n";
-
-      ss << "// === Set 0, Binding 1: Column 坐标 UBO ===\n";
-      ss << "layout(std140, set = 0, binding = 1) uniform ColumnCoord {\n";
-      ss << "    ivec4 columnWorldPos;     // x, -, z, sectionCount\n";
-      ss << "    ivec4 absPosInt;          // 整数部分\n";
-      ss << "    vec4  absPosFrac;         // 小数部分\n";
-      ss << "} uColumnCoord;\n\n";
-
-      ss << "// === Set 0, Binding 2: Cache2D 输出 SSBO ===\n";
-      ss << "layout(std430, set = 0, binding = 2) buffer Cache2DOutput {\n";
-      ss << "    float cache2dData[];      // [slotIndex * totalFloatsPerSlot + noiseIndex * 25 + gridIdx]\n";
-      ss << "} uCache2DOut;\n\n";
-
-      ss << "// === Set 0, Binding 3: Cache2D 布局 UBO ===\n";
-      ss << "layout(std140, set = 0, binding = 3) uniform Cache2DLayout {\n";
-      ss << "    uint fixedNoiseCount;     // = 12 (8 标准 + 4 Large Biomes)\n";
-      ss << "    uint customNoiseCount;    // 自定义 Cache2D 数量\n";
-      ss << "    uint totalFloatsPerSlot;  // (12 + custom) * 25\n";
-      ss << "    uint pad;\n";
-      ss << "} uCache2DLayout;\n\n";
-
-      // =========================================================================
-      // Set 1: 共享噪声数据 (与传统模式相同)
-      // =========================================================================
-
-      ss << "// =========================================================================\n";
-      ss << "// Set 1: 共享噪声数据\n";
-      ss << "// =========================================================================\n\n";
-
-      // PerlinNoise 定义结构
-      ss << "// PerlinNoise 定义结构 (32 bytes)\n";
-      ss << "struct PerlinNoiseDef {\n";
-      ss << "    uint octaveOffset;\n";
-      ss << "    uint octaveCount;\n";
-      ss << "    int firstOctave;\n";
-      ss << "    float lowestFreqInputFactor;\n";
-      ss << "    float lowestFreqValueFactor;\n";
-      ss << "    uint _pad0, _pad1, _pad2;\n";
-      ss << "};\n\n";
-
-      // NormalNoise 定义结构
-      ss << "// NormalNoise 定义结构 (80 bytes)\n";
-      ss << "struct NormalNoiseDef {\n";
-      ss << "    PerlinNoiseDef first;\n";
-      ss << "    PerlinNoiseDef second;\n";
-      ss << "    float valueFactor;\n";
-      ss << "    uint _pad0, _pad1, _pad2;\n";
-      ss << "};\n\n";
-
-      // 噪声数据 SSBO
-      ss << "// === Set 1, Binding 0: NormalNoise 数据 SSBO ===\n";
-      ss << "layout(std430, set = 1, binding = 0) buffer NoiseData {\n";
-      ss << "    uint normalNoiseCount;\n";
-      ss << "    uint octaveCount;\n";
-      ss << "    uint defArrayOffset;\n";
-      ss << "    uint metaArrayOffset;\n";
-      ss << "    uint permArrayOffset;\n";
-      ss << "    uint _pad[3];\n";
-      ss << "    uint rawData[];\n";
-      ss << "} uNoiseData;\n\n";
-
-      // 噪声数据访问函数
-      ss << "// 获取 PerlinNoise 定义\n";
-      ss << "PerlinNoiseDef getPerlinNoiseDef(uint baseIdx) {\n";
-      ss << "    PerlinNoiseDef def;\n";
-      ss << "    def.octaveOffset = uNoiseData.rawData[baseIdx + 0u];\n";
-      ss << "    def.octaveCount = uNoiseData.rawData[baseIdx + 1u];\n";
-      ss << "    def.firstOctave = int(uNoiseData.rawData[baseIdx + 2u]);\n";
-      ss << "    def.lowestFreqInputFactor = uintBitsToFloat(uNoiseData.rawData[baseIdx + 3u]);\n";
-      ss << "    def.lowestFreqValueFactor = uintBitsToFloat(uNoiseData.rawData[baseIdx + 4u]);\n";
-      ss << "    return def;\n";
-      ss << "}\n\n";
-
-      ss << "// 获取 NormalNoise 定义\n";
-      ss << "NormalNoiseDef getNormalNoiseDef(uint noiseIdx) {\n";
-      ss << "    uint baseOffset = (uNoiseData.defArrayOffset / 4u) - 8u;\n";
-      ss << "    uint idx = baseOffset + noiseIdx * 20u;\n";
-      ss << "    NormalNoiseDef def;\n";
-      ss << "    def.first = getPerlinNoiseDef(idx);\n";
-      ss << "    def.second = getPerlinNoiseDef(idx + 8u);\n";
-      ss << "    def.valueFactor = uintBitsToFloat(uNoiseData.rawData[idx + 16u]);\n";
-      ss << "    return def;\n";
-      ss << "}\n\n";
-
-      ss << "// 获取八度 permutation 表\n";
-      ss << "int getOctavePerm(uint octaveIdx, int permIdx) {\n";
-      ss << "    uint baseOffset = (uNoiseData.permArrayOffset / 4u) - 8u;\n";
-      ss << "    uint octaveBase = baseOffset + octaveIdx * 256u;\n";
-      ss << "    return int(uNoiseData.rawData[octaveBase + uint(permIdx & 0xFF)]);\n";
-      ss << "}\n\n";
-
-      ss << "// 获取八度原点和振幅\n";
-      ss << "vec4 getOctaveData(uint octaveIdx) {\n";
-      ss << "    uint baseOffset = (uNoiseData.metaArrayOffset / 4u) - 8u;\n";
-      ss << "    uint metaBase = baseOffset + octaveIdx * 4u;\n";
-      ss << "    float xo = uintBitsToFloat(uNoiseData.rawData[metaBase + 0u]);\n";
-      ss << "    float yo = uintBitsToFloat(uNoiseData.rawData[metaBase + 1u]);\n";
-      ss << "    float zo = uintBitsToFloat(uNoiseData.rawData[metaBase + 2u]);\n";
-      ss << "    float amplitude = uintBitsToFloat(uNoiseData.rawData[metaBase + 3u]);\n";
-      ss << "    return vec4(xo, yo, zo, amplitude);\n";
-      ss << "}\n\n";
-
-      // =========================================================================
-      // Set 1: 可选噪声数据绑定 (与 emitBindings() 同步)
-      // =========================================================================
-
-      const DensityIR &ir = *m_currentIR;
-      bool hasSpline = !ir.splines.empty();
-      bool hasBlendedNoise = !ir.blendedNoiseData.empty();
-      bool hasEndIsland = !ir.endIslandData.empty();
-      bool hasPerlinSimplex = !ir.perlinSimplexData.empty();
-
-      if (hasSpline)
-      {
-        ss << "// === Set 1, Binding 1: 样条数据 (SSBO) ===\n";
-        ss << "struct SplinePoint {\n";
-        ss << "    float location;\n";
-        ss << "    float value;\n";
-        ss << "    float derivative;\n";
-        ss << "    uint pad;\n";
-        ss << "};\n\n";
-        ss << "struct SplineEntry {\n";
-        ss << "    uint pointOffset;\n";
-        ss << "    uint pointCount;\n";
-        ss << "};\n\n";
-        ss << "layout(set = 1, binding = 1) buffer SplineData {\n";
-        ss << "    uint splineCount;\n";
-        ss << "    uint totalPoints;\n";
-        ss << "    uint pad[2];\n";
-        ss << "    SplineEntry entries[];\n";
-        ss << "} uSplineData;\n\n";
-      }
-
-      if (hasBlendedNoise)
-      {
-        ss << "// === Set 1, Binding 2: BlendedNoise 多八度数据 (SSBO) ===\n";
-        ss << "struct BlendedNoiseOctave {\n";
-        ss << "    int perm[512];\n";
-        ss << "    float xo, yo, zo;\n";
-        ss << "    float amplitude;\n";
-        ss << "};\n\n";
-        ss << "struct BlendedNoiseHeader {\n";
-        ss << "    float xzMultiplier;\n";
-        ss << "    float yMultiplier;\n";
-        ss << "    float xzFactor;\n";
-        ss << "    float yFactor;\n";
-        ss << "    float smearScaleMultiplier;\n";
-        ss << "    float maxValue;\n";
-        ss << "    uint minLimitOctaves;\n";
-        ss << "    uint maxLimitOctaves;\n";
-        ss << "    uint mainOctaves;\n";
-        ss << "    uint pad[3];\n";
-        ss << "};\n\n";
-        ss << "layout(set = 1, binding = 2) buffer BlendedNoiseData {\n";
-        ss << "    BlendedNoiseHeader header;\n";
-        ss << "    BlendedNoiseOctave octaves[];\n";
-        ss << "} uBlendedNoise;\n\n";
-      }
-
-      if (hasEndIsland)
-      {
-        ss << "// === Set 1, Binding 3: EndIsland 数据 (SSBO) ===\n";
-        ss << "struct EndIslandNoiseData {\n";
-        ss << "    int perm[512];\n";
-        ss << "    double xo, yo, zo;\n";
-        ss << "};\n\n";
-        ss << "layout(set = 1, binding = 3) buffer EndIslandData {\n";
-        ss << "    uint endIslandCount;\n";
-        ss << "    uint pad[3];\n";
-        ss << "    EndIslandNoiseData islands[];\n";
-        ss << "} uEndIsland;\n\n";
-      }
-
-      if (hasPerlinSimplex)
-      {
-        ss << "// === Set 1, Binding 4: PerlinSimplexNoise 数据 (SSBO) ===\n";
-        ss << "struct SimplexOctave {\n";
-        ss << "    int perm[256];\n";
-        ss << "    float xo, yo;\n";
-        ss << "    float _pad[2];\n";
-        ss << "};\n\n";
-        ss << "struct PerlinSimplexHeader {\n";
-        ss << "    float highestFreqInputFactor;\n";
-        ss << "    float highestFreqValueFactor;\n";
-        ss << "    uint octaveCount;\n";
-        ss << "    uint octaveValidMask;\n";
-        ss << "    uint octaveArrayOffset;\n";
-        ss << "    uint _pad[3];\n";
-        ss << "};\n\n";
-        ss << "layout(set = 1, binding = 4) buffer PerlinSimplexData {\n";
-        ss << "    uint instanceCount;\n";
-        ss << "    uint totalOctaveCount;\n";
-        ss << "    uint headerArrayOffset;\n";
-        ss << "    uint octaveArrayOffset;\n";
-        ss << "    uint _pad[4];\n";
-        ss << "    uint rawData[];\n";
-        ss << "} uPerlinSimplex;\n\n";
-      }
-
-      return ss.str();
-    }
 
     std::string DensityIRCompiler::emitBindingsPhase1Interp()
     {
@@ -1529,7 +1268,7 @@ float computeBeardifier(float fx, float fy, float fz) {
       ss << "    uint cellHeight;         // Cell 高度 (4, 8, 12, 16)\n";
       ss << "    uint cellCountXZ;        // 16 / cellWidth\n";
       ss << "    uint interpNodeCount;    // Interpolated 节点数量\n";
-      ss << "    uint totalFloatsPerSlot; // Cache2D: (fixedCount + customCount) * 25\n";
+      ss << "    uint totalFloatsPerSlot; // Cache2D: (fixedCount + customCount) * 16\n";
       ss << "    uint fixedNoiseCount;    // Cache2D 固定噪声数量 (11)\n";
       ss << "    uint _pad0, _pad1;\n";
       ss << "} uGlobalConfig;\n\n";
@@ -1697,89 +1436,6 @@ float computeBeardifier(float fx, float fy, float fz) {
       return ss.str();
     }
 
-    std::string DensityIRCompiler::emitMainFunctionPhase1()
-    {
-      std::ostringstream ss;
-
-      ss << "void main() {\n";
-      ss << "    uint gridIdx = gl_LocalInvocationID.x;  // 0..15 (4x4 grid)\n";
-      ss << "    uint columnSlotIdx = gl_WorkGroupID.x;  // Column 在批次中的索引\n\n";
-
-      ss << "    // 计算 2D 网格坐标\n";
-      ss << "    uint localX = gridIdx % 4;\n";
-      ss << "    uint localZ = gridIdx / 4;\n\n";
-
-      ss << "    // === 高精度坐标: 使用 CPU 预分割的 absInt/absFrac ===\n";
-      ss << "    // 兼容结构: 模拟 uCoord (供 visitor 代码使用)\n";
-      ss << "    struct { ivec4 absInt; vec4 absFrac; } uCoord;\n";
-      ss << "    uCoord.absInt = uColumnCoord.absPosInt;\n";
-      ss << "    uCoord.absFrac = uColumnCoord.absPosFrac;\n";
-      ss << "    // localPos 需要是方块单位偏移，不是网格索引\n";
-      ss << "    uvec3 localPos = uvec3(localX * uDensityConfig.batchConfig.y, 0, localZ * uDensityConfig.batchConfig.y);\n\n";
-
-      ss << "    // 计算世界坐标 (使用高精度分割: absInt + absFrac + localOffset)\n";
-      ss << "    // 注意: 对于噪声采样，应使用 absInt/absFrac 而非直接使用 float 世界坐标\n";
-      ss << "    float localOffsetX = float(localX * uDensityConfig.batchConfig.y);\n";
-      ss << "    float localOffsetZ = float(localZ * uDensityConfig.batchConfig.y);\n";
-      ss << "    // x/z 仅用于非噪声计算，噪声采样使用 uCoord.absInt + uCoord.absFrac + localPos\n";
-      ss << "    float x = float(uCoord.absInt.x) + uCoord.absFrac.x + localOffsetX;\n";
-      ss << "    float z = float(uCoord.absInt.z) + uCoord.absFrac.z + localOffsetZ;\n";
-      ss << "    float y = 0.0;  // Phase 1 不需要 Y\n\n";
-
-      ss << "    // 计算 SSBO 基址\n";
-      ss << "    uint slotBase = columnSlotIdx * uCache2DLayout.totalFloatsPerSlot;\n\n";
-
-      // 为每个 Cache2D 节点生成计算代码
-      ss << "    // === 计算所有 Cache2D 噪声值 ===\n";
-
-      // 临时编译子节点
-      m_code.str("");
-      m_code.clear();
-      m_nodeVarMap.clear();
-      m_inPhase2 = false;
-
-      // 使用全局缓存分析结果 (必须由 setCacheAnalysis 设置)
-      // 注意: 已知类型的 Cache2D (slot 0-10) 由 VE 直接计算，这里只需要生成自定义条目的代码
-      if (m_cache2dAnalysis)
-      {
-        // 自定义条目 (slot 11+)
-        for (const auto &entry : m_cache2dAnalysis->customEntries)
-        {
-          const DensityIR *targetIR = getIRForIRType(entry.sourceIR);
-          if (!targetIR || entry.sourceNodeIndex >= targetIR->nodes.size())
-          {
-            continue;
-          }
-
-          const DensityIR *savedIR = m_currentIR;
-          IRType savedIRType = m_currentIRType;
-          m_currentIR = targetIR;
-          m_currentIRType = entry.sourceIR;
-
-          const IRNode &cacheNode = targetIR->nodes[entry.sourceNodeIndex];
-
-          ss << "\n    // Cache2D node " << entry.sourceNodeIndex;
-          ss << " (slot=" << entry.slotIndex << ", custom, IRType=" << static_cast<int>(entry.sourceIR) << ")\n";
-
-          m_code.str("");
-          m_code.clear();
-          std::string childVar = visitNode(cacheNode.child1);
-          ss << m_code.str();
-
-          ss << "    uCache2DOut.cache2dData[slotBase + " << entry.slotIndex << "u * 16u + gridIdx] = "
-             << childVar << ";\n";
-
-          m_currentIR = savedIR;
-          m_currentIRType = savedIRType;
-          m_nodeVarMap.clear();
-        }
-      }
-
-      ss << "}\n";
-
-      return ss.str();
-    }
-
     // ============================================================================
     // 两阶段编译 - Phase 1 Interpolated Shader (3D 角点预计算)
     // ============================================================================
@@ -1869,52 +1525,23 @@ float computeBeardifier(float fx, float fy, float fz) {
         phase1 << "}\n\n";
       }
 
-      // === Shared Memory: 工作组级别任务查找 ===
-      phase1 << "// === Shared Memory: 工作组级别任务查找 ===\n";
-      phase1 << "shared uint s_taskID;          // 工作组起始任务 ID\n";
-      phase1 << "shared uint s_taskEndGlobalID; // 当前任务的结束 globalID\n\n";
-
-      // === 二分查找辅助函数 ===
-      phase1 << "// 二分查找: 找到 index 使得 prefixSum[index] <= target < prefixSum[index+1]\n";
-      phase1 << "uint binarySearch(uint target) {\n";
-      phase1 << "    uint left = 0u;\n";
-      phase1 << "    uint right = uPrefixSum.taskCount;\n";
-      phase1 << "    while (left < right) {\n";
-      phase1 << "        uint mid = left + (right - left) / 2u + 1u;\n";
-      phase1 << "        if (uPrefixSum.prefixSum[mid] <= target) {\n";
-      phase1 << "            left = mid;\n";
-      phase1 << "        } else {\n";
-      phase1 << "            right = mid - 1u;\n";
-      phase1 << "        }\n";
-      phase1 << "    }\n";
-      phase1 << "    return left;\n";
-      phase1 << "}\n\n";
+      // === Shared Memory 和二分查找 (使用公共代碼) ===
+      phase1 << glsl::getSharedMemoryTaskSearchGLSL();
 
       // === Main 函数 ===
       phase1 << "void main() {\n";
-      phase1 << "    uint globalID = gl_GlobalInvocationID.x;\n\n";
+      phase1 << "    uint globalId = gl_GlobalInvocationID.x;\n\n";
 
       phase1 << "    // 边界检查: 如果超出总空间点数，直接返回\n";
-      phase1 << "    if (globalID >= uPrefixSum.totalItems) return;\n\n";
+      phase1 << "    if (globalId >= uPrefixSum.totalItems) return;\n\n";
 
-      phase1 << "    // === Step 1: Group-Level Binary Search ===\n";
-      phase1 << "    // 工作组的第一个线程执行二分查找，结果存入 shared memory\n";
-      phase1 << "    if (gl_LocalInvocationID.x == 0u) {\n";
-      phase1 << "        s_taskID = binarySearch(globalID);\n";
-      phase1 << "        s_taskEndGlobalID = uPrefixSum.prefixSum[s_taskID + 1u];\n";
-      phase1 << "    }\n";
-      phase1 << "    barrier();\n\n";
+      // 使用公共的 Group-Level 查找代碼
+      phase1 << glsl::getGroupLevelSearchCodeGLSL();
+      phase1 << glsl::getTaskBoundaryResolveCodeGLSL();
 
-      phase1 << "    // === Step 2: 跨界处理 ===\n";
-      phase1 << "    // 大多数线程不会进入循环 (任务 pointCount >> 64)\n";
-      phase1 << "    uint myTaskID = s_taskID;\n";
-      phase1 << "    while (myTaskID < uPrefixSum.taskCount && globalID >= uPrefixSum.prefixSum[myTaskID + 1u]) {\n";
-      phase1 << "        myTaskID++;\n";
-      phase1 << "    }\n\n";
-
-      phase1 << "    // === Step 3: 读取任务参数 ===\n";
-      phase1 << "    ColumnInterpTask task = uTasks.tasks[myTaskID];\n";
-      phase1 << "    uint localPointIdx = globalID - uPrefixSum.prefixSum[myTaskID];\n\n";
+      phase1 << "    // === 读取任务参数 ===\n";
+      phase1 << "    ColumnInterpTask task = uTasks.tasks[taskIdx];\n";
+      phase1 << "    uint localPointIdx = globalId - taskStartOffset;\n\n";
 
       phase1 << "    // 跳过空任务 (pointCount == 0)\n";
       phase1 << "    if (task.pointCount == 0u) return;\n\n";
@@ -1930,8 +1557,10 @@ float computeBeardifier(float fx, float fy, float fz) {
       phase1 << "    uint cy = sliceLocalIdx % (task.activeCellCountY + 1u);\n";
       phase1 << "    uint cyAbsolute = task.minCellY + cy;  // 绝对 cell Y\n\n";
 
-      phase1 << "    // 设置网格坐标供 Cache2D 读取使用 (sliceX 和 cz 对应 gridX 和 gridZ)\n";
-      phase1 << "    g_gridPos = uvec3(sliceX, cyAbsolute, cz);\n\n";
+      phase1 << "    // 设置网格坐标供 Cache2D 读取使用\n";
+      phase1 << "    // sliceX/cz 是 cell 索引，需要转换为 grid 坐标 (block/4)\n";
+      phase1 << "    // 例如 cellWidth=8: cell 1 * 8 / 4 = grid 2\n";
+      phase1 << "    g_gridPos = uvec3(sliceX * uGlobalConfig.cellWidth / 4u, cyAbsolute, cz * uGlobalConfig.cellWidth / 4u);\n\n";
 
       phase1 << "    // === Step 5: 计算世界坐标 (高精度分割) ===\n";
       phase1 << "    // 所有 node 共用同一个坐标，只计算一次\n";
@@ -2401,26 +2030,8 @@ float computeBeardifier(float fx, float fy, float fz) {
       // idx = localX + localZ * 16 + localY * 256
       // =========================================================================
 
-      emit("// === Shared Memory (Group-Level Task Lookup) ===");
-      emit("shared uint s_taskID;");
-      emit("shared uint s_taskEndGlobalID;");
-      emit("");
-
-      emit("// === 二分查找函数 ===");
-      emit("uint binarySearchTask(uint globalID) {");
-      emit("    uint lo = 0u;");
-      emit("    uint hi = uPrefixSum.taskCount;");
-      emit("    while (lo < hi) {");
-      emit("        uint mid = (lo + hi) >> 1u;");
-      emit("        if (uPrefixSum.prefixSum[mid + 1u] <= globalID) {");
-      emit("            lo = mid + 1u;");
-      emit("        } else {");
-      emit("            hi = mid;");
-      emit("        }");
-      emit("    }");
-      emit("    return lo;");
-      emit("}");
-      emit("");
+      // 使用公共 Shared Memory 和二分查找
+      m_code << glsl::getSharedMemoryTaskSearchGLSL();
 
       // 注意: Cache2D 相关函数已在 emitBindingsPhase2() 中生成
 
@@ -2428,32 +2039,19 @@ float computeBeardifier(float fx, float fy, float fz) {
       // Main 函数
       // =========================================================================
       emit("void main() {");
-      emit("    uint localID = gl_LocalInvocationID.x;");
-      emit("    uint globalID = gl_GlobalInvocationID.x;");
+      emit("    uint globalId = gl_GlobalInvocationID.x;");
       emit("    ");
 
       emitComment("=== 边界检查 ===");
-      emit("    if (globalID >= uPrefixSum.totalItems) return;");
+      emit("    if (globalId >= uPrefixSum.totalItems) return;");
       emit("    ");
 
-      emitComment("=== Group-Level 任务查找 (线程 0 执行二分查找) ===");
-      emit("    if (localID == 0u) {");
-      emit("        uint groupStartGlobalID = gl_WorkGroupID.x * 64u;");
-      emit("        s_taskID = binarySearchTask(groupStartGlobalID);");
-      emit("        s_taskEndGlobalID = uPrefixSum.prefixSum[s_taskID + 1u];");
-      emit("    }");
-      emit("    barrier();");
-      emit("    ");
-
-      emitComment("=== 处理跨任务边界 (大多数线程不会进入循环) ===");
-      emit("    uint myTaskID = s_taskID;");
-      emit("    while (globalID >= uPrefixSum.prefixSum[myTaskID + 1u]) {");
-      emit("        myTaskID++;");
-      emit("    }");
-      emit("    ");
+      // 使用公共的 Group-Level 查找代碼
+      m_code << glsl::getGroupLevelSearchCodeGLSL();
+      m_code << glsl::getTaskBoundaryResolveCodeGLSL();
 
       emitComment("=== 读取任务参数 ===");
-      emit("    SectionDensityTask task = uSectionTasks.tasks[myTaskID];");
+      emit("    SectionDensityTask task = uSectionTasks.tasks[taskIdx];");
       emit("    ColumnInfo colInfo = uColumnInfo.columns[task.columnIdx];");
       emit("    ");
       emit("    // 直接使用 ColumnInfo 中的 RegionSlotParams");
@@ -2461,7 +2059,7 @@ float computeBeardifier(float fx, float fy, float fz) {
       emit("    ");
 
       emitComment("=== 计算方塊局部坐標 (X-Z-Y order, 0-15) ===");
-      emit("    uint localSampleIdx = globalID - uPrefixSum.prefixSum[myTaskID];");
+      emit("    uint localSampleIdx = globalId - taskStartOffset;");
       emit("    ");
       emit("    // Per-block 佈局: X-Z-Y 順序 (與 Phase 3 localBlockIdx 一致)");
       emit("    uint localX = localSampleIdx & 15u;");
@@ -3043,19 +2641,6 @@ float computeBeardifier(float fx, float fy, float fz) {
       for (int i = 0; i < 3; i++)
       {
         m_oreVeinNoiseIRs[i] = oreVeinIRs ? oreVeinIRs[i] : nullptr;
-      }
-    }
-
-    void DensityIRCompiler::setAquiferOreVeinNoiseOffsets(const uint32_t aquiferOffsets[4],
-                                                          const uint32_t oreVeinOffsets[3])
-    {
-      for (int i = 0; i < 4; i++)
-      {
-        m_aquiferNoiseOffsets[i] = aquiferOffsets ? aquiferOffsets[i] : 0;
-      }
-      for (int i = 0; i < 3; i++)
-      {
-        m_oreVeinNoiseOffsets[i] = oreVeinOffsets ? oreVeinOffsets[i] : 0;
       }
     }
 

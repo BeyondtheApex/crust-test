@@ -39,6 +39,8 @@ namespace crust
 
     /**
      * @brief Aquifer 系统配置
+     *
+     * 注意: 世界參數必須從 WorldGeneratorConfig 顯式設置
      */
     struct AquiferConfig
     {
@@ -50,11 +52,11 @@ namespace crust
       static constexpr int Y_RANGE = 9;
       static constexpr int Z_RANGE = 10;
 
-      // 流体常量
-      int seaLevel = 63;   // 海平面
-      int lavaLevel = -54; // 岩浆层
-      int minY = -64;      // 世界最低 Y
-      int maxY = 320;      // 世界最高 Y
+      // 流体常量 - 必須設置
+      int seaLevel;  // 海平面
+      int lavaLevel; // 岩浆层
+      int minY;      // 世界最低 Y
+      int maxY;      // 世界最高 Y
 
       // SSBO binding 索引
       uint32_t aquiferStateBinding = 10; // AquiferState 输出
@@ -76,11 +78,13 @@ namespace crust
     /**
      * @brief 获取 Aquifer GLSL 常量定义
      *
-     * 所有参数都是 Minecraft 原版的固定常量，不可通过数据包配置
+     * @param config Aquifer 配置，提供 seaLevel 和 lavaLevel 等參數
+     * 網格參數是 Minecraft 原版固定常量
      */
-    inline std::string getAquiferConstants()
+    inline std::string getAquiferConstants(const AquiferConfig &config)
     {
-      return R"GLSL(
+      std::ostringstream ss;
+      ss << R"GLSL(
 // ============================================================================
 // Aquifer 常量定义 (Minecraft 原版固定值)
 // ============================================================================
@@ -93,13 +97,15 @@ const int AQUIFER_X_RANGE = 10;
 const int AQUIFER_Y_RANGE = 9;
 const int AQUIFER_Z_RANGE = 10;
 
-// 流体参数 - 原版 Overworld 固定值
-const int SEA_LEVEL = 63;
-const int LAVA_LEVEL = -54;
-// WAY_BELOW_MIN_Y = MIN_Y << 4, where MIN_Y = -2032 (from DimensionType.java)
-// = -2032 * 16 = -32512
-const int WAY_BELOW_MIN_Y = -32512;
-
+)GLSL";
+      // 從配置獲取流體參數
+      ss << "// 流体参数 - 从 WorldGeneratorConfig 获取\n";
+      ss << "const int SEA_LEVEL = " << config.seaLevel << ";\n";
+      ss << "const int LAVA_LEVEL = " << config.lavaLevel << ";\n";
+      ss << "// WAY_BELOW_MIN_Y = MIN_Y << 4, where MIN_Y = -2032 (from DimensionType.java)\n";
+      ss << "// = -2032 * 16 = -32512\n";
+      ss << "const int WAY_BELOW_MIN_Y = -32512;\n\n";
+      ss << R"GLSL(
 // 流体类型常量
 const uint FLUID_WATER = 0u;
 const uint FLUID_LAVA = 1u;
@@ -125,6 +131,7 @@ const ivec2 SURFACE_SAMPLING_OFFSETS[13] = ivec2[13](
 );
 
 )GLSL";
+      return ss.str();
     }
 
     /**
@@ -1337,6 +1344,8 @@ uint computeAquiferBlockCached(
     /**
      * @brief 获取完整的 Aquifer GLSL 库代码 (实时计算版本)
      *
+     * @param config Aquifer 配置
+     *
      * 注意: 此库依赖外部定义的 computeInitialDensity(x, y, z) 函数
      * 该函数应由 IR 编译器生成，用于计算 initialDensityWithoutJaggedness
      *
@@ -1347,9 +1356,9 @@ uint computeAquiferBlockCached(
      * - lavaNoise: 使用 (floorDiv(x, 64), floorDiv(y, 40), floorDiv(z, 64)) 坐标
      * - erosion, depth: 使用原始 (x, y, z) 坐标
      */
-    inline std::string getAquiferLibraryGLSL()
+    inline std::string getAquiferLibraryGLSL(const AquiferConfig &config)
     {
-      return getAquiferConstants() +
+      return getAquiferConstants(config) +
              getAquiferMathUtils() +        // floorDiv, floorMod
              getAquiferXoroshiroRNG() +     // Xoroshiro128++, mthGetSeed
              getAquiferCenterGeneration() + // getAquiferCenter
@@ -1362,6 +1371,8 @@ uint computeAquiferBlockCached(
     /**
      * @brief 获取使用 Region Cache 的 Aquifer GLSL 库代码
      *
+     * @param config Aquifer 配置
+     *
      * 此版本使用预计算的表面高度缓存，避免实时计算 initialDensityWithoutJaggedness
      * 需要在 shader 中包含 region_cache2d_glsl.h 生成的代码
      *
@@ -1370,10 +1381,10 @@ uint computeAquiferBlockCached(
      * 2. 然后生成此库: getAquiferLibraryGLSLCached()
      * 3. 在 main 函数中使用 computeAquiferBlockCached() 替代 computeAquiferBlock()
      */
-    inline std::string getAquiferLibraryGLSLCached()
+    inline std::string getAquiferLibraryGLSLCached(const AquiferConfig &config)
     {
       // 纯缓存版本 - 不包含需要 computeInitialDensity 的 fallback 代码
-      return getAquiferConstants() +
+      return getAquiferConstants(config) +
              getAquiferMathUtils() +
              getAquiferXoroshiroRNG() +
              getAquiferCenterGeneration() +

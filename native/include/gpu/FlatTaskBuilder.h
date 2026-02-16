@@ -23,23 +23,25 @@ namespace crust
     /**
      * @struct FlatTaskBuilderConfig
      * @brief 扁平化任務構建器配置
+     *
+     * 注意: 世界參數必須從 WorldGeneratorConfig 顯式設置
      */
     struct FlatTaskBuilderConfig
     {
-      /// 世界最小 Y (方塊)
-      int32_t minWorldY = -64;
+      /// 世界最小 Y (方塊) - 必須設置
+      int32_t minWorldY;
 
-      /// 世界最大 Y (方塊)
-      int32_t maxWorldY = 320;
+      /// 世界最大 Y (方塊) - 必須設置
+      int32_t maxWorldY;
 
-      /// 世界高度 (方塊)
-      int32_t worldHeight = 384;
+      /// 世界高度 (方塊) - 必須設置
+      int32_t worldHeight;
 
-      /// Cell 寬度 (noiseSize * 4: 4, 8, 12, 16)
-      uint32_t cellWidth = 4;
+      /// Cell 寬度 (noiseSize * 4: 4, 8, 12, 16) - 必須設置
+      uint32_t cellWidth;
 
-      /// Cell 高度 (noiseSize * 4: 4, 8, 12, 16)
-      uint32_t cellHeight = 8;
+      /// Cell 高度 (noiseSize * 4: 4, 8, 12, 16) - 必須設置
+      uint32_t cellHeight;
 
       /// Interpolated 節點數量
       uint32_t interpNodeCount = 0;
@@ -47,8 +49,8 @@ namespace crust
       /// CacheAllInCell 節點數量
       uint32_t cacheAllNodeCount = 0;
 
-      /// 海平面高度
-      int32_t seaLevel = 63;
+      /// 海平面高度 - 必須設置
+      int32_t seaLevel;
 
       // 派生數據
       uint32_t cellCountXZ() const { return 16 / cellWidth; }

@@ -158,42 +158,48 @@ namespace crust
                    m_fluidSpread_offset, m_erosion_offset, m_depth_offset);
 
       // 編譯所有 Aquifer IR (使用獨立編譯模式，跳過 Cache2D)
-      // 注意：某些 IR 可能為 nullptr（未定義），這種情況使用默認實現
+      // 所有 IR 必須可用，不允許使用默認實現
 
       if (!compileAquiferIR(irSet.get(IRType::LavaNoise), IRType::LavaNoise,
                             m_lavaNoise_offset, "computeLavaNoise", m_compiledLavaNoise))
       {
-        GPU_LOG_WARN("[AquiferGridGpuExecutor] LavaNoise IR not available, using default");
+        GPU_LOG_ERROR("[AquiferGridGpuExecutor] LavaNoise IR not available - IR compilation is mandatory");
+        return GpuResult::ErrorInvalidParameter;
       }
 
       if (!compileAquiferIR(irSet.get(IRType::Floodedness), IRType::Floodedness,
                             m_floodedness_offset, "computeFloodedness", m_compiledFloodedness))
       {
-        GPU_LOG_WARN("[AquiferGridGpuExecutor] Floodedness IR not available, using default");
+        GPU_LOG_ERROR("[AquiferGridGpuExecutor] Floodedness IR not available - IR compilation is mandatory");
+        return GpuResult::ErrorInvalidParameter;
       }
 
       if (!compileAquiferIR(irSet.get(IRType::BarrierNoise), IRType::BarrierNoise,
                             m_barrierNoise_offset, "computeBarrierNoise", m_compiledBarrierNoise))
       {
-        GPU_LOG_WARN("[AquiferGridGpuExecutor] BarrierNoise IR not available, using default");
+        GPU_LOG_ERROR("[AquiferGridGpuExecutor] BarrierNoise IR not available - IR compilation is mandatory");
+        return GpuResult::ErrorInvalidParameter;
       }
 
       if (!compileAquiferIR(irSet.get(IRType::FluidSpread), IRType::FluidSpread,
                             m_fluidSpread_offset, "computeFluidSpread", m_compiledFluidSpread))
       {
-        GPU_LOG_WARN("[AquiferGridGpuExecutor] FluidSpread IR not available, using default");
+        GPU_LOG_ERROR("[AquiferGridGpuExecutor] FluidSpread IR not available - IR compilation is mandatory");
+        return GpuResult::ErrorInvalidParameter;
       }
 
       if (!compileAquiferIR(irSet.get(IRType::Erosion), IRType::Erosion,
                             m_erosion_offset, "computeErosion", m_compiledErosion))
       {
-        GPU_LOG_WARN("[AquiferGridGpuExecutor] Erosion IR not available, using default");
+        GPU_LOG_ERROR("[AquiferGridGpuExecutor] Erosion IR not available - IR compilation is mandatory");
+        return GpuResult::ErrorInvalidParameter;
       }
 
       if (!compileAquiferIR(irSet.get(IRType::Depth), IRType::Depth,
                             m_depth_offset, "computeDepth", m_compiledDepth))
       {
-        GPU_LOG_WARN("[AquiferGridGpuExecutor] Depth IR not available, using default formula");
+        GPU_LOG_ERROR("[AquiferGridGpuExecutor] Depth IR not available - IR compilation is mandatory");
+        return GpuResult::ErrorInvalidParameter;
       }
 
       // 創建 Vulkan 資源
@@ -388,8 +394,8 @@ namespace crust
 
       result.success = true;
 
-      GPU_LOG_INFO("[AquiferGridGpuExecutor] Built %zu tasks with %u grid points",
-                   result.tasks.size(), result.totalGridPoints);
+      GPU_LOG_DEBUG("[AquiferGridGpuExecutor] Built %zu tasks with %u grid points",
+                    result.tasks.size(), result.totalGridPoints);
 
       return result;
     }
@@ -492,8 +498,8 @@ namespace crust
       // ========================================================================
       vkCmdDispatchIndirect(commandBuffer, m_indirectSSBO.buffer, 0);
 
-      GPU_LOG_INFO("[AquiferGridGpuExecutor] Phase 2.5 dispatched: %zu tasks, %u grid points",
-                   buildResult.tasks.size(), buildResult.totalGridPoints);
+      GPU_LOG_DEBUG("[AquiferGridGpuExecutor] Phase 2.5 dispatched: %zu tasks, %u grid points",
+                    buildResult.tasks.size(), buildResult.totalGridPoints);
 
       return GpuResult::Success;
     }
@@ -535,8 +541,8 @@ namespace crust
 
       resources.unmapBuffer(m_outputSSBO);
 
-      GPU_LOG_INFO("[AquiferGridGpuExecutor::debugReadOutput] Read %u grid points",
-                   buildResult.totalGridPoints);
+      GPU_LOG_DEBUG("[AquiferGridGpuExecutor::debugReadOutput] Read %u grid points",
+                    buildResult.totalGridPoints);
 
       return GpuResult::Success;
     }

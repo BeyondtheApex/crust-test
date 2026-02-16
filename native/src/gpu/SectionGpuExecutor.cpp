@@ -136,6 +136,25 @@ namespace crust
         m_fence = VK_NULL_HANDLE;
       }
 
+#if !CRUST_GPU_DEBUG_READBACK
+      // 釋放 VkEvent
+      if (m_phase1CompleteEvent != VK_NULL_HANDLE)
+      {
+        vkDestroyEvent(device, m_phase1CompleteEvent, nullptr);
+        m_phase1CompleteEvent = VK_NULL_HANDLE;
+      }
+      if (m_phase2CompleteEvent != VK_NULL_HANDLE)
+      {
+        vkDestroyEvent(device, m_phase2CompleteEvent, nullptr);
+        m_phase2CompleteEvent = VK_NULL_HANDLE;
+      }
+      if (m_phase25CompleteEvent != VK_NULL_HANDLE)
+      {
+        vkDestroyEvent(device, m_phase25CompleteEvent, nullptr);
+        m_phase25CompleteEvent = VK_NULL_HANDLE;
+      }
+#endif
+
       // 释放 Command 资源
       if (m_commandPool != VK_NULL_HANDLE)
       {
@@ -341,6 +360,17 @@ namespace crust
                    m_climateIRs[4] ? "1" : "0",
                    m_climateIRs[5] ? "1" : "0",
                    m_climateIRs[4] ? m_climateIRs[4]->nodes.size() : 0);
+    }
+
+    // ============================================================================
+    // BiomeSearchTree 设置
+    // ============================================================================
+
+    void SectionGpuExecutor::setBiomeSearchTree(BiomeSearchTree tree)
+    {
+      m_biomeSearchTree = std::move(tree);
+      GPU_LOG_INFO("[SectionGpuExecutor] Set BiomeSearchTree: {} entries",
+                   m_biomeSearchTree.entries.size());
     }
 
     // ============================================================================
@@ -669,6 +699,34 @@ namespace crust
         GPU_LOG_ERROR("Failed to create fence");
         return GpuResult::ErrorFenceSignalFailed;
       }
+
+#if !CRUST_GPU_DEBUG_READBACK
+      // 創建 VkEvent 用於 Phase 並行控制
+      // 三條並行鏈路: [Phase 1 → Phase 2] | [Phase 1.5] | [Phase 2.5]
+      VkEventCreateInfo eventInfo = {};
+      eventInfo.sType = VK_STRUCTURE_TYPE_EVENT_CREATE_INFO;
+      eventInfo.flags = 0;
+
+      if (vkCreateEvent(device, &eventInfo, nullptr, &m_phase1CompleteEvent) != VK_SUCCESS)
+      {
+        GPU_LOG_ERROR("Failed to create Phase 1 complete event");
+        return GpuResult::ErrorFenceSignalFailed;
+      }
+
+      if (vkCreateEvent(device, &eventInfo, nullptr, &m_phase2CompleteEvent) != VK_SUCCESS)
+      {
+        GPU_LOG_ERROR("Failed to create Phase 2 complete event");
+        return GpuResult::ErrorFenceSignalFailed;
+      }
+
+      if (vkCreateEvent(device, &eventInfo, nullptr, &m_phase25CompleteEvent) != VK_SUCCESS)
+      {
+        GPU_LOG_ERROR("Failed to create Phase 2.5 complete event");
+        return GpuResult::ErrorFenceSignalFailed;
+      }
+
+      GPU_LOG_INFO("[SectionGpuExecutor] VkEvent created for Phase parallel control (3 events)");
+#endif
 
       // 创建 Descriptor Pool
       VkDescriptorPoolSize poolSizes[] = {
@@ -1110,7 +1168,7 @@ namespace crust
       // 两阶段调度模式
       // Execute Phase 1 Interp (如果有 Interpolated 节点)
       // NOTE: Phase 1 Cache2D 已移至 VE 阶段
-      GPU_LOG_INFO("[SectionGpuExecutor] ===== BATCH START: %zu columns, %zu sections =====", columnCount, totalSections);
+      GPU_LOG_DEBUG("[SectionGpuExecutor] ===== BATCH START: %zu columns, %zu sections =====", columnCount, totalSections);
       {
         auto result = executeTwoPhaseDispatch(columns, columnCount);
         if (result != GpuResult::Success)
@@ -1265,6 +1323,47 @@ namespace crust
 
         if (!phase3Barriers.empty())
         {
+#if !CRUST_GPU_DEBUG_READBACK
+          // Production 模式: 使用 VkEvent + WaitEvents
+          // Phase 3 只等待 Phase 2 和 Phase 2.5，不等待 Phase 1.5
+          // 這樣 Phase 1.5 (Biome) 可以完全獨立並行執行
+          std::vector<VkEvent> waitEvents;
+          if (m_phase2CompleteEvent != VK_NULL_HANDLE)
+          {
+            waitEvents.push_back(m_phase2CompleteEvent);
+          }
+          if (m_phase25CompleteEvent != VK_NULL_HANDLE)
+          {
+            waitEvents.push_back(m_phase25CompleteEvent);
+          }
+
+          if (!waitEvents.empty())
+          {
+            vkCmdWaitEvents(
+                m_commandBuffer,
+                static_cast<uint32_t>(waitEvents.size()), waitEvents.data(),
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, // Phase 2/2.5 寫入完成
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, // Phase 3 讀取開始
+                0, nullptr,                           // 無全局 Memory Barrier
+                static_cast<uint32_t>(phase3Barriers.size()), phase3Barriers.data(),
+                0, nullptr);
+
+            GPU_LOG_DEBUG("[SectionGpuExecutor] Phase 3 VkEvent WaitEvents: %zu events, %zu buffer barriers",
+                          waitEvents.size(), phase3Barriers.size());
+          }
+          else
+          {
+            // Fallback: 如果沒有 Event，使用 Pipeline Barrier
+            vkCmdPipelineBarrier(m_commandBuffer,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0,
+                                 0, nullptr,
+                                 static_cast<uint32_t>(phase3Barriers.size()), phase3Barriers.data(),
+                                 0, nullptr);
+          }
+#else
+          // Debug 模式: 使用 Pipeline Barrier (等待所有 compute shader，便於調試)
           vkCmdPipelineBarrier(m_commandBuffer,
                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -1275,6 +1374,7 @@ namespace crust
 
           GPU_LOG_DEBUG("[SectionGpuExecutor] Phase 3 Barriers: %zu buffers (Density + Aquifer)",
                         phase3Barriers.size());
+#endif
         }
 
         // 綁定 Phase 3 Pipeline 和 Descriptor Sets (Set 0 + Set 1)
@@ -1289,8 +1389,8 @@ namespace crust
         vkCmdDispatchIndirect(m_commandBuffer, m_phase3IndirectBuffer.buffer, 0);
 
         uint32_t taskCount = static_cast<uint32_t>(m_flatTaskResult.blockGenTasks.size());
-        GPU_LOG_INFO("[SectionGpuExecutor] Phase 3 block generation (扁平化): %u tasks, %u blocks",
-                     taskCount, m_flatTaskResult.totalBlockGenBlocks);
+        GPU_LOG_DEBUG("[SectionGpuExecutor] Phase 3 block generation (扁平化): %u tasks, %u blocks",
+                      taskCount, m_flatTaskResult.totalBlockGenBlocks);
       }
 
       vkEndCommandBuffer(m_commandBuffer);
@@ -1464,12 +1564,10 @@ namespace crust
 
       compiler.setConfig(compilerConfig);
 
-      // 设置 Aquifer/OreVein IR 和噪声偏移量 (如果有)
+      // 设置 Aquifer/OreVein IR (如果有)
       if (hasAquiferIR || hasOreVeinIR)
       {
         compiler.setAquiferOreVeinIRs(m_aquiferNoiseIRs, m_oreVeinNoiseIRs);
-        // 设置噪声偏移量 (来自 createMergedNoiseIR 计算)
-        compiler.setAquiferOreVeinNoiseOffsets(m_aquiferIRNoiseOffsets, m_oreVeinIRNoiseOffsets);
         GPU_LOG_INFO("[SectionGpuExecutor] Aquifer/OreVein noise enabled: Aquifer={}, OreVein={}",
                      hasAquiferIR, hasOreVeinIR);
       }
@@ -1979,7 +2077,7 @@ namespace crust
           //     uint pointsY;            // 16
           //     uint pointsZ;            // 16
           //     uint totalPoints;        // 4096
-          //     uint totalFloatsPerSlot; // Cache2D: (fixedCount + customCount) * 25
+          //     uint totalFloatsPerSlot; // Cache2D: (fixedCount + customCount) * 16
           //     uint fixedNoiseCount;    // Cache2D 固定噪声数量 (11)
           //     uint _pad0, _pad1;
           // } uGlobalConfig;
@@ -2416,7 +2514,7 @@ namespace crust
               //     uint cellHeight;         // Cell 高度 (4, 8, 12, 16)
               //     uint cellCountXZ;        // 16 / cellWidth
               //     uint interpNodeCount;    // Interpolated 节点数量
-              //     uint totalFloatsPerSlot; // Cache2D: (fixedCount + customCount) * 25
+              //     uint totalFloatsPerSlot; // Cache2D: (fixedCount + customCount) * 16
               //     uint fixedNoiseCount;    // Cache2D 固定噪声数量 (11)
               //     uint _pad0, _pad1;
               // } uGlobalConfig;
@@ -2439,9 +2537,10 @@ namespace crust
                                                                      : buildResult.interpTasks[0].interpNodeCount;
 
               // Cache2D 配置: 固定 11 + 自定義數量
+              // 每噪聲 16 個採樣點 (4×4 網格), 邊界點從相鄰 Chunk 讀取
               constexpr uint32_t FIXED_NOISE_COUNT = 11;
               uint32_t customNoiseCount = m_config.customCache2dCount;
-              cfg->totalFloatsPerSlot = (FIXED_NOISE_COUNT + customNoiseCount) * 25;
+              cfg->totalFloatsPerSlot = (FIXED_NOISE_COUNT + customNoiseCount) * 16;
               cfg->fixedNoiseCount = FIXED_NOISE_COUNT;
               cfg->_pad0 = 0;
               cfg->_pad1 = 0;
@@ -2485,8 +2584,17 @@ namespace crust
           // 使用 Indirect Dispatch
           vkCmdDispatchIndirect(m_commandBuffer, m_phase1IndirectBuffer.buffer, 0);
 
-          GPU_LOG_INFO("[SectionGpuExecutor] Phase 1 Interp (flat) dispatched: {} tasks, {} spatial points ({} total corners)",
-                       buildResult.interpTasks.size(), buildResult.totalSpatialPoints, buildResult.totalCorners);
+#if !CRUST_GPU_DEBUG_READBACK
+          // Production 模式: 設置 VkEvent 供 Phase 2 使用 WaitEvents 同步
+          // 這樣 Phase 1.5 和 Phase 2.5 可以真正與 Phase 1 並行執行
+          if (m_phase1CompleteEvent != VK_NULL_HANDLE)
+          {
+            vkCmdSetEvent(m_commandBuffer, m_phase1CompleteEvent, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+          }
+#endif
+
+          GPU_LOG_DEBUG("[SectionGpuExecutor] Phase 1 Interp (flat) dispatched: {} tasks, {} spatial points ({} total corners)",
+                        buildResult.interpTasks.size(), buildResult.totalSpatialPoints, buildResult.totalCorners);
         }
       }
 
@@ -2525,8 +2633,8 @@ namespace crust
             }
             else
             {
-              GPU_LOG_INFO("[SectionGpuExecutor] Phase 1.5 Biome dispatched: %zu tasks, %u quarts",
-                           m_flatTaskResult.biomeTasks.size(), m_flatTaskResult.totalBiomeQuarts);
+              GPU_LOG_DEBUG("[SectionGpuExecutor] Phase 1.5 Biome dispatched: %zu tasks, %u quarts",
+                            m_flatTaskResult.biomeTasks.size(), m_flatTaskResult.totalBiomeQuarts);
             }
           }
         }
@@ -2551,10 +2659,18 @@ namespace crust
           }
           else
           {
-            GPU_LOG_INFO("[SectionGpuExecutor] Phase 2.5 Aquifer Grid dispatched: %zu tasks, %u grid points",
-                         aquiferBuildResult.tasks.size(), aquiferBuildResult.totalGridPoints);
+            GPU_LOG_DEBUG("[SectionGpuExecutor] Phase 2.5 Aquifer Grid dispatched: %zu tasks, %u grid points",
+                          aquiferBuildResult.tasks.size(), aquiferBuildResult.totalGridPoints);
 #if CRUST_GPU_DEBUG_READBACK
             m_lastAquiferBuildResult = aquiferBuildResult;
+#endif
+
+#if !CRUST_GPU_DEBUG_READBACK
+            // Production 模式: 設置 VkEvent 供 Phase 3 等待 Aquifer Grid 完成
+            if (m_phase25CompleteEvent != VK_NULL_HANDLE)
+            {
+              vkCmdSetEvent(m_commandBuffer, m_phase25CompleteEvent, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            }
 #endif
           }
         }
@@ -2661,6 +2777,36 @@ namespace crust
         interpBarrier.offset = 0;
         interpBarrier.size = VK_WHOLE_SIZE;
 
+#if !CRUST_GPU_DEBUG_READBACK
+        // Production 模式: 使用 VkEvent + WaitEvents
+        // 只等待 Phase 1 完成，不阻塞 Phase 1.5 和 Phase 2.5 的並行執行
+        if (m_phase1CompleteEvent != VK_NULL_HANDLE)
+        {
+          vkCmdWaitEvents(
+              m_commandBuffer,
+              1, &m_phase1CompleteEvent,            // 只等待 Phase 1 完成事件
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, // Phase 1 寫入完成
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, // Phase 2 讀取開始
+              0, nullptr,                           // 無全局 Memory Barrier
+              1, &interpBarrier,                    // InterpCache Buffer Memory Barrier
+              0, nullptr);
+
+          GPU_LOG_DEBUG("[SectionGpuExecutor] VkEvent WaitEvents: InterpCache (Phase 1 → Phase 2)");
+        }
+        else
+        {
+          // Fallback: 如果 Event 未創建，使用 Pipeline Barrier
+          vkCmdPipelineBarrier(
+              m_commandBuffer,
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+              0,
+              0, nullptr,
+              1, &interpBarrier,
+              0, nullptr);
+        }
+#else
+        // Debug 模式: 使用 Pipeline Barrier (等待所有 compute shader，便於調試)
         vkCmdPipelineBarrier(
             m_commandBuffer,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, // Phase 1 寫入完成
@@ -2671,6 +2817,7 @@ namespace crust
             0, nullptr);
 
         GPU_LOG_DEBUG("[SectionGpuExecutor] Buffer Barrier: InterpCache (Phase 1 → Phase 2)");
+#endif
       }
 
       // ========================================================================
@@ -2786,9 +2933,10 @@ namespace crust
             cfg->totalPoints = 4096;
 
             // Cache2D 配置
+            // 每噪聲 16 個採樣點 (4×4 網格), 邊界點從相鄰 Chunk 讀取
             constexpr uint32_t FIXED_NOISE_COUNT = 11;
             uint32_t customNoiseCount = m_config.customCache2dCount;
-            cfg->totalFloatsPerSlot = (FIXED_NOISE_COUNT + customNoiseCount) * 25;
+            cfg->totalFloatsPerSlot = (FIXED_NOISE_COUNT + customNoiseCount) * 16;
             cfg->fixedNoiseCount = FIXED_NOISE_COUNT;
             cfg->_pad0 = 0;
             cfg->_pad1 = 0;
@@ -2808,9 +2956,17 @@ namespace crust
         // 使用 Indirect Dispatch - 所有 Section 一次性分派
         vkCmdDispatchIndirect(m_commandBuffer, m_phase2IndirectBuffer.buffer, 0);
 
-        GPU_LOG_INFO("[SectionGpuExecutor] Phase 2 Density (flat) dispatched: {} tasks, {} blocks, {} groups",
-                     m_flatTaskResult.densityTasks.size(), m_flatTaskResult.totalBlocks,
-                     m_flatTaskResult.densityDispatch.groupCountX);
+#if !CRUST_GPU_DEBUG_READBACK
+        // Production 模式: 設置 VkEvent 供 Phase 3 等待
+        if (m_phase2CompleteEvent != VK_NULL_HANDLE)
+        {
+          vkCmdSetEvent(m_commandBuffer, m_phase2CompleteEvent, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        }
+#endif
+
+        GPU_LOG_DEBUG("[SectionGpuExecutor] Phase 2 Density (flat) dispatched: {} tasks, {} blocks, {} groups",
+                      m_flatTaskResult.densityTasks.size(), m_flatTaskResult.totalBlocks,
+                      m_flatTaskResult.densityDispatch.groupCountX);
       }
 
       // DEBUG: 在 Phase 2 之后分段提交
@@ -2923,19 +3079,12 @@ namespace crust
     // Density 結果讀取 (用於調試)
     // ============================================================================
 
+#if CRUST_GPU_DEBUG_READBACK
     GpuResult SectionGpuExecutor::readbackDensityResults(
         size_t sectionCount,
         float *outDensity,
         size_t samplesPerSection)
     {
-#if !CRUST_GPU_DEBUG_READBACK
-      // Production 模式: Density SSBO 是 DeviceLocal，無法直接讀回
-      GPU_LOG_WARN("[SectionGpuExecutor] readbackDensityResults not available in Production mode");
-      (void)sectionCount;
-      (void)outDensity;
-      (void)samplesPerSection;
-      return GpuResult::ErrorInvalidParameter;
-#else
       if (!m_densityOutputSSBO.isValid())
       {
         GPU_LOG_ERROR("[SectionGpuExecutor] Density output SSBO invalid");
@@ -2965,13 +3114,14 @@ namespace crust
       GPU_LOG_DEBUG("[SectionGpuExecutor] Density readback completed: %zu sections × %zu samples",
                     sectionCount, samplesPerSection);
       return GpuResult::Success;
-#endif
     }
+#endif // CRUST_GPU_DEBUG_READBACK
 
     // ============================================================================
     // 多通道 Density 結果讀取 (用於調試)
     // ============================================================================
 
+#if CRUST_GPU_DEBUG_READBACK
     SectionGpuExecutor::DensityChannelInfo SectionGpuExecutor::getDensityChannelInfo() const
     {
       DensityChannelInfo info{};
@@ -2987,14 +3137,6 @@ namespace crust
         float *outData,
         size_t samplesPerSection)
     {
-#if !CRUST_GPU_DEBUG_READBACK
-      // Production 模式: Density SSBO 是 DeviceLocal，無法直接讀回
-      GPU_LOG_WARN("[SectionGpuExecutor] readbackDensityAllChannels not available in Production mode");
-      (void)sectionCount;
-      (void)outData;
-      (void)samplesPerSection;
-      return GpuResult::ErrorInvalidParameter;
-#else
       if (!m_densityOutputSSBO.isValid())
       {
         GPU_LOG_ERROR("[SectionGpuExecutor] Density output SSBO invalid");
@@ -3034,8 +3176,8 @@ namespace crust
       GPU_LOG_DEBUG("[SectionGpuExecutor] Multi-channel density readback completed: %zu sections × %zu samples × %u channels",
                     sectionCount, samplesPerSection, m_densityOutputChannelCount);
       return GpuResult::Success;
-#endif
     }
+#endif // CRUST_GPU_DEBUG_READBACK
 
     // ============================================================================
     // [DEBUG] Interpolated Cache 读取 (Legacy - 當前架構不再使用)
@@ -3044,13 +3186,9 @@ namespace crust
     // Phase 1 的 Interpolated Cache。Density、veinToggle、veinRidged 均從
     // Phase 2 多通道輸出讀取。
 
+#if CRUST_GPU_DEBUG_READBACK
     size_t SectionGpuExecutor::debugReadbackInterpCache(float *outData, size_t maxFloats)
     {
-#if !CRUST_GPU_DEBUG_READBACK
-      // Production 模式: InterpCache SSBO 是 DeviceLocal，無法直接讀回
-      GPU_LOG_WARN("[SectionGpuExecutor] debugReadbackInterpCache not available in Production mode");
-      return 0;
-#else
       if (!m_interpCacheSSBO.isValid())
       {
         GPU_LOG_WARN("[SectionGpuExecutor] InterpCache SSBO invalid");
@@ -3085,10 +3223,7 @@ namespace crust
       GPU_LOG_DEBUG("[SectionGpuExecutor] InterpCache readback: %zu floats (SSBO size: %zu bytes)",
                     copyCount, m_interpCacheSSBO.size);
       return copyCount;
-#endif
     }
-
-    // ============================================================================
 
     InterpCacheInfo SectionGpuExecutor::getInterpCacheInfo() const
     {
@@ -3099,7 +3234,6 @@ namespace crust
     // [DEBUG] Phase 2.5 Aquifer Grid 讀取
     // ============================================================================
 
-#if CRUST_GPU_DEBUG_READBACK
     GpuResult SectionGpuExecutor::debugReadbackAquiferGrid(std::vector<AquiferGridPoint> &outData)
     {
       if (!m_phase25Initialized || !m_aquiferGridExecutor || !m_aquiferGridExecutor->isInitialized())
@@ -3252,28 +3386,62 @@ namespace crust
         // veinToggle 和 veinRidged 使用 Phase 2 多通道輸出
         // Phase 2 已計算完整 IR 樹 (per-block 精度)
         // Phase 3 直接讀取 per-block 值
-        // veinGap 直接計算
+        // veinGap 由 IR 編譯生成
         if (m_config.enableOreVein)
         {
           // 啟用 Phase 2 多通道輸出模式
           m_blockGenConfig.usePhase2VeinChannels = (m_densityOutputChannelCount >= 3);
           m_blockGenConfig.densityChannelCount = m_densityOutputChannelCount;
 
-          // veinGap 直接計算
-          m_blockGenConfig.veinGapNoiseIdx = cache2dResult.getNoiseOffset(IRType::VeinGap);
+          // --- 編譯 VeinGap IR ---
+          const auto &irSet = m_cacheAnalyzer->getIRSet();
+          const generator::DensityIR *veinGapIR = irSet.get(IRType::VeinGap);
+          uint32_t veinGapNoiseOffset = cache2dResult.getNoiseOffset(IRType::VeinGap);
+
+          if (veinGapIR && !veinGapIR->nodes.empty())
+          {
+            DensityIRCompiler veinGapCompiler;
+            IRCompileResult veinGapResult = veinGapCompiler.compileDensityFunctionBody(*veinGapIR, veinGapNoiseOffset);
+
+            if (veinGapResult.success)
+            {
+              // 重命名: computeDensity -> computeVeinGap
+              std::string code = veinGapResult.glslCode;
+              size_t pos = code.find("float computeDensity(");
+              if (pos != std::string::npos)
+              {
+                code.replace(pos, 21, "float computeVeinGap(");
+              }
+              m_blockGenConfig.compiledVeinGapIR = code;
+
+              GPU_LOG_INFO("[SectionGpuExecutor] Compiled VeinGap IR for Phase 3: %u nodes, offset=%u",
+                           veinGapResult.nodeCount, veinGapNoiseOffset);
+            }
+            else
+            {
+              GPU_LOG_ERROR("[SectionGpuExecutor] Failed to compile VeinGap IR: %s",
+                            veinGapResult.errorMessage.c_str());
+              return GpuResult::ErrorShaderCompileFailed;
+            }
+          }
+          else
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] VeinGap IR not available from analyzer");
+            return GpuResult::ErrorInvalidParameter;
+          }
 
           GPU_LOG_INFO("[SectionGpuExecutor] OreVein config:");
           GPU_LOG_INFO("  usePhase2VeinChannels: %s (channelCount=%u)",
                        m_blockGenConfig.usePhase2VeinChannels ? "true" : "false",
                        m_blockGenConfig.densityChannelCount);
-          GPU_LOG_INFO("  veinGap: noiseIdx=%u (direct compute)", m_blockGenConfig.veinGapNoiseIdx);
+          GPU_LOG_INFO("  veinGap: compiled from IR (offset=%u)", veinGapNoiseOffset);
         }
 
         // Note: Interpolated Cache 布局参数已移除
         // 當前架構中 Phase 3 不再使用 Phase 1 的 Interpolated Cache:
         // - Density 從 Phase 2 SSBO 讀取
         // - veinToggle/veinRidged 從 Phase 2 多通道輸出讀取
-        // - BarrierNoise 由 IR 編譯生成
+        // - BarrierNoise/VeinGap 由 IR 編譯生成
         // - 其他 Aquifer 噪聲已在 Phase 2.5 計算並存入 AquiferGridPoint
       }
       else

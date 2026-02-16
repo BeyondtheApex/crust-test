@@ -38,8 +38,8 @@ namespace crust
     // 通用配置
     // ============================================================================
 
-    /// 海平面高度 (默认值，可被 NoiseSettings 覆盖)
-    constexpr int32_t DEFAULT_SEA_LEVEL = 63;
+    // 注意: 海平面高度等配置應從 WorldGeneratorConfig 獲取，不再使用編譯時常量
+    // 舊的 DEFAULT_SEA_LEVEL 已移除，避免硬編碼默認值
 
     /// Deep Dark 判定阈值 (erosion + depth)
     constexpr float DEEP_DARK_EROSION_THRESHOLD = 0.0f;

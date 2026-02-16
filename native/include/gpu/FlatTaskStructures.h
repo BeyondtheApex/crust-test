@@ -514,19 +514,5 @@ namespace crust
     static_assert(sizeof(BiomeSectionTask) == 32, "BiomeSectionTask must be 32 bytes");
     static_assert(alignof(BiomeSectionTask) == 16, "BiomeSectionTask must be 16-byte aligned");
 
-    /**
-     * @struct BiomeTaskBuildResult
-     * @brief Phase 1.5 任務構建結果 (已棄用 - 使用 FlatTaskBuildResult 中的 biome 欄位)
-     * @deprecated 保留供向後兼容，新代碼應使用 FlatTaskBuildResult
-     */
-    struct BiomeTaskBuildResult
-    {
-      std::vector<BiomeSectionTask> tasks; ///< 任務列表
-      std::vector<uint32_t> prefixSum;     ///< 前綴和 (用於 indirect dispatch)
-      uint32_t totalQuarts = 0;            ///< 總 quart 數量
-      IndirectDispatchCommand dispatch;    ///< 間接調度參數
-      bool success = false;                ///< 構建是否成功
-    };
-
   } // namespace gpu
 } // namespace crust

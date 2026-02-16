@@ -21,6 +21,7 @@
 #include <sstream>
 #include <cstdint>
 #include "gpu/biome_bvh_glsl.h"
+#include "gpu/glsl_task_search.h"
 
 namespace crust
 {
@@ -31,14 +32,17 @@ namespace crust
     // Biome Shader 配置
     // ============================================================================
 
+    /**
+     * 注意: 世界參數必須從 WorldGeneratorConfig 顯式設置
+     */
     struct BiomeShaderConfig
     {
-      /// 世界 Y 範圍
-      int32_t minWorldY = -64;
-      int32_t maxWorldY = 320;
+      /// 世界 Y 範圍 - 必須設置
+      int32_t minWorldY;
+      int32_t maxWorldY;
 
-      /// 海平面
-      int32_t seaLevel = 63;
+      /// 海平面 - 必須設置
+      int32_t seaLevel;
 
       /// 自定義噪聲數量
       uint32_t customNoiseCount = 0;
@@ -362,25 +366,6 @@ namespace crust
     }
 
     /**
-     * @brief 生成默認的 Depth 計算函數 (用於無 Depth IR 時)
-     */
-    inline std::string generateDefaultDepthFunction()
-    {
-      std::ostringstream ss;
-
-      ss << "// === Depth 計算 (3D) - 默認公式 ===\n";
-      ss << "// 原版公式: depth = yClampedGradient(-64, 320, 1.5, -1.5) + offset\n";
-      ss << "// 注意: 此實現忽略 offset 噪聲 (datapack 可能修改)\n";
-      ss << "float getClimate_depth(int qx, int qy, int qz) {\n";
-      ss << "    float worldY = float(qy * 4);\n";
-      ss << "    float t = clamp((worldY - float(MIN_WORLD_Y)) / float(MAX_WORLD_Y - MIN_WORLD_Y), 0.0, 1.0);\n";
-      ss << "    return mix(1.5, -1.5, t);\n";
-      ss << "}\n\n";
-
-      return ss.str();
-    }
-
-    /**
      * @brief 生成 BVH 搜索代碼 (使用 biome_bvh.h)
      */
     inline std::string generateBiomeBVHCode(uint32_t stackSize, uint32_t bvhBinding)
@@ -414,64 +399,38 @@ namespace crust
       ss << "// noiseType: 0=temperature, 1=humidity, 2=continentalness, 3=erosion, 4=weirdness\n";
       ss << "shared float s_climate[5][16];\n\n";
 
-      // Shared Memory: 任務查找
-      ss << "// === Shared Memory: 任務查找 ===\n";
-      ss << "shared uint s_taskID;\n";
-      ss << "shared uint s_taskEndGlobalID;\n";
-      ss << "// Shared: 預計算的 Region 訪問參數\n";
+      // Shared Memory: 任務查找 (使用公共代碼)
+      ss << glsl::getSharedMemoryTaskSearchGLSL();
+
+      // 額外的 Phase 1.5 特定 shared 變量
+      ss << "// === Shared Memory: Region 訪問參數預計算 ===\n";
       ss << "shared int s_slotIdx;          // Region Slot 索引\n";
       ss << "shared int s_chunkLocalX;      // Chunk 在 Region 內的位置 X\n";
       ss << "shared int s_chunkLocalZ;      // Chunk 在 Region 內的位置 Z\n\n";
 
-      // 二分查找
-      ss << "// === 二分查找任務 ===\n";
-      ss << "uint binarySearchTask(uint globalID) {\n";
-      ss << "    uint lo = 0u;\n";
-      ss << "    uint hi = uPrefixSum.taskCount;\n";
-      ss << "    while (lo < hi) {\n";
-      ss << "        uint mid = (lo + hi) >> 1u;\n";
-      ss << "        if (uPrefixSum.prefixSum[mid + 1u] <= globalID) {\n";
-      ss << "            lo = mid + 1u;\n";
-      ss << "        } else {\n";
-      ss << "            hi = mid;\n";
-      ss << "        }\n";
-      ss << "    }\n";
-      ss << "    return lo;\n";
-      ss << "}\n\n";
-
       // 主函數
       ss << "void main() {\n";
-      ss << "    uint localID = gl_LocalInvocationID.x;\n";
-      ss << "    uint globalID = gl_GlobalInvocationID.x;\n";
+      ss << "    uint localId = gl_LocalInvocationID.x;\n";
+      ss << "    uint globalId = gl_GlobalInvocationID.x;\n";
       ss << "    \n";
       ss << "    // 邊界檢查\n";
-      ss << "    if (globalID >= uPrefixSum.totalItems) return;\n";
+      ss << "    if (globalId >= uPrefixSum.totalItems) return;\n";
       ss << "    \n";
       ss << "    // ========================================================\n";
       ss << "    // Phase 1: 任務查找 (Group-Level)\n";
       ss << "    // ========================================================\n";
-      ss << "    if (localID == 0u) {\n";
-      ss << "        uint groupStartGlobalID = gl_WorkGroupID.x * 64u;\n";
-      ss << "        s_taskID = binarySearchTask(groupStartGlobalID);\n";
-      ss << "        s_taskEndGlobalID = uPrefixSum.prefixSum[s_taskID + 1u];\n";
-      ss << "    }\n";
-      ss << "    barrier();\n";
-      ss << "    \n";
-      ss << "    // 處理跨任務邊界 (實際上對於 Section 任務，應該剛好 64 quarts)\n";
-      ss << "    uint myTaskID = s_taskID;\n";
-      ss << "    while (globalID >= uPrefixSum.prefixSum[myTaskID + 1u]) {\n";
-      ss << "        myTaskID++;\n";
-      ss << "    }\n";
+      ss << glsl::getGroupLevelSearchCodeGLSL();
+      ss << glsl::getTaskBoundaryResolveCodeGLSL();
       ss << "    \n";
       ss << "    // 讀取任務參數\n";
-      ss << "    BiomeSectionTask task = uTasks.tasks[myTaskID];\n";
+      ss << "    BiomeSectionTask task = uTasks.tasks[taskIdx];\n";
       ss << "    ColumnInfo colInfo = uColumnInfo.columns[task.columnIdx];\n";
       ss << "    RegionSlotParams regionParams = colInfo.regionParams;\n";
       ss << "    \n";
       ss << "    // ========================================================\n";
       ss << "    // Phase 2: 預計算 Region 訪問參數 (Thread 0 only)\n";
       ss << "    // ========================================================\n";
-      ss << "    if (localID == 0u) {\n";
+      ss << "    if (localId == 0u) {\n";
       ss << "        // 計算當前 Chunk 坐標\n";
       ss << "        int chunkX = regionParams.currentChunkX;\n";
       ss << "        int chunkZ = regionParams.currentChunkZ;\n";
@@ -494,10 +453,10 @@ namespace crust
       ss << "    // Phase 3: 預載入 Cache2D 到 Shared Memory\n";
       ss << "    // 16 個線程載入 5×16 = 80 floats\n";
       ss << "    // ========================================================\n";
-      ss << "    if (localID < 16u && s_slotIdx >= 0) {\n";
-      ss << "        // localID 0-15 對應 16 個採樣點 (4×4 grid)\n";
-      ss << "        uint px = localID & 3u;     // 0-3\n";
-      ss << "        uint pz = localID >> 2u;    // 0-3\n";
+      ss << "    if (localId < 16u && s_slotIdx >= 0) {\n";
+      ss << "        // localId 0-15 對應 16 個採樣點 (4×4 grid)\n";
+      ss << "        uint px = localId & 3u;     // 0-3\n";
+      ss << "        uint pz = localId >> 2u;    // 0-3\n";
       ss << "        \n";
       ss << "        // 計算基礎偏移 (chunk 在 slot 內的起始位置)\n";
       ss << "        uint chunkOffset = uint(s_chunkLocalZ * int(REGION_SIZE) + s_chunkLocalX) * CACHE2D_FLOATS_PER_CHUNK;\n";
@@ -505,18 +464,18 @@ namespace crust
       ss << "        uint baseOffset = uint(s_slotIdx) * CACHE2D_SLOT_SIZE_UINTS + chunkOffset + pointIdx;\n";
       ss << "        \n";
       ss << "        // 載入 5 種 Climate 噪聲\n";
-      ss << "        s_climate[0][localID] = uintBitsToFloat(uRegionPool.data[baseOffset + NOISE_IDX_TEMPERATURE * REGION_POINTS_PER_NOISE]);\n";
-      ss << "        s_climate[1][localID] = uintBitsToFloat(uRegionPool.data[baseOffset + NOISE_IDX_HUMIDITY * REGION_POINTS_PER_NOISE]);\n";
-      ss << "        s_climate[2][localID] = uintBitsToFloat(uRegionPool.data[baseOffset + NOISE_IDX_CONTINENTALNESS * REGION_POINTS_PER_NOISE]);\n";
-      ss << "        s_climate[3][localID] = uintBitsToFloat(uRegionPool.data[baseOffset + NOISE_IDX_EROSION * REGION_POINTS_PER_NOISE]);\n";
-      ss << "        s_climate[4][localID] = uintBitsToFloat(uRegionPool.data[baseOffset + NOISE_IDX_RIDGES * REGION_POINTS_PER_NOISE]);\n";
+      ss << "        s_climate[0][localId] = uintBitsToFloat(uRegionPool.data[baseOffset + NOISE_IDX_TEMPERATURE * REGION_POINTS_PER_NOISE]);\n";
+      ss << "        s_climate[1][localId] = uintBitsToFloat(uRegionPool.data[baseOffset + NOISE_IDX_HUMIDITY * REGION_POINTS_PER_NOISE]);\n";
+      ss << "        s_climate[2][localId] = uintBitsToFloat(uRegionPool.data[baseOffset + NOISE_IDX_CONTINENTALNESS * REGION_POINTS_PER_NOISE]);\n";
+      ss << "        s_climate[3][localId] = uintBitsToFloat(uRegionPool.data[baseOffset + NOISE_IDX_EROSION * REGION_POINTS_PER_NOISE]);\n";
+      ss << "        s_climate[4][localId] = uintBitsToFloat(uRegionPool.data[baseOffset + NOISE_IDX_RIDGES * REGION_POINTS_PER_NOISE]);\n";
       ss << "    }\n";
       ss << "    barrier();\n";
       ss << "    \n";
       ss << "    // ========================================================\n";
       ss << "    // Phase 4: 計算 quart 坐標和讀取 Climate\n";
       ss << "    // ========================================================\n";
-      ss << "    uint localQuartIdx = globalID - uPrefixSum.prefixSum[myTaskID];\n";
+      ss << "    uint localQuartIdx = globalId - taskStartOffset;\n";
       ss << "    \n";
       ss << "    // Quart 布局: Y-Z-X 順序 (idx = qY * 16 + qZ * 4 + qX)\n";
       ss << "    uint qLocalX = localQuartIdx & 3u;\n";
@@ -570,7 +529,7 @@ namespace crust
     /**
      * @brief 生成完整的 Biome Shader
      * @param config Shader 配置
-     * @param compiledDepthCode 編譯的 Depth IR 代碼 (如果為空則使用默認公式)
+     * @param compiledDepthCode 編譯的 Depth IR 代碼 (由 BiomeGpuExecutor 強制編譯)
      * @return 完整的 GLSL 代碼
      */
     inline std::string generateBiomeShader(
@@ -594,17 +553,10 @@ namespace crust
       // 5. Climate 函數 (2D)
       ss << generateBiomeClimateFunctions();
 
-      // 6. Depth 函數 (3D)
-      if (!compiledDepthCode.empty())
-      {
-        ss << "// === Depth 計算 (3D) - 從 IR 編譯 ===\n";
-        ss << compiledDepthCode;
-        ss << "\n";
-      }
-      else
-      {
-        ss << generateDefaultDepthFunction();
-      }
+      // 6. Depth 函數 (3D) - 從 IR 編譯 (由 BiomeGpuExecutor 強制提供)
+      ss << "// === Depth 計算 (3D) - 從 IR 編譯 ===\n";
+      ss << compiledDepthCode;
+      ss << "\n";
 
       // 7. BVH 搜索
       ss << generateBiomeBVHCode(config.bvhStackSize, 6);

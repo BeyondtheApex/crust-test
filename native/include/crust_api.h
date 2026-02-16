@@ -227,6 +227,62 @@ extern "C"
    */
   CRUST_API int crust_isVEDensityIRInitialized(int worldId);
 
+  // ============================================================================
+  // WorldGenerator 配置 (种子、方块ID、群系树)
+  // ============================================================================
+
+  /**
+   * 设置世界种子
+   *
+   * @param worldId 世界 ID
+   * @param seed 世界种子值
+   */
+  CRUST_API void crust_setWorldSeed(int worldId, int64_t seed);
+
+  /**
+   * 设置 Aquifer positionalRandomFactory 种子
+   *
+   * @param worldId 世界 ID
+   * @param loX, loY, hiX, hiY 种子值 (来自 Java RandomState)
+   */
+  CRUST_API void crust_setAquiferSeeds(int worldId, uint32_t loX, uint32_t loY,
+                                       uint32_t hiX, uint32_t hiY);
+
+  /**
+   * 设置 OreVein positionalRandomFactory 种子
+   *
+   * @param worldId 世界 ID
+   * @param loX, loY, hiX, hiY 种子值 (来自 Java RandomState)
+   */
+  CRUST_API void crust_setOreVeinSeeds(int worldId, uint32_t loX, uint32_t loY,
+                                       uint32_t hiX, uint32_t hiY);
+
+  /**
+   * 设置方块 ID 映射
+   *
+   * @param worldId 世界 ID
+   * @param air, stone, bedrock, water, lava, deepslate 基本方块 ID
+   * @param copperOre, rawCopperBlock, granite 铜矿脉相关方块 ID
+   * @param deepslateIronOre, rawIronBlock, tuff 铁矿脉相关方块 ID
+   */
+  CRUST_API void crust_setBlockIds(int worldId,
+                                   uint16_t air, uint16_t stone, uint16_t bedrock,
+                                   uint16_t water, uint16_t lava, uint16_t deepslate,
+                                   uint16_t copperOre, uint16_t rawCopperBlock, uint16_t granite,
+                                   uint16_t deepslateIronOre, uint16_t rawIronBlock, uint16_t tuff);
+
+  /**
+   * 设置群系搜索树
+   *
+   * @param worldId 世界 ID
+   * @param data BiomeEntry 数组的二进制数据 (每个 BiomeEntry 112 字节)
+   * @param size 数据大小 (字节)
+   * @param count BiomeEntry 数量
+   * @return 1 成功，0 失败
+   */
+  CRUST_API int crust_setBiomeSearchTree(int worldId, const uint8_t *data,
+                                         size_t size, uint32_t count);
+
 // ============================================================================
 // VE 完成批次追踪 (Timeline Semaphore 模式)
 // ============================================================================

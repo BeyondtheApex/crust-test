@@ -439,9 +439,10 @@ namespace crust
       }
 
       // Classify Output Buffer (Host Visible SSBO) - Region 模式
-      // Region 输出: 9 × (16 bytes header + 700 bytes Cache2D) = 9 × 716 = 6444 bytes per Region
-      // ChunkResult 结构: int(4) + int(4) + uint(4) + uint(4) + float[175](700) = 716
-      constexpr VkDeviceSize OUTPUT_SIZE_PER_CHUNK = 716;
+      // Region 输出: 9 × (16 bytes header + 448 bytes Cache2D) = 9 × 464 = 4176 bytes per Region
+      // ChunkResult 结构: int(4) + int(4) + uint(4) + uint(4) + float[112](448) = 464
+      // Cache2D: 7 标准噪声 × 16 采样点 (4×4 网格, 间隔 4 blocks)
+      constexpr VkDeviceSize OUTPUT_SIZE_PER_CHUNK = 464;
       constexpr VkDeviceSize OUTPUT_SIZE_PER_REGION = OUTPUT_SIZE_PER_CHUNK * VE_CHUNKS_PER_REGION;
       bufferInfo.size = OUTPUT_SIZE_PER_REGION * m_config.maxBatchSize;
       bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
@@ -1241,7 +1242,7 @@ namespace crust
       ss << "}\n\n";
 
       // ============================================
-      // 2D 噪声采样辅助函数 (5×5 网格)
+      // 2D 噪声采样辅助函数 (4×4 网格)
       // ============================================
       ss << "// 标准 2D 噪声函数 (switch 代替函数指针)\n";
       ss << "float computeStandardNoise(uint noiseType, float x, float z) {\n";
@@ -1595,10 +1596,11 @@ namespace crust
       vmaMapMemory(allocator, m_classifyOutputAlloc, &mappedOutput);
 
       // Region 模式: 每 Region 包含 9 个 Chunk 结果
-      // 每 Chunk 716 bytes (16 header + 700 cache2dGrid)
-      // ChunkResult 结构: int(4) + int(4) + uint(4) + uint(4) + float[175](700) = 716
-      constexpr size_t BYTES_PER_CHUNK = 716;
-      constexpr size_t BYTES_PER_REGION = BYTES_PER_CHUNK * VE_CHUNKS_PER_REGION; // 716 × 9 = 6444
+      // 每 Chunk 464 bytes (16 header + 448 cache2dGrid)
+      // ChunkResult 结构: int(4) + int(4) + uint(4) + uint(4) + float[112](448) = 464
+      // Cache2D: 7 标准噪声 × 16 采样点 (4×4 网格, 间隔 4 blocks)
+      constexpr size_t BYTES_PER_CHUNK = 464;
+      constexpr size_t BYTES_PER_REGION = BYTES_PER_CHUNK * VE_CHUNKS_PER_REGION; // 464 × 9 = 4176
       const uint8_t *outputData = static_cast<const uint8_t *>(mappedOutput);
 
       for (size_t regionIdx = 0; regionIdx < count; regionIdx++)
@@ -1613,12 +1615,12 @@ namespace crust
           if (!dst)
             continue;
 
-          // GPU 输出布局 (每 Chunk 816 bytes):
+          // GPU 输出布局 (每 Chunk 464 bytes):
           // offset 0: int32_t surfaceY (已废弃，不再由 VE 计算)
           // offset 4: int32_t surfaceSectionY (已废弃)
           // offset 8: uint32_t flags
           // offset 12: uint32_t _pad0
-          // offset 16: float cache2dGrid[175] (7 噪声 × 25 采样点)
+          // offset 16: float cache2dGrid[112] (7 噪声 × 16 采样点, 4×4 网格)
           const uint8_t *src = regionBase + localIdx * BYTES_PER_CHUNK;
 
           // surfaceY 和 surfaceSectionY 不再由 VE 计算，忽略这些字段
@@ -1636,8 +1638,9 @@ namespace crust
 
           // 只复制 7 个标准噪声 (GPU 只计算这些)
           // Large Biomes 噪声 (7-10) 不由 VE 计算，保持为 0
+          // Cache2D 使用 4×4 = 16 采样点 (间隔 4 blocks: 0, 4, 8, 12)
           constexpr size_t STANDARD_NOISE_COUNT = 7;
-          constexpr size_t POINTS_2D = 25;
+          constexpr size_t POINTS_2D = 16; // 4×4 采样点
           std::memcpy(dst->cache2dGrid.data, cache2dGridData, STANDARD_NOISE_COUNT * POINTS_2D * sizeof(float));
 
           dst->computed = true;

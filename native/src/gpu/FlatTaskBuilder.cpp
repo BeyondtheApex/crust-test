@@ -261,8 +261,8 @@ namespace crust
         info.regionParams.currentChunkX = col.chunkX;
         info.regionParams.currentChunkZ = col.chunkZ;
 
-        GPU_LOG_INFO("[FlatTaskBuilder] ColumnInfo[{}]: chunk=({}, {}), regionParams.currentChunkX/Z=({}, {})",
-                     i, col.chunkX, col.chunkZ, info.regionParams.currentChunkX, info.regionParams.currentChunkZ);
+        GPU_LOG_DEBUG("[FlatTaskBuilder] ColumnInfo[{}]: chunk=({}, {}), regionParams.currentChunkX/Z=({}, {})",
+                      i, col.chunkX, col.chunkZ, info.regionParams.currentChunkX, info.regionParams.currentChunkZ);
 
         // 計算 6 個 Region Slots (3×2 Region 布局，動態選擇)
         // 基於 localZ 動態選擇 Z 方向的兩行

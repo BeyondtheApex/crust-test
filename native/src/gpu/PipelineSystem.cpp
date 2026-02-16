@@ -12,8 +12,6 @@
 
 #include <fstream>
 #include <sstream>
-#include <filesystem>
-#include <cstdio>
 
 namespace crust
 {
@@ -29,118 +27,10 @@ namespace crust
         ShaderType shaderType,
         const std::string &entryPoint)
     {
-      ShaderCompileResult result;
-
-      // 方案一: 使用命令行 glslc (更稳定)
-      // 创建临时文件
-      std::string tempDir = std::filesystem::temp_directory_path().string();
-      std::string glslPath = tempDir + "/crust_temp_shader.glsl";
-      std::string spirvPath = tempDir + "/crust_temp_shader.spv";
-
-      // 写入 GLSL 代码到临时文件
-      {
-        std::ofstream glslFile(glslPath, std::ios::binary);
-        if (!glslFile.is_open())
-        {
-          result.success = false;
-          result.errorMessage = "无法创建临时 GLSL 文件";
-          return result;
-        }
-        glslFile.write(glslCode.data(), glslCode.size());
-        glslFile.close();
-      }
-
-      // 确定 shader stage
-      std::string stageArg;
-      switch (shaderType)
-      {
-      case ShaderType::Compute:
-        stageArg = "compute";
-        break;
-      case ShaderType::Vertex:
-        stageArg = "vertex";
-        break;
-      case ShaderType::Fragment:
-        stageArg = "fragment";
-        break;
-      default:
-        stageArg = "compute";
-        break;
-      }
-
-      // 调用 glslc 编译
-      // 注意: 需要确保 glslc 在 PATH 中或使用完整路径
-      std::string command = "glslc -fshader-stage=" + stageArg +
-                            " -o \"" + spirvPath + "\" \"" + glslPath + "\" 2>&1";
-
-      // 执行命令
-#ifdef _WIN32
-      FILE *pipe = _popen(command.c_str(), "r");
-#else
-      FILE *pipe = popen(command.c_str(), "r");
-#endif
-      if (!pipe)
-      {
-        // 如果 glslc 不可用，回退到 shaderc
-        GPU_LOG_WARN("[ShaderCompiler] glslc 不可用，回退到 shaderc 库");
-        std::remove(glslPath.c_str());
-        return compileWithShaderc(glslCode, shaderType, entryPoint);
-      }
-
-      // 读取错误输出
-      std::string errorOutput;
-      char buffer[256];
-      while (fgets(buffer, sizeof(buffer), pipe) != nullptr)
-      {
-        errorOutput += buffer;
-      }
-
-#ifdef _WIN32
-      int exitCode = _pclose(pipe);
-#else
-      int exitCode = pclose(pipe);
-#endif
-
-      if (exitCode != 0)
-      {
-        result.success = false;
-        result.errorMessage = errorOutput.empty() ? "glslc 编译失败" : errorOutput;
-        std::remove(glslPath.c_str());
-        GPU_LOG_ERROR("[ShaderCompiler] glslc 编译失败: %s", result.errorMessage.c_str());
-        return result;
-      }
-
-      // 读取 SPIR-V 输出
-      {
-        std::ifstream spirvFile(spirvPath, std::ios::binary | std::ios::ate);
-        if (!spirvFile.is_open())
-        {
-          result.success = false;
-          result.errorMessage = "无法读取 SPIR-V 输出文件";
-          std::remove(glslPath.c_str());
-          return result;
-        }
-
-        size_t fileSize = spirvFile.tellg();
-        spirvFile.seekg(0, std::ios::beg);
-
-        result.spirvCode.resize(fileSize / sizeof(uint32_t));
-        spirvFile.read(reinterpret_cast<char *>(result.spirvCode.data()), fileSize);
-        spirvFile.close();
-      }
-
-      // 清理临时文件
-      std::remove(glslPath.c_str());
-      std::remove(spirvPath.c_str());
-
-      result.success = true;
-      GPU_LOG_DEBUG("[ShaderCompiler] 编译成功，SPIR-V 大小: %zu 字节",
-                    result.spirvCode.size() * sizeof(uint32_t));
-
-      return result;
+      return compileWithShaderc(glslCode, shaderType, entryPoint);
     }
 
-    // 原始的 shaderc 编译方法
+    // shaderc 编译方法
     ShaderCompileResult ShaderCompiler::compileWithShaderc(
         const std::string &glslCode,
         ShaderType shaderType,

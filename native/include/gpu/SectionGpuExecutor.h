@@ -82,26 +82,28 @@ namespace crust
     /**
      * @struct SectionGpuExecutorConfig
      * @brief Section 生成执行器配置
+     *
+     * 注意: 世界高度參數必須從 WorldGeneratorConfig 顯式設置
      */
     struct SectionGpuExecutorConfig
     {
-      /// 世界最小 Y (方块)
-      int32_t minWorldY = -64;
+      /// 世界最小 Y (方块) - 必須設置
+      int32_t minWorldY;
 
-      /// 世界最大 Y (方块)
-      int32_t maxWorldY = 320;
+      /// 世界最大 Y (方块) - 必須設置
+      int32_t maxWorldY;
 
-      /// 海平面高度
-      int32_t seaLevel = 63;
+      /// 海平面高度 - 必須設置
+      int32_t seaLevel;
 
       /// 最大批处理 Section 数量
       int32_t maxBatchSize = 64;
 
-      /// 密度采样 Cell 宽度 (1, 2, 4)
-      int32_t densityCellWidth = 4;
+      /// 密度采样 Cell 宽度 (1, 2, 4) - 必須設置
+      int32_t densityCellWidth;
 
-      /// 密度采样 Cell 高度 (1, 2, 4, 8)
-      int32_t densityCellHeight = 8;
+      /// 密度采样 Cell 高度 (1, 2, 4, 8) - 必須設置
+      int32_t densityCellHeight;
 
       /// Biome 采样步长 (1, 2, 4)
       int32_t biomeSampleStep = 4;
@@ -120,14 +122,14 @@ namespace crust
       /// CacheAllInCell 节点数量 (3D 全 cell 缓存)
       uint32_t cacheAllInCellNodeCount = 0;
 
-      /// NoiseSettings: 水平噪声大小 (1-4, 决定 cellWidth = size * 4)
-      uint32_t noiseSizeHorizontal = 1;
+      /// NoiseSettings: 水平噪声大小 (1-4, 决定 cellWidth = size * 4) - 必須設置
+      uint32_t noiseSizeHorizontal;
 
-      /// NoiseSettings: 垂直噪声大小 (1-4, 决定 cellHeight = size * 4)
-      uint32_t noiseSizeVertical = 2;
+      /// NoiseSettings: 垂直噪声大小 (1-4, 决定 cellHeight = size * 4) - 必須設置
+      uint32_t noiseSizeVertical;
 
-      /// 世界高度 (用于计算 Interpolated 缓存大小)
-      int32_t worldHeight = 384;
+      /// 世界高度 (用于计算 Interpolated 缓存大小) - 必須設置
+      int32_t worldHeight;
 
       /// 是否启用 Biome 输出 (GPU 计算群系并输出到 SSBO)
       bool enableBiomeOutput = false;
@@ -145,8 +147,8 @@ namespace crust
       /// 是否启用 OreVein (大型矿脉)
       bool enableOreVein = true;
 
-      /// 岩浆层 Y 坐标
-      int32_t lavaLevel = -54;
+      /// 岩浆层 Y 坐标 - 必須設置
+      int32_t lavaLevel;
 
       /// 世界种子 (用于 OreVein 随机)
       uint32_t worldSeed = 0;
@@ -439,6 +441,16 @@ namespace crust
       void setClimateIRs(const generator::DensityIR *climateIRs[6]);
 
       /**
+       * 设置群系搜索树
+       *
+       * 用于群系 BVH 搜索。必须在 initialize() 之前调用，
+       * 或者在 initialize() 之后调用以覆盖 IR 中的值。
+       *
+       * @param tree 群系搜索树
+       */
+      void setBiomeSearchTree(generator::BiomeSearchTree tree);
+
+      /**
        * 设置全局缓存分析结果
        *
        * 用于 IR 编译时查找 FlatCache/Cache2D 节点的正确 slot。
@@ -551,8 +563,9 @@ namespace crust
           size_t sectionCount,
           uint32_t *outBiomes); // [sectionCount * 64]
 
+#if CRUST_GPU_DEBUG_READBACK
       /**
-       * 读回 Phase 2 Density 輸出数据 (用于调试)
+       * [DEBUG] 读回 Phase 2 Density 輸出数据 (用于调试)
        *
        * Phase 2 對每個方塊位置 (4096 per section) 求值。
        *
@@ -625,11 +638,8 @@ namespace crust
        */
       InterpCacheInfo getInterpCacheInfo() const;
 
-#if CRUST_GPU_DEBUG_READBACK
       /**
        * [DEBUG] 读回 Phase 2.5 Aquifer Grid 输出数据
-       *
-       * 仅在 CRUST_GPU_DEBUG_READBACK=1 时可用。
        *
        * @param outData 输出 AquiferGridPoint 数据
        * @return GpuResult 成功或错误码
@@ -712,6 +722,15 @@ namespace crust
 
       // 同步原语
       VkFence m_fence = VK_NULL_HANDLE;
+
+      // VkEvent 用於 Phase 並行控制 (Production 模式)
+      // 三條並行鏈路: [Phase 1 → Phase 2] | [Phase 1.5] | [Phase 2.5]
+      // Phase 3 只等待 Phase 2 和 Phase 2.5，不等待 Phase 1.5
+#if !CRUST_GPU_DEBUG_READBACK
+      VkEvent m_phase1CompleteEvent = VK_NULL_HANDLE;  // Phase 1 完成事件 (供 Phase 2 等待)
+      VkEvent m_phase2CompleteEvent = VK_NULL_HANDLE;  // Phase 2 完成事件 (供 Phase 3 等待)
+      VkEvent m_phase25CompleteEvent = VK_NULL_HANDLE; // Phase 2.5 完成事件 (供 Phase 3 等待)
+#endif
 
       // 参数 UBO
       GpuBuffer m_paramsBuffer;

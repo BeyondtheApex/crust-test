@@ -36,15 +36,16 @@ namespace crust
      * @brief 密度采样网格配置
      *
      * 用于参数化采样点的 3D 网格布局，支持数据包动态配置。
-     * 默认配置对应 Minecraft 原版的 4x8x4 单元格 (5×3×5 采样点)。
+     *
+     * 注意: cellWidth 和 cellHeight 必須從 WorldGeneratorConfig 顯式設置
      */
     struct DensitySamplingConfig
     {
       // === 基础配置 (来自 Data Pack NoiseSettings) ===
       // cellWidth = noiseSizeHorizontal * 4, 有效值: 4, 8, 12, 16
       // cellHeight = noiseSizeVertical * 4, 有效值: 4, 8, 12, 16
-      uint32_t cellWidth = 4;  // 单元格 X/Z 宽度 (noiseSize * 4: 4,8,12,16)
-      uint32_t cellHeight = 8; // 单元格 Y 高度 (noiseSize * 4: 4,8,12,16)
+      uint32_t cellWidth;  // 单元格 X/Z 宽度 (noiseSize * 4: 4,8,12,16) - 必須設置
+      uint32_t cellHeight; // 单元格 Y 高度 (noiseSize * 4: 4,8,12,16) - 必須設置
 
       // === 派生数据 (自动计算) ===
       uint32_t pointsX = 5;      // X 方向采样点数 (16/cellWidth + 1)
@@ -107,13 +108,15 @@ namespace crust
      *
      * 决定 Interpolated 和 CacheAllInCell 缓存的大小。
      * noiseSizeHorizontal/Vertical: 1-4, cellWidth/Height = size * 4
+     *
+     * 注意: 世界參數必須從 WorldGeneratorConfig 顯式設置
      */
     struct NoiseSettingsConfig
     {
-      uint32_t noiseSizeHorizontal = 1; // 1-4, 原版 Overworld = 1
-      uint32_t noiseSizeVertical = 2;   // 1-4, 原版 Overworld = 2
-      int32_t minY = -64;               // 世界最低 Y
-      int32_t height = 384;             // 世界高度
+      uint32_t noiseSizeHorizontal; // 1-4, 原版 Overworld = 1 - 必須設置
+      uint32_t noiseSizeVertical;   // 1-4, 原版 Overworld = 2 - 必須設置
+      int32_t minY;                 // 世界最低 Y - 必須設置
+      int32_t height;               // 世界高度 - 必須設置
 
       // === 派生数据 (自动计算) ===
       uint32_t cellWidth() const { return noiseSizeHorizontal * 4; } // 4, 8, 12, 16
@@ -191,19 +194,22 @@ namespace crust
      *   - Large Biomes 噪声 (8-11): temperature_large, humidity_large, continentalness_large, erosion_large
      *
      * 内存布局: [Slot 0][Slot 1]...[Slot M]
-     * 每个 Slot: [固定 11×25 floats][自定义 N×25 floats]
+     * 每个 Slot: [固定 11×16 floats][自定义 N×16 floats]
+     *
+     * 每 Chunk 4×4 = 16 个采样点 (0, 4, 8, 12)
+     * 边界点 (16) 通过读取相邻 Chunk 的 point 0 获取
      */
     struct Cache2DExtendedLayout
     {
       static constexpr uint32_t STANDARD_NOISE_COUNT = 7;                     // 标准 Overworld 噪声数量
       static constexpr uint32_t LARGE_BIOMES_NOISE_COUNT = 4;                 // Large Biomes 噪声数量
       static constexpr uint32_t FIXED_NOISE_COUNT = 11;                       // 总内置噪声数量 (7 + 4)
-      static constexpr uint32_t POINTS_2D = 25;                               // 5×5 采样点
-      static constexpr uint32_t FIXED_STRIDE = FIXED_NOISE_COUNT * POINTS_2D; // = 275
+      static constexpr uint32_t POINTS_2D = 16;                               // 4×4 采样点 (边界点从相邻 Chunk 读取)
+      static constexpr uint32_t FIXED_STRIDE = FIXED_NOISE_COUNT * POINTS_2D; // = 176
 
       uint32_t customNoiseCount = 0;      // 自定义噪声数量 (编译时确定)
-      uint32_t customStride = 0;          // customNoiseCount × 25
-      uint32_t slotStride = FIXED_STRIDE; // (8 + N) × 25 = 每 slot 的 float 数量
+      uint32_t customStride = 0;          // customNoiseCount × 16
+      uint32_t slotStride = FIXED_STRIDE; // (11 + N) × 16 = 每 slot 的 float 数量
 
       /// 根据自定义噪声数量计算布局
       void recalculate()
@@ -240,27 +246,14 @@ namespace crust
      *
      * Interpolated 缓存预计算角点值，运行时进行三线性插值。
      *
-     * Java 版布局 (NoiseInterpolator):
-     * - slice0/slice1: 双缓冲，代表 X 方向的相邻两个 cell 边界
-     * - slice[z][y]: Z 是第一维索引，Y 是第二维索引
-     * - 逐 X 列遍历，每次只需当前 X 边界和下一个 X 边界的数据
-     *
-     * GPU 版布局 (一次性预计算整个 Chunk):
-     * - 需要预计算所有 (cellCountX + 1) 个 X 边界的角点
-     * - 布局: [nodeIdx * totalPoints + sliceX * sliceSize + z * (cellCountY + 1) + y]
-     *   - sliceX: X 方向的 cell 边界索引 (0 到 cellCountX)
-     *   - sliceSize: (cellCountZ + 1) * (cellCountY + 1) 每个 X slice 的角点数
-     *   - z: Z 方向的 cell 边界索引 (0 到 cellCountZ)
-     *   - y: Y 方向的 cell 边界索引 (0 到 cellCountY)
-     *
-     * 注意: cellCountX == cellCountZ == cellCountXZ (X/Z 方向 cell 数相同)
+     * 注意: cellWidth 和 cellHeight 必須從 WorldGeneratorConfig 顯式設置
      */
     struct InterpolatedCacheLayout
     {
-      uint32_t cellCountXZ = 4; // 16 / cellWidth (原版 Overworld = 4, X 和 Z 方向相同)
-      uint32_t cellCountY = 48; // 完整高度的 cell 数量 (仅供参考，实际使用 activeCellCountY)
-      uint32_t cellWidth = 4;   // 单元格宽度
-      uint32_t cellHeight = 8;  // 单元格高度
+      uint32_t cellCountXZ; // 16 / cellWidth (原版 Overworld = 4, X 和 Z 方向相同) - 必須設置
+      uint32_t cellCountY;  // 完整高度的 cell 数量 (仅供参考，实际使用 activeCellCountY) - 必須設置
+      uint32_t cellWidth;   // 单元格宽度 - 必須設置
+      uint32_t cellHeight;  // 单元格高度 - 必須設置
 
       // === 动态 Y 区间参数 ===
       uint32_t minCellY = 0;         // 有效 Y 区间的最小 cell 索引 (由 sectionMask 计算)
@@ -372,13 +365,12 @@ namespace crust
      *
      * CacheAllInCell 预计算一个 cell 内的所有点。
      *
-     * 布局: cellWidth × cellWidth × cellHeight 个点
-     * 索引计算: idx = x * (cellWidth * cellHeight) + z * cellHeight + y
+     * 注意: cellWidth 和 cellHeight 必須從 WorldGeneratorConfig 顯式設置
      */
     struct CacheAllInCellLayout
     {
-      uint32_t cellWidth = 4;         // 原版 Overworld = 4
-      uint32_t cellHeight = 8;        // 原版 Overworld = 8
+      uint32_t cellWidth;             // 原版 Overworld = 4 - 必須設置
+      uint32_t cellHeight;            // 原版 Overworld = 8 - 必須設置
       uint32_t pointsPerCell = 0;     // cellWidth × cellWidth × cellHeight
       uint32_t cacheAllNodeCount = 0; // IR 中 CacheAllInCell 节点的数量
 
@@ -816,18 +808,6 @@ namespace crust
                                 const generator::DensityIR *oreVeinIRs[3]);
 
       /**
-       * @brief 设置 Aquifer/OreVein IR 的噪声偏移量
-       *
-       * 当使用 SectionGpuExecutor 的合并 IR 模式时，需要设置每个 IR 的噪声偏移量。
-       * 这些偏移量用于在编译时将 IR 内部的噪声索引转换为全局索引。
-       *
-       * @param aquiferOffsets 4 个 Aquifer IR 的噪声偏移量
-       * @param oreVeinOffsets 3 个 OreVein IR 的噪声偏移量
-       */
-      void setAquiferOreVeinNoiseOffsets(const uint32_t aquiferOffsets[4],
-                                         const uint32_t oreVeinOffsets[3]);
-
-      /**
        * @brief 设置 Climate (包括 depth) 噪声偏移量
        *
        * @param climateOffsets 6 个 Climate IR 的噪声偏移量 (主要用于 depth, index 4)
@@ -901,8 +881,6 @@ namespace crust
       // 3 个 OreVein 噪声 IR: veinToggle(0), veinRidged(1), veinGap(2)
       const generator::DensityIR *m_oreVeinNoiseIRs[3] = {nullptr};
       // 噪声偏移量 (用于将 IR 内部索引转换为全局索引)
-      uint32_t m_aquiferNoiseOffsets[4] = {0};
-      uint32_t m_oreVeinNoiseOffsets[3] = {0};
       uint32_t m_climateNoiseOffsets[6] = {0}; // Climate 噪声偏移 (主要用于 depth, index 4)
 
       // === Aquifer/OreVein 噪声输出状态 ===
@@ -922,23 +900,19 @@ namespace crust
       uint32_t m_noiseIndexOffset = 0;
 
       // 两阶段编译输出
-      std::string m_phase1Code;       // Phase 1 Shader 代码 (2D 缓存预计算)
       std::string m_phase1InterpCode; // Phase 1 Interpolated Shader 代码 (3D 角点预计算)
 
       // 代码生成
       void emitHeader();
       void emitBindings();
-      std::string emitBindingsPhase1();       // Phase 1 Cache2D 专用 bindings (返回字符串)
       std::string emitBindingsPhase1Interp(); // Phase 1 Interp 专用 bindings (返回字符串)
       void emitBindingsPhase2();              // Phase 2 专用 bindings
       void emitNoiseLibrary();
-      bool needsNoiseLibrary() const;       // 检查 IR 是否需要噪声库
-      std::string emitMainFunctionPhase1(); // Phase 1 main 函数 (返回字符串)
-      void emitMainFunctionPhase2();        // Phase 2 main 函数
+      bool needsNoiseLibrary() const; // 检查 IR 是否需要噪声库
+      void emitMainFunctionPhase2();  // Phase 2 main 函数
       void emitFooter();
 
       // 两阶段编译
-      void compilePhase1Shader();       // 编译 Phase 1 Shader (2D 缓存)
       void compilePhase1InterpShader(); // 编译 Phase 1 Interpolated Shader (3D 角点)
       void compilePhase2Shader();       // 编译 Phase 2 Shader (密度计算)
 

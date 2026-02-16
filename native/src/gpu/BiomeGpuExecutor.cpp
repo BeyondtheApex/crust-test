@@ -86,25 +86,21 @@ namespace crust
       GPU_LOG_INFO("[BiomeGpuExecutor] Initializing: depthNoiseOffset={}, bvhEntries={}",
                    m_depthNoiseOffset, biomeSearchTree.entries.size());
 
-      // 編譯 Depth IR (使用 Biome Phase 模式)
-      if (depthIR && !depthIR->nodes.empty())
+      // 編譯 Depth IR (強制使用 IR，不允許回退)
+      if (!depthIR || depthIR->nodes.empty())
       {
-        if (compileDepthIR(depthIR, m_depthNoiseOffset, m_compiledDepthCode))
-        {
-          m_hasDepthIR = true;
-          GPU_LOG_INFO("[BiomeGpuExecutor] Compiled Depth IR: {} nodes", depthIR->nodes.size());
-        }
-        else
-        {
-          GPU_LOG_WARN("[BiomeGpuExecutor] Failed to compile Depth IR, using default formula");
-          m_hasDepthIR = false;
-        }
+        GPU_LOG_ERROR("[BiomeGpuExecutor] Depth IR is mandatory but not provided");
+        return GpuResult::ErrorInvalidParameter;
       }
-      else
+
+      if (!compileDepthIR(depthIR, m_depthNoiseOffset, m_compiledDepthCode))
       {
-        GPU_LOG_INFO("[BiomeGpuExecutor] No Depth IR, using default formula");
-        m_hasDepthIR = false;
+        GPU_LOG_ERROR("[BiomeGpuExecutor] Failed to compile Depth IR - IR compilation is mandatory");
+        return GpuResult::ErrorShaderCompileFailed;
       }
+
+      m_hasDepthIR = true;
+      GPU_LOG_INFO("[BiomeGpuExecutor] Compiled Depth IR: {} nodes", depthIR->nodes.size());
 
       // 創建資源
       GpuResult result = createBuffers();
@@ -652,8 +648,8 @@ namespace crust
         }
       }
 
-      GPU_LOG_INFO("[BiomeGpuExecutor] Uploaded {} tasks, {} quarts",
-                   buildResult.biomeTasks.size(), buildResult.totalBiomeQuarts);
+      GPU_LOG_DEBUG("[BiomeGpuExecutor] Uploaded {} tasks, {} quarts",
+                    buildResult.biomeTasks.size(), buildResult.totalBiomeQuarts);
       return GpuResult::Success;
     }
 
@@ -707,8 +703,8 @@ namespace crust
       // Indirect Dispatch
       vkCmdDispatchIndirect(commandBuffer, m_indirectBuffer.buffer, 0);
 
-      GPU_LOG_INFO("[BiomeGpuExecutor] Dispatched: {} tasks, {} quarts",
-                   buildResult.biomeTasks.size(), buildResult.totalBiomeQuarts);
+      GPU_LOG_DEBUG("[BiomeGpuExecutor] Dispatched: {} tasks, {} quarts",
+                    buildResult.biomeTasks.size(), buildResult.totalBiomeQuarts);
       return GpuResult::Success;
     }
 

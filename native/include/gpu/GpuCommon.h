@@ -62,8 +62,23 @@
 // ============================================================================
 // GPU 模块日志宏 - 使用统一的 "GPU" 类别
 // ============================================================================
+
+// GPU_LOG_DEBUG 宏在 Release 模式下完全消除，避免参数求值开销
+// 使用 NDEBUG 標準宏判斷（CMake Release/RelWithDebInfo 會自動定義 NDEBUG）
+#ifdef NDEBUG
+// Release 模式: GPU_LOG_DEBUG 完全消除，連參數都不求值
+// 使用 do {} while(0) 確保語法正確且編譯器可完全優化掉
+#define GPU_LOG_DEBUG(fmt, ...) \
+  do                            \
+  {                             \
+    (void)sizeof(fmt);          \
+  } while (0)
+#else
+// Debug 模式: 正常輸出 DEBUG 級別日誌
 #define GPU_LOG_DEBUG(fmt, ...) \
   crust::Logger::instance().log(crust::LogLevel::LOG_DEBUG, "GPU", fmt, ##__VA_ARGS__)
+#endif
+
 #define GPU_LOG_INFO(fmt, ...) \
   crust::Logger::instance().log(crust::LogLevel::LOG_INFO, "GPU", fmt, ##__VA_ARGS__)
 #define GPU_LOG_WARN(fmt, ...) \

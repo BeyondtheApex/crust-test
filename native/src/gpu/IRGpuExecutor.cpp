@@ -559,7 +559,8 @@ namespace crust
 
       // 上传 Cache2DLayout UBO (Host Visible)
       // 使用 11 个内置噪声 (7 标准 + 4 Large Biomes) 与 Region Pool 布局匹配
-      uint32_t cache2dLayout[4] = {11, 0, 275, 0}; // fixedNoiseCount=11, customNoiseCount=0, totalFloatsPerSlot=275, pad
+      // 每噪声 16 个采样点 (4×4 网格), 边界点从相邻 Chunk 读取
+      uint32_t cache2dLayout[4] = {11, 0, 176, 0}; // fixedNoiseCount=11, customNoiseCount=0, totalFloatsPerSlot=176 (11*16), pad
       void *mappedCache2DLayout = resourceSystem.mapBuffer(m_cache2DLayoutUBO);
       if (mappedCache2DLayout)
       {

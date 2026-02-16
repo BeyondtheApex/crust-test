@@ -19,11 +19,8 @@
 #include "entity/BlockEntityRegistry.h"
 #include "gpu/VERequestQueue.h"
 #include "gpu/SectionBatchQueue.h"
-#include "gpu/VerticalExistenceGpuExecutor.h"
-#include "gpu/SectionGpuExecutor.h"
-#include "gpu/GpuRegionCache2DPool.h"
+#include "gpu/WorldGenerator.h"
 #include "gpu/VerticalExistenceMap.h"
-#include "gpu/IRCacheAnalyzer.h"
 #include "generator/density_ir.h"
 #include "Logger.h"
 
@@ -388,11 +385,11 @@ namespace crust
 
   void WorldContext::processVEBatch(const std::vector<VERequest> &batch)
   {
-    // 如果 GPU 执行器可用，使用 GPU Region 路径
-    if (veGpuExecutorInitialized_ && veGpuExecutor_)
+    // 如果世界生成器可用，使用 GPU Region 路径
+    if (worldGenerator_ && worldGenerator_->isInitialized())
     {
       // 获取 GpuRegionCache2DPool (使用新的 Region 模式)
-      gpu::GpuRegionCache2DPool *regionPool = regionCache2DPool_.get();
+      gpu::GpuRegionCache2DPool *regionPool = worldGenerator_->getRegionPool();
 
       if (!regionPool || !regionPool->isInitialized())
       {
@@ -467,7 +464,13 @@ namespace crust
       // 3. 执行 VE 计算
       if (!veRequests.empty())
       {
-        auto result = veGpuExecutor_->executeClassify(veRequests.data(), veRequests.size());
+        auto *veExecutor = worldGenerator_->getVEExecutor();
+        if (!veExecutor)
+        {
+          LOG_WARN(LOG_CAT, "VE Executor not available, falling back to CPU");
+          goto cpu_fallback;
+        }
+        auto result = veExecutor->executeClassify(veRequests.data(), veRequests.size());
         if (result != gpu::GpuResult::Success)
         {
           LOG_WARN(LOG_CAT, "GPU VE Region execution failed: %d, falling back to CPU",
@@ -651,17 +654,10 @@ namespace crust
 
       LOG_INFO(LOG_CAT, "DensityIR parsed: %zu nodes", densityIR_->nodes.size());
 
-      // 初始化 VE GPU 执行器
-      if (!initVEGpuExecutor())
+      // 初始化统一世界生成器
+      if (!initWorldGenerator())
       {
-        LOG_WARN(LOG_CAT, "VE GPU Executor initialization failed, will use CPU fallback");
-        // 不返回 false，因为 CPU 回退仍然可用
-      }
-
-      // 初始化 Section GPU 执行器
-      if (!initSectionGpuExecutor())
-      {
-        LOG_WARN(LOG_CAT, "Section GPU Executor initialization failed, will use CPU fallback");
+        LOG_WARN(LOG_CAT, "WorldGenerator initialization failed, will use CPU fallback");
         // 不返回 false，因为 CPU 回退仍然可用
       }
 
@@ -677,9 +673,9 @@ namespace crust
     }
   }
 
-  bool WorldContext::initVEGpuExecutor()
+  bool WorldContext::initWorldGenerator()
   {
-    if (veGpuExecutorInitialized_)
+    if (worldGenerator_ && worldGenerator_->isInitialized())
     {
       return true;
     }
@@ -687,190 +683,118 @@ namespace crust
     // 检查所有 VE IR 是否已初始化
     if (!isVEDensityIRInitialized())
     {
-      LOG_ERROR(LOG_CAT, "Cannot init VE GPU Executor: Not all VE IRs available");
+      LOG_ERROR(LOG_CAT, "Cannot init WorldGenerator: Not all VE IRs available");
       return false;
     }
 
-    LOG_INFO(LOG_CAT, "Initializing VE GPU Executor for world %d...", worldId_);
+    LOG_INFO(LOG_CAT, "Initializing WorldGenerator for world %d...", worldId_);
 
     try
     {
-      // 1. 创建并运行 IRCacheAnalyzer (分析所有 VE IR)
-      cacheAnalyzer_ = std::make_unique<gpu::IRCacheAnalyzer>();
+      // 1. 创建 WorldGenerator
+      worldGenerator_ = std::make_unique<gpu::WorldGenerator>();
 
-      // 构建 IRSet 用于分析
-      // veIRs_ 索引现在与 IRType 枚举直接对应 (0-15)
-      // 这是因为我们更新了 IRType 枚举以匹配 Java VEIRType
-      gpu::IRSet irSet;
-
-      for (size_t i = 0; i < VE_IR_COUNT && i < static_cast<size_t>(gpu::IRType::FinalDensity); ++i)
-      {
-        if (veIRs_[i])
-        {
-          irSet.set(static_cast<gpu::IRType>(i), veIRs_[i].get());
-        }
-      }
-      // 添加主密度 IR (如果有)
-      if (densityIR_)
-      {
-        irSet.set(gpu::IRType::FinalDensity, densityIR_.get());
-      }
-
-      // 运行分析
-      cacheAnalyzer_->analyze(irSet);
-
-      LOG_INFO(LOG_CAT, "IRCacheAnalyzer completed: %u custom Cache2D entries",
-               static_cast<uint32_t>(cacheAnalyzer_->getCache2DResult().customEntries.size()));
-
-      // 2. 创建 VE Executor
-      veGpuExecutor_ = std::make_unique<gpu::VerticalExistenceGpuExecutor>();
-
-      // 3. 设置缓存分析结果 (必须在 initialize() 之前)
-      veGpuExecutor_->setCacheAnalysis(&cacheAnalyzer_->getCache2DResult(), irSet);
-
-      // 4. 配置 VE 执行器
-      gpu::VerticalExistenceExecutorConfig config;
-      config.minWorldY = -64; // 1.18+ 默认
-      config.maxWorldY = 320; // 1.18+ 默认
+      // 2. 设置配置
+      gpu::WorldGeneratorConfig config;
+      config.minY = -64; // 1.18+ 默认
+      config.maxY = 320; // 1.18+ 默认
+      config.height = 384;
       config.seaLevel = 63;
-      config.maxBatchSize = 64;
+      config.lavaLevel = -54;
+      config.noiseSizeHorizontal = 1;
+      config.noiseSizeVertical = 2;
+      config.biomeSampleStep = 4;
+      config.regionPoolCapacity = 256;
+      config.veBatchSize = 16;
+      config.sectionBatchSize = 64;
 
-      // 5. 收集 VE IR 指针
-      const generator::DensityIR *veIRs[gpu::VerticalExistenceGpuExecutor::IR_COUNT];
-      for (size_t i = 0; i < VE_IR_COUNT; ++i)
+      // 种子配置 (从成员变量读取，通过 FFI 设置)
+      config.worldSeed = worldSeed_;
+      config.aquiferSeeds.loX = aquiferSeeds_.loX;
+      config.aquiferSeeds.loY = aquiferSeeds_.loY;
+      config.aquiferSeeds.hiX = aquiferSeeds_.hiX;
+      config.aquiferSeeds.hiY = aquiferSeeds_.hiY;
+      config.oreVeinSeeds.loX = oreVeinSeeds_.loX;
+      config.oreVeinSeeds.loY = oreVeinSeeds_.loY;
+      config.oreVeinSeeds.hiX = oreVeinSeeds_.hiX;
+      config.oreVeinSeeds.hiY = oreVeinSeeds_.hiY;
+
+      worldGenerator_->setConfig(config);
+
+      // 2.5 设置方块 ID 映射 (从成员变量读取，通过 FFI 设置)
+      gpu::WorldGeneratorBlockIds blockIds;
+      blockIds.air = blockIds_.air;
+      blockIds.stone = blockIds_.stone;
+      blockIds.bedrock = blockIds_.bedrock;
+      blockIds.water = blockIds_.water;
+      blockIds.lava = blockIds_.lava;
+      blockIds.deepslate = blockIds_.deepslate;
+      blockIds.copperOre = blockIds_.copperOre;
+      blockIds.rawCopperBlock = blockIds_.rawCopperBlock;
+      blockIds.granite = blockIds_.granite;
+      blockIds.deepslateIronOre = blockIds_.deepslateIronOre;
+      blockIds.rawIronBlock = blockIds_.rawIronBlock;
+      blockIds.tuff = blockIds_.tuff;
+      worldGenerator_->setBlockIds(blockIds);
+
+      // 2.6 设置群系搜索树 (如果已设置)
+      if (biomeSearchTree_ && !biomeSearchTree_->entries.empty())
+      {
+        worldGenerator_->setBiomeSearchTree(std::move(*biomeSearchTree_));
+        biomeSearchTree_.reset(); // 所有权已转移
+      }
+
+      // 3. 设置 VE IRs (0-9)
+      const generator::DensityIR *veIRs[gpu::VE_IR_COUNT];
+      for (size_t i = 0; i < gpu::VE_IR_COUNT; ++i)
       {
         veIRs[i] = veIRs_[i].get();
       }
+      worldGenerator_->setVEIRs(veIRs);
 
-      // 6. 初始化 VE Executor
-      auto result = veGpuExecutor_->initialize(veIRs, config);
+      // 4. 设置其他 IRs (Aquifer, OreVein, FinalDensity)
+      // Aquifer IRs: LavaNoise=8, Floodedness=9, BarrierNoise=10, FluidSpread=11
+      // 注意：VE IR 索引与 WorldGeneratorIRType 需要正确映射
+      if (veIRs_[9]) // LavaNoise (VE index 9 -> IR type 8)
+        worldGenerator_->setIR(gpu::WorldGeneratorIRType::LavaNoise, veIRs_[9].get());
+      if (veIRs_[10]) // Floodedness (VE index 10 -> IR type 9)
+        worldGenerator_->setIR(gpu::WorldGeneratorIRType::Floodedness, veIRs_[10].get());
+      if (veIRs_[11]) // BarrierNoise (VE index 11 -> IR type 10)
+        worldGenerator_->setIR(gpu::WorldGeneratorIRType::BarrierNoise, veIRs_[11].get());
+      if (veIRs_[12]) // FluidSpread (VE index 12 -> IR type 11)
+        worldGenerator_->setIR(gpu::WorldGeneratorIRType::FluidSpread, veIRs_[12].get());
+
+      // OreVein IRs: VeinToggle=12, VeinRidged=13, VeinGap=14
+      if (veIRs_[13]) // VeinToggle (VE index 13 -> IR type 12)
+        worldGenerator_->setIR(gpu::WorldGeneratorIRType::VeinToggle, veIRs_[13].get());
+      if (veIRs_[14]) // VeinRidged (VE index 14 -> IR type 13)
+        worldGenerator_->setIR(gpu::WorldGeneratorIRType::VeinRidged, veIRs_[14].get());
+      if (veIRs_[15]) // VeinGap (VE index 15 -> IR type 14)
+        worldGenerator_->setIR(gpu::WorldGeneratorIRType::VeinGap, veIRs_[15].get());
+
+      // FinalDensity
+      if (densityIR_)
+        worldGenerator_->setIR(gpu::WorldGeneratorIRType::FinalDensity, densityIR_.get());
+
+      // 5. 初始化
+      auto result = worldGenerator_->initialize();
       if (result != gpu::GpuResult::Success)
       {
-        LOG_ERROR(LOG_CAT, "VE GPU Executor initialization failed: %d",
-                  static_cast<int>(result));
-        veGpuExecutor_.reset();
-        cacheAnalyzer_.reset();
+        LOG_ERROR(LOG_CAT, "WorldGenerator initialization failed: %d", static_cast<int>(result));
+        worldGenerator_.reset();
         return false;
       }
 
-      // 7. 初始化 Region Cache2D Pool (新 Region 模式)
-      // 从 VE Executor 获取自定义噪声数量
-      uint32_t customNoiseCount = veGpuExecutor_->getCustomCache2DCount();
-      regionCache2DPool_ = std::make_unique<gpu::GpuRegionCache2DPool>();
-      if (!regionCache2DPool_->initialize(gpu::REGION_POOL_DEFAULT_CAPACITY, customNoiseCount))
-      {
-        LOG_ERROR(LOG_CAT, "Failed to initialize GpuRegionCache2DPool for world %d", worldId_);
-        regionCache2DPool_.reset();
-        veGpuExecutor_.reset();
-        cacheAnalyzer_.reset();
-        return false;
-      }
-      LOG_INFO(LOG_CAT, "GpuRegionCache2DPool initialized for world %d (capacity=%u, customNoises=%u)",
-               worldId_, gpu::REGION_POOL_DEFAULT_CAPACITY, customNoiseCount);
-
-      // 8. 绑定 Region Pool 到 VE Executor
-      veGpuExecutor_->setRegionCache2DPool(regionCache2DPool_.get());
-
-      veGpuExecutorInitialized_ = true;
-      LOG_INFO(LOG_CAT, "VE GPU Executor initialized successfully for world %d", worldId_);
-      return true;
-    }
-    catch (const std::exception &e)
-    {
-      LOG_ERROR(LOG_CAT, "Exception initializing VE GPU Executor: %s", e.what());
-      veGpuExecutor_.reset();
-      cacheAnalyzer_.reset();
-      return false;
-    }
-  }
-
-  bool WorldContext::initSectionGpuExecutor()
-  {
-    if (sectionGpuExecutorInitialized_)
-    {
-      return true;
-    }
-
-    if (!densityIR_)
-    {
-      LOG_ERROR(LOG_CAT, "Cannot init Section GPU Executor: DensityIR not available");
-      return false;
-    }
-
-    LOG_INFO(LOG_CAT, "Initializing Section GPU Executor for world %d...", worldId_);
-
-    try
-    {
-      // 确保 VE Executor 已初始化 (提供 IRCacheAnalyzer)
-      if (!veGpuExecutorInitialized_ || !cacheAnalyzer_)
-      {
-        LOG_ERROR(LOG_CAT, "VE GPU Executor must be initialized first (provides IRCacheAnalyzer)");
-        return false;
-      }
-
-      // 1. 创建 SectionGpuExecutor
-      sectionGpuExecutor_ = std::make_unique<gpu::SectionGpuExecutor>();
-
-      // 设置 Aquifer/OreVein IR (如果有) - 必须在 setCacheAnalysis 之前
-      // VE IR 索引: 9=lava, 10=floodedness, 11=barrier, 12=fluidSpread
-      //            13=veinToggle, 14=veinRidged, 15=veinGap
-      const generator::DensityIR *aquiferIRs[4] = {
-          veIRs_[11].get(), // barrier (IR 11)
-          veIRs_[10].get(), // floodedness (IR 10)
-          veIRs_[12].get(), // fluidSpread (IR 12)
-          veIRs_[9].get()   // lava (IR 9)
-      };
-      const generator::DensityIR *oreVeinIRs[3] = {
-          veIRs_[13].get(), // veinToggle (IR 13)
-          veIRs_[14].get(), // veinRidged (IR 14)
-          veIRs_[15].get()  // veinGap (IR 15)
-      };
-      sectionGpuExecutor_->setAquiferOreVeinIRs(aquiferIRs, oreVeinIRs);
-
-      // 2. 设置 IRCacheAnalyzer (必须在 initialize 之前！)
-      // 这确保 Section 阶段使用与 VE 相同的数据合并顺序
-      sectionGpuExecutor_->setCacheAnalysis(cacheAnalyzer_.get());
-      LOG_INFO(LOG_CAT, "IRCacheAnalyzer bound to SectionGpuExecutor (unified data merging)");
-
-      // 配置 Section 执行器
-      gpu::SectionGpuExecutorConfig config;
-      config.minWorldY = -64;
-      config.maxWorldY = 320;
-      config.seaLevel = 63;
-      config.maxBatchSize = 64;
-      config.densityCellWidth = 4;
-      config.densityCellHeight = 8;
-      config.biomeSampleStep = 4;
-
-      // 3. 初始化 SectionGpuExecutor
-      auto result = sectionGpuExecutor_->initialize(*densityIR_, config);
-      if (result != gpu::GpuResult::Success)
-      {
-        LOG_ERROR(LOG_CAT, "Section GPU Executor initialization failed: %d",
-                  static_cast<int>(result));
-        sectionGpuExecutor_.reset();
-        return false;
-      }
-
-      // 4. 设置 Region Cache2D Pool 给 SectionGpuExecutor (用于 Phase1 Interp 读取 VE 预计算的数据)
-      if (regionCache2DPool_)
-      {
-        sectionGpuExecutor_->setRegionCache2DPool(regionCache2DPool_.get());
-        LOG_INFO(LOG_CAT, "RegionCache2DPool bound to SectionGpuExecutor for Phase1 Interp");
-      }
-
-      // 初始化 Section 批处理队列 (新设计)
+      // 6. 初始化 Section 批处理队列 (新设计)
       sectionBatchQueue_ = std::make_unique<gpu::SectionBatchQueue>(worldId_, 512);
 
-      sectionGpuExecutorInitialized_ = true;
-      LOG_INFO(LOG_CAT, "Section GPU Executor initialized successfully for world %d", worldId_);
+      LOG_INFO(LOG_CAT, "WorldGenerator initialized successfully for world %d", worldId_);
       return true;
     }
     catch (const std::exception &e)
     {
-      LOG_ERROR(LOG_CAT, "Exception initializing Section GPU Executor: %s", e.what());
-      sectionGpuExecutor_.reset();
-      sectionBatchQueue_.reset();
+      LOG_ERROR(LOG_CAT, "Exception initializing WorldGenerator: %s", e.what());
+      worldGenerator_.reset();
       return false;
     }
   }
@@ -896,6 +820,82 @@ namespace crust
   gpu::SectionBatchQueue *WorldContext::getSectionBatchQueue() const
   {
     return sectionBatchQueue_.get();
+  }
+
+  // ============================================================================
+  // WorldGenerator 配置设置
+  // ============================================================================
+
+  void WorldContext::setWorldSeed(int64_t seed)
+  {
+    worldSeed_ = seed;
+    LOG_DEBUG(LOG_CAT, "WorldSeed set: %lld", static_cast<long long>(seed));
+  }
+
+  void WorldContext::setAquiferSeeds(uint32_t loX, uint32_t loY, uint32_t hiX, uint32_t hiY)
+  {
+    aquiferSeeds_.loX = loX;
+    aquiferSeeds_.loY = loY;
+    aquiferSeeds_.hiX = hiX;
+    aquiferSeeds_.hiY = hiY;
+    LOG_DEBUG(LOG_CAT, "AquiferSeeds set: lo=[%08X,%08X], hi=[%08X,%08X]",
+              loX, loY, hiX, hiY);
+  }
+
+  void WorldContext::setOreVeinSeeds(uint32_t loX, uint32_t loY, uint32_t hiX, uint32_t hiY)
+  {
+    oreVeinSeeds_.loX = loX;
+    oreVeinSeeds_.loY = loY;
+    oreVeinSeeds_.hiX = hiX;
+    oreVeinSeeds_.hiY = hiY;
+    LOG_DEBUG(LOG_CAT, "OreVeinSeeds set: lo=[%08X,%08X], hi=[%08X,%08X]",
+              loX, loY, hiX, hiY);
+  }
+
+  void WorldContext::setBlockIds(uint16_t air, uint16_t stone, uint16_t bedrock,
+                                 uint16_t water, uint16_t lava, uint16_t deepslate,
+                                 uint16_t copperOre, uint16_t rawCopperBlock, uint16_t granite,
+                                 uint16_t deepslateIronOre, uint16_t rawIronBlock, uint16_t tuff)
+  {
+    blockIds_.air = air;
+    blockIds_.stone = stone;
+    blockIds_.bedrock = bedrock;
+    blockIds_.water = water;
+    blockIds_.lava = lava;
+    blockIds_.deepslate = deepslate;
+    blockIds_.copperOre = copperOre;
+    blockIds_.rawCopperBlock = rawCopperBlock;
+    blockIds_.granite = granite;
+    blockIds_.deepslateIronOre = deepslateIronOre;
+    blockIds_.rawIronBlock = rawIronBlock;
+    blockIds_.tuff = tuff;
+    LOG_DEBUG(LOG_CAT, "BlockIds set: air=%u, stone=%u, water=%u, lava=%u",
+              air, stone, water, lava);
+  }
+
+  bool WorldContext::setBiomeSearchTree(const uint8_t *data, size_t size, uint32_t count)
+  {
+    if (!data || size == 0 || count == 0)
+    {
+      LOG_WARN(LOG_CAT, "Invalid BiomeSearchTree data");
+      return false;
+    }
+
+    // 验证数据大小
+    size_t expectedSize = count * sizeof(generator::BiomeEntry);
+    if (size < expectedSize)
+    {
+      LOG_ERROR(LOG_CAT, "BiomeSearchTree data too small: %zu < %zu", size, expectedSize);
+      return false;
+    }
+
+    // 创建并填充 BiomeSearchTree
+    biomeSearchTree_ = std::make_unique<generator::BiomeSearchTree>();
+    biomeSearchTree_->entries.resize(count);
+    std::memcpy(biomeSearchTree_->entries.data(), data, expectedSize);
+
+    LOG_INFO(LOG_CAT, "BiomeSearchTree set: %u entries", count);
+    return true;
   }
 
   const generator::DensityIR *WorldContext::getDensityIR() const
@@ -983,12 +983,12 @@ namespace crust
         }
       }
 
-      if (coreIRsReady && !veGpuExecutorInitialized_)
+      if (coreIRsReady && (!worldGenerator_ || !worldGenerator_->isInitialized()))
       {
-        LOG_INFO(LOG_CAT, "Core VE IRs (0-10) initialized, initializing VE GPU executor...");
-        if (!initVEGpuExecutor())
+        LOG_INFO(LOG_CAT, "Core VE IRs (0-10) initialized, initializing WorldGenerator...");
+        if (!initWorldGenerator())
         {
-          LOG_WARN(LOG_CAT, "VE GPU Executor initialization failed");
+          LOG_WARN(LOG_CAT, "WorldGenerator initialization failed");
         }
       }
 
@@ -1033,6 +1033,16 @@ namespace crust
       return nullptr;
     }
     return veIRs_[irType].get();
+  }
+
+  gpu::WorldGenerator *WorldContext::getWorldGenerator() const
+  {
+    return worldGenerator_.get();
+  }
+
+  bool WorldContext::isWorldGeneratorInitialized() const
+  {
+    return worldGenerator_ && worldGenerator_->isInitialized();
   }
 
   // ============================================================================

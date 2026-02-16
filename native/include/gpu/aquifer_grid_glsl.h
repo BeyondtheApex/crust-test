@@ -35,6 +35,8 @@
 #include <cstdint>
 #include "region_cache2d_glsl.h" // for getRegionSlotParamsStructGLSL
 #include "glsl_math_utils.h"     // for getMathUtilsGLSL
+#include "glsl_task_search.h"    // for getBinarySearchGLSL
+#include "ir_compiler.h"         // for getNoiseAccessFunctionsGLSL, getNoiseLibraryGLSL
 
 namespace crust
 {
@@ -56,14 +58,16 @@ namespace crust
 
     /**
      * @brief Aquifer Grid Shader 配置
+     *
+     * 注意: 世界參數必須從 WorldGeneratorConfig 顯式設置
      */
     struct AquiferGridShaderConfig
     {
-      // 世界參數
-      int32_t minWorldY = -64;
-      int32_t maxWorldY = 320;
-      int32_t seaLevel = 63;
-      int32_t lavaLevel = -54;
+      // 世界參數 - 必須設置
+      int32_t minWorldY;
+      int32_t maxWorldY;
+      int32_t seaLevel;
+      int32_t lavaLevel;
 
       // Aquifer positionalRandomFactory 種子
       uint32_t factorySeedLoX = 0;
@@ -305,35 +309,6 @@ struct FluidStatus {
       ss << "} uColumnInfo;\n\n";
 
       return ss.str();
-    }
-
-    // ============================================================================
-    // 二分查找函數
-    // ============================================================================
-
-    inline std::string getAquiferGridBinarySearchGLSL()
-    {
-      return R"GLSL(
-// ============================================================================
-// 二分查找 (與 Phase 1/2/3 相同)
-// ============================================================================
-
-uint binarySearchTask(uint globalId) {
-    uint left = 0u;
-    uint right = uPrefixSum.taskCount;
-    
-    while (left < right) {
-        uint mid = (left + right) / 2u;
-        if (uPrefixSum.prefixSum[mid + 1u] <= globalId) {
-            left = mid + 1u;
-        } else {
-            right = mid;
-        }
-    }
-    return left;
-}
-
-)GLSL";
     }
 
     // ============================================================================
@@ -616,185 +591,9 @@ const ivec2 SURFACE_SAMPLING_OFFSETS[13] = ivec2[13](
       return ss.str();
     }
 
-    // ============================================================================
-    // 噪聲採樣函數庫
-    // ============================================================================
-
-    inline std::string getAquiferGridNoiseLibraryGLSL()
-    {
-      return R"GLSL(
-// ============================================================================
-// 噪聲訪問函數 (與 block_generator_glsl.h 相同)
-// ============================================================================
-
-PerlinNoiseDef getPerlinNoiseDef(uint baseIdx) {
-    PerlinNoiseDef def;
-    def.octaveOffset = uNoiseData.rawData[baseIdx + 0u];
-    def.octaveCount = uNoiseData.rawData[baseIdx + 1u];
-    def.firstOctave = int(uNoiseData.rawData[baseIdx + 2u]);
-    def.lowestFreqInputFactor = uintBitsToFloat(uNoiseData.rawData[baseIdx + 3u]);
-    def.lowestFreqValueFactor = uintBitsToFloat(uNoiseData.rawData[baseIdx + 4u]);
-    return def;
-}
-
-NormalNoiseDef getNormalNoiseDef(uint noiseIdx) {
-    uint baseOffset = (uNoiseData.defArrayOffset / 4u) - 8u;
-    uint idx = baseOffset + noiseIdx * 20u;
-    NormalNoiseDef def;
-    def.first = getPerlinNoiseDef(idx);
-    def.second = getPerlinNoiseDef(idx + 8u);
-    def.valueFactor = uintBitsToFloat(uNoiseData.rawData[idx + 16u]);
-    return def;
-}
-
-int getOctavePerm(uint octaveIdx, int permIdx) {
-    uint baseOffset = (uNoiseData.permArrayOffset / 4u) - 8u;
-    uint octaveBase = baseOffset + octaveIdx * 256u;
-    return int(uNoiseData.rawData[octaveBase + uint(permIdx & 0xFF)]);
-}
-
-vec4 getOctaveData(uint octaveIdx) {
-    uint baseOffset = (uNoiseData.metaArrayOffset / 4u) - 8u;
-    uint metaBase = baseOffset + octaveIdx * 4u;
-    float xo = uintBitsToFloat(uNoiseData.rawData[metaBase + 0u]);
-    float yo = uintBitsToFloat(uNoiseData.rawData[metaBase + 1u]);
-    float zo = uintBitsToFloat(uNoiseData.rawData[metaBase + 2u]);
-    float amplitude = uintBitsToFloat(uNoiseData.rawData[metaBase + 3u]);
-    return vec4(xo, yo, zo, amplitude);
-}
-
-// ============================================================================
-// Perlin 噪聲採樣
-// ============================================================================
-
-const float PERLIN_ROUND_OFF = 3.3554432e7;
-
-float perlinWrap(float value) {
-    return value - floor(value / PERLIN_ROUND_OFF + 0.5) * PERLIN_ROUND_OFF;
-}
-
-float fade(float t) {
-    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
-}
-
-float noiseLerp(float a, float b, float t) {
-    return mix(a, b, t);
-}
-
-float gradDot(int hash, float x, float y, float z) {
-    switch(hash & 0xF) {
-        case 0x0: return  x + y;
-        case 0x1: return -x + y;
-        case 0x2: return  x - y;
-        case 0x3: return -x - y;
-        case 0x4: return  x + z;
-        case 0x5: return -x + z;
-        case 0x6: return  x - z;
-        case 0x7: return -x - z;
-        case 0x8: return  y + z;
-        case 0x9: return -y + z;
-        case 0xA: return  y - z;
-        case 0xB: return -y - z;
-        case 0xC: return  y + x;
-        case 0xD: return -y + z;
-        case 0xE: return  y - x;
-        default:  return -y - z;
-    }
-}
-
-float sampleOctave(uint octaveIdx, float x, float y, float z) {
-    vec4 octaveData = getOctaveData(octaveIdx);
-    float xi = x + octaveData.x;
-    float yi = y + octaveData.y;
-    float zi = z + octaveData.z;
-    
-    int X = int(floor(xi));
-    int Y = int(floor(yi));
-    int Z = int(floor(zi));
-    
-    float fx = xi - float(X);
-    float fy = yi - float(Y);
-    float fz = zi - float(Z);
-    
-    float u = fade(fx);
-    float v = fade(fy);
-    float w = fade(fz);
-    
-    int A = getOctavePerm(octaveIdx, X) + Y;
-    int AA = getOctavePerm(octaveIdx, A) + Z;
-    int AB = getOctavePerm(octaveIdx, A + 1) + Z;
-    int B = getOctavePerm(octaveIdx, X + 1) + Y;
-    int BA = getOctavePerm(octaveIdx, B) + Z;
-    int BB = getOctavePerm(octaveIdx, B + 1) + Z;
-    
-    float x0 = noiseLerp(
-        gradDot(getOctavePerm(octaveIdx, AA), fx, fy, fz),
-        gradDot(getOctavePerm(octaveIdx, BA), fx - 1.0, fy, fz),
-        u
-    );
-    float x1 = noiseLerp(
-        gradDot(getOctavePerm(octaveIdx, AB), fx, fy - 1.0, fz),
-        gradDot(getOctavePerm(octaveIdx, BB), fx - 1.0, fy - 1.0, fz),
-        u
-    );
-    float y0 = noiseLerp(x0, x1, v);
-    
-    float x2 = noiseLerp(
-        gradDot(getOctavePerm(octaveIdx, AA + 1), fx, fy, fz - 1.0),
-        gradDot(getOctavePerm(octaveIdx, BA + 1), fx - 1.0, fy, fz - 1.0),
-        u
-    );
-    float x3 = noiseLerp(
-        gradDot(getOctavePerm(octaveIdx, AB + 1), fx, fy - 1.0, fz - 1.0),
-        gradDot(getOctavePerm(octaveIdx, BB + 1), fx - 1.0, fy - 1.0, fz - 1.0),
-        u
-    );
-    float y1 = noiseLerp(x2, x3, v);
-    
-    return noiseLerp(y0, y1, w);
-}
-
-float samplePerlinNoise(PerlinNoiseDef def, float x, float y, float z) {
-    float result = 0.0;
-    float inputFactor = def.lowestFreqInputFactor;
-    float valueFactor = def.lowestFreqValueFactor;
-    
-    for (uint i = 0u; i < def.octaveCount; i++) {
-        uint octaveIdx = def.octaveOffset + i;
-        vec4 octaveData = getOctaveData(octaveIdx);
-        float amplitude = octaveData.w;
-        
-        if (amplitude != 0.0) {
-            float octaveVal = sampleOctave(octaveIdx, 
-                                           perlinWrap(x * inputFactor), 
-                                           perlinWrap(y * inputFactor), 
-                                           perlinWrap(z * inputFactor));
-            result += amplitude * valueFactor * octaveVal;
-        }
-        
-        inputFactor *= 2.0;
-        valueFactor *= 0.5;
-    }
-    
-    return result;
-}
-
-const float NORMAL_NOISE_INPUT_FACTOR = 1.0181268882175227;
-
-float sampleNormalNoise(uint noiseIdx, float x, float y, float z) {
-    NormalNoiseDef def = getNormalNoiseDef(noiseIdx);
-    
-    float firstVal = samplePerlinNoise(def.first, x, y, z);
-    float secondVal = samplePerlinNoise(def.second,
-                                        x * NORMAL_NOISE_INPUT_FACTOR,
-                                        y * NORMAL_NOISE_INPUT_FACTOR,
-                                        z * NORMAL_NOISE_INPUT_FACTOR);
-    
-    return (firstVal + secondVal) * def.valueFactor;
-}
-
-)GLSL";
-    }
+    // 噪聲採樣函數庫已移至 ir_compiler.h
+    // 使用 getNoiseAccessFunctionsGLSL() 和 getNoiseLibraryGLSL()
+    // 避免代碼重複，統一使用 IR 編譯器提供的噪聲庫
 
     /**
      * @brief 生成所有 Aquifer IR 評估函數
@@ -805,6 +604,7 @@ float sampleNormalNoise(uint noiseIdx, float x, float y, float z) {
      *
      * 所有 IR 使用獨立編譯模式 (m_inPhase2=false)，跳過 Cache2D 讀取。
      *
+     * @param config Aquifer Grid 配置 (用於生成默認值)
      * @param compiledLavaNoise LavaNoise IR GLSL 代碼
      * @param compiledFloodedness Floodedness IR GLSL 代碼
      * @param compiledBarrierNoise BarrierNoise IR GLSL 代碼
@@ -813,6 +613,7 @@ float sampleNormalNoise(uint noiseIdx, float x, float y, float z) {
      * @param compiledDepth Depth IR GLSL 代碼
      */
     inline std::string getAquiferGridIRFunctionsGLSL(
+        const AquiferGridShaderConfig &config,
         const std::string &compiledLavaNoise,
         const std::string &compiledFloodedness,
         const std::string &compiledBarrierNoise,
@@ -823,85 +624,34 @@ float sampleNormalNoise(uint noiseIdx, float x, float y, float z) {
       std::ostringstream ss;
 
       ss << "// ============================================================================\n";
-      ss << "// Aquifer IR 評估函數 (由 IRCompiler 編譯生成)\n";
+      ss << "// Aquifer IR 評估函數 (由 IRCompiler 編譯生成 - 強制使用 IR)\n";
       ss << "// 網格中心不對齊 Cache2D，所有 IR 使用獨立編譯模式 (m_inPhase2=false)\n";
+      ss << "// 所有 IR 由 AquiferGridGpuExecutor::initialize() 強制編譯\n";
       ss << "// ============================================================================\n\n";
 
-      // LavaNoise IR
-      if (!compiledLavaNoise.empty())
-      {
-        ss << "// LavaNoise IR (3D)\n";
-        ss << compiledLavaNoise << "\n\n";
-      }
-      else
-      {
-        ss << "// LavaNoise IR 未提供，使用默認值\n";
-        ss << "float computeLavaNoise(float x, float y, float z) { return 0.0; }\n\n";
-      }
+      // LavaNoise IR (3D)
+      ss << "// LavaNoise IR (3D) - 從 Java 端編譯\n";
+      ss << compiledLavaNoise << "\n\n";
 
-      // Floodedness IR
-      if (!compiledFloodedness.empty())
-      {
-        ss << "// Floodedness IR (3D)\n";
-        ss << compiledFloodedness << "\n\n";
-      }
-      else
-      {
-        ss << "// Floodedness IR 未提供，使用默認值\n";
-        ss << "float computeFloodedness(float x, float y, float z) { return 0.0; }\n\n";
-      }
+      // Floodedness IR (3D)
+      ss << "// Floodedness IR (3D) - 從 Java 端編譯\n";
+      ss << compiledFloodedness << "\n\n";
 
-      // BarrierNoise IR
-      if (!compiledBarrierNoise.empty())
-      {
-        ss << "// BarrierNoise IR (3D)\n";
-        ss << compiledBarrierNoise << "\n\n";
-      }
-      else
-      {
-        ss << "// BarrierNoise IR 未提供，使用默認值\n";
-        ss << "float computeBarrierNoise(float x, float y, float z) { return 0.0; }\n\n";
-      }
+      // BarrierNoise IR (3D)
+      ss << "// BarrierNoise IR (3D) - 從 Java 端編譯\n";
+      ss << compiledBarrierNoise << "\n\n";
 
-      // FluidSpread IR
-      if (!compiledFluidSpread.empty())
-      {
-        ss << "// FluidSpread IR (3D)\n";
-        ss << compiledFluidSpread << "\n\n";
-      }
-      else
-      {
-        ss << "// FluidSpread IR 未提供，使用默認值\n";
-        ss << "float computeFluidSpread(float x, float y, float z) { return 0.0; }\n\n";
-      }
+      // FluidSpread IR (3D)
+      ss << "// FluidSpread IR (3D) - 從 Java 端編譯\n";
+      ss << compiledFluidSpread << "\n\n";
 
       // Erosion IR (2D)
-      if (!compiledErosion.empty())
-      {
-        ss << "// Erosion IR (2D)\n";
-        ss << compiledErosion << "\n\n";
-      }
-      else
-      {
-        ss << "// Erosion IR 未提供，使用默認值\n";
-        ss << "float computeErosion(float x, float y, float z) { return 0.0; }\n\n";
-      }
+      ss << "// Erosion IR (2D) - 從 Java 端編譯\n";
+      ss << compiledErosion << "\n\n";
 
       // Depth IR (3D)
-      if (!compiledDepth.empty())
-      {
-        ss << "// Depth IR (3D)\n";
-        ss << compiledDepth << "\n\n";
-      }
-      else
-      {
-        // 使用默認的梯度函數 (與 Phase 3 相同)
-        ss << "// Depth IR 未提供，使用默認梯度\n";
-        ss << "float computeDepth(float x, float y, float z) {\n";
-        ss << "    // Minecraft 1.21 depth = yClampedGradient(-64, 320, 2.5, -2.5)\n";
-        ss << "    return mix(2.5, -2.5, clamp((y - (-64.0)) / (320.0 - (-64.0)), 0.0, 1.0));\n";
-        ss << "}\n\n";
-      }
+      ss << "// Depth IR (3D) - 從 Java 端編譯\n";
+      ss << compiledDepth << "\n\n";
 
       return ss.str();
     }
@@ -1243,10 +993,12 @@ FluidStatus computeFluid(int x, int y, int z, RegionSlotParams regionParams) {
       std::ostringstream ss;
 
       ss << "// ============================================================================\n";
-      ss << "// Main 函數\n";
+      ss << "// Main 函數 (Shared Memory 優化版)\n";
       ss << "// ============================================================================\n\n";
 
       ss << "layout(local_size_x = " << config.localSize << ", local_size_y = 1, local_size_z = 1) in;\n\n";
+
+      // Shared Memory 已在 generateAquiferGridShader() 中由 getSharedMemoryTaskSearchGLSL() 生成
 
       ss << R"GLSL(
 void main() {
@@ -1257,12 +1009,17 @@ void main() {
         return;
     }
     
-    // 二分查找找到對應的任務
-    uint taskIdx = binarySearchTask(globalId);
+)GLSL";
+
+      // 使用公共的 Group-Level 查找代碼
+      ss << glsl::getGroupLevelSearchCodeGLSL();
+      ss << glsl::getTaskBoundaryResolveCodeGLSL();
+
+      ss << R"GLSL(
+    // 讀取任務數據
     AquiferGridTask task = uTasks.tasks[taskIdx];
     
     // 計算任務內的本地索引
-    uint taskStartOffset = uPrefixSum.prefixSum[taskIdx];
     uint localIdx = globalId - taskStartOffset;
     
     // 計算網格坐標
@@ -1395,15 +1152,17 @@ void main() {
       }
 
       // Aquifer 特有輔助函數
-      ss << getAquiferGridBinarySearchGLSL();
+      ss << glsl::getSharedMemoryTaskSearchGLSL(); // Shared Memory + 二分查找
       ss << getAquiferGridMathUtilsGLSL();
       ss << getAquiferGridXoroshiroGLSL();
 
-      // 噪聲採樣函數庫
-      ss << getAquiferGridNoiseLibraryGLSL();
+      // 噪聲採樣函數庫 (使用 IR 編譯器統一的噪聲庫)
+      ss << getNoiseAccessFunctionsGLSL(); // 訪問函數 (getPerlinNoiseDef, etc.)
+      ss << getNoiseLibraryGLSL();         // 採樣函數 (sampleNormalNoise, etc.)
 
       // 所有 Aquifer IR 評估函數
       ss << getAquiferGridIRFunctionsGLSL(
+          config,
           compiledLavaNoise,
           compiledFloodedness,
           compiledBarrierNoise,

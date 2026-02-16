@@ -49,20 +49,14 @@ namespace crust
 
   namespace generator
   {
-    class DensityIR; // 密度函数 IR
+    class DensityIR;        // 密度函数 IR
+    struct BiomeSearchTree; // 群系搜索树
   }
 
   namespace gpu
   {
-    class SectionBatchQueue;    // Section 批处理队列 (新设计)
-    class GpuRegionCache2DPool; // GPU Region Cache2D 池 (Region 模式)
-
-    class VerticalExistenceGpuExecutor; // VE GPU 执行器
-    class SectionGpuExecutor;           // Section 生成 GPU 执行器
-    class IRCacheAnalyzer;              // 全局 IR 缓存分析器
-    struct Cache2DAnalysisResult;       // 2D 缓存分析结果
-    struct Cache3DAnalysisResult;       // 3D 缓存分析结果
-    struct IRSet;                       // IR 集合
+    class SectionBatchQueue; // Section 批处理队列 (新设计)
+    class WorldGenerator;    // 统一世界生成器
   }
 
   namespace memory
@@ -308,32 +302,15 @@ namespace crust
     const generator::DensityIR *getVEDensityIR(int irType) const;
 
     /**
-     * 获取 VE GPU 执行器
-     * @return 执行器指针，未初始化时返回 nullptr
+     * 获取统一世界生成器
+     * @return 生成器指针，未初始化时返回 nullptr
      */
-    gpu::VerticalExistenceGpuExecutor *getVEGpuExecutor() const
-    {
-      return veGpuExecutor_.get();
-    }
+    gpu::WorldGenerator *getWorldGenerator() const;
 
     /**
-     * 检查 VE GPU 执行器是否已初始化
+     * 检查世界生成器是否已初始化
      */
-    bool isVEGpuExecutorInitialized() const { return veGpuExecutorInitialized_; }
-
-    /**
-     * 获取 Section GPU 执行器
-     * @return 执行器指针，未初始化时返回 nullptr
-     */
-    gpu::SectionGpuExecutor *getSectionGpuExecutor() const
-    {
-      return sectionGpuExecutor_.get();
-    }
-
-    /**
-     * 检查 Section GPU 执行器是否已初始化
-     */
-    bool isSectionGpuExecutorInitialized() const { return sectionGpuExecutorInitialized_; }
+    bool isWorldGeneratorInitialized() const;
 
     /**
      * 获取 Section 批处理队列共享内存地址
@@ -349,6 +326,46 @@ namespace crust
      * 获取 Section 批处理队列
      */
     gpu::SectionBatchQueue *getSectionBatchQueue() const;
+
+    // ========================================================================
+    // WorldGenerator 配置设置
+    // ========================================================================
+
+    /**
+     * 设置世界种子
+     * @param seed 世界种子
+     */
+    void setWorldSeed(int64_t seed);
+
+    /**
+     * 设置 Aquifer positionalRandomFactory 种子
+     * @param loX, loY, hiX, hiY 种子值
+     */
+    void setAquiferSeeds(uint32_t loX, uint32_t loY, uint32_t hiX, uint32_t hiY);
+
+    /**
+     * 设置 OreVein positionalRandomFactory 种子
+     * @param loX, loY, hiX, hiY 种子值
+     */
+    void setOreVeinSeeds(uint32_t loX, uint32_t loY, uint32_t hiX, uint32_t hiY);
+
+    /**
+     * 设置方块 ID 映射
+     * @param air, stone, ... 各方块的状态 ID
+     */
+    void setBlockIds(uint16_t air, uint16_t stone, uint16_t bedrock,
+                     uint16_t water, uint16_t lava, uint16_t deepslate,
+                     uint16_t copperOre, uint16_t rawCopperBlock, uint16_t granite,
+                     uint16_t deepslateIronOre, uint16_t rawIronBlock, uint16_t tuff);
+
+    /**
+     * 设置群系搜索树
+     * @param data BiomeEntry 数组的二进制数据
+     * @param size 数据大小 (字节)
+     * @param count BiomeEntry 数量
+     * @return 是否成功
+     */
+    bool setBiomeSearchTree(const uint8_t *data, size_t size, uint32_t count);
 
     // ========================================================================
     // VE 完成结果追踪 (Timeline Semaphore 模式)
@@ -443,15 +460,47 @@ namespace crust
 
     // GPU 相关
     std::unique_ptr<VERequestQueue> veRequestQueue_;
-    std::unique_ptr<gpu::SectionBatchQueue> sectionBatchQueue_;    // 新设计
-    std::unique_ptr<gpu::GpuRegionCache2DPool> regionCache2DPool_; // GPU Region Cache2D 池 (Region 模式)
+    std::unique_ptr<gpu::SectionBatchQueue> sectionBatchQueue_; // 新设计
+    std::unique_ptr<gpu::WorldGenerator> worldGenerator_;       // 统一世界生成器
     std::unique_ptr<generator::DensityIR> densityIR_;
-    std::unique_ptr<gpu::VerticalExistenceGpuExecutor> veGpuExecutor_;
-    std::unique_ptr<gpu::SectionGpuExecutor> sectionGpuExecutor_;
-    std::unique_ptr<gpu::IRCacheAnalyzer> cacheAnalyzer_; // 全局 IR 缓存分析器
     bool densityIRInitialized_ = false;
-    bool veGpuExecutorInitialized_ = false;
-    bool sectionGpuExecutorInitialized_ = false;
+
+    // WorldGenerator 配置数据 (通过 FFI 设置)
+    int64_t worldSeed_ = 0;
+    struct
+    {
+      uint32_t loX = 0;
+      uint32_t loY = 0;
+      uint32_t hiX = 0;
+      uint32_t hiY = 0;
+    } aquiferSeeds_;
+    struct
+    {
+      uint32_t loX = 0;
+      uint32_t loY = 0;
+      uint32_t hiX = 0;
+      uint32_t hiY = 0;
+    } oreVeinSeeds_;
+
+    // 方块 ID 映射
+    struct
+    {
+      uint16_t air = 0;
+      uint16_t stone = 1;
+      uint16_t bedrock = 2;
+      uint16_t water = 3;
+      uint16_t lava = 4;
+      uint16_t deepslate = 5;
+      uint16_t copperOre = 0;
+      uint16_t rawCopperBlock = 0;
+      uint16_t granite = 0;
+      uint16_t deepslateIronOre = 0;
+      uint16_t rawIronBlock = 0;
+      uint16_t tuff = 0;
+    } blockIds_;
+
+    // 群系搜索树
+    std::unique_ptr<generator::BiomeSearchTree> biomeSearchTree_;
 
     // VE 阶段专用 IR 存储
     // 包含 16 个 DensityFunction IR:
@@ -480,8 +529,7 @@ namespace crust
 
     // 私有方法
     std::string makeSharedMemoryName() const;
-    bool initVEGpuExecutor();                                 // 初始化 VE GPU 执行器
-    bool initSectionGpuExecutor();                            // 初始化 Section GPU 执行器
+    bool initWorldGenerator();                                // 初始化统一世界生成器
     void processVEBatch(const std::vector<VERequest> &batch); // 处理 VE 批次
     void pushVEResult(const ::CrustVEResult &result);         // 推入 VE 结果
   };

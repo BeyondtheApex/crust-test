@@ -75,17 +75,19 @@ namespace crust
     /**
      * @struct VerticalExistenceExecutorConfig
      * @brief 垂直存在性扫描执行器配置
+     *
+     * 注意: 所有字段必須從 WorldGeneratorConfig 顯式設置，無默認值
      */
     struct VerticalExistenceExecutorConfig
     {
-      /// 世界最小 Y (方块)
-      int32_t minWorldY = WORLD_MIN_Y;
+      /// 世界最小 Y (方块) - 必須設置
+      int32_t minWorldY;
 
-      /// 世界最大 Y (方块)
-      int32_t maxWorldY = WORLD_MAX_Y;
+      /// 世界最大 Y (方块) - 必須設置
+      int32_t maxWorldY;
 
-      /// 海平面高度
-      int32_t seaLevel = DEFAULT_SEA_LEVEL;
+      /// 海平面高度 - 必須設置
+      int32_t seaLevel;
 
       /// 最大批处理 Region 数量 (每 Region = 9 Chunks)
       int32_t maxBatchSize = 64;
