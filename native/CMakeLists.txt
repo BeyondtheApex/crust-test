@@ -62,6 +62,15 @@ else()
 endif()
 
 # ============================================================================
+# 最低日誌級別 (compile-time)
+# ============================================================================
+# 0=DEBUG, 1=INFO, 2=WARN, 3=ERROR
+# 低於此級別的 LOG_* 宏在編譯時完全消除 (zero overhead)
+set(CRUST_MIN_LOG_LEVEL "0" CACHE STRING "Minimum log level (0=DEBUG,1=INFO,2=WARN,3=ERROR)")
+add_compile_definitions(CRUST_MIN_LOG_LEVEL=${CRUST_MIN_LOG_LEVEL})
+message(STATUS "Minimum log level: ${CRUST_MIN_LOG_LEVEL}")
+
+# ============================================================================
 # Vulkan GPU 计算支持
 # ============================================================================
 option(USE_VULKAN "Enable Vulkan GPU compute support" ON)
@@ -356,6 +365,8 @@ set(CRUST_SOURCES
     
     # Scheduler 模块
     src/scheduler/TickScheduler.cpp
+    src/scheduler/ServiceScheduler.cpp
+    src/scheduler/GpuGenerationService.cpp
     
     # Spatial 模块
     # src/spatial/SectionIndex.cpp  # 暂时不用,依赖旧 API
@@ -424,8 +435,7 @@ set(CRUST_SOURCES
     src/api/api_entity.cpp
     src/api/api_structure.cpp
     src/api/api_container.cpp
-    src/api/api_density_ir.cpp
-    
+    src/api/api_density_ir.cpp    src/api/api_scheduler.cpp    
     # IO 模块
     src/io/CrustRegionManager.cpp
 )
@@ -455,10 +465,6 @@ if(USE_VULKAN AND Vulkan_FOUND)
         src/gpu/GpuRegionCache2DPool.cpp
         src/gpu/SectionSchedulingHelper.cpp
         # Phase 1: GPU Section Generator Infrastructure
-        src/gpu/RingBufferManager.cpp
-        src/gpu/CompletionTracker.cpp
-        src/gpu/GpuGeneratorContext.cpp
-        src/gpu/VERequestQueue.cpp
         # Phase 1.5: Biome GPU Executor
         src/gpu/BiomeGpuExecutor.cpp
         # Phase 2.5: Aquifer Grid GPU Executor
@@ -468,8 +474,7 @@ if(USE_VULKAN AND Vulkan_FOUND)
         src/gpu/SectionGpuExecutor.cpp
         # Phase 1 Refactor: Flattened Task Architecture
         src/gpu/FlatTaskBuilder.cpp
-        # Phase 4: Beardifier Buffer Management
-        src/gpu/BeardifierBuffer.cpp
+
         # Unified World Generator
         src/gpu/WorldGenerator.cpp
     )

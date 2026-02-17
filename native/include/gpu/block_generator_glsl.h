@@ -1203,16 +1203,14 @@ void main() {
     
 )GLSL";
 
-      // 使用公共的 Group-Level 查找代碼
-      ss << glsl::getGroupLevelSearchCodeGLSL();
-      ss << glsl::getTaskBoundaryResolveCodeGLSL();
+      // 使用固定大小位移優化的查找 (4096 = 2^12)
+      ss << glsl::getFixedSizeGroupLevelSearchCodeGLSL(4096);
 
       ss << R"GLSL(
     // ========================================================================
     // Step 3: 邊界檢查
     // ========================================================================
-    uint taskEndBlock = uPrefixSum.prefixSum[taskIdx + 1u];
-    if (globalId >= taskEndBlock) {
+    if (globalId >= uPrefixSum.totalBlocks) {
         return;
     }
     
@@ -1357,8 +1355,8 @@ void main() {
         ss << "\n";
       }
 
-      // Shared Memory + 二分查找函數 (統一使用公共實現)
-      ss << glsl::getSharedMemoryTaskSearchGLSL();
+      // 固定任務大小 (4096 blocks/section = 2^12, 位移優化)
+      ss << glsl::getSharedMemoryFixedTaskSearchGLSL(4096);
 
       // OreVein 庫和包裝函數 (如果啟用)
       if (config.enableOreVein)

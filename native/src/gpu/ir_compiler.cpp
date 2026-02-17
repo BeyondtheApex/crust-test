@@ -2030,8 +2030,8 @@ float computeBeardifier(float fx, float fy, float fz) {
       // idx = localX + localZ * 16 + localY * 256
       // =========================================================================
 
-      // 使用公共 Shared Memory 和二分查找
-      m_code << glsl::getSharedMemoryTaskSearchGLSL();
+      // 使用固定任務大小 (4096 blocks/section = 2^12, 位移優化)
+      m_code << glsl::getSharedMemoryFixedTaskSearchGLSL(4096);
 
       // 注意: Cache2D 相关函数已在 emitBindingsPhase2() 中生成
 
@@ -2046,9 +2046,8 @@ float computeBeardifier(float fx, float fy, float fz) {
       emit("    if (globalId >= uPrefixSum.totalItems) return;");
       emit("    ");
 
-      // 使用公共的 Group-Level 查找代碼
-      m_code << glsl::getGroupLevelSearchCodeGLSL();
-      m_code << glsl::getTaskBoundaryResolveCodeGLSL();
+      // 使用固定大小位移優化的查找
+      m_code << glsl::getFixedSizeGroupLevelSearchCodeGLSL(4096);
 
       emitComment("=== 读取任务参数 ===");
       emit("    SectionDensityTask task = uSectionTasks.tasks[taskIdx];");

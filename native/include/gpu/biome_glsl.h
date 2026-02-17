@@ -399,8 +399,8 @@ namespace crust
       ss << "// noiseType: 0=temperature, 1=humidity, 2=continentalness, 3=erosion, 4=weirdness\n";
       ss << "shared float s_climate[5][16];\n\n";
 
-      // Shared Memory: 任務查找 (使用公共代碼)
-      ss << glsl::getSharedMemoryTaskSearchGLSL();
+      // Shared Memory: 任務查找 (固定 64 quarts/section，使用位移優化)
+      ss << glsl::getSharedMemoryFixedTaskSearchGLSL(64);
 
       // 額外的 Phase 1.5 特定 shared 變量
       ss << "// === Shared Memory: Region 訪問參數預計算 ===\n";
@@ -417,10 +417,9 @@ namespace crust
       ss << "    if (globalId >= uPrefixSum.totalItems) return;\n";
       ss << "    \n";
       ss << "    // ========================================================\n";
-      ss << "    // Phase 1: 任務查找 (Group-Level)\n";
+      ss << "    // Phase 1: 任務查找 (固定大小位移優化)\n";
       ss << "    // ========================================================\n";
-      ss << glsl::getGroupLevelSearchCodeGLSL();
-      ss << glsl::getTaskBoundaryResolveCodeGLSL();
+      ss << glsl::getFixedSizeGroupLevelSearchCodeGLSL(64);
       ss << "    \n";
       ss << "    // 讀取任務參數\n";
       ss << "    BiomeSectionTask task = uTasks.tasks[taskIdx];\n";

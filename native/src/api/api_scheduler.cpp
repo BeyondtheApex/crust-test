@@ -1,0 +1,215 @@
+/**
+ * api_scheduler.cpp — ServiceScheduler 和 GPU 生成服務的 FFM API
+ *
+ * 提供給 Java 的 C 介面:
+ * - 調度器生命週期 (start/stop/stats)
+ * - GPU 生成環形緩衝區 (地址/大小)
+ */
+
+#include "crust_api.h"
+#include "scheduler/ServiceScheduler.h"
+#include "scheduler/GpuGenerationService.h"
+#include "world/World.h"
+#include "world/WorldContext.h"
+#include "gpu/WorldGenerator.h"
+#include "Logger.h"
+
+#include <memory>
+#include <mutex>
+
+using namespace crust;
+using namespace crust::scheduler;
+
+// ============================================================================
+// 全局 ServiceScheduler 單例
+// ============================================================================
+
+static std::unique_ptr<ServiceScheduler> g_scheduler;
+static std::mutex g_schedulerMutex;
+
+// 單一 GPU 生成服務 (多世界共用一個線程)
+static GpuGenerationService *g_gpuService = nullptr;
+
+// ============================================================================
+// 調度器生命週期
+// ============================================================================
+
+CRUST_API int crust_schedulerStart(int workerCount)
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+
+  if (g_scheduler && g_scheduler->isRunning())
+  {
+    LOG_WARN("API", "Scheduler already running");
+    return 0;
+  }
+
+  g_scheduler = std::make_unique<ServiceScheduler>(
+      workerCount > 0 ? static_cast<uint32_t>(workerCount) : 0);
+
+  g_scheduler->start();
+  LOG_INFO("API", "ServiceScheduler started with {} workers",
+           g_scheduler->getWorkerCount());
+  return 1;
+}
+
+CRUST_API void crust_schedulerStop()
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+
+  if (g_scheduler)
+  {
+    g_scheduler->shutdown();
+    g_gpuService = nullptr;
+    g_scheduler.reset();
+    LOG_INFO("API", "ServiceScheduler stopped");
+  }
+}
+
+CRUST_API int crust_schedulerIsRunning()
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+  return (g_scheduler && g_scheduler->isRunning()) ? 1 : 0;
+}
+
+// ============================================================================
+// GPU 生成服務
+// ============================================================================
+
+CRUST_API int crust_gpuGenServiceCreate(
+    int worldId,
+    uint32_t ringCapacity,
+    uint32_t maxBatchSize)
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+
+  if (!g_scheduler)
+  {
+    LOG_ERROR("API", "Scheduler not created");
+    return 0;
+  }
+
+  // 從 WorldContext 取得 WorldGenerator
+  WorldManager &wm = WorldManager::getInstance();
+  World *world = wm.getWorld(worldId);
+  if (!world)
+  {
+    LOG_ERROR("API", "World {} not found", worldId);
+    return 0;
+  }
+
+  gpu::WorldGenerator *gen = world->getContext().getWorldGenerator();
+  if (!gen)
+  {
+    LOG_ERROR("API", "WorldGenerator not available for world {}", worldId);
+    return 0;
+  }
+
+  const auto &config = gen->getConfig();
+  int32_t minSY = config.minY / 16;
+  int32_t maxSY = (config.maxY - 1) / 16;
+
+  // 創建環形緩衝區
+  auto ring = std::make_unique<GpuGenRequestRing>(
+      worldId,
+      ringCapacity > 0 ? ringCapacity : 512,
+      minSY, maxSY);
+
+  // 如果還沒有 GPU 服務，建立並註冊
+  if (!g_gpuService)
+  {
+    auto service = std::make_unique<GpuGenerationService>(
+        maxBatchSize > 0 ? maxBatchSize : 32);
+    g_gpuService = service.get();
+
+    LoopConfig loopCfg;
+    loopCfg.interval_ms = 1;
+    loopCfg.dedicated_thread = true;
+    loopCfg.name = "GPU_Gen";
+    g_scheduler->registerDedicatedService(std::move(service), loopCfg);
+  }
+
+  // 將世界加入服務
+  if (!g_gpuService->addWorld(worldId, gen, std::move(ring)))
+  {
+    LOG_ERROR("API", "Failed to add world {} to GPU service", worldId);
+    return 0;
+  }
+
+  LOG_INFO("API", "GPU Generation: world {} added", worldId);
+  return 1;
+}
+
+CRUST_API uint64_t crust_gpuGenRingAddress(int worldId)
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+  if (!g_gpuService)
+    return 0;
+
+  GpuGenRequestRing *ring = g_gpuService->getRing(worldId);
+  return ring ? reinterpret_cast<uint64_t>(ring->getSharedMemory()) : 0;
+}
+
+CRUST_API uint64_t crust_gpuGenRingSize(int worldId)
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+  if (!g_gpuService)
+    return 0;
+
+  GpuGenRequestRing *ring = g_gpuService->getRing(worldId);
+  return ring ? static_cast<uint64_t>(ring->getSharedMemorySize()) : 0;
+}
+
+// ============================================================================
+// 統計 API
+// ============================================================================
+
+CRUST_API uint32_t crust_schedulerGetWorkerCount()
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+  return g_scheduler ? g_scheduler->getWorkerCount() : 0;
+}
+
+CRUST_API uint32_t crust_schedulerGetServiceCount()
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+  return g_scheduler ? g_scheduler->getServiceCount() : 0;
+}
+
+CRUST_API float crust_schedulerGetWorkerUtilization(uint32_t workerIndex)
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+  if (!g_scheduler)
+    return 0.0f;
+
+  const ThreadStats *stats = g_scheduler->getWorkerStats(workerIndex);
+  return stats ? stats->utilization() : 0.0f;
+}
+
+CRUST_API uint64_t crust_gpuGenGetProcessedCount(int worldId)
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+  return g_gpuService ? g_gpuService->getTotalRequestsProcessed(worldId) : 0;
+}
+
+CRUST_API uint64_t crust_gpuGenGetSectionsGenerated(int worldId)
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+  return g_gpuService ? g_gpuService->getTotalSectionsGenerated(worldId) : 0;
+}
+
+// ============================================================================
+// Job 提交 API
+// ============================================================================
+
+CRUST_API int crust_schedulerSubmitJob(void (*taskFn)(void *userData), void *userData)
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+  if (!g_scheduler || !g_scheduler->isRunning())
+    return 0;
+
+  g_scheduler->submitJob([taskFn, userData]()
+                         {
+        if (taskFn) taskFn(userData); });
+  return 1;
+}

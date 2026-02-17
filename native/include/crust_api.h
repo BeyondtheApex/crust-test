@@ -115,38 +115,8 @@ extern "C"
   CRUST_API int crust_isIpcServiceRunning();
 
   // ============================================================================
-  // VE 请求队列 (GPU 地形生成)
+  // DensityIR 初始化
   // ============================================================================
-
-  /**
-   * 获取 VE 队列共享内存地址
-   * Java 使用此地址通过 FFM 直接读写队列
-   * @param worldId 世界 ID
-   * @return 队列内存地址，失败返回 0
-   */
-  CRUST_API uint64_t crust_getVEQueueAddress(int worldId);
-
-  /**
-   * 获取 VE 队列共享内存大小
-   * @param worldId 世界 ID
-   * @return 队列大小（字节），失败返回 0
-   */
-  CRUST_API uint64_t crust_getVEQueueSize(int worldId);
-
-  /**
-   * 启动 VE 后台处理线程
-   * 在 Java 设置好 DensityIR 后调用
-   * @param worldId 世界 ID
-   * @return 1 成功，0 失败
-   */
-  CRUST_API int crust_startVEProcessing(int worldId);
-
-  /**
-   * 停止 VE 后台处理线程
-   * @param worldId 世界 ID
-   * @return 1 成功，0 失败
-   */
-  CRUST_API int crust_stopVEProcessing(int worldId);
 
   /**
    * 初始化 GPU 密度函数 IR
@@ -282,90 +252,6 @@ extern "C"
    */
   CRUST_API int crust_setBiomeSearchTree(int worldId, const uint8_t *data,
                                          size_t size, uint32_t count);
-
-// ============================================================================
-// VE 完成批次追踪 (Timeline Semaphore 模式)
-// ============================================================================
-
-/**
- * VE 轻量化结果标志位
- */
-#define CRUST_VE_FLAG_VALID 0x01       // 数据有效
-#define CRUST_VE_FLAG_DEEP_DARK 0x02   // Deep Dark 区域
-#define CRUST_VE_FLAG_HAS_SURFACE 0x04 // 有表面（非全空/全实心）
-
-  /**
-   * VE 完成结果结构 (轻量化版本)
-   *
-   * 用于批量返回已完成的 VE 计算结果。
-   * Java 端通过 FFM 直接读取此结构。
-   *
-   * 大小: 24 bytes (包含坐标)
-   */
-  typedef struct
-  {
-    int32_t chunkX;         // [0x00] Chunk X 坐标
-    int32_t chunkZ;         // [0x04] Chunk Z 坐标
-    int16_t surfaceY;       // [0x08] 精确表面 Y 坐标 (方块粒度)
-    int8_t surfaceSectionY; // [0x0A] 表面 Section Y (surfaceY / 16)
-    uint8_t flags;          // [0x0B] 标志位 (VE_FLAG_*)
-    float erosion;          // [0x0C] Erosion 噪声值 (2D)
-    float depth;            // [0x10] Depth 噪声值 (2D)
-    uint32_t reserved;      // [0x14] 保留对齐
-  } CrustVEResult;
-
-  /**
-   * 获取当前 VE Timeline 值
-   *
-   * Timeline 值单调递增，每个 VE 批次提交后递增。
-   * Java 可以通过比较 lastProcessedValue < currentValue 判断是否有新完成。
-   *
-   * @param worldId 世界 ID
-   * @return 当前 Timeline 值
-   */
-  CRUST_API uint64_t crust_getVETimelineValue(int worldId);
-
-  /**
-   * 获取已完成的 VE 结果数量
-   *
-   * 返回自上次 drainVEResults 调用后新完成的结果数量。
-   *
-   * @param worldId 世界 ID
-   * @return 待处理的完成结果数量
-   */
-  CRUST_API uint32_t crust_getVECompletedCount(int worldId);
-
-  /**
-   * 批量获取已完成的 VE 结果
-   *
-   * 将已完成的结果拷贝到输出缓冲区，并从内部队列移除。
-   * 如果 outBuffer 为 NULL，则只返回可用数量（不移除）。
-   *
-   * @param worldId 世界 ID
-   * @param outBuffer 输出缓冲区 (CrustVEResult 数组)
-   * @param maxCount 缓冲区最大容量
-   * @return 实际返回的结果数量
-   */
-  CRUST_API uint32_t crust_drainVEResults(int worldId, CrustVEResult *outBuffer, uint32_t maxCount);
-
-  /**
-   * 获取 VE 结果缓冲区的共享内存地址
-   *
-   * Java 可直接通过此地址读取完成的 VE 结果，实现零拷贝。
-   * 返回的地址指向 CrustVEResult 数组。
-   *
-   * @param worldId 世界 ID
-   * @return 结果缓冲区地址，失败返回 0
-   */
-  CRUST_API uint64_t crust_getVEResultBufferAddress(int worldId);
-
-  /**
-   * 获取 VE 结果缓冲区容量
-   *
-   * @param worldId 世界 ID
-   * @return 缓冲区可容纳的 CrustVEResult 数量
-   */
-  CRUST_API uint32_t crust_getVEResultBufferCapacity(int worldId);
 
   // ============================================================================
   // 方块操作 (已弃用 - 使用 Direct API)
@@ -2991,6 +2877,57 @@ extern "C"
    * @return 清理的进程数
    */
   CRUST_API int crust_cleanupDeadProcesses(void *handle, int timeoutMs);
+
+  // ============================================================================
+  // ServiceScheduler — 調度器 API
+  // ============================================================================
+
+  /** 啟動 ServiceScheduler，workerCount=0 表示自動偵測 CPU 核心數 */
+  CRUST_API int crust_schedulerStart(int workerCount);
+
+  /** 停止 ServiceScheduler 並銷毀所有服務 */
+  CRUST_API void crust_schedulerStop();
+
+  /** 調度器是否正在運行 */
+  CRUST_API int crust_schedulerIsRunning();
+
+  /** 取得 worker 線程數 */
+  CRUST_API uint32_t crust_schedulerGetWorkerCount();
+
+  /** 取得已註冊的服務數 */
+  CRUST_API uint32_t crust_schedulerGetServiceCount();
+
+  /** 取得特定 worker 的 CPU 使用率 [0.0, 1.0] */
+  CRUST_API float crust_schedulerGetWorkerUtilization(uint32_t workerIndex);
+
+  /** 提交一次性任務到共享工作池 */
+  CRUST_API int crust_schedulerSubmitJob(void (*taskFn)(void *userData), void *userData);
+
+  // ============================================================================
+  // GPU Generation Service — GPU 世界生成 API
+  // ============================================================================
+
+  /**
+   * 為指定世界創建 GPU 生成服務
+   * @param worldId       世界 ID
+   * @param ringCapacity  環形緩衝區容量（0 = 預設 512）
+   * @param maxBatchSize  每次 tick 最大批次大小（0 = 預設 32）
+   * @return 1=成功, 0=失敗
+   */
+  CRUST_API int crust_gpuGenServiceCreate(int worldId, uint32_t ringCapacity,
+                                          uint32_t maxBatchSize);
+
+  /** 取得 GPU 生成環形緩衝區的記憶體地址 (供 Java FFM 使用) */
+  CRUST_API uint64_t crust_gpuGenRingAddress(int worldId);
+
+  /** 取得 GPU 生成環形緩衝區的總大小 (bytes) */
+  CRUST_API uint64_t crust_gpuGenRingSize(int worldId);
+
+  /** 取得已處理的請求數量 */
+  CRUST_API uint64_t crust_gpuGenGetProcessedCount(int worldId);
+
+  /** 取得已生成的 section 數量 */
+  CRUST_API uint64_t crust_gpuGenGetSectionsGenerated(int worldId);
 
 #ifdef __cplusplus
 }

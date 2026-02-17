@@ -44,8 +44,6 @@ namespace crust
   class SectionTickDataPool;
   class EntityRegistry;
   class BlockEntityRegistry;
-  class VERequestQueue; // VE 请求队列
-  struct VERequest;     // VE 请求结构
 
   namespace generator
   {
@@ -71,7 +69,6 @@ namespace crust
 
 } // namespace crust
 
-// CrustVEResult 在 crust_api.h 中定义，需要 include
 #include "crust_api.h"
 
 namespace crust
@@ -221,31 +218,6 @@ namespace crust
     // GPU 相关
     // ========================================================================
 
-    /**
-     * 获取 VE 请求队列
-     * 用于 Java 直接写入 VE 请求
-     */
-    VERequestQueue &getVERequestQueue();
-    const VERequestQueue &getVERequestQueue() const;
-
-    /**
-     * 获取 VE 队列共享内存地址
-     * Java 通过 FFM 直接写入此地址
-     */
-    void *getVEQueueMemory();
-    size_t getVEQueueMemorySize() const;
-
-    /**
-     * 启动 VE 后台处理线程
-     * 在 Java 设置 DensityIR 后调用
-     */
-    void startVEProcessing();
-
-    /**
-     * 停止 VE 后台处理线程
-     */
-    void stopVEProcessing();
-
     // ========================================================================
     // DensityIR 管理
     // ========================================================================
@@ -368,40 +340,6 @@ namespace crust
     bool setBiomeSearchTree(const uint8_t *data, size_t size, uint32_t count);
 
     // ========================================================================
-    // VE 完成结果追踪 (Timeline Semaphore 模式)
-    // ========================================================================
-
-    /**
-     * 获取当前 VE Timeline 值
-     * 每个批次完成后递增
-     */
-    uint64_t getVETimelineValue() const;
-
-    /**
-     * 获取已完成的 VE 结果数量
-     */
-    uint32_t getVECompletedCount() const;
-
-    /**
-     * 批量获取已完成的 VE 结果
-     * @param outBuffer 输出缓冲区
-     * @param maxCount 最大数量
-     * @return 实际返回的数量
-     */
-    uint32_t drainVEResults(::CrustVEResult *outBuffer, uint32_t maxCount);
-
-    /**
-     * 获取 VE 结果缓冲区地址
-     * Java 可直接读取实现零拷贝
-     */
-    void *getVEResultBuffer();
-
-    /**
-     * 获取 VE 结果缓冲区容量
-     */
-    uint32_t getVEResultBufferCapacity() const;
-
-    // ========================================================================
     // 生命周期
     // ========================================================================
 
@@ -459,7 +397,6 @@ namespace crust
     std::unique_ptr<BlockEntityRegistry> blockEntityRegistry_;
 
     // GPU 相关
-    std::unique_ptr<VERequestQueue> veRequestQueue_;
     std::unique_ptr<gpu::SectionBatchQueue> sectionBatchQueue_; // 新设计
     std::unique_ptr<gpu::WorldGenerator> worldGenerator_;       // 统一世界生成器
     std::unique_ptr<generator::DensityIR> densityIR_;
@@ -519,19 +456,9 @@ namespace crust
     std::atomic<uint32_t> sectionRingWriteIndex_{0};
     std::atomic<uint32_t> sectionRingReadIndex_{0};
 
-    // VE 完成结果追踪 (Timeline Semaphore 模式)
-    static constexpr uint32_t VE_RESULT_BUFFER_CAPACITY = 1024; // 结果缓冲区容量
-    std::vector<::CrustVEResult> veResultBuffer_;               // 结果缓冲区
-    std::atomic<uint64_t> veTimelineValue_{0};                  // VE Timeline 值
-    std::atomic<uint32_t> veResultReadIndex_{0};                // 读取索引
-    std::atomic<uint32_t> veResultWriteIndex_{0};               // 写入索引
-    mutable std::mutex veResultMutex_;                          // 保护结果队列
-
     // 私有方法
     std::string makeSharedMemoryName() const;
-    bool initWorldGenerator();                                // 初始化统一世界生成器
-    void processVEBatch(const std::vector<VERequest> &batch); // 处理 VE 批次
-    void pushVEResult(const ::CrustVEResult &result);         // 推入 VE 结果
+    bool initWorldGenerator(); // 初始化统一世界生成器
   };
 
 } // namespace crust

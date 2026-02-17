@@ -174,10 +174,32 @@ uint binarySearchTask(uint globalId) {
       }
 
       /**
+       * @brief 判斷一個數是否為 2 的冪
+       */
+      inline bool isPowerOfTwo(uint32_t n)
+      {
+        return n > 0 && (n & (n - 1)) == 0;
+      }
+
+      /**
+       * @brief 計算 log2 (僅對 2 的冪有效)
+       */
+      inline uint32_t log2PowerOfTwo(uint32_t n)
+      {
+        uint32_t result = 0;
+        while (n > 1)
+        {
+          n >>= 1;
+          result++;
+        }
+        return result;
+      }
+
+      /**
        * @brief 生成直接計算任務索引的 GLSL 代碼 (統一遮罩模式)
        *
-       * 當所有任務的工作量相同時，可以直接用除法計算任務索引，
-       * 複雜度 O(1)，無需二分查找。
+       * 當所有任務的工作量相同時，可以直接計算任務索引，O(1) 複雜度。
+       * 如果 pointsPerTask 是 2 的冪，使用位移運算代替除法。
        *
        * @param pointsPerTask 每個任務的點數 (必須 > 0)
        * @return GLSL 函數代碼字符串
@@ -186,7 +208,27 @@ uint binarySearchTask(uint globalId) {
       {
         std::ostringstream ss;
 
-        ss << R"GLSL(
+        if (isPowerOfTwo(pointsPerTask))
+        {
+          uint32_t shift = log2PowerOfTwo(pointsPerTask);
+
+          ss << "// ============================================================================\n";
+          ss << "// 直接計算任務索引 (統一遮罩模式 - 位移優化)\n";
+          ss << "// ============================================================================\n";
+          ss << "// pointsPerTask = " << pointsPerTask << " = 2^" << shift << "，使用右移代替除法\n";
+          ss << "// ============================================================================\n\n";
+
+          ss << "const uint POINTS_PER_TASK = " << pointsPerTask << "u;\n";
+          ss << "const uint POINTS_PER_TASK_SHIFT = " << shift << "u;\n";
+          ss << "const uint POINTS_PER_TASK_MASK = " << (pointsPerTask - 1) << "u;\n\n";
+
+          ss << "uint binarySearchTask(uint globalId) {\n";
+          ss << "    return globalId >> POINTS_PER_TASK_SHIFT;\n";
+          ss << "}\n\n";
+        }
+        else
+        {
+          ss << R"GLSL(
 // ============================================================================
 // 直接計算任務索引 (統一遮罩模式)
 // ============================================================================
@@ -195,13 +237,14 @@ uint binarySearchTask(uint globalId) {
 
 )GLSL";
 
-        ss << "const uint POINTS_PER_TASK = " << pointsPerTask << "u;\n\n";
+          ss << "const uint POINTS_PER_TASK = " << pointsPerTask << "u;\n\n";
 
-        ss << R"GLSL(uint binarySearchTask(uint globalId) {
+          ss << R"GLSL(uint binarySearchTask(uint globalId) {
     return globalId / POINTS_PER_TASK;
 }
 
 )GLSL";
+        }
 
         return ss.str();
       }
@@ -386,15 +429,30 @@ shared uint s_taskStartOffset;  // 當前任務的起始偏移量
         ss << "shared uint s_taskIdx;\n";
         ss << "shared uint s_taskStartOffset;\n\n";
 
-        ss << "const uint POINTS_PER_TASK = " << pointsPerTask << "u;\n\n";
+        if (isPowerOfTwo(pointsPerTask))
+        {
+          uint32_t shift = log2PowerOfTwo(pointsPerTask);
+          ss << "const uint POINTS_PER_TASK = " << pointsPerTask << "u;\n";
+          ss << "const uint POINTS_PER_TASK_SHIFT = " << shift << "u;\n";
+          ss << "const uint POINTS_PER_TASK_MASK = " << (pointsPerTask - 1) << "u;\n\n";
 
-        ss << R"GLSL(
+          ss << "// 統一遮罩模式: 位移計算任務索引 O(1)\n";
+          ss << "uint binarySearchTask(uint globalId) {\n";
+          ss << "    return globalId >> POINTS_PER_TASK_SHIFT;\n";
+          ss << "}\n\n";
+        }
+        else
+        {
+          ss << "const uint POINTS_PER_TASK = " << pointsPerTask << "u;\n\n";
+
+          ss << R"GLSL(
 // 統一遮罩模式: 直接計算任務索引 O(1)
 uint binarySearchTask(uint globalId) {
     return globalId / POINTS_PER_TASK;
 }
 
 )GLSL";
+        }
 
         return ss.str();
       }
@@ -412,6 +470,81 @@ uint binarySearchTask(uint globalId) {
           return getSharedMemoryUniformMaskGLSL(config.pointsPerTask);
         }
         return getSharedMemoryTaskSearchGLSL();
+      }
+
+      /**
+       * @brief 生成固定任務大小的 Group-Level 查找代碼 (用於 main 函數內)
+       *
+       * 當 pointsPerTask 為 2 的冪時，使用位移計算 taskIdx 和 localIdx，
+       * 完全避免二分查找和 prefixSum 訪問。
+       *
+       * @param pointsPerTask 每個任務的固定點數 (必須為 2 的冪)
+       * @param globalIdVar 全局 ID 變量名
+       * @return GLSL 代碼片段
+       */
+      inline std::string getFixedSizeGroupLevelSearchCodeGLSL(
+          uint32_t pointsPerTask,
+          const std::string &globalIdVar = "globalId")
+      {
+        std::ostringstream ss;
+
+        if (isPowerOfTwo(pointsPerTask))
+        {
+          uint32_t shift = log2PowerOfTwo(pointsPerTask);
+
+          ss << "    // === 固定任務大小查找 (位移優化) ===\n";
+          ss << "    // pointsPerTask = " << pointsPerTask << " = 2^" << shift << "\n";
+          ss << "    uint taskIdx = " << globalIdVar << " >> " << shift << "u;\n";
+          ss << "    uint taskStartOffset = taskIdx << " << shift << "u;\n\n";
+        }
+        else
+        {
+          ss << "    // === 固定任務大小查找 (除法) ===\n";
+          ss << "    uint taskIdx = " << globalIdVar << " / " << pointsPerTask << "u;\n";
+          ss << "    uint taskStartOffset = taskIdx * " << pointsPerTask << "u;\n\n";
+        }
+
+        return ss.str();
+      }
+
+      /**
+       * @brief 生成固定任務大小的常量和輔助代碼
+       *
+       * 針對 Phase 1.5/2/3 等固定大小任務的優化版本。
+       * 不需要 PrefixSum 二分查找，不需要 Shared Memory。
+       * 只生成 POINTS_PER_TASK 等常量，配合
+       * getFixedSizeGroupLevelSearchCodeGLSL() 在 main 中使用。
+       *
+       * @param pointsPerTask 每個任務的固定點數
+       * @return GLSL 代碼
+       */
+      inline std::string getSharedMemoryFixedTaskSearchGLSL(uint32_t pointsPerTask)
+      {
+        std::ostringstream ss;
+
+        if (isPowerOfTwo(pointsPerTask))
+        {
+          uint32_t shift = log2PowerOfTwo(pointsPerTask);
+
+          ss << "// ============================================================================\n";
+          ss << "// 固定任務大小常量 (位移優化, pointsPerTask = " << pointsPerTask << " = 2^" << shift << ")\n";
+          ss << "// 不需要 PrefixSum 陣列或二分查找\n";
+          ss << "// ============================================================================\n\n";
+
+          ss << "const uint POINTS_PER_TASK = " << pointsPerTask << "u;\n";
+          ss << "const uint POINTS_PER_TASK_SHIFT = " << shift << "u;\n";
+          ss << "const uint POINTS_PER_TASK_MASK = " << (pointsPerTask - 1) << "u;\n\n";
+        }
+        else
+        {
+          ss << "// ============================================================================\n";
+          ss << "// 固定任務大小常量 (pointsPerTask = " << pointsPerTask << ")\n";
+          ss << "// ============================================================================\n\n";
+
+          ss << "const uint POINTS_PER_TASK = " << pointsPerTask << "u;\n\n";
+        }
+
+        return ss.str();
       }
 
     } // namespace glsl

@@ -26,6 +26,9 @@
 
 namespace crust
 {
+  // 前向聲明 (memory/SectionData.h)
+  struct SectionHeader;
+
   namespace gpu
   {
 
@@ -128,7 +131,13 @@ namespace crust
       // ========================================================================
 
       /// Region Pool 容量 (每個 slot = 4×4 chunks 的 Cache2D 數據)
+      /// 最低要求: maxChunksPerCall * MAX_REGIONS_PER_SECTION (6)
+      /// 在 initialize() 中會自動 clamp 到此下限
       uint32_t regionPoolCapacity = 256;
+
+      /// 每次 executeSections() 調用的最大 chunk 數量
+      /// 用於計算 regionPoolCapacity 的下限
+      uint32_t maxChunksPerCall = 64;
 
       /// VE 批處理大小 (每批處理的 Region 數量)
       uint32_t veBatchSize = 16;
@@ -358,8 +367,9 @@ namespace crust
         int32_t chunkX;
         int32_t chunkZ;
         int32_t sectionY;
-        uint16_t *outputBlocks; // 4096 方塊輸出
-        uint16_t *outputBiomes; // 64 生態群系輸出 (可選)
+        uint16_t *outputBlocks;      // 4096 方塊輸出 (直寫 SectionData.blocks)
+        uint16_t *outputBiomes;      // 64 生態群系 raw ID 輸出 (legacy, 可選)
+        SectionHeader *outputHeader; // Biome palette/indices 直寫目標 (可選)
       };
 
       /**

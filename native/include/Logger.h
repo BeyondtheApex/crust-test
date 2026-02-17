@@ -254,20 +254,40 @@ namespace crust
   };
 
   // ============================================================================
-  // 便捷宏定义
+  // 便捷宏定义 (支援 CRUST_MIN_LOG_LEVEL 編譯期消除)
   // ============================================================================
 
+#ifndef CRUST_MIN_LOG_LEVEL
+#define CRUST_MIN_LOG_LEVEL 0
+#endif
+
+#if CRUST_MIN_LOG_LEVEL <= 0
 #define LOG_DEBUG(category, ...) \
   crust::Logger::instance().log(crust::LogLevel::LOG_DEBUG, category, __VA_ARGS__)
+#else
+#define LOG_DEBUG(category, ...) ((void)0)
+#endif
 
+#if CRUST_MIN_LOG_LEVEL <= 1
 #define LOG_INFO(category, ...) \
   crust::Logger::instance().log(crust::LogLevel::LOG_INFO, category, __VA_ARGS__)
+#else
+#define LOG_INFO(category, ...) ((void)0)
+#endif
 
+#if CRUST_MIN_LOG_LEVEL <= 2
 #define LOG_WARN(category, ...) \
   crust::Logger::instance().log(crust::LogLevel::LOG_WARN, category, __VA_ARGS__)
+#else
+#define LOG_WARN(category, ...) ((void)0)
+#endif
 
+#if CRUST_MIN_LOG_LEVEL <= 3
 #define LOG_ERROR(category, ...) \
   crust::Logger::instance().log(crust::LogLevel::LOG_ERROR, category, __VA_ARGS__)
+#else
+#define LOG_ERROR(category, ...) ((void)0)
+#endif
 
 } // namespace crust
 

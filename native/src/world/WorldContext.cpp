@@ -17,7 +17,6 @@
 #include "world/ChunkColumn.h"
 #include "entity/EntityRegistry.h"
 #include "entity/BlockEntityRegistry.h"
-#include "gpu/VERequestQueue.h"
 #include "gpu/SectionBatchQueue.h"
 #include "gpu/WorldGenerator.h"
 #include "gpu/VerticalExistenceMap.h"
@@ -166,12 +165,7 @@ namespace crust
     blockEntityRegistry_ = std::make_unique<BlockEntityRegistry>();
     LOG_INFO(LOG_CAT, "BlockEntityRegistry created for world %d", worldId_);
 
-    // 13. 创建 VE 请求队列 (GPU 地形生成)
-    veRequestQueue_ = std::make_unique<VERequestQueue>(worldId_);
-    LOG_INFO(LOG_CAT, "VERequestQueue created for world %d (size: %zu bytes)",
-             worldId_, veRequestQueue_->getSharedMemorySize());
-
-    // 14. 向进程注册表注册世界
+    // 13. 向进程注册表注册世界
     {
       std::string shmName = makeSharedMemoryName();
       GlobalPools::getInstance().registerWorld(worldId_, worldName_.c_str(), shmName.c_str());
@@ -196,13 +190,6 @@ namespace crust
     LOG_INFO(LOG_CAT, "World %d unregistered from ProcessRegistry", worldId_);
 
     // 按照依赖顺序逆序销毁
-    // 先停止 VE 队列后台线程
-    if (veRequestQueue_)
-    {
-      veRequestQueue_->stopProcessingThread();
-      veRequestQueue_.reset();
-    }
-
     blockEntityRegistry_.reset();
     entityRegistry_.reset();
     tickDataPool_.reset();
@@ -348,278 +335,9 @@ namespace crust
   // GPU 相关
   // ============================================================================
 
-  VERequestQueue &WorldContext::getVERequestQueue()
-  {
-    return *veRequestQueue_;
-  }
-
-  const VERequestQueue &WorldContext::getVERequestQueue() const
-  {
-    return *veRequestQueue_;
-  }
-
-  void *WorldContext::getVEQueueMemory()
-  {
-    return veRequestQueue_ ? veRequestQueue_->getSharedMemory() : nullptr;
-  }
-
-  size_t WorldContext::getVEQueueMemorySize() const
-  {
-    return veRequestQueue_ ? veRequestQueue_->getSharedMemorySize() : 0;
-  }
-
-  void WorldContext::startVEProcessing()
-  {
-    if (!veRequestQueue_)
-    {
-      LOG_WARN(LOG_CAT, "Cannot start VE processing: queue not created");
-      return;
-    }
-
-    // 启动 VE 后台处理线程
-    veRequestQueue_->startProcessingThread([this](const std::vector<VERequest> &batch)
-                                           { processVEBatch(batch); });
-
-    LOG_INFO(LOG_CAT, "VE processing started for world %d", worldId_);
-  }
-
-  void WorldContext::processVEBatch(const std::vector<VERequest> &batch)
-  {
-    // 如果世界生成器可用，使用 GPU Region 路径
-    if (worldGenerator_ && worldGenerator_->isInitialized())
-    {
-      // 获取 GpuRegionCache2DPool (使用新的 Region 模式)
-      gpu::GpuRegionCache2DPool *regionPool = worldGenerator_->getRegionPool();
-
-      if (!regionPool || !regionPool->isInitialized())
-      {
-        LOG_WARN(LOG_CAT, "Region Cache2D Pool not initialized, falling back to CPU");
-        goto cpu_fallback;
-      }
-
-      // 1. 将 Chunk 请求按 Region 分组
-      //    Region = 3×3 Chunks, regionX = floorDiv(chunkX, 3)
-      std::unordered_map<int64_t, std::vector<size_t>> regionGroups; // regionKey -> batch indices
-
-      for (size_t i = 0; i < batch.size(); i++)
-      {
-        const auto &req = batch[i];
-        if (req.columnPtr == 0)
-          continue;
-
-        gpu::RegionPos regionPos = gpu::RegionPos::fromChunk(req.chunkX, req.chunkZ);
-        int64_t regionKey = (int64_t(regionPos.x) << 32) | (int64_t(regionPos.z) & 0xFFFFFFFF);
-        regionGroups[regionKey].push_back(i);
-      }
-
-      // 2. 为每个 Region 分配 slot 并构建 VE 请求
-      //    同时分配输出缓冲区
-      std::vector<gpu::VerticalExistenceRequest> veRequests;
-      std::vector<std::array<gpu::VerticalExistenceData, gpu::VE_CHUNKS_PER_REGION>> outputStorage;
-
-      for (const auto &[regionKey, indices] : regionGroups)
-      {
-        gpu::RegionPos regionPos;
-        regionPos.x = int(regionKey >> 32);
-        regionPos.z = int(regionKey & 0xFFFFFFFF);
-
-        // 检查此 Region 是否已在 Pool 中
-        if (regionPool->hasSlot(regionPos))
-        {
-          // Region 已计算，跳过
-          continue;
-        }
-
-        // 为此 Region 分配新 slot
-        uint32_t slotIdx = regionPool->allocateSlot(regionPos);
-        if (slotIdx == gpu::REGION_INVALID_SLOT)
-        {
-          LOG_WARN(LOG_CAT, "Failed to allocate region slot for (%d, %d)", regionPos.x, regionPos.z);
-          continue;
-        }
-
-        // 分配输出存储
-        outputStorage.emplace_back();
-        auto &outputs = outputStorage.back();
-
-        // 创建 Region 请求
-        gpu::VerticalExistenceRequest veReq = gpu::VerticalExistenceRequest::fromChunk(
-            regionPos.baseChunkX(), // 基准 Chunk X
-            regionPos.baseChunkZ(), // 基准 Chunk Z
-            static_cast<int32_t>(slotIdx));
-
-        // 为 Region 内所有 Chunk 设置输出指针
-        for (int localZ = 0; localZ < gpu::VE_REGION_SIZE; localZ++)
-        {
-          for (int localX = 0; localX < gpu::VE_REGION_SIZE; localX++)
-          {
-            int localIdx = localZ * gpu::VE_REGION_SIZE + localX;
-            veReq.outputs[localIdx] = &outputs[localIdx];
-          }
-        }
-
-        veRequests.push_back(veReq);
-      }
-
-      // 3. 执行 VE 计算
-      if (!veRequests.empty())
-      {
-        auto *veExecutor = worldGenerator_->getVEExecutor();
-        if (!veExecutor)
-        {
-          LOG_WARN(LOG_CAT, "VE Executor not available, falling back to CPU");
-          goto cpu_fallback;
-        }
-        auto result = veExecutor->executeClassify(veRequests.data(), veRequests.size());
-        if (result != gpu::GpuResult::Success)
-        {
-          LOG_WARN(LOG_CAT, "GPU VE Region execution failed: %d, falling back to CPU",
-                   static_cast<int>(result));
-          goto cpu_fallback;
-        }
-      }
-
-      // 4. 处理每个完成的请求，从输出存储中读取结果
-      for (size_t reqIdx = 0; reqIdx < veRequests.size(); reqIdx++)
-      {
-        const auto &veReq = veRequests[reqIdx];
-        const auto &outputs = outputStorage[reqIdx];
-
-        int baseChunkX = veReq.baseChunkX();
-        int baseChunkZ = veReq.baseChunkZ();
-
-        // 找到此 Region 内所有 batch 请求并设置结果
-        gpu::RegionPos regionPos = gpu::RegionPos::fromChunk(baseChunkX, baseChunkZ);
-        int64_t regionKey = (int64_t(regionPos.x) << 32) | (int64_t(regionPos.z) & 0xFFFFFFFF);
-
-        auto it = regionGroups.find(regionKey);
-        if (it == regionGroups.end())
-          continue;
-
-        for (size_t batchIdx : it->second)
-        {
-          const auto &req = batch[batchIdx];
-          auto *column = reinterpret_cast<ChunkColumn *>(req.columnPtr);
-
-          int localX = gpu::floorMod(req.chunkX, gpu::REGION_SIZE);
-          int localZ = gpu::floorMod(req.chunkZ, gpu::REGION_SIZE);
-          int localIdx = localZ * gpu::REGION_SIZE + localX;
-
-          const auto &veData = outputs[localIdx];
-
-          // 设置轻量化 VE 结果 (使用 Region slot)
-          gpu::LightweightVEResult lightResult = veData.lightweightResult;
-          lightResult.cache2dSlot = veReq.regionSlot;
-          column->setVEResult(lightResult);
-
-          // 复制 cache2dGrid 到 ChunkColumn (作为备份)
-          column->setCache2DGrid(veData.cache2dGrid);
-
-          // 推送结果到 FFI 队列
-          ::CrustVEResult crustResult;
-          crustResult.chunkX = req.chunkX;
-          crustResult.chunkZ = req.chunkZ;
-          crustResult.surfaceY = lightResult.surfaceY;
-          crustResult.surfaceSectionY = lightResult.surfaceSectionY;
-          crustResult.flags = lightResult.flags;
-          crustResult.erosion = veData.cache2dGrid.get(gpu::Cache2DGrid::EROSION, 2, 2);
-          crustResult.depth = 0.0f; // depth 是 3D 函数，无法在 2D VE 阶段缓存
-          crustResult.reserved = 0;
-
-          pushVEResult(crustResult);
-        }
-      }
-
-      // 对于已在 Pool 中的 Region，直接使用缓存数据
-      for (const auto &[regionKey, indices] : regionGroups)
-      {
-        gpu::RegionPos regionPos;
-        regionPos.x = int(regionKey >> 32);
-        regionPos.z = int(regionKey & 0xFFFFFFFF);
-
-        uint32_t regionSlot = regionPool->getSlot(regionPos);
-        if (regionSlot == gpu::REGION_INVALID_SLOT)
-          continue; // 刚刚处理过的 Region
-
-        for (size_t batchIdx : indices)
-        {
-          const auto &req = batch[batchIdx];
-          auto *column = reinterpret_cast<ChunkColumn *>(req.columnPtr);
-
-          // 从已有缓存读取或使用默认值
-          gpu::LightweightVEResult lightResult;
-          lightResult.surfaceY = 64;
-          lightResult.surfaceSectionY = 4;
-          lightResult.cache2dSlot = static_cast<int32_t>(regionSlot);
-          lightResult.flags = gpu::LightweightVEResult::VE_FLAG_VALID | gpu::LightweightVEResult::VE_FLAG_HAS_SURFACE;
-
-          column->setVEResult(lightResult);
-
-          ::CrustVEResult crustResult;
-          crustResult.chunkX = req.chunkX;
-          crustResult.chunkZ = req.chunkZ;
-          crustResult.surfaceY = lightResult.surfaceY;
-          crustResult.surfaceSectionY = lightResult.surfaceSectionY;
-          crustResult.flags = lightResult.flags;
-          crustResult.erosion = 0.0f;
-          crustResult.depth = 0.0f;
-          crustResult.reserved = 0;
-
-          pushVEResult(crustResult);
-        }
-      }
-
-      veTimelineValue_.fetch_add(1, std::memory_order_release);
-      LOG_DEBUG(LOG_CAT, "VE batch processed (GPU Region): %zu requests, %zu regions, timeline=%llu",
-                batch.size(), veRequests.size(), veTimelineValue_.load(std::memory_order_relaxed));
-      return;
-    }
-
-  cpu_fallback:
-    // CPU 回退路径：使用保守估计创建 VE 结果
-    // TODO: 实现 CPU 密度函数计算
-    for (const auto &req : batch)
-    {
-      if (req.columnPtr != 0)
-      {
-        auto *column = reinterpret_cast<ChunkColumn *>(req.columnPtr);
-
-        // CPU 回退：创建保守估计的 VE 结果
-        gpu::LightweightVEResult lightResult;
-        lightResult.surfaceY = 64;       // 保守估计：地表附近
-        lightResult.surfaceSectionY = 4; // 64 / 16 = 4
-        lightResult.cache2dSlot = -1;    // 无 GPU 缓存
-        lightResult.flags = gpu::LightweightVEResult::VE_FLAG_VALID | gpu::LightweightVEResult::VE_FLAG_HAS_SURFACE;
-
-        column->setVEResult(lightResult);
-
-        // 推送结果到 FFI 队列 (轻量化结构)
-        ::CrustVEResult crustResult;
-        crustResult.chunkX = req.chunkX;
-        crustResult.chunkZ = req.chunkZ;
-        crustResult.surfaceY = lightResult.surfaceY;
-        crustResult.surfaceSectionY = lightResult.surfaceSectionY;
-        crustResult.flags = lightResult.flags;
-        crustResult.erosion = 0.0f; // CPU 回退默认值
-        crustResult.depth = 0.0f;   // CPU 回退默认值
-        crustResult.reserved = 0;
-
-        pushVEResult(crustResult);
-      }
-    }
-
-    veTimelineValue_.fetch_add(1, std::memory_order_release);
-    LOG_DEBUG(LOG_CAT, "VE batch processed (CPU fallback): %zu requests", batch.size());
-  }
-
-  void WorldContext::stopVEProcessing()
-  {
-    if (veRequestQueue_)
-    {
-      veRequestQueue_->stopProcessingThread();
-      LOG_INFO(LOG_CAT, "VE processing stopped for world %d", worldId_);
-    }
-  }
+  // ============================================================================
+  // DensityIR 管理
+  // ============================================================================
 
   // ============================================================================
   // DensityIR 管理
@@ -704,7 +422,8 @@ namespace crust
       config.noiseSizeHorizontal = 1;
       config.noiseSizeVertical = 2;
       config.biomeSampleStep = 4;
-      config.regionPoolCapacity = 256;
+      config.maxChunksPerCall = 32;                            // GpuGenerationService 預設 maxBatchSize
+      config.regionPoolCapacity = config.maxChunksPerCall * 6; // 最壞情況: 每 chunk 依賴 6 個 region
       config.veBatchSize = 16;
       config.sectionBatchSize = 64;
 
@@ -1093,86 +812,6 @@ namespace crust
     pid_t pid = getpid();
     return "/crust_world_" + std::to_string(worldId_) + "_" + std::to_string(pid) + "_memory";
 #endif
-  }
-
-  // ============================================================================
-  // VE 完成结果追踪 (Timeline Semaphore 模式)
-  // ============================================================================
-
-  uint64_t WorldContext::getVETimelineValue() const
-  {
-    return veTimelineValue_.load(std::memory_order_acquire);
-  }
-
-  uint32_t WorldContext::getVECompletedCount() const
-  {
-    uint32_t write = veResultWriteIndex_.load(std::memory_order_acquire);
-    uint32_t read = veResultReadIndex_.load(std::memory_order_relaxed);
-    return write - read; // 允许回绕
-  }
-
-  uint32_t WorldContext::drainVEResults(::CrustVEResult *outBuffer, uint32_t maxCount)
-  {
-    if (!outBuffer || maxCount == 0)
-    {
-      return getVECompletedCount();
-    }
-
-    std::lock_guard<std::mutex> lock(veResultMutex_);
-
-    uint32_t count = 0;
-    uint32_t write = veResultWriteIndex_.load(std::memory_order_relaxed);
-    uint32_t read = veResultReadIndex_.load(std::memory_order_relaxed);
-
-    while (read != write && count < maxCount)
-    {
-      uint32_t idx = read % VE_RESULT_BUFFER_CAPACITY;
-      outBuffer[count++] = veResultBuffer_[idx];
-      read++;
-    }
-
-    veResultReadIndex_.store(read, std::memory_order_release);
-    return count;
-  }
-
-  void *WorldContext::getVEResultBuffer()
-  {
-    if (veResultBuffer_.empty())
-    {
-      veResultBuffer_.resize(VE_RESULT_BUFFER_CAPACITY);
-    }
-    return veResultBuffer_.data();
-  }
-
-  uint32_t WorldContext::getVEResultBufferCapacity() const
-  {
-    return VE_RESULT_BUFFER_CAPACITY;
-  }
-
-  void WorldContext::pushVEResult(const ::CrustVEResult &result)
-  {
-    std::lock_guard<std::mutex> lock(veResultMutex_);
-
-    // 确保缓冲区已初始化
-    if (veResultBuffer_.empty())
-    {
-      veResultBuffer_.resize(VE_RESULT_BUFFER_CAPACITY);
-    }
-
-    uint32_t write = veResultWriteIndex_.load(std::memory_order_relaxed);
-    uint32_t read = veResultReadIndex_.load(std::memory_order_relaxed);
-
-    // 检查是否已满 (保留一个槽位)
-    if (write - read >= VE_RESULT_BUFFER_CAPACITY - 1)
-    {
-      LOG_WARN(LOG_CAT, "VE result buffer full, dropping result for chunk (%d, %d)",
-               result.chunkX, result.chunkZ);
-      return;
-    }
-
-    uint32_t idx = write % VE_RESULT_BUFFER_CAPACITY;
-    veResultBuffer_[idx] = result;
-    veResultWriteIndex_.store(write + 1, std::memory_order_release);
   }
 
 } // namespace crust

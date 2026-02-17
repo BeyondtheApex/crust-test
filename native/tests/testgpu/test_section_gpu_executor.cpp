@@ -3782,7 +3782,6 @@ namespace crust
                       testLog->log("[DEBUG] Aquifer Grid readback: no data (Phase 2.5 may be disabled or no points)");
                     }
                   }
-#endif // CRUST_GPU_DEBUG_READBACK
 
                   // [NOTE] Phase 1 Debug SSBO readback 已移除 (binding 5 已刪除)
                   // Aquifer/OreVein SSBO debug readback 已移除
@@ -3906,6 +3905,7 @@ namespace crust
                 {
                   testLog->logf("[DEBUG] Failed to readback density results: %d", static_cast<int>(readResult));
                 }
+#endif // CRUST_GPU_DEBUG_READBACK
               }
 
               // 统计非空气方块 + 輸出區塊結果 (benchmark 模式)

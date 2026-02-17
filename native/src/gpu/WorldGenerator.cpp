@@ -6,6 +6,7 @@
 #include "gpu/WorldGenerator.h"
 #include "gpu/SectionSchedulingHelper.h"
 #include "gpu/SectionBatchQueue.h"
+#include "memory/SectionData.h"
 #include "Logger.h"
 #include <unordered_map>
 #include <unordered_set>
@@ -261,6 +262,19 @@ namespace crust
     bool WorldGenerator::initRegionPool()
     {
       LOG_INFO(LOG_CAT, "[Step 3] Initializing Region Pool...");
+
+      // 確保 regionPoolCapacity 不小於最壞情況下限:
+      // maxChunksPerCall * MAX_REGIONS_PER_SECTION (每 chunk 最多依賴 6 個 region)
+      uint32_t minCapacity = m_config.maxChunksPerCall * MAX_REGIONS_PER_SECTION;
+      if (m_config.regionPoolCapacity < minCapacity)
+      {
+        LOG_WARN(LOG_CAT,
+                 "regionPoolCapacity (%u) < worst-case minimum (%u = %u chunks * %u regions). "
+                 "Clamping to %u to prevent LRU eviction of in-use regions.",
+                 m_config.regionPoolCapacity, minCapacity,
+                 m_config.maxChunksPerCall, MAX_REGIONS_PER_SECTION, minCapacity);
+        m_config.regionPoolCapacity = minCapacity;
+      }
 
       uint32_t customCache2dCount = m_cacheAnalyzer->getCustomCache2DCount();
       m_regionPool = std::make_unique<GpuRegionCache2DPool>();
@@ -557,6 +571,24 @@ namespace crust
       }
 
       // ========================================================================
+      // Step 2.5: Touch 所有已存在的 region，防止 Step 3 分配時 LRU 驅逐
+      // ========================================================================
+      for (int64_t rkey : allRegions)
+      {
+        if (missingRegions.count(rkey) == 0)
+        {
+          RegionPos rp;
+          rp.x = static_cast<int32_t>(rkey >> 32);
+          rp.z = static_cast<int32_t>(rkey & 0xFFFFFFFF);
+          uint32_t slot = m_regionPool->getSlot(rp);
+          if (slot != REGION_INVALID_SLOT)
+          {
+            m_regionPool->touchSlot(slot);
+          }
+        }
+      }
+
+      // ========================================================================
       // Step 3: 執行缺失的 VE 計算 (結果存儲在外層 map)
       // ========================================================================
       // 存儲 VE 輸出數據 (在外層定義，供 Step 4 使用)
@@ -630,13 +662,77 @@ namespace crust
       // ========================================================================
       // Step 4: 構建 ChunkColumnTaskGroup 並執行 Section
       // ========================================================================
-      constexpr size_t SECTION_OUTPUT_SIZE = 4096 * sizeof(uint16_t) + 64 * sizeof(uint16_t); // blocks + biomes
-      std::vector<uint8_t> outputBuffer(SECTION_OUTPUT_SIZE * m_config.sectionBatchSize, 0);
+      // 使用與 SectionGpuExecutor 相同的輸出佈局 (SectionOutputData = 12416B)
+      // 佈局: Header(128) + blocks[4096](8192) + block_light(2048) + sky_light(2048)
+      constexpr size_t BLOCK_READBACK_OFFSET = 128; // blocks 在 SectionOutputData 中的偏移
+      constexpr size_t BLOCK_READBACK_SIZE = 4096 * sizeof(uint16_t);
+      constexpr size_t SECTION_STRIDE = 12416; // sizeof(SectionOutputData)
+      // sectionBatchSize 是 section 數量上限 (e.g. 64)；每 chunk 有 24 sections
+      const size_t maxChunksPerBatch = std::max<size_t>(m_config.sectionBatchSize / 24, 1);
+      std::vector<uint8_t> outputBuffer(SECTION_STRIDE * m_config.sectionBatchSize, 0);
+
+      // Biome readback 輔助: 按 dispatch 順序收集 SectionRequest
+      // readbackBiomeResults 返回的順序與 dispatch 順序一致
+      auto readbackBiomesForBatch = [&](const std::vector<ChunkColumnTaskGroup> &batch)
+      {
+        // 計算此批次的 section 總數並收集 outputHeader 列表
+        std::vector<SectionHeader *> biomeTargets;
+        for (size_t i = 0; i < batch.size(); ++i)
+        {
+          const auto &grp = batch[i];
+          int64_t gkey = chunkKey(grp.chunkX, grp.chunkZ);
+          auto it = chunkMap.find(gkey);
+          if (it == chunkMap.end())
+            continue;
+          uint32_t readyMask = grp.getReadySectionMask();
+          for (int s = 0; s < 24; ++s)
+          {
+            if (readyMask & (1u << s))
+            {
+              const SectionRequest *req = it->second.sectionRequests[s];
+              biomeTargets.push_back(req && req->outputHeader ? req->outputHeader : nullptr);
+            }
+          }
+        }
+        if (biomeTargets.empty())
+          return;
+        size_t sectionCount = biomeTargets.size();
+
+        // 讀回 biome palette 格式
+        std::vector<uint16_t> palettes(sectionCount * BIOME_PALETTE_MAX_SIZE);
+        std::vector<uint8_t> indices(sectionCount * BIOME_SAMPLE_COUNT);
+        std::vector<uint16_t> paletteSizes(sectionCount);
+
+        GpuResult biomeResult = m_sectionExecutor->readbackBiomeResults(
+            sectionCount, palettes.data(), indices.data(), paletteSizes.data());
+
+        if (biomeResult != GpuResult::Success)
+        {
+          LOG_WARN(LOG_CAT, "Biome readback failed: %d", static_cast<int>(biomeResult));
+          return;
+        }
+
+        // 將 palette/indices 寫入每個 SectionHeader
+        for (size_t s = 0; s < sectionCount; ++s)
+        {
+          SectionHeader *hdr = biomeTargets[s];
+          if (!hdr)
+            continue;
+
+          std::memcpy(hdr->biome_indices, indices.data() + s * BIOME_SAMPLE_COUNT,
+                      BIOME_SAMPLE_COUNT);
+          std::memcpy(hdr->biome_palette, palettes.data() + s * BIOME_PALETTE_MAX_SIZE,
+                      BIOME_PALETTE_MAX_SIZE * sizeof(uint16_t));
+          hdr->biome_palette_size = paletteSizes[s];
+          hdr->dominant_biome_id = palettes[s * BIOME_PALETTE_MAX_SIZE]; // 第一個 palette entry
+        }
+      };
 
       std::vector<ChunkColumnTaskGroup> columnBatch;
       columnBatch.reserve(m_config.sectionBatchSize);
 
       size_t totalSectionsCompleted = 0;
+      size_t batchSectionCount = 0; // 累計當前批次的密集 section 索引
 
       for (auto &[key, col] : chunkMap)
       {
@@ -672,21 +768,22 @@ namespace crust
         }
         group.veData.cache2dSlot = static_cast<int32_t>(regionSlot);
 
-        // 設置每個 Section 任務
+        // 設置每個 Section 任務 (outputOffset 使用密集佈局，與 SectionGpuExecutor 一致)
         for (int s = 0; s < 24; ++s)
         {
           if (col.sectionMask & (1u << s))
           {
             group.sections[s].taskType = SectionTaskType::NORMAL;
             group.sections[s].outputOffset = static_cast<uint32_t>(
-                columnBatch.size() * 24 * SECTION_OUTPUT_SIZE + s * SECTION_OUTPUT_SIZE);
+                batchSectionCount * SECTION_STRIDE);
+            batchSectionCount++;
           }
         }
 
         columnBatch.push_back(group);
 
-        // 批次滿了或最後一個
-        if (columnBatch.size() >= m_config.sectionBatchSize)
+        // 批次滿了 (每批最多 maxChunksPerBatch 個 chunk)
+        if (columnBatch.size() >= maxChunksPerBatch)
         {
           // 執行批次
           GpuResult result = m_sectionExecutor->executeBatch(
@@ -695,34 +792,39 @@ namespace crust
 
           if (result == GpuResult::Success)
           {
-            // 複製輸出到用戶緩衝區
+            // 複製輸出到用戶緩衝區 (密集佈局，與 SectionGpuExecutor 寫入順序一致)
+            size_t readbackIdx = 0;
             for (size_t i = 0; i < columnBatch.size(); ++i)
             {
               const auto &grp = columnBatch[i];
               int64_t gkey = chunkKey(grp.chunkX, grp.chunkZ);
               auto it = chunkMap.find(gkey);
-              if (it == chunkMap.end())
-                continue;
 
+              uint32_t readyMask = grp.getReadySectionMask();
               for (int s = 0; s < 24; ++s)
               {
-                if (grp.sectionMask & (1u << s))
+                if (!(readyMask & (1u << s)))
+                  continue;
+
+                if (it != chunkMap.end())
                 {
                   const SectionRequest *req = it->second.sectionRequests[s];
                   if (req && req->outputBlocks)
                   {
-                    size_t offset = i * 24 * SECTION_OUTPUT_SIZE + s * SECTION_OUTPUT_SIZE;
-                    std::memcpy(req->outputBlocks, outputBuffer.data() + offset, 4096 * sizeof(uint16_t));
+                    // blocks 在 SectionOutputData 中偏移 128 bytes (Header 之後)
+                    size_t offset = readbackIdx * SECTION_STRIDE + BLOCK_READBACK_OFFSET;
+                    std::memcpy(req->outputBlocks, outputBuffer.data() + offset, BLOCK_READBACK_SIZE);
                     totalSectionsCompleted++;
                   }
-                  if (req && req->outputBiomes)
-                  {
-                    size_t offset = i * 24 * SECTION_OUTPUT_SIZE + s * SECTION_OUTPUT_SIZE + 4096 * sizeof(uint16_t);
-                    std::memcpy(req->outputBiomes, outputBuffer.data() + offset, 64 * sizeof(uint16_t));
-                  }
+                  // 注意: biome 數據由 SectionGpuExecutor 單獨讀回 (readbackBiomeResults)
+                  // 此處不從 outputBuffer 複製 biome (outputBuffer 中無 biome 數據)
                 }
+                readbackIdx++;
               }
             }
+
+            // Biome readback: 將 GPU 計算的 biome palette/indices 寫入 SectionHeader
+            readbackBiomesForBatch(columnBatch);
           }
           else
           {
@@ -730,6 +832,7 @@ namespace crust
           }
 
           columnBatch.clear();
+          batchSectionCount = 0;
         }
       }
 
@@ -742,33 +845,35 @@ namespace crust
 
         if (result == GpuResult::Success)
         {
+          size_t readbackIdx = 0;
           for (size_t i = 0; i < columnBatch.size(); ++i)
           {
             const auto &grp = columnBatch[i];
             int64_t gkey = chunkKey(grp.chunkX, grp.chunkZ);
             auto it = chunkMap.find(gkey);
-            if (it == chunkMap.end())
-              continue;
 
+            uint32_t readyMask = grp.getReadySectionMask();
             for (int s = 0; s < 24; ++s)
             {
-              if (grp.sectionMask & (1u << s))
+              if (!(readyMask & (1u << s)))
+                continue;
+
+              if (it != chunkMap.end())
               {
                 const SectionRequest *req = it->second.sectionRequests[s];
                 if (req && req->outputBlocks)
                 {
-                  size_t offset = i * 24 * SECTION_OUTPUT_SIZE + s * SECTION_OUTPUT_SIZE;
-                  std::memcpy(req->outputBlocks, outputBuffer.data() + offset, 4096 * sizeof(uint16_t));
+                  size_t offset = readbackIdx * SECTION_STRIDE + BLOCK_READBACK_OFFSET;
+                  std::memcpy(req->outputBlocks, outputBuffer.data() + offset, BLOCK_READBACK_SIZE);
                   totalSectionsCompleted++;
                 }
-                if (req && req->outputBiomes)
-                {
-                  size_t offset = i * 24 * SECTION_OUTPUT_SIZE + s * SECTION_OUTPUT_SIZE + 4096 * sizeof(uint16_t);
-                  std::memcpy(req->outputBiomes, outputBuffer.data() + offset, 64 * sizeof(uint16_t));
-                }
               }
+              readbackIdx++;
             }
           }
+
+          // Biome readback: 將 GPU 計算的 biome palette/indices 寫入 SectionHeader
+          readbackBiomesForBatch(columnBatch);
         }
       }
 

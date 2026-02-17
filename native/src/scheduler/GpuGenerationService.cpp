@@ -1,0 +1,375 @@
+/**
+ * GpuGenerationService.cpp — GPU 世界生成服務實現
+ */
+
+#include "scheduler/GpuGenerationService.h"
+#include "gpu/WorldGenerator.h"
+#include "world/ChunkColumn.h"
+#include "memory/SectionData.h"
+#include "Logger.h"
+
+#include <algorithm>
+#include <cstdlib>
+
+namespace crust
+{
+  namespace scheduler
+  {
+
+    static constexpr const char *LOG_CAT = "GpuGenService";
+
+    // ============================================================================
+    // GpuGenRequestRing — 環形緩衝區實現
+    // ============================================================================
+
+    GpuGenRequestRing::GpuGenRequestRing(
+        int32_t worldId, uint32_t capacity,
+        int32_t minSectionY, int32_t maxSectionY)
+    {
+      // 計算共享記憶體大小: Header (64B) + Request[capacity] (64B each)
+      sharedMemorySize_ = sizeof(GpuGenRingHeader) + capacity * sizeof(GpuGenRequest);
+
+      // 64 字節對齊分配
+#ifdef _WIN32
+      sharedMemory_ = _aligned_malloc(sharedMemorySize_, 64);
+#else
+      if (posix_memalign(&sharedMemory_, 64, sharedMemorySize_) != 0)
+      {
+        sharedMemory_ = nullptr;
+      }
+#endif
+
+      if (!sharedMemory_)
+      {
+        LOG_ERROR(LOG_CAT, "Failed to allocate ring buffer: {} bytes", sharedMemorySize_);
+        return;
+      }
+
+      std::memset(sharedMemory_, 0, sharedMemorySize_);
+
+      // 設置指針
+      header_ = reinterpret_cast<GpuGenRingHeader *>(sharedMemory_);
+      requests_ = reinterpret_cast<GpuGenRequest *>(
+          static_cast<uint8_t *>(sharedMemory_) + sizeof(GpuGenRingHeader));
+
+      // 初始化 header
+      header_->writeIndex.store(0, std::memory_order_relaxed);
+      header_->readIndex.store(0, std::memory_order_relaxed);
+      header_->capacity = capacity;
+      header_->worldId = worldId;
+      header_->minSectionY = minSectionY;
+      header_->maxSectionY = maxSectionY;
+      header_->flags = GPU_GEN_RING_ACTIVE;
+
+      LOG_INFO(LOG_CAT, "Ring buffer created: world={}, capacity={}, sectionY=[{}, {}], size={}",
+               worldId, capacity, minSectionY, maxSectionY, sharedMemorySize_);
+    }
+
+    GpuGenRequestRing::~GpuGenRequestRing()
+    {
+      shutdown();
+      if (sharedMemory_)
+      {
+#ifdef _WIN32
+        _aligned_free(sharedMemory_);
+#else
+        free(sharedMemory_);
+#endif
+        sharedMemory_ = nullptr;
+      }
+    }
+
+    bool GpuGenRequestRing::hasPending() const
+    {
+      if (!header_)
+        return false;
+      uint32_t w = header_->writeIndex.load(std::memory_order_acquire);
+      uint32_t r = header_->readIndex.load(std::memory_order_relaxed);
+      return w != r;
+    }
+
+    uint32_t GpuGenRequestRing::getPendingCount() const
+    {
+      if (!header_)
+        return 0;
+      uint32_t w = header_->writeIndex.load(std::memory_order_acquire);
+      uint32_t r = header_->readIndex.load(std::memory_order_relaxed);
+      return w >= r ? w - r : header_->capacity - r + w;
+    }
+
+    size_t GpuGenRequestRing::peekBatch(GpuGenRequest **outPtrs, size_t maxCount)
+    {
+      if (!header_ || !requests_ || !outPtrs)
+        return 0;
+
+      uint32_t w = header_->writeIndex.load(std::memory_order_acquire);
+      uint32_t r = header_->readIndex.load(std::memory_order_relaxed);
+
+      if (w == r)
+        return 0;
+
+      uint32_t available = w >= r ? w - r : header_->capacity - r + w;
+      size_t count = std::min(static_cast<size_t>(available), maxCount);
+      uint32_t cap = header_->capacity;
+
+      for (size_t i = 0; i < count; ++i)
+      {
+        uint32_t idx = (r + static_cast<uint32_t>(i)) % cap;
+        outPtrs[i] = &requests_[idx];
+      }
+
+      return count;
+    }
+
+    void GpuGenRequestRing::advanceRead(uint32_t count)
+    {
+      if (!header_)
+        return;
+      uint32_t r = header_->readIndex.load(std::memory_order_relaxed);
+      header_->readIndex.store(
+          (r + count) % header_->capacity,
+          std::memory_order_release);
+    }
+
+    bool GpuGenRequestRing::isActive() const
+    {
+      if (!header_)
+        return false;
+      return (header_->flags & GPU_GEN_RING_ACTIVE) &&
+             !(header_->flags & GPU_GEN_RING_SHUTDOWN);
+    }
+
+    void GpuGenRequestRing::shutdown()
+    {
+      if (header_)
+      {
+        header_->flags |= GPU_GEN_RING_SHUTDOWN;
+      }
+    }
+
+    // ============================================================================
+    // GpuGenerationService — 多世界 IService 實現
+    // ============================================================================
+
+    GpuGenerationService::GpuGenerationService(uint32_t maxBatchSize)
+        : maxBatchSize_(maxBatchSize)
+    {
+      requestPtrs_.resize(maxBatchSize);
+    }
+
+    bool GpuGenerationService::addWorld(
+        int32_t worldId,
+        gpu::WorldGenerator *generator,
+        std::unique_ptr<GpuGenRequestRing> ring)
+    {
+      if (!generator || !ring)
+      {
+        LOG_ERROR(LOG_CAT, "addWorld({}): null generator or ring", worldId);
+        return false;
+      }
+      std::lock_guard<std::mutex> lock(worldsMutex_);
+      if (worlds_.count(worldId))
+      {
+        LOG_WARN(LOG_CAT, "addWorld({}): already exists", worldId);
+        return false;
+      }
+
+      auto entry = std::make_shared<GpuGenWorldEntry>();
+      entry->worldId = worldId;
+      entry->generator = generator;
+      entry->ring = std::move(ring);
+      worlds_[worldId] = std::move(entry);
+
+      LOG_INFO(LOG_CAT, "World {} added ({} worlds total)", worldId, worlds_.size());
+      return true;
+    }
+
+    void GpuGenerationService::removeWorld(int32_t worldId)
+    {
+      std::lock_guard<std::mutex> lock(worldsMutex_);
+      auto it = worlds_.find(worldId);
+      if (it != worlds_.end())
+      {
+        it->second->ring->shutdown();
+        worlds_.erase(it);
+        LOG_INFO(LOG_CAT, "World {} removed ({} worlds remaining)", worldId, worlds_.size());
+      }
+    }
+
+    GpuGenRequestRing *GpuGenerationService::getRing(int32_t worldId)
+    {
+      std::lock_guard<std::mutex> lock(worldsMutex_);
+      auto it = worlds_.find(worldId);
+      return (it != worlds_.end()) ? it->second->ring.get() : nullptr;
+    }
+
+    void GpuGenerationService::onStart()
+    {
+      LOG_INFO(LOG_CAT, "GPU Generation Service started ({} worlds)", worlds_.size());
+    }
+
+    void GpuGenerationService::onTick(float /*dt*/)
+    {
+      // 快照：短暫加鎖複製 shared_ptr，釋放鎖後處理
+      // 即使 removeWorld() 刪除 map entry，shared_ptr 保持 entry 存活
+      std::vector<std::shared_ptr<GpuGenWorldEntry>> snapshot;
+      {
+        std::lock_guard<std::mutex> lock(worldsMutex_);
+        if (worlds_.empty())
+          return;
+        snapshot.reserve(worlds_.size());
+        for (auto &[wid, entry] : worlds_)
+          snapshot.push_back(entry);
+      }
+
+      // Round-robin: 每次 tick 從不同世界開始，確保公平
+      size_t n = snapshot.size();
+      size_t start = roundRobinStart_ % n;
+      for (size_t i = 0; i < n; ++i)
+      {
+        processWorld(*snapshot[(start + i) % n]);
+      }
+      roundRobinStart_ = (start + 1) % n;
+    }
+
+    void GpuGenerationService::processWorld(GpuGenWorldEntry &entry)
+    {
+      auto *gen = entry.generator;
+      auto *ring = entry.ring.get();
+      if (!gen || !ring || !ring->isActive())
+        return;
+      if (!gen->isInitialized())
+        return;
+
+      // Step 1: 取得待處理請求
+      size_t count = ring->peekBatch(requestPtrs_.data(), maxBatchSize_);
+      if (count == 0)
+        return;
+
+      // Step 2: 轉換為 SectionRequest
+      const auto &config = gen->getConfig();
+      int32_t minSY = config.minY / 16;
+      int32_t sectionsPerCol = config.sectionsPerColumn();
+
+      std::vector<gpu::WorldGenerator::SectionRequest> sectionRequests;
+      sectionRequests.reserve(count * 24);
+
+      for (size_t i = 0; i < count; ++i)
+      {
+        GpuGenRequest *req = requestPtrs_[i];
+        req->status = GPU_GEN_STATUS_PROCESSING;
+
+        ChunkColumn *column = req->columnAddr
+                                  ? reinterpret_cast<ChunkColumn *>(req->columnAddr)
+                                  : nullptr;
+        if (!column)
+        {
+          req->status = GPU_GEN_STATUS_ERROR;
+          continue;
+        }
+
+        for (int32_t s = 0; s < sectionsPerCol && s < 24; ++s)
+        {
+          if (!(req->sectionMask & (1u << s)))
+            continue;
+
+          int32_t sectionY = minSY + s;
+          SectionData *sd = column->ensureSectionInflated(sectionY);
+
+          gpu::WorldGenerator::SectionRequest sr;
+          sr.chunkX = req->chunkX;
+          sr.chunkZ = req->chunkZ;
+          sr.sectionY = sectionY;
+          sr.outputBlocks = sd ? sd->blocks : nullptr;
+          sr.outputBiomes = nullptr;
+          sr.outputHeader = sd ? &sd->header : nullptr;
+          sectionRequests.push_back(sr);
+        }
+      }
+
+      // Step 3: 呼叫 WorldGenerator
+      size_t generated = 0;
+      if (!sectionRequests.empty())
+      {
+        generated = gen->executeSections(sectionRequests);
+      }
+
+      // Step 4: 標記完成 + 推進 readIndex
+      for (size_t i = 0; i < count; ++i)
+      {
+        if (requestPtrs_[i]->status == GPU_GEN_STATUS_PROCESSING)
+          requestPtrs_[i]->status = GPU_GEN_STATUS_COMPLETE;
+      }
+      ring->advanceRead(static_cast<uint32_t>(count));
+
+      entry.totalProcessed.fetch_add(count, std::memory_order_relaxed);
+      entry.totalSections.fetch_add(generated, std::memory_order_relaxed);
+
+      if (count > 0)
+      {
+        LOG_DEBUG(LOG_CAT, "World {}: {} requests, {} sections",
+                  entry.worldId, count, generated);
+      }
+    }
+
+    void GpuGenerationService::onStop()
+    {
+      std::lock_guard<std::mutex> lock(worldsMutex_);
+      uint64_t totalReq = 0, totalSec = 0;
+      for (auto &[wid, entry] : worlds_)
+      {
+        uint64_t r = entry->totalProcessed.load(std::memory_order_relaxed);
+        uint64_t s = entry->totalSections.load(std::memory_order_relaxed);
+        totalReq += r;
+        totalSec += s;
+        LOG_INFO(LOG_CAT, "  World {}: {} requests, {} sections", wid, r, s);
+      }
+      LOG_INFO(LOG_CAT, "GPU Generation Service stopped. Total: {} requests, {} sections",
+               totalReq, totalSec);
+    }
+
+    bool GpuGenerationService::hasWork() const
+    {
+      std::lock_guard<std::mutex> lock(worldsMutex_);
+      for (auto &[wid, entry] : worlds_)
+      {
+        if (entry->ring && entry->ring->hasPending())
+          return true;
+      }
+      return false;
+    }
+
+    uint64_t GpuGenerationService::getTotalRequestsProcessed(int32_t worldId) const
+    {
+      std::lock_guard<std::mutex> lock(worldsMutex_);
+      auto it = worlds_.find(worldId);
+      return (it != worlds_.end()) ? it->second->totalProcessed.load(std::memory_order_relaxed) : 0;
+    }
+
+    uint64_t GpuGenerationService::getTotalSectionsGenerated(int32_t worldId) const
+    {
+      std::lock_guard<std::mutex> lock(worldsMutex_);
+      auto it = worlds_.find(worldId);
+      return (it != worlds_.end()) ? it->second->totalSections.load(std::memory_order_relaxed) : 0;
+    }
+
+    uint64_t GpuGenerationService::getTotalRequestsProcessed() const
+    {
+      std::lock_guard<std::mutex> lock(worldsMutex_);
+      uint64_t total = 0;
+      for (auto &[wid, entry] : worlds_)
+        total += entry->totalProcessed.load(std::memory_order_relaxed);
+      return total;
+    }
+
+    uint64_t GpuGenerationService::getTotalSectionsGenerated() const
+    {
+      std::lock_guard<std::mutex> lock(worldsMutex_);
+      uint64_t total = 0;
+      for (auto &[wid, entry] : worlds_)
+        total += entry->totalSections.load(std::memory_order_relaxed);
+      return total;
+    }
+
+  } // namespace scheduler
+} // namespace crust

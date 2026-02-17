@@ -1,0 +1,265 @@
+/**
+ * GpuGenerationService.h — GPU 世界生成服務
+ *
+ * 作為 ServiceScheduler 的 IService 實現，在專用線程上運行。
+ * Java 通過環形緩衝區寫入生成請求，Service 拣出並調用 WorldGenerator。
+ *
+ * 任務流:
+ *   Java FFM write → GpuGenRequestRing → GpuGenerationService.onTick()
+ *     → WorldGenerator.executeSections() → 結果寫入 native Section
+ *     → request.status 設為 COMPLETE → Java 輪詢 status
+ */
+
+#ifndef CRUST_SCHEDULER_GPU_GENERATION_SERVICE_H
+#define CRUST_SCHEDULER_GPU_GENERATION_SERVICE_H
+
+#include "scheduler/IService.h"
+#include "scheduler/ThreadStats.h"
+
+#include <atomic>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+
+// 前向聲明，避免循環依賴
+namespace crust
+{
+  namespace gpu
+  {
+    class WorldGenerator;
+  } // namespace gpu
+} // namespace crust
+
+namespace crust
+{
+  namespace scheduler
+  {
+
+    // ============================================================================
+    // GpuGenRequest — 單個生成請求 (32 bytes, 32-byte aligned)
+    // ============================================================================
+
+    /**
+     * Java 寫入的 chunk 生成請求。
+     *
+     * 指定一個 chunk 列和需要生成的 section 遮罩:
+     * - sectionMask:     bit i = 1 表示 section (minSectionY + i) 需要生成
+     * - beardifierMask:  bit i = 1 表示該 section 有 Beardifier 結構數據
+     */
+    struct alignas(32) GpuGenRequest
+    {
+      int32_t chunkX;          // [0x00] Chunk X
+      int32_t chunkZ;          // [0x04] Chunk Z
+      uint32_t sectionMask;    // [0x08] 需生成的 section 位遮罩 (24 bits)
+      uint32_t beardifierMask; // [0x0C] 有 Beardifier 的 section 位遮罩
+      uint64_t columnAddr;     // [0x10] ChunkColumn* 句柄 (Java 通過 FFM 取得)
+      uint32_t requestId;      // [0x18] 請求 ID (Java 用來追蹤)
+      uint32_t status;         // [0x1C] 狀態: 0=空, 1=待處理, 2=處理中, 3=完成, 4=錯誤
+
+      GpuGenRequest()
+      {
+        std::memset(this, 0, sizeof(GpuGenRequest));
+      }
+    };
+
+    static_assert(sizeof(GpuGenRequest) == 32,
+                  "GpuGenRequest must be 32 bytes");
+
+    // (flags 與 priority 已移除，不再需要 FLAG 常量)
+
+    // ============================================================================
+    // GpuGenRequest status 值 (寫在 GpuGenRequest.status 欄位)
+    // ============================================================================
+
+    /// 空閒/未使用
+    constexpr uint32_t GPU_GEN_STATUS_EMPTY = 0;
+    /// 待處理 (Java 已寫入)
+    constexpr uint32_t GPU_GEN_STATUS_PENDING = 1;
+    /// 正在處理 (Native 已拾取)
+    constexpr uint32_t GPU_GEN_STATUS_PROCESSING = 2;
+    /// 完成
+    constexpr uint32_t GPU_GEN_STATUS_COMPLETE = 3;
+    /// 錯誤
+    constexpr uint32_t GPU_GEN_STATUS_ERROR = 4;
+
+    // ============================================================================
+    // GpuGenRingBuffer — 環形請求緩衝區 (Java 寫 / Native 讀)
+    // ============================================================================
+
+    /**
+     * 環形緩衝區 header (64 bytes, cache-line aligned)
+     */
+    struct alignas(64) GpuGenRingHeader
+    {
+      std::atomic<uint32_t> writeIndex; // [0x00] Java 寫入位置
+      std::atomic<uint32_t> readIndex;  // [0x04] Native 讀取位置
+      uint32_t capacity;                // [0x08] 緩衝區容量
+      uint32_t flags;                   // [0x0C] 狀態標誌
+      int32_t worldId;                  // [0x10] 世界 ID
+      int32_t minSectionY;              // [0x14] 世界最低 Section Y
+      int32_t maxSectionY;              // [0x18] 世界最高 Section Y
+      uint32_t padding;                 // [0x1C]
+      uint8_t reserved[32];             // [0x20-0x3F]
+
+      GpuGenRingHeader()
+      {
+        std::memset(this, 0, sizeof(GpuGenRingHeader));
+      }
+    };
+
+    static_assert(sizeof(GpuGenRingHeader) == 64,
+                  "GpuGenRingHeader must be 64 bytes");
+
+    /// Ring buffer flag: 啟用
+    constexpr uint32_t GPU_GEN_RING_ACTIVE = 0x01;
+    /// Ring buffer flag: 關閉中
+    constexpr uint32_t GPU_GEN_RING_SHUTDOWN = 0x02;
+
+    // ============================================================================
+    // GpuGenRequestRing — SPSC 環形緩衝區管理
+    // ============================================================================
+
+    /**
+     * 管理請求環形緩衝區的分配和訪問。
+     * Java 通過 FFM 獲取共享記憶體地址後直接寫入。
+     */
+    class GpuGenRequestRing
+    {
+    public:
+      /// @param worldId 世界 ID
+      /// @param capacity 請求容量 (建議 512 或 1024)
+      /// @param minSectionY 最低 section Y
+      /// @param maxSectionY 最高 section Y
+      GpuGenRequestRing(int32_t worldId, uint32_t capacity,
+                        int32_t minSectionY, int32_t maxSectionY);
+      ~GpuGenRequestRing();
+
+      // 禁止拷貝
+      GpuGenRequestRing(const GpuGenRequestRing &) = delete;
+      GpuGenRequestRing &operator=(const GpuGenRequestRing &) = delete;
+
+      /// 共享記憶體基地址（暴露給 Java FFM）
+      void *getSharedMemory() { return sharedMemory_; }
+      size_t getSharedMemorySize() const { return sharedMemorySize_; }
+
+      /// Header 指針（Java 可讀取 capacity, minSectionY 等）
+      GpuGenRingHeader *getHeader() { return header_; }
+
+      /// 是否有待處理請求
+      bool hasPending() const;
+
+      /// 待處理數量
+      uint32_t getPendingCount() const;
+
+      /// 取得待處理請求的指標 (in-place, 不推進 readIndex)
+      /// @param outPtrs  輸出指標陣列
+      /// @param maxCount 最多取幾個
+      /// @return 實際可用數量
+      size_t peekBatch(GpuGenRequest **outPtrs, size_t maxCount);
+
+      /// 推進 readIndex (完成處理後調用)
+      void advanceRead(uint32_t count);
+
+      /// 是否啟用
+      bool isActive() const;
+
+      /// 關閉
+      void shutdown();
+
+    private:
+      void *sharedMemory_ = nullptr;
+      size_t sharedMemorySize_ = 0;
+      GpuGenRingHeader *header_ = nullptr;
+      GpuGenRequest *requests_ = nullptr;
+    };
+
+    // ============================================================================
+    // GpuGenWorldEntry — 每世界的 Ring + Generator 捆綁
+    // ============================================================================
+
+    struct GpuGenWorldEntry
+    {
+      int32_t worldId;
+      gpu::WorldGenerator *generator = nullptr;
+      std::unique_ptr<GpuGenRequestRing> ring;
+      std::atomic<uint64_t> totalProcessed{0};
+      std::atomic<uint64_t> totalSections{0};
+    };
+
+    // ============================================================================
+    // GpuGenerationService — GPU 生成服務 (IService 實現, 多世界)
+    // ============================================================================
+
+    /**
+     * 在 ServiceScheduler 的單一專用線程上運行。
+     * 輪詢所有已註冊世界的 ring buffer，分別呼叫對應的 WorldGenerator。
+     *
+     * 生命週期:
+     *   1. 構造 (maxBatchSize)
+     *   2. addWorld(worldId, generator, ring) — 可多次
+     *   3. scheduler.registerDedicatedService() + scheduler.start()
+     *   4. ... Java 寫 ring → onTick 處理 ...
+     *   5. removeWorld(worldId) 或 scheduler.shutdown()
+     *
+     * 每次 onTick():
+     *   for each world:
+     *     peekBatch → 轉換 SectionRequest → executeSections → 標記 COMPLETE → advanceRead
+     */
+    class GpuGenerationService : public IService
+    {
+    public:
+      /// @param maxBatchSize 每個世界每次 tick 最大處理請求數
+      explicit GpuGenerationService(uint32_t maxBatchSize = 32);
+      ~GpuGenerationService() override = default;
+
+      // ====== 世界管理 (在服務啟動前/後皆可呼叫) ======
+
+      /// 新增世界。ring 所有權轉移。
+      /// @return true 成功, false worldId 已存在或參數空
+      bool addWorld(int32_t worldId,
+                    gpu::WorldGenerator *generator,
+                    std::unique_ptr<GpuGenRequestRing> ring);
+
+      /// 移除世界 (ring 隨之銷毀)
+      void removeWorld(int32_t worldId);
+
+      /// 取得指定世界的 ring (用於 API 暴露地址給 Java)
+      GpuGenRequestRing *getRing(int32_t worldId);
+
+      // ====== IService 介面 ======
+
+      const char *name() const override { return "GPU_Gen"; }
+      void onStart() override;
+      void onTick(float dt) override;
+      void onStop() override;
+      bool hasWork() const override;
+
+      // ====== 統計 (per-world) ======
+
+      uint64_t getTotalRequestsProcessed(int32_t worldId) const;
+      uint64_t getTotalSectionsGenerated(int32_t worldId) const;
+
+      /// 所有世界的合計
+      uint64_t getTotalRequestsProcessed() const;
+      uint64_t getTotalSectionsGenerated() const;
+
+    private:
+      void processWorld(GpuGenWorldEntry &entry);
+
+      uint32_t maxBatchSize_;
+      std::vector<GpuGenRequest *> requestPtrs_;
+
+      mutable std::mutex worldsMutex_;
+      std::unordered_map<int32_t, std::shared_ptr<GpuGenWorldEntry>> worlds_;
+
+      // 輪詢起始索引 (round-robin fairness)
+      size_t roundRobinStart_ = 0;
+    };
+
+  } // namespace scheduler
+} // namespace crust
+
+#endif // CRUST_SCHEDULER_GPU_GENERATION_SERVICE_H
