@@ -1212,16 +1212,21 @@ namespace crust
         const int32_t sectionsPerCol = cfg.sectionsPerColumn();
         const size_t totalSections = allChunks.size() * sectionsPerCol;
 
-        // ====== Step 4: 分配 SectionData ======
-        log->logf("[Step 4] Allocating %zu SectionData", totalSections);
-        std::vector<SectionPtr> storage;
-        std::vector<SectionData *> rawPtrs;
-        storage.reserve(totalSections);
-        rawPtrs.reserve(totalSections);
-        for (size_t i = 0; i < totalSections; ++i)
+        // ====== Step 4: 固定批次緩衝 (流式處理) ======
+        const size_t batchChunks = cfg.chunkBatchSize; // 64
+        const size_t sectionsPerBatch = batchChunks * sectionsPerCol;
+        log->logf("[Step 4] Streaming: %zu chunks in batches of %zu (buffer ~%.1f MB)",
+                  allChunks.size(), batchChunks,
+                  sectionsPerBatch * 12416.0 / (1024.0 * 1024.0));
+
+        std::vector<SectionPtr> batchStorage;
+        std::vector<SectionData *> batchPtrs;
+        batchStorage.reserve(sectionsPerBatch);
+        batchPtrs.reserve(sectionsPerBatch);
+        for (size_t i = 0; i < sectionsPerBatch; ++i)
         {
-          storage.push_back(allocSection());
-          rawPtrs.push_back(storage.back().get());
+          batchStorage.push_back(allocSection());
+          batchPtrs.push_back(batchStorage.back().get());
         }
 
         // ====== Benchmark 輸出目錄 ======
@@ -1234,7 +1239,7 @@ namespace crust
           fs::create_directories(biomeResultsDir);
         }
 
-        // ====== Step 5: 雙 Pass (Scheduler Pipeline) ======
+        // ====== Step 5: 雙 Pass (Scheduler Pipeline, 流式批次) ======
         struct StageStats
         {
           double totalTimeMs = 0;
@@ -1249,20 +1254,13 @@ namespace crust
           log->logf("[Step 5] Pass %d: %s", pass + 1,
                     pass == 0 ? "Output + Statistics" : "Pure Performance");
 
-          // Pass 2: 清空 blocks
-          if (pass == 1)
-          {
-            for (size_t i = 0; i < totalSections; ++i)
-              std::memset(rawPtrs[i]->blocks, 0, sizeof(rawPtrs[i]->blocks));
-          }
-
           // 建立 Ring + Service + Scheduler (每 pass 新建)
           auto ring = std::make_unique<GpuGenRequestRing>(
               0, ringCap, cfg.minY / 16, (cfg.maxY - 1) / 16);
           auto *ringPtr = ring.get();
 
           auto service = std::make_unique<TestGenService>(
-              &gen, std::move(ring), rawPtrs, sectionsPerCol);
+              &gen, std::move(ring), batchPtrs, sectionsPerCol);
           auto *svcPtr = service.get();
 
           ServiceScheduler sched(0);
@@ -1271,109 +1269,129 @@ namespace crust
               LoopConfig{.interval_ms = 1, .name = "TestGen"});
           sched.start();
 
-          // 模擬 Java 寫入 ring buffer
           auto t0 = std::chrono::high_resolution_clock::now();
-
           GpuGenRingHeader *hdr = ringPtr->getHeader();
           GpuGenRequest *reqBase = reinterpret_cast<GpuGenRequest *>(
               reinterpret_cast<uint8_t *>(ringPtr->getSharedMemory()) + sizeof(GpuGenRingHeader));
 
-          for (size_t ci = 0; ci < allChunks.size(); ++ci)
-          {
-            // 等待空位
-            for (;;)
-            {
-              uint32_t w = hdr->writeIndex.load(std::memory_order_relaxed);
-              uint32_t r = hdr->readIndex.load(std::memory_order_acquire);
-              uint32_t used = (w >= r) ? w - r : ringCap - r + w;
-              if (used < ringCap - 1)
-                break;
-              std::this_thread::sleep_for(std::chrono::microseconds(100));
-            }
-            uint32_t wi = hdr->writeIndex.load(std::memory_order_relaxed);
-            auto &req = reqBase[wi % ringCap];
-            req.chunkX = allChunks[ci].x;
-            req.chunkZ = allChunks[ci].z;
-            req.sectionMask = 0x00FFFFFF;
-            req.beardifierMask = 0;
-            req.columnAddr = static_cast<uint64_t>(ci);
-            req.requestId = uint32_t(ci);
-            req.status = GPU_GEN_STATUS_PENDING;
-            hdr->writeIndex.store((wi + 1) % ringCap, std::memory_order_release);
-          }
+          uint64_t nonAir = 0;
 
-          // 等待完成
-          auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
-          while (svcPtr->getTotalRequests() < allChunks.size())
+          // 流式批次迴圈
+          for (size_t bStart = 0; bStart < allChunks.size(); bStart += batchChunks)
           {
-            if (std::chrono::steady_clock::now() > deadline)
+            size_t bEnd = std::min(bStart + batchChunks, allChunks.size());
+            size_t bCount = bEnd - bStart;
+
+            // 清空批次緩衝
+            for (size_t i = 0; i < bCount * sectionsPerCol; ++i)
             {
-              log->logf("TIMEOUT: %llu/%zu", svcPtr->getTotalRequests(), allChunks.size());
-              break;
+              batchPtrs[i]->initEmpty();
+              std::memset(batchPtrs[i]->blocks, 0, sizeof(batchPtrs[i]->blocks));
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-          }
+
+            // 記錄之前的完成數
+            size_t prevRequests = svcPtr->getTotalRequests();
+
+            // 寫入本批次到 ring buffer (columnAddr = 本地索引)
+            for (size_t ci = 0; ci < bCount; ++ci)
+            {
+              for (;;)
+              {
+                uint32_t w = hdr->writeIndex.load(std::memory_order_relaxed);
+                uint32_t r = hdr->readIndex.load(std::memory_order_acquire);
+                uint32_t used = (w >= r) ? w - r : ringCap - r + w;
+                if (used < ringCap - 1)
+                  break;
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+              }
+              uint32_t wi = hdr->writeIndex.load(std::memory_order_relaxed);
+              auto &req = reqBase[wi % ringCap];
+              req.chunkX = allChunks[bStart + ci].x;
+              req.chunkZ = allChunks[bStart + ci].z;
+              req.sectionMask = 0x00FFFFFF;
+              req.beardifierMask = 0;
+              req.columnAddr = static_cast<uint64_t>(ci); // 本地索引
+              req.requestId = uint32_t(bStart + ci);
+              req.status = GPU_GEN_STATUS_PENDING;
+              hdr->writeIndex.store((wi + 1) % ringCap, std::memory_order_release);
+            }
+
+            // 等待本批次完成
+            auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            while (svcPtr->getTotalRequests() < prevRequests + bCount)
+            {
+              if (std::chrono::steady_clock::now() > deadline)
+              {
+                log->logf("TIMEOUT batch %zu: %llu/%zu",
+                          bStart / batchChunks,
+                          svcPtr->getTotalRequests() - prevRequests, bCount);
+                break;
+              }
+              std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+
+            // 統計非空氣方塊
+            for (size_t i = 0; i < bCount * sectionsPerCol; ++i)
+              for (int b = 0; b < 4096; ++b)
+                if (batchPtrs[i]->blocks[b] != 0)
+                  nonAir++;
+
+            // 導出 (pass 0 + benchmark)
+            if (pass == 0 && useBenchmark && !blockResultsDir.empty())
+            {
+              for (size_t ci = 0; ci < bCount; ++ci)
+              {
+                size_t globalCi = bStart + ci;
+                std::vector<uint16_t> chunkBlockData(sectionsPerCol * 4096);
+                for (int32_t sy = 0; sy < sectionsPerCol; ++sy)
+                {
+                  size_t idx = ci * sectionsPerCol + sy;
+                  std::memcpy(chunkBlockData.data() + sy * 4096,
+                              batchPtrs[idx]->blocks, 4096 * sizeof(uint16_t));
+                }
+                std::string blockPath = blockResultsDir + "/chunk_" +
+                                        std::to_string(allChunks[globalCi].x) + "_" +
+                                        std::to_string(allChunks[globalCi].z) + ".bin";
+                std::ofstream bf(blockPath, std::ios::binary);
+                if (bf)
+                  bf.write(reinterpret_cast<const char *>(chunkBlockData.data()),
+                           chunkBlockData.size() * sizeof(uint16_t));
+
+                std::vector<uint16_t> biomeIds(sectionsPerCol * 64);
+                for (int32_t sy = 0; sy < sectionsPerCol; ++sy)
+                {
+                  size_t idx = ci * sectionsPerCol + sy;
+                  auto &hdr2 = batchPtrs[idx]->header;
+                  for (int i = 0; i < 64; ++i)
+                  {
+                    uint8_t pIdx = hdr2.biome_indices[i];
+                    biomeIds[sy * 64 + i] = (pIdx < 16) ? hdr2.biome_palette[pIdx] : 0;
+                  }
+                }
+                std::string biomePath = biomeResultsDir + "/chunk_" +
+                                        std::to_string(allChunks[globalCi].x) + "_" +
+                                        std::to_string(allChunks[globalCi].z) + ".bin";
+                std::ofstream bmf(biomePath, std::ios::binary);
+                if (bmf)
+                  bmf.write(reinterpret_cast<const char *>(biomeIds.data()),
+                            biomeIds.size() * sizeof(uint16_t));
+              }
+            }
+          } // end batch loop
 
           auto t1 = std::chrono::high_resolution_clock::now();
           sched.shutdown();
 
           stats[pass].totalTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
           stats[pass].sectionsCompleted = svcPtr->getTotalSections();
-
-          // 統計非空氣方塊
-          uint64_t nonAir = 0;
-          for (size_t i = 0; i < totalSections; ++i)
-            for (int b = 0; b < 4096; ++b)
-              if (rawPtrs[i]->blocks[b] != 0)
-                nonAir++;
           stats[pass].nonAirBlocks = nonAir;
 
           log->logf("  Pipeline: %zu sections in %.1f ms (%.0f chunks/s, %.0f sec/s)",
                     stats[pass].sectionsCompleted, stats[pass].totalTimeMs,
                     allChunks.size() * 1000.0 / std::max(stats[pass].totalTimeMs, 0.001),
                     stats[pass].sectionsCompleted * 1000.0 / std::max(stats[pass].totalTimeMs, 0.001));
-
-          // Pass 1: 導出 benchmark 結果
-          if (pass == 0 && useBenchmark && !blockResultsDir.empty())
-          {
-            for (size_t ci = 0; ci < allChunks.size(); ++ci)
-            {
-              std::vector<uint16_t> chunkBlockData(sectionsPerCol * 4096);
-              for (int32_t sy = 0; sy < sectionsPerCol; ++sy)
-              {
-                size_t idx = ci * sectionsPerCol + sy;
-                std::memcpy(chunkBlockData.data() + sy * 4096,
-                            rawPtrs[idx]->blocks, 4096 * sizeof(uint16_t));
-              }
-              std::string blockPath = blockResultsDir + "/chunk_" +
-                                      std::to_string(allChunks[ci].x) + "_" +
-                                      std::to_string(allChunks[ci].z) + ".bin";
-              std::ofstream bf(blockPath, std::ios::binary);
-              if (bf)
-                bf.write(reinterpret_cast<const char *>(chunkBlockData.data()),
-                         chunkBlockData.size() * sizeof(uint16_t));
-
-              std::vector<uint16_t> biomeIds(sectionsPerCol * 64);
-              for (int32_t sy = 0; sy < sectionsPerCol; ++sy)
-              {
-                size_t idx = ci * sectionsPerCol + sy;
-                auto &hdr2 = rawPtrs[idx]->header;
-                for (int i = 0; i < 64; ++i)
-                {
-                  uint8_t pIdx = hdr2.biome_indices[i];
-                  biomeIds[sy * 64 + i] = (pIdx < 16) ? hdr2.biome_palette[pIdx] : 0;
-                }
-              }
-              std::string biomePath = biomeResultsDir + "/chunk_" +
-                                      std::to_string(allChunks[ci].x) + "_" +
-                                      std::to_string(allChunks[ci].z) + ".bin";
-              std::ofstream bmf(biomePath, std::ios::binary);
-              if (bmf)
-                bmf.write(reinterpret_cast<const char *>(biomeIds.data()),
-                          biomeIds.size() * sizeof(uint16_t));
-            }
+          if (pass == 0 && useBenchmark)
             log->logf("  Exported %zu chunks", allChunks.size());
-          }
         }
 
         // ====== Step 6: 性能統計 ======
