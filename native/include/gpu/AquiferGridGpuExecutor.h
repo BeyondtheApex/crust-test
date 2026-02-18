@@ -113,6 +113,7 @@ namespace crust
      */
     class AquiferGridGpuExecutor
     {
+      friend class SectionGpuExecutor; // 三重緩衝: 允許 parent swap per-frame SSBOs
     public:
       AquiferGridGpuExecutor() = default;
       ~AquiferGridGpuExecutor();

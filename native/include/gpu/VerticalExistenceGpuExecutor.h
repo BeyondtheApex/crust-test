@@ -294,6 +294,50 @@ namespace crust
        */
       GpuResult executeClassify(const VerticalExistenceRequest *requests, size_t count);
 
+      // ========================================================================
+      // 三重緩衝整合接口 (錄製到外部 Command Buffer)
+      // ========================================================================
+
+      /**
+       * @brief 創建 per-frame VE 資源 (params buffer + descriptor set)
+       *
+       * @param paramsBuffer 外部 params buffer (由 FrameContext 持有)
+       * @param outDescSet 輸出: 為此 params buffer 創建的 descriptor set
+       * @return 操作結果
+       */
+      GpuResult createFrameVEDescriptorSet(VkBuffer paramsBuffer, VkDescriptorSet &outDescSet);
+
+      /**
+       * @brief 錄製 VE dispatch 到外部 Command Buffer (不 submit，不 readback)
+       *
+       * 只錄製 vkCmdBindPipeline + vkCmdBindDescriptorSets + vkCmdDispatch。
+       * 調用者負責 submit 和同步。
+       *
+       * @param cmdBuf 外部 Command Buffer (已 vkBeginCommandBuffer)
+       * @param veDescSet 由 createFrameVEDescriptorSet 創建的 descriptor set
+       * @param paramsBuffer 已填充好的 params buffer
+       * @param regionCount 本次 dispatch 的 Region 數量
+       * @return 操作結果
+       */
+      GpuResult recordDispatch(VkCommandBuffer cmdBuf,
+                               VkDescriptorSet veDescSet,
+                               size_t regionCount);
+
+      /**
+       * @brief 獲取 Noise Descriptor Set (只讀, 可跨幀共享)
+       */
+      VkDescriptorSet getNoiseDescriptorSet() const { return m_noiseDescSet; }
+
+      /**
+       * @brief 獲取 VE maxBatchSize
+       */
+      int32_t getMaxBatchSize() const { return m_config.maxBatchSize; }
+
+      /**
+       * @brief 獲取 Descriptor Pool (用於外部釋放 per-frame descriptor sets)
+       */
+      VkDescriptorPool getDescriptorPool() const { return m_descriptorPool; }
+
     private:
       // ========================================================================
       // 初始化辅助方法

@@ -700,13 +700,17 @@ namespace crust
       // 创建 Descriptor Pool
       // Set 0: 3 SSBO (params + output + cache2dPool)
       // Set 1: 5 SSBO (noise data)
+      // 額外預留 MAX_FRAMES_IN_FLIGHT (3) 個 per-frame classify descriptor set
+      // 每個 per-frame set 需要 3 SSBO (params + output + cache2dPool)
+      constexpr uint32_t MAX_EXTRA_FRAME_SETS = 5; // 預留足夠的 per-frame sets
       VkDescriptorPoolSize poolSizes[1] = {};
       poolSizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-      poolSizes[0].descriptorCount = 8; // 3 (params + output + cache2dPool) + 5 noise
+      poolSizes[0].descriptorCount = 8 + MAX_EXTRA_FRAME_SETS * 3; // 基礎 8 + per-frame 各 3
 
       VkDescriptorPoolCreateInfo poolInfo = {};
       poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-      poolInfo.maxSets = 2;
+      poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT; // 允許個別釋放 per-frame sets
+      poolInfo.maxSets = 2 + MAX_EXTRA_FRAME_SETS;
       poolInfo.poolSizeCount = 1;
       poolInfo.pPoolSizes = poolSizes;
 
@@ -1578,10 +1582,104 @@ namespace crust
 
       vkQueueSubmit(core.getComputeQueue(), 1, &submitInfo, m_fence);
 
-      // 等待完成并读回结果
+      // 等待完成 (readback 已省略 — Cache2D 直接寫入 Region Pool SSBO)
       vkWaitForFences(device, 1, &m_fence, VK_TRUE, UINT64_MAX);
 
-      return readbackResults(requests, count);
+      // NOTE: readbackResults() 不再調用
+      // VE shader 直接寫入 Region Pool SSBO，Section shader 從同一 SSBO 讀取
+      // CPU 端的 flags/surfaceY/cache2dGrid readback 均已廢棄
+      return GpuResult::Success;
+    }
+
+    // ============================================================================
+    // 三重緩衝整合: createFrameVEDescriptorSet
+    // ============================================================================
+
+    GpuResult VerticalExistenceGpuExecutor::createFrameVEDescriptorSet(
+        VkBuffer paramsBuffer, VkDescriptorSet &outDescSet)
+    {
+      if (!m_initialized)
+        return GpuResult::ErrorNotInitialized;
+
+      auto &core = VulkanCore::instance();
+      VkDevice device = core.getDevice();
+
+      // 從現有 pool 分配 descriptor set
+      // 注意: 為了支持多幀, 需要擴大 descriptor pool
+      // 這裡使用簡單方案: 從 VE 自己的 pool 分配
+      // 如果 pool 不夠大, 需要在 initialize() 時預留更多 set
+      VkDescriptorSetAllocateInfo allocInfo = {};
+      allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+      allocInfo.descriptorPool = m_descriptorPool;
+      allocInfo.descriptorSetCount = 1;
+      allocInfo.pSetLayouts = &m_classifyDescSetLayout;
+
+      VkResult vr = vkAllocateDescriptorSets(device, &allocInfo, &outDescSet);
+      if (vr != VK_SUCCESS)
+      {
+        GPU_LOG_ERROR("[VE] Failed to allocate per-frame descriptor set: %d", (int)vr);
+        return GpuResult::ErrorDescriptorPoolExhausted;
+      }
+
+      // 更新 descriptor set: binding 0 = paramsBuffer, binding 1 = output (佔位), binding 2 = regionPool
+      VkDescriptorBufferInfo paramsInfo = {paramsBuffer, 0, VK_WHOLE_SIZE};
+      VkDescriptorBufferInfo outputInfo = {m_classifyOutputBuffer, 0, VK_WHOLE_SIZE};
+      VkBuffer regionBuf = m_regionPoolBuffer != VK_NULL_HANDLE ? m_regionPoolBuffer : m_classifyOutputBuffer;
+      VkDescriptorBufferInfo regionPoolInfo = {regionBuf, 0, VK_WHOLE_SIZE};
+
+      VkWriteDescriptorSet writes[3] = {};
+      writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      writes[0].dstSet = outDescSet;
+      writes[0].dstBinding = 0;
+      writes[0].descriptorCount = 1;
+      writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+      writes[0].pBufferInfo = &paramsInfo;
+
+      writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      writes[1].dstSet = outDescSet;
+      writes[1].dstBinding = 1;
+      writes[1].descriptorCount = 1;
+      writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+      writes[1].pBufferInfo = &outputInfo;
+
+      writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      writes[2].dstSet = outDescSet;
+      writes[2].dstBinding = 2;
+      writes[2].descriptorCount = 1;
+      writes[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+      writes[2].pBufferInfo = &regionPoolInfo;
+
+      vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
+
+      GPU_LOG_DEBUG("[VE] Per-frame descriptor set created");
+      return GpuResult::Success;
+    }
+
+    // ============================================================================
+    // 三重緩衝整合: recordDispatch
+    // ============================================================================
+
+    GpuResult VerticalExistenceGpuExecutor::recordDispatch(
+        VkCommandBuffer cmdBuf,
+        VkDescriptorSet veDescSet,
+        size_t regionCount)
+    {
+      if (!m_initialized || regionCount == 0)
+        return GpuResult::Success;
+
+      // Bind VE pipeline
+      vkCmdBindPipeline(cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE, m_classifyPipeline);
+
+      // Bind descriptor sets: Set 0 = per-frame classify, Set 1 = shared noise
+      VkDescriptorSet sets[2] = {veDescSet, m_noiseDescSet};
+      vkCmdBindDescriptorSets(cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE,
+                              m_classifyPipelineLayout, 0, 2, sets, 0, nullptr);
+
+      // Dispatch: 每個 workgroup 處理一個 Region
+      vkCmdDispatch(cmdBuf, static_cast<uint32_t>(regionCount), 1, 1);
+
+      GPU_LOG_DEBUG("[VE] recordDispatch: %zu regions", regionCount);
+      return GpuResult::Success;
     }
 
     GpuResult VerticalExistenceGpuExecutor::readbackResults(

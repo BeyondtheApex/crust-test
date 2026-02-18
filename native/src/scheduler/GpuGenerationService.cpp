@@ -287,11 +287,11 @@ namespace crust
         }
       }
 
-      // Step 3: 呼叫 WorldGenerator
+      // Step 3: 呼叫 WorldGenerator (三重緩衝流水線)
       size_t generated = 0;
       if (!sectionRequests.empty())
       {
-        generated = gen->executeSections(sectionRequests);
+        generated = gen->executeSectionsPipelined(sectionRequests);
       }
 
       // Step 4: 標記完成 + 推進 readIndex

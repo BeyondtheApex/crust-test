@@ -440,8 +440,17 @@ namespace crust
           }
           if (irDir.empty())
           {
-            // 嘗試默認路徑
-            for (const char *p : {DEFAULT_IR_DIR, "testir/ir_export", "../ir_export"})
+            // 嘗試多個可能的路徑 (與 test_section_gpu_executor 對齊)
+            for (const char *p : {
+                     DEFAULT_IR_DIR, // ../testir/ir_export
+                     "testir/ir_export",
+                     "../ir_export",
+                     "../../testir/ir_export",
+                     "../../../testir/ir_export",
+                     "../../tests/testir/ir_export",
+                     "../tests/testir/ir_export",
+                     "tests/testir/ir_export",
+                 })
             {
               if (fs::exists(p))
               {
@@ -510,7 +519,11 @@ namespace crust
             if (p)
             {
               p->~SectionData();
+#ifdef _WIN32
+              _aligned_free(p);
+#else
               std::free(p);
+#endif
             }
           }
         };
@@ -519,7 +532,13 @@ namespace crust
         static SectionPtr allocSection()
         {
           void *mem = nullptr;
+#ifdef _WIN32
+          mem = _aligned_malloc(sizeof(SectionData), 128);
+#else
           if (posix_memalign(&mem, 128, sizeof(SectionData)) != 0)
+            mem = nullptr;
+#endif
+          if (!mem)
             return nullptr;
           auto *sd = new (mem) SectionData();
           sd->initEmpty();
@@ -580,10 +599,10 @@ namespace crust
         cfg.enableOreVein = extra.hasOreVein();
         cfg.enableBiomeOutput = !biomeTree.entries.empty();
         cfg.enableBlockGeneration = true;
-        cfg.maxChunksPerCall = 64;                         // 每次 executeSections 最多處理的 chunk 數
-        cfg.regionPoolCapacity = cfg.maxChunksPerCall * 6; // 最壞情況: 每 chunk 依賴 6 個 region
+        cfg.maxChunksPerCall = 64;                       // 每次 executeSections 最多處理的 chunk 數
+        cfg.regionPoolCapacity = cfg.chunkBatchSize * 6; // 最壞情況: 每 chunk 依賴 6 個 region
         cfg.veBatchSize = 16;
-        cfg.sectionBatchSize = 64;
+        cfg.chunkBatchSize = 64;
 
         // Aquifer/Ore seeds
         if (useBenchmark && benchCfg.aquiferSeeds.loaded)
@@ -653,6 +672,15 @@ namespace crust
         ASSERT_EQ(initResult, GpuResult::Success) << "WorldGenerator initialize failed";
         log->log("  WorldGenerator initialized OK");
 
+        // 初始化三重緩衝 (用於 executeSectionsPipelined 流水線模式)
+        const bool usePipelined = true; // 啟用三重緩衝流水線
+        if (usePipelined)
+        {
+          bool tbOk = gen.initTripleBuffering(3);
+          ASSERT_TRUE(tbOk) << "initTripleBuffering failed";
+          log->log("  Triple buffering initialized (3 frames in flight)");
+        }
+
         // ====== Step 3: 生成 Chunk 列表 (正方形) ======
         log->log("[Step 3] Generating chunk list...");
         struct ChunkPos
@@ -667,36 +695,20 @@ namespace crust
             allChunks.push_back({cx + dx, cz + dz});
         log->logf("  %zu chunks (%d×%d)", allChunks.size(), side, side);
 
-        // ====== Step 4: 分配 SectionData + 建構 SectionRequest ======
+        // ====== Step 4: 分配固定批次緩衝 (流式處理) ======
         const int32_t sectionsPerCol = cfg.sectionsPerColumn(); // 24
         const size_t totalSections = allChunks.size() * sectionsPerCol;
-        log->logf("[Step 4] Allocating %zu SectionData (%zu chunks × %d sections)...",
-                  totalSections, allChunks.size(), sectionsPerCol);
+        const size_t batchChunks = cfg.chunkBatchSize; // 64
+        const size_t sectionsPerBatch = batchChunks * sectionsPerCol;
+        log->logf("[Step 4] Streaming: %zu chunks in batches of %zu (buffer ~%.1f MB, total ~%.1f GB)",
+                  allChunks.size(), batchChunks,
+                  sectionsPerBatch * 12416.0 / (1024.0 * 1024.0),
+                  totalSections * 12416.0 / (1024.0 * 1024.0 * 1024.0));
 
-        std::vector<SectionPtr> sectionStorage;
-        sectionStorage.reserve(totalSections);
-        for (size_t i = 0; i < totalSections; ++i)
-          sectionStorage.push_back(allocSection());
-
-        // 建構請求
-        std::vector<WorldGenerator::SectionRequest> requests;
-        requests.reserve(totalSections);
-        for (size_t ci = 0; ci < allChunks.size(); ++ci)
-        {
-          for (int32_t sy = 0; sy < sectionsPerCol; ++sy)
-          {
-            size_t idx = ci * sectionsPerCol + sy;
-            auto &sd = *sectionStorage[idx];
-            WorldGenerator::SectionRequest sr{};
-            sr.chunkX = allChunks[ci].x;
-            sr.chunkZ = allChunks[ci].z;
-            sr.sectionY = cfg.minSectionY() + sy;
-            sr.outputBlocks = sd.blocks;
-            sr.outputBiomes = nullptr;
-            sr.outputHeader = &sd.header;
-            requests.push_back(sr);
-          }
-        }
+        std::vector<SectionPtr> batchStorage;
+        batchStorage.reserve(sectionsPerBatch);
+        for (size_t i = 0; i < sectionsPerBatch; ++i)
+          batchStorage.push_back(allocSection());
 
         // ====== Step 5: 分階段執行 (VE → Section, 分別計時) ======
         struct StageStats
@@ -724,13 +736,6 @@ namespace crust
         {
           log->logf("[Step 5] Pass %d: %s", pass + 1,
                     pass == 0 ? "Output + Statistics" : "Pure Performance");
-
-          // Pass 2 前清空 blocks + 釋放 region pool
-          if (pass == 1)
-          {
-            for (auto &sp : sectionStorage)
-              std::memset(sp->blocks, 0, sizeof(sp->blocks));
-          }
 
           // --- VE 階段: 預計算所有 Region ---
           // 收集需要的 Region
@@ -766,73 +771,113 @@ namespace crust
           stats[pass].veTimeMs = std::chrono::duration<double, std::milli>(tVE1 - tVE0).count();
           stats[pass].regionsComputed = veOk;
 
-          // --- Section 階段 ---
+          // --- Section 階段 (流式批次) ---
           auto tSec0 = std::chrono::high_resolution_clock::now();
-          size_t completed = gen.executeSections(requests);
+          size_t totalCompleted = 0;
+          uint64_t nonAir = 0;
+
+          for (size_t bStart = 0; bStart < allChunks.size(); bStart += batchChunks)
+          {
+            size_t bEnd = std::min(bStart + batchChunks, allChunks.size());
+            size_t bCount = bEnd - bStart;
+
+            // Clear batch buffer for reuse
+            for (size_t i = 0; i < bCount * sectionsPerCol; ++i)
+            {
+              batchStorage[i]->initEmpty();
+              std::memset(batchStorage[i]->blocks, 0, sizeof(batchStorage[i]->blocks));
+            }
+
+            // Build requests for this batch
+            std::vector<WorldGenerator::SectionRequest> batchReqs;
+            batchReqs.reserve(bCount * sectionsPerCol);
+            for (size_t ci = 0; ci < bCount; ++ci)
+            {
+              for (int32_t sy = 0; sy < sectionsPerCol; ++sy)
+              {
+                size_t idx = ci * sectionsPerCol + sy;
+                auto &sd = *batchStorage[idx];
+                WorldGenerator::SectionRequest sr{};
+                sr.chunkX = allChunks[bStart + ci].x;
+                sr.chunkZ = allChunks[bStart + ci].z;
+                sr.sectionY = cfg.minSectionY() + sy;
+                sr.outputBlocks = sd.blocks;
+                sr.outputBiomes = nullptr;
+                sr.outputHeader = &sd.header;
+                batchReqs.push_back(sr);
+              }
+            }
+
+            // Execute batch
+            size_t completed = usePipelined
+                                   ? gen.executeSectionsPipelined(batchReqs)
+                                   : gen.executeSections(batchReqs);
+            totalCompleted += completed;
+
+            // Count non-air blocks
+            for (size_t i = 0; i < bCount * sectionsPerCol; ++i)
+              for (int b = 0; b < 4096; ++b)
+                if (batchStorage[i]->blocks[b] != 0)
+                  nonAir++;
+
+            // Export (pass 0 + benchmark only)
+            if (pass == 0 && useBenchmark && !blockResultsDir.empty())
+            {
+              for (size_t ci = 0; ci < bCount; ++ci)
+              {
+                size_t globalCi = bStart + ci;
+                std::vector<uint16_t> chunkBlockData(sectionsPerCol * 4096);
+                for (int32_t sy = 0; sy < sectionsPerCol; ++sy)
+                {
+                  size_t idx = ci * sectionsPerCol + sy;
+                  std::memcpy(chunkBlockData.data() + sy * 4096,
+                              batchStorage[idx]->blocks, 4096 * sizeof(uint16_t));
+                }
+                std::string blockPath = blockResultsDir + "/chunk_" +
+                                        std::to_string(allChunks[globalCi].x) + "_" +
+                                        std::to_string(allChunks[globalCi].z) + ".bin";
+                std::ofstream blockFile(blockPath, std::ios::binary);
+                if (blockFile)
+                  blockFile.write(reinterpret_cast<const char *>(chunkBlockData.data()),
+                                  chunkBlockData.size() * sizeof(uint16_t));
+
+                std::vector<uint16_t> biomeIds(sectionsPerCol * 64);
+                for (int32_t sy = 0; sy < sectionsPerCol; ++sy)
+                {
+                  size_t idx = ci * sectionsPerCol + sy;
+                  auto &hdr = batchStorage[idx]->header;
+                  for (int i = 0; i < 64; ++i)
+                  {
+                    uint8_t pIdx = hdr.biome_indices[i];
+                    biomeIds[sy * 64 + i] = (pIdx < 16) ? hdr.biome_palette[pIdx] : 0;
+                  }
+                }
+                std::string biomePath = biomeResultsDir + "/chunk_" +
+                                        std::to_string(allChunks[globalCi].x) + "_" +
+                                        std::to_string(allChunks[globalCi].z) + ".bin";
+                std::ofstream biomeFile(biomePath, std::ios::binary);
+                if (biomeFile)
+                  biomeFile.write(reinterpret_cast<const char *>(biomeIds.data()),
+                                  biomeIds.size() * sizeof(uint16_t));
+              }
+            }
+          } // end batch loop
+
           auto tSec1 = std::chrono::high_resolution_clock::now();
           stats[pass].sectionTimeMs = std::chrono::duration<double, std::milli>(tSec1 - tSec0).count();
           stats[pass].totalTimeMs = stats[pass].veTimeMs + stats[pass].sectionTimeMs;
-          stats[pass].sectionsCompleted = completed;
-
-          // 統計非空氣方塊
-          uint64_t nonAir = 0;
-          for (size_t i = 0; i < totalSections; ++i)
-            for (int b = 0; b < 4096; ++b)
-              if (sectionStorage[i]->blocks[b] != 0)
-                nonAir++;
+          stats[pass].sectionsCompleted = totalCompleted;
           stats[pass].nonAirBlocks = nonAir;
 
           log->logf("  VE: %zu regions in %.1f ms (%.0f reg/s)",
                     veOk, stats[pass].veTimeMs,
                     veOk * 1000.0 / std::max(stats[pass].veTimeMs, 0.001));
-          log->logf("  Section: %zu sections in %.1f ms (%.0f chunks/s, %.0f sec/s)",
-                    completed, stats[pass].sectionTimeMs,
-                    (completed / sectionsPerCol) * 1000.0 / std::max(stats[pass].sectionTimeMs, 0.001),
-                    completed * 1000.0 / std::max(stats[pass].sectionTimeMs, 0.001));
-
-          // Pass 1: 導出 benchmark 結果 (block .bin + biome .bin)
-          if (pass == 0 && useBenchmark && !blockResultsDir.empty())
-          {
-            for (size_t ci = 0; ci < allChunks.size(); ++ci)
-            {
-              // Block 結果: 24 sections × 4096 blocks = 196608 uint16_t
-              std::vector<uint16_t> chunkBlockData(sectionsPerCol * 4096);
-              for (int32_t sy = 0; sy < sectionsPerCol; ++sy)
-              {
-                size_t idx = ci * sectionsPerCol + sy;
-                std::memcpy(chunkBlockData.data() + sy * 4096,
-                            sectionStorage[idx]->blocks, 4096 * sizeof(uint16_t));
-              }
-              std::string blockPath = blockResultsDir + "/chunk_" +
-                                      std::to_string(allChunks[ci].x) + "_" +
-                                      std::to_string(allChunks[ci].z) + ".bin";
-              std::ofstream blockFile(blockPath, std::ios::binary);
-              if (blockFile)
-                blockFile.write(reinterpret_cast<const char *>(chunkBlockData.data()),
-                                chunkBlockData.size() * sizeof(uint16_t));
-
-              // Biome 結果: palette+indices → resolved biome IDs
-              std::vector<uint16_t> biomeIds(sectionsPerCol * 64);
-              for (int32_t sy = 0; sy < sectionsPerCol; ++sy)
-              {
-                size_t idx = ci * sectionsPerCol + sy;
-                auto &hdr = sectionStorage[idx]->header;
-                for (int i = 0; i < 64; ++i)
-                {
-                  uint8_t pIdx = hdr.biome_indices[i];
-                  biomeIds[sy * 64 + i] = (pIdx < 16) ? hdr.biome_palette[pIdx] : 0;
-                }
-              }
-              std::string biomePath = biomeResultsDir + "/chunk_" +
-                                      std::to_string(allChunks[ci].x) + "_" +
-                                      std::to_string(allChunks[ci].z) + ".bin";
-              std::ofstream biomeFile(biomePath, std::ios::binary);
-              if (biomeFile)
-                biomeFile.write(reinterpret_cast<const char *>(biomeIds.data()),
-                                biomeIds.size() * sizeof(uint16_t));
-            }
+          log->logf("  Section: %zu/%zu sections in %.1f ms (%.0f chunks/s, %.0f sec/s)",
+                    totalCompleted, totalSections, stats[pass].sectionTimeMs,
+                    (totalCompleted / sectionsPerCol) * 1000.0 / std::max(stats[pass].sectionTimeMs, 0.001),
+                    totalCompleted * 1000.0 / std::max(stats[pass].sectionTimeMs, 0.001));
+          if (pass == 0 && useBenchmark)
             log->logf("  Exported %zu chunks to %s", allChunks.size(), blockResultsDir.c_str());
-          }
         }
 
         // ====== Step 6: 性能統計 (與舊測試相同格式) ======
@@ -959,7 +1004,7 @@ namespace crust
                        int32_t sectionsPerCol)
             : gen_(gen), ring_(std::move(ring)), sectionPtrs_(std::move(sectionDataPtrs)), sectionsPerCol_(sectionsPerCol), minSY_(gen->getConfig().minY / 16)
         {
-          reqBuf_.resize(64);
+          reqBuf_.resize(64); // 與 chunkBatchSize 對齊
         }
 
         const char *name() const override { return "TestGen"; }
@@ -1010,7 +1055,7 @@ namespace crust
 
           if (!srs.empty())
           {
-            size_t done = gen_->executeSections(srs);
+            size_t done = gen_->executeSectionsPipelined(srs);
             totalSections_.fetch_add(done, std::memory_order_relaxed);
           }
 
@@ -1080,10 +1125,10 @@ namespace crust
         cfg.enableOreVein = extra.hasOreVein();
         cfg.enableBiomeOutput = !biomeTree.entries.empty();
         cfg.enableBlockGeneration = true;
-        cfg.maxChunksPerCall = 64;                         // TestGenService reqBuf 大小
-        cfg.regionPoolCapacity = cfg.maxChunksPerCall * 6; // 最壞情況: 每 chunk 依賴 6 個 region
+        cfg.maxChunksPerCall = 64;                       // TestGenService reqBuf 大小
+        cfg.regionPoolCapacity = cfg.chunkBatchSize * 6; // 最壞情況: 每 chunk 依賴 6 個 region
         cfg.veBatchSize = 16;
-        cfg.sectionBatchSize = 64;
+        cfg.chunkBatchSize = 64;
 
         if (useBenchmark && benchCfg.aquiferSeeds.loaded)
           cfg.aquiferSeeds = {benchCfg.aquiferSeeds.seedLoX, benchCfg.aquiferSeeds.seedLoY,
@@ -1143,6 +1188,13 @@ namespace crust
         log->log("[Step 2.5] Initializing WorldGenerator...");
         ASSERT_EQ(gen.initialize(), GpuResult::Success) << "WorldGenerator init failed";
         log->log("  WorldGenerator initialized OK");
+
+        // 初始化三重緩衝 (用於 executeSectionsPipelined 流水線模式)
+        {
+          bool tbOk = gen.initTripleBuffering(3);
+          ASSERT_TRUE(tbOk) << "initTripleBuffering failed";
+          log->log("  Triple buffering initialized (3 frames in flight)");
+        }
 
         // ====== Step 3: Chunk 列表 ======
         struct ChunkPos

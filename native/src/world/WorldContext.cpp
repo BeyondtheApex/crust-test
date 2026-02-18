@@ -422,10 +422,10 @@ namespace crust
       config.noiseSizeHorizontal = 1;
       config.noiseSizeVertical = 2;
       config.biomeSampleStep = 4;
-      config.maxChunksPerCall = 32;                            // GpuGenerationService 預設 maxBatchSize
-      config.regionPoolCapacity = config.maxChunksPerCall * 6; // 最壞情況: 每 chunk 依賴 6 個 region
+      config.maxChunksPerCall = 32;                          // GpuGenerationService 預設 maxBatchSize
+      config.regionPoolCapacity = config.chunkBatchSize * 6; // 最壞情況: 每 chunk 依賴 6 個 region
       config.veBatchSize = 16;
-      config.sectionBatchSize = 64;
+      config.chunkBatchSize = 64;
 
       // 种子配置 (从成员变量读取，通过 FFI 设置)
       config.worldSeed = worldSeed_;
@@ -504,7 +504,13 @@ namespace crust
         return false;
       }
 
-      // 6. 初始化 Section 批处理队列 (新设计)
+      // 6. 初始化三重緩衝 (流水線模式)
+      if (!worldGenerator_->initTripleBuffering(3))
+      {
+        LOG_WARN(LOG_CAT, "Triple buffering init failed for world %d, falling back to sync", worldId_);
+      }
+
+      // 7. 初始化 Section 批处理队列 (新设计)
       sectionBatchQueue_ = std::make_unique<gpu::SectionBatchQueue>(worldId_, 512);
 
       LOG_INFO(LOG_CAT, "WorldGenerator initialized successfully for world %d", worldId_);

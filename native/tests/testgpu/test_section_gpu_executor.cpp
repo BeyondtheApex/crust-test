@@ -2646,11 +2646,10 @@ namespace crust
         // ========================================================================
         // 测试参数
         // ========================================================================
-        constexpr int CHUNK_RADIUS = 32;                          // 区块半径
-        constexpr int REGION_POOL_CAPACITY = 256;                 // Region Pool 容量
-        constexpr int VE_BATCH_SIZE = 16;                         // VE 批量大小
-        constexpr int SECTION_BATCH_SIZE = 64;                    // Section 批量大小 (受限于 SECTION_BATCH_MAX)
-        constexpr int CHUNKS_PER_BATCH = SECTION_BATCH_SIZE / 24; // 每批次的 chunk 数 (~2)
+        constexpr int CHUNK_RADIUS = 32;          // 区块半径
+        constexpr int REGION_POOL_CAPACITY = 256; // Region Pool 容量
+        constexpr int VE_BATCH_SIZE = 16;         // VE 批量大小
+        constexpr int CHUNK_BATCH_SIZE = 64;      // 每批次最大 chunk (column) 數量
 
         // ========================================================================
         // Step 1: 加载所有 IR
@@ -2777,7 +2776,7 @@ namespace crust
         config.worldHeight = 384;
         config.seaLevel = 63;
         config.lavaLevel = -54; // Minecraft Overworld 默認岩漿層
-        config.maxBatchSize = SECTION_BATCH_SIZE;
+        config.maxBatchSize = CHUNK_BATCH_SIZE;
         config.densityCellWidth = 4;
         config.densityCellHeight = 8;
         config.noiseSizeHorizontal = 1;
@@ -2917,8 +2916,8 @@ namespace crust
         sectionExecutor.setBlockIds(blockIds);
         sectionExecutor.enableBlockGeneration();
 
-        testLog->logf("Region Pool: %d slots, VE batch: %d, Section batch: %d",
-                      REGION_POOL_CAPACITY, VE_BATCH_SIZE, SECTION_BATCH_SIZE);
+        testLog->logf("Region Pool: %d slots, VE batch: %d, Chunk batch: %d",
+                      REGION_POOL_CAPACITY, VE_BATCH_SIZE, CHUNK_BATCH_SIZE);
 
         // ========================================================================
         // Step 3: 生成 Chunk 列表 (正方形區域，與 Java 統一)
@@ -3146,7 +3145,7 @@ namespace crust
                         enableOutput ? "Output + Statistics" : "Pure Performance Test");
           testLog->logf("========================================");
 
-          const size_t outputSize = SECTION_OUTPUT_SIZE * SECTION_BATCH_SIZE;
+          const size_t outputSize = SECTION_OUTPUT_SIZE * CHUNK_BATCH_SIZE * 24;
           std::vector<uint8_t> outputBuffer(outputSize, 0);
 
           // 统计数据
@@ -3159,7 +3158,7 @@ namespace crust
 
           // 按批次处理 Chunk
           std::vector<ChunkColumnTaskGroup> columnBatch;
-          columnBatch.reserve(SECTION_BATCH_SIZE);
+          columnBatch.reserve(CHUNK_BATCH_SIZE);
 
           for (size_t chunkIdx = 0; chunkIdx < allChunks.size() && !abortDueToDeviceLost; chunkIdx++)
           {
@@ -3207,7 +3206,7 @@ namespace crust
             columnBatch.push_back(column);
 
             // 批次满了或最后一个 chunk
-            if (columnBatch.size() >= CHUNKS_PER_BATCH || chunkIdx == allChunks.size() - 1)
+            if (columnBatch.size() >= static_cast<size_t>(CHUNK_BATCH_SIZE) || chunkIdx == allChunks.size() - 1)
             {
               // 执行批次
               GpuResult result = sectionExecutor.executeBatch(

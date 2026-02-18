@@ -264,15 +264,16 @@ namespace crust
       LOG_INFO(LOG_CAT, "[Step 3] Initializing Region Pool...");
 
       // 確保 regionPoolCapacity 不小於最壞情況下限:
-      // maxChunksPerCall * MAX_REGIONS_PER_SECTION (每 chunk 最多依賴 6 個 region)
-      uint32_t minCapacity = m_config.maxChunksPerCall * MAX_REGIONS_PER_SECTION;
+      // max(maxChunksPerCall, chunkBatchSize) * MAX_REGIONS_PER_SECTION (每 chunk 最多依賴 6 個 region)
+      uint32_t maxChunks = std::max(m_config.maxChunksPerCall, m_config.chunkBatchSize);
+      uint32_t minCapacity = maxChunks * MAX_REGIONS_PER_SECTION;
       if (m_config.regionPoolCapacity < minCapacity)
       {
         LOG_WARN(LOG_CAT,
                  "regionPoolCapacity (%u) < worst-case minimum (%u = %u chunks * %u regions). "
                  "Clamping to %u to prevent LRU eviction of in-use regions.",
                  m_config.regionPoolCapacity, minCapacity,
-                 m_config.maxChunksPerCall, MAX_REGIONS_PER_SECTION, minCapacity);
+                 maxChunks, MAX_REGIONS_PER_SECTION, minCapacity);
         m_config.regionPoolCapacity = minCapacity;
       }
 
@@ -351,7 +352,7 @@ namespace crust
       config.maxWorldY = m_config.maxY;
       config.worldHeight = m_config.height;
       config.seaLevel = m_config.seaLevel;
-      config.maxBatchSize = static_cast<int32_t>(m_config.sectionBatchSize);
+      config.maxBatchSize = static_cast<int32_t>(m_config.chunkBatchSize);
       config.densityCellWidth = static_cast<int32_t>(m_config.cellWidth());
       config.densityCellHeight = static_cast<int32_t>(m_config.cellHeight());
       config.noiseSizeHorizontal = m_config.noiseSizeHorizontal;
@@ -379,6 +380,9 @@ namespace crust
 
       // 構建並設置 Block IDs
       buildBlockIds();
+
+      // 設置 VE Executor 引用 (供三重緩衝 VE 整合使用)
+      m_sectionExecutor->setVEExecutor(m_veExecutor.get());
 
       LOG_INFO(LOG_CAT, "Section Executor initialized: cellSize=%ux%u, aquifer=%s, oreVein=%s, biome=%s",
                config.densityCellWidth, config.densityCellHeight,
@@ -589,10 +593,10 @@ namespace crust
       }
 
       // ========================================================================
-      // Step 3: 執行缺失的 VE 計算 (結果存儲在外層 map)
+      // Step 3: 執行缺失的 VE 計算 (GPU 直接寫入 Region Pool SSBO)
       // ========================================================================
-      // 存儲 VE 輸出數據 (在外層定義，供 Step 4 使用)
-      std::unordered_map<int64_t, std::array<VerticalExistenceData, VE_CHUNKS_PER_REGION>> veDataMap;
+      // VE readback 已廢棄: VE shader 直接寫入 Region Pool SSBO,
+      // Section shader 從同一 SSBO 讀取。CPU 端不再需要 VE 輸出數據。
 
       if (!missingRegions.empty())
       {
@@ -620,7 +624,6 @@ namespace crust
           for (size_t j = 0; j < batchSize; ++j)
           {
             RegionPos &rp = regionsToCompute[i + j];
-            int64_t rkey = regionKey(rp.x, rp.z);
 
             // 分配 Region Slot
             uint32_t slot = m_regionPool->allocateSlot(rp);
@@ -630,22 +633,13 @@ namespace crust
               continue;
             }
 
-            // 初始化 VE 輸出數據
-            auto &veOutputs = veDataMap[rkey];
-            for (auto &out : veOutputs)
-            {
-              out.lightweightResult.clear();
-              out.cache2dGrid.clear();
-              out.computed = false;
-            }
-
-            // 設置 VE 請求
+            // 設置 VE 請求 (outputs 不再需要, GPU 直接寫入 Region Pool)
             veRequests[j].regionX = rp.x;
             veRequests[j].regionZ = rp.z;
             veRequests[j].regionSlot = static_cast<int32_t>(slot);
             for (uint32_t k = 0; k < VE_CHUNKS_PER_REGION; ++k)
             {
-              veRequests[j].outputs[k] = &veOutputs[k];
+              veRequests[j].outputs[k] = nullptr;
             }
           }
 
@@ -667,9 +661,9 @@ namespace crust
       constexpr size_t BLOCK_READBACK_OFFSET = 128; // blocks 在 SectionOutputData 中的偏移
       constexpr size_t BLOCK_READBACK_SIZE = 4096 * sizeof(uint16_t);
       constexpr size_t SECTION_STRIDE = 12416; // sizeof(SectionOutputData)
-      // sectionBatchSize 是 section 數量上限 (e.g. 64)；每 chunk 有 24 sections
-      const size_t maxChunksPerBatch = std::max<size_t>(m_config.sectionBatchSize / 24, 1);
-      std::vector<uint8_t> outputBuffer(SECTION_STRIDE * m_config.sectionBatchSize, 0);
+      // chunkBatchSize 是每批次最大 chunk (column) 數量
+      const size_t maxChunksPerBatch = m_config.chunkBatchSize;
+      std::vector<uint8_t> outputBuffer(SECTION_STRIDE * m_config.chunkBatchSize * 24, 0);
 
       // Biome readback 輔助: 按 dispatch 順序收集 SectionRequest
       // readbackBiomeResults 返回的順序與 dispatch 順序一致
@@ -729,7 +723,7 @@ namespace crust
       };
 
       std::vector<ChunkColumnTaskGroup> columnBatch;
-      columnBatch.reserve(m_config.sectionBatchSize);
+      columnBatch.reserve(m_config.chunkBatchSize);
 
       size_t totalSectionsCompleted = 0;
       size_t batchSectionCount = 0; // 累計當前批次的密集 section 索引
@@ -738,7 +732,6 @@ namespace crust
       {
         // 獲取 Region Slot
         RegionPos rp = RegionPos::fromChunk(col.chunkX, col.chunkZ);
-        int64_t rkey = regionKey(rp.x, rp.z);
         uint32_t regionSlot = m_regionPool->getSlot(rp);
 
         if (regionSlot == REGION_INVALID_SLOT)
@@ -746,11 +739,6 @@ namespace crust
           LOG_WARN(LOG_CAT, "Region slot not found for chunk (%d, %d)", col.chunkX, col.chunkZ);
           continue;
         }
-
-        // 計算 chunk 在 region 中的本地索引
-        int localX = col.chunkX - rp.baseChunkX();
-        int localZ = col.chunkZ - rp.baseChunkZ();
-        int localIdx = localZ * VE_REGION_SIZE + localX;
 
         // 構建 ChunkColumnTaskGroup
         ChunkColumnTaskGroup group;
@@ -760,12 +748,8 @@ namespace crust
         group.sectionMask = col.sectionMask;
         group.structureMask = 0; // 暫不支持結構
 
-        // 設置 VE 數據 (從 veDataMap 獲取，如果有的話)
-        auto veIt = veDataMap.find(rkey);
-        if (veIt != veDataMap.end() && localIdx >= 0 && localIdx < VE_CHUNKS_PER_REGION)
-        {
-          group.veData = veIt->second[localIdx].lightweightResult;
-        }
+        // VE readback 已廢棄: surfaceY/flags 由 GPU 在 Region Pool 中計算
+        // CPU 端只需設置 cache2dSlot 讓 Section shader 知道從哪個 slot 讀取
         group.veData.cache2dSlot = static_cast<int32_t>(regionSlot);
 
         // 設置每個 Section 任務 (outputOffset 使用密集佈局，與 SectionGpuExecutor 一致)
@@ -887,6 +871,454 @@ namespace crust
       {
         m_sectionExecutor->waitIdle();
       }
+    }
+
+    // ============================================================================
+    // 三重緩衝初始化
+    // ============================================================================
+
+    bool WorldGenerator::initTripleBuffering(uint32_t frameCount)
+    {
+      if (!m_initialized || !m_sectionExecutor)
+      {
+        LOG_ERROR(LOG_CAT, "initTripleBuffering: Not initialized");
+        return false;
+      }
+      GpuResult r = m_sectionExecutor->createFrameContexts(frameCount);
+      if (r != GpuResult::Success)
+      {
+        LOG_ERROR(LOG_CAT, "initTripleBuffering: createFrameContexts failed: %d", (int)r);
+        return false;
+      }
+      LOG_INFO(LOG_CAT, "Triple buffering initialized with %u frames", frameCount);
+      return true;
+    }
+
+    // ============================================================================
+    // 流水線 Section 執行 (三重緩衝)
+    // ============================================================================
+
+    size_t WorldGenerator::executeSectionsPipelined(const std::vector<SectionRequest> &requests)
+    {
+      if (!m_initialized || !m_sectionExecutor || !m_veExecutor || !m_regionPool)
+      {
+        LOG_ERROR(LOG_CAT, "executeSectionsPipelined: Not initialized");
+        return 0;
+      }
+      if (requests.empty())
+        return 0;
+
+      // Step 1: 按 Chunk 列分組 (與 executeSections 相同)
+      struct ChunkColumn
+      {
+        int32_t chunkX, chunkZ;
+        uint32_t sectionMask = 0;
+        std::array<SectionRequest const *, 24> sectionRequests = {};
+      };
+
+      auto chunkKey = [](int32_t cx, int32_t cz) -> int64_t
+      {
+        return (static_cast<int64_t>(cx) << 32) | static_cast<uint32_t>(cz);
+      };
+
+      std::unordered_map<int64_t, ChunkColumn> chunkMap;
+      for (const auto &req : requests)
+      {
+        int64_t key = chunkKey(req.chunkX, req.chunkZ);
+        auto &col = chunkMap[key];
+        col.chunkX = req.chunkX;
+        col.chunkZ = req.chunkZ;
+        int32_t bitIndex = req.sectionY - (m_config.minY / 16);
+        if (bitIndex >= 0 && bitIndex < 24)
+        {
+          col.sectionMask |= (1u << bitIndex);
+          col.sectionRequests[bitIndex] = &req;
+        }
+      }
+
+      // Step 2: VE 預計算 Region (與 executeSections 相同邏輯)
+      auto regionKey = [](int32_t rx, int32_t rz) -> int64_t
+      {
+        return (static_cast<int64_t>(rx) << 32) | static_cast<uint32_t>(rz);
+      };
+
+      std::unordered_set<int64_t> missingRegions, allRegions;
+      for (const auto &[key, col] : chunkMap)
+      {
+        SectionRegionDependency dep = SectionSchedulingHelper::computeDependency(
+            col.chunkX, col.chunkZ, 0, m_regionPool.get());
+        for (uint32_t i = 0; i < dep.regionCount; i++)
+        {
+          int64_t rkey = regionKey(dep.requiredRegions[i].x, dep.requiredRegions[i].z);
+          allRegions.insert(rkey);
+          if (dep.regionSlots[i] == REGION_INVALID_SLOT)
+            missingRegions.insert(rkey);
+        }
+      }
+
+      // Touch existing regions
+      for (int64_t rkey : allRegions)
+      {
+        if (missingRegions.count(rkey) == 0)
+        {
+          RegionPos rp;
+          rp.x = static_cast<int32_t>(rkey >> 32);
+          rp.z = static_cast<int32_t>(rkey & 0xFFFFFFFF);
+          uint32_t slot = m_regionPool->getSlot(rp);
+          if (slot != REGION_INVALID_SLOT)
+            m_regionPool->touchSlot(slot);
+        }
+      }
+
+      // ========================================================================
+      // Step 3: 預分配缺失 Region Slot + 構建 VE 參數 (CPU 端, 不執行 GPU)
+      // ========================================================================
+      // VE readback 已廢棄: VE shader 直接寫入 Region Pool SSBO,
+      // Section shader 從同一 SSBO 讀取。CPU 端不再需要 VE 輸出數據。
+      std::unordered_map<int64_t, uint32_t> missingRegionSlots; // rkey → allocated slot
+      std::vector<VerticalScanParamsUBO> veParams;
+      veParams.reserve(missingRegions.size());
+
+      if (!missingRegions.empty())
+      {
+        LOG_DEBUG(LOG_CAT, "executeSectionsPipelined: %zu missing regions, pre-allocating slots...",
+                  missingRegions.size());
+
+        for (int64_t rkey : missingRegions)
+        {
+          RegionPos rp;
+          rp.x = static_cast<int32_t>(rkey >> 32);
+          rp.z = static_cast<int32_t>(rkey & 0xFFFFFFFF);
+
+          uint32_t slot = m_regionPool->allocateSlot(rp);
+          if (slot == REGION_INVALID_SLOT)
+          {
+            LOG_WARN(LOG_CAT, "Failed to allocate slot for region (%d, %d)", rp.x, rp.z);
+            continue;
+          }
+          missingRegionSlots[rkey] = slot;
+
+          VerticalScanParamsUBO param = {};
+          param.regionX = rp.x;
+          param.regionZ = rp.z;
+          param.regionSlot = static_cast<int32_t>(slot);
+          param.minWorldY = m_config.minY;
+          param.maxWorldY = m_config.maxY;
+          param.seaLevel = m_config.seaLevel;
+          veParams.push_back(param);
+        }
+
+        LOG_DEBUG(LOG_CAT, "executeSectionsPipelined: %zu VE params built for GPU dispatch",
+                  veParams.size());
+      }
+
+      // Step 3: 流水線構建 + 提交 + 讀回
+      constexpr size_t BLOCK_READBACK_OFFSET = 128;
+      constexpr size_t BLOCK_READBACK_SIZE = 4096 * sizeof(uint16_t);
+      constexpr size_t SECTION_STRIDE = 12416;
+      const size_t maxChunksPerBatch = m_config.chunkBatchSize;
+      const uint32_t frameCount = m_sectionExecutor->getFrameCount();
+
+      // 構建所有批次
+      struct BatchInfo
+      {
+        std::vector<ChunkColumnTaskGroup> columns;
+        size_t sectionCount = 0;
+      };
+      std::vector<BatchInfo> allBatches;
+
+      {
+        BatchInfo currentBatch;
+        size_t batchSectionCount = 0;
+
+        for (auto &[key, col] : chunkMap)
+        {
+          RegionPos rp = RegionPos::fromChunk(col.chunkX, col.chunkZ);
+
+          // 優先從 missingRegionSlots 查找新分配的 slot，fallback 到已有的 slot
+          int64_t rkey = regionKey(rp.x, rp.z);
+          uint32_t regionSlot;
+          auto missingIt = missingRegionSlots.find(rkey);
+          if (missingIt != missingRegionSlots.end())
+            regionSlot = missingIt->second;
+          else
+            regionSlot = m_regionPool->getSlot(rp);
+          if (regionSlot == REGION_INVALID_SLOT)
+            continue;
+
+          ChunkColumnTaskGroup group;
+          std::memset(&group, 0, sizeof(group));
+          group.chunkX = col.chunkX;
+          group.chunkZ = col.chunkZ;
+          group.sectionMask = col.sectionMask;
+
+          // VE readback 已廢棄: surfaceY/flags 由 GPU 在 Region Pool 中計算
+          // CPU 端只需設置 cache2dSlot 讓 Section shader 知道從哪個 slot 讀取
+          group.veData.cache2dSlot = static_cast<int32_t>(regionSlot);
+
+          for (int s = 0; s < 24; ++s)
+          {
+            if (col.sectionMask & (1u << s))
+            {
+              group.sections[s].taskType = SectionTaskType::NORMAL;
+              group.sections[s].outputOffset = (uint32_t)(batchSectionCount * SECTION_STRIDE);
+              batchSectionCount++;
+            }
+          }
+
+          currentBatch.columns.push_back(group);
+
+          if (currentBatch.columns.size() >= maxChunksPerBatch)
+          {
+            currentBatch.sectionCount = batchSectionCount;
+            allBatches.push_back(std::move(currentBatch));
+            currentBatch = {};
+            batchSectionCount = 0;
+          }
+        }
+        if (!currentBatch.columns.empty())
+        {
+          currentBatch.sectionCount = batchSectionCount;
+          allBatches.push_back(std::move(currentBatch));
+        }
+      }
+
+      // 流水線執行: Submit → Readback 交錯
+      // VE dispatch 分配策略: 按 veMaxBatch 分段,先到先得
+      const int32_t veMaxBatch = m_veExecutor->getMaxBatchSize();
+      size_t veParamsOffset = 0;    // 已分配的 VE 參數偏移
+      bool anyVEDispatched = false; // 是否有任何幀已 dispatch VE
+
+      size_t totalCompleted = 0;
+      std::vector<uint32_t> pendingFrames;     // 已提交待讀回的 frame indices
+      std::vector<size_t> pendingBatchIndices; // 對應的 batch index
+
+      for (size_t bi = 0; bi < allBatches.size(); bi++)
+      {
+        auto &batch = allBatches[bi];
+
+        // 構建 VEBatchData: 將 VE params 分段分配給各幀
+        VEBatchData veData;
+        if (veParamsOffset < veParams.size())
+        {
+          size_t remaining = veParams.size() - veParamsOffset;
+          size_t count = std::min(remaining, static_cast<size_t>(veMaxBatch));
+          veData.params = veParams.data() + veParamsOffset;
+          veData.regionCount = count;
+          // 如果先前幀已 dispatch VE,本幀需要跨幀同步 (讀取先前幀寫入的 region)
+          veData.needsCrossFrameVESync = anyVEDispatched;
+          veParamsOffset += count;
+          anyVEDispatched = true;
+        }
+        else
+        {
+          // 所有 VE 已在先前幀 dispatch 完畢
+          veData.params = nullptr;
+          veData.regionCount = 0;
+          veData.needsCrossFrameVESync = anyVEDispatched;
+        }
+
+        // 提交 (含 VE 數據)
+        uint32_t frameIdx = m_sectionExecutor->submitBatchAsync(
+            batch.columns.data(), batch.columns.size(), &veData);
+
+        if (frameIdx != UINT32_MAX)
+        {
+          pendingFrames.push_back(frameIdx);
+          pendingBatchIndices.push_back(bi);
+        }
+
+        // 如果在途幀數達到上限,讀回最舊的一幀
+        if (pendingFrames.size() >= frameCount)
+        {
+          uint32_t readFrame = pendingFrames.front();
+          size_t readBatchIdx = pendingBatchIndices.front();
+          pendingFrames.erase(pendingFrames.begin());
+          pendingBatchIndices.erase(pendingBatchIndices.begin());
+
+          GpuResult rr = m_sectionExecutor->waitAndReadback(
+              readFrame, nullptr, 0);
+          if (rr == GpuResult::Success)
+          {
+            // 直接從 staging buffer 讀取 block 數據 (避免中間 copy)
+            const uint16_t *gpuBlocks = m_sectionExecutor->mapBlockStagingBuffer(readFrame);
+            if (gpuBlocks)
+            {
+              auto &rb = allBatches[readBatchIdx];
+              size_t readbackIdx = 0;
+              for (auto &grp : rb.columns)
+              {
+                int64_t gkey = chunkKey(grp.chunkX, grp.chunkZ);
+                auto it = chunkMap.find(gkey);
+                uint32_t readyMask = grp.getReadySectionMask();
+                for (int s = 0; s < 24; s++)
+                {
+                  if (!(readyMask & (1u << s)))
+                    continue;
+                  if (it != chunkMap.end())
+                  {
+                    auto req = it->second.sectionRequests[s];
+                    if (req && req->outputBlocks)
+                    {
+                      const uint16_t *src = gpuBlocks + readbackIdx * 4096;
+                      std::memcpy(req->outputBlocks, src, BLOCK_READBACK_SIZE);
+                      totalCompleted++;
+                    }
+                  }
+                  readbackIdx++;
+                }
+              }
+              m_sectionExecutor->unmapBlockStagingBuffer(readFrame);
+            }
+
+            // Biome readback for this frame
+            {
+              std::vector<SectionHeader *> biomeTargets;
+              for (auto &grp : allBatches[readBatchIdx].columns)
+              {
+                int64_t gkey = chunkKey(grp.chunkX, grp.chunkZ);
+                auto it = chunkMap.find(gkey);
+                uint32_t readyMask = grp.getReadySectionMask();
+                for (int s = 0; s < 24; ++s)
+                {
+                  if (readyMask & (1u << s))
+                  {
+                    SectionHeader *hdr = nullptr;
+                    if (it != chunkMap.end())
+                    {
+                      auto req = it->second.sectionRequests[s];
+                      if (req && req->outputHeader)
+                        hdr = req->outputHeader;
+                    }
+                    biomeTargets.push_back(hdr);
+                  }
+                }
+              }
+              if (!biomeTargets.empty())
+              {
+                size_t sc = biomeTargets.size();
+                std::vector<uint16_t> palettes(sc * BIOME_PALETTE_MAX_SIZE);
+                std::vector<uint8_t> indices(sc * BIOME_SAMPLE_COUNT);
+                std::vector<uint16_t> paletteSizes(sc);
+                GpuResult br = m_sectionExecutor->readbackBiomeResultsForFrame(
+                    readFrame, sc, palettes.data(), indices.data(), paletteSizes.data());
+                if (br == GpuResult::Success)
+                {
+                  for (size_t s = 0; s < sc; ++s)
+                  {
+                    SectionHeader *hdr = biomeTargets[s];
+                    if (!hdr)
+                      continue;
+                    std::memcpy(hdr->biome_indices, indices.data() + s * BIOME_SAMPLE_COUNT,
+                                BIOME_SAMPLE_COUNT);
+                    std::memcpy(hdr->biome_palette, palettes.data() + s * BIOME_PALETTE_MAX_SIZE,
+                                BIOME_PALETTE_MAX_SIZE * sizeof(uint16_t));
+                    hdr->biome_palette_size = paletteSizes[s];
+                    hdr->dominant_biome_id = palettes[s * BIOME_PALETTE_MAX_SIZE];
+                  }
+                }
+              }
+            }
+          }
+        }
+      } // end for (bi)
+
+      // Drain: 讀回剩餘在途幀
+      while (!pendingFrames.empty())
+      {
+        uint32_t readFrame = pendingFrames.front();
+        size_t readBatchIdx = pendingBatchIndices.front();
+        pendingFrames.erase(pendingFrames.begin());
+        pendingBatchIndices.erase(pendingBatchIndices.begin());
+
+        GpuResult rr = m_sectionExecutor->waitAndReadback(
+            readFrame, nullptr, 0);
+        if (rr == GpuResult::Success)
+        {
+          const uint16_t *gpuBlocks = m_sectionExecutor->mapBlockStagingBuffer(readFrame);
+          if (gpuBlocks)
+          {
+            auto &rb = allBatches[readBatchIdx];
+            size_t readbackIdx = 0;
+            for (auto &grp : rb.columns)
+            {
+              int64_t gkey = chunkKey(grp.chunkX, grp.chunkZ);
+              auto it = chunkMap.find(gkey);
+              uint32_t readyMask = grp.getReadySectionMask();
+              for (int s = 0; s < 24; s++)
+              {
+                if (!(readyMask & (1u << s)))
+                  continue;
+                if (it != chunkMap.end())
+                {
+                  auto req = it->second.sectionRequests[s];
+                  if (req && req->outputBlocks)
+                  {
+                    const uint16_t *src = gpuBlocks + readbackIdx * 4096;
+                    std::memcpy(req->outputBlocks, src, BLOCK_READBACK_SIZE);
+                    totalCompleted++;
+                  }
+                }
+                readbackIdx++;
+              }
+            }
+            m_sectionExecutor->unmapBlockStagingBuffer(readFrame);
+          }
+
+          // Biome readback for drain frame
+          {
+            auto &drainBatch = allBatches[readBatchIdx];
+            std::vector<SectionHeader *> biomeTargets;
+            for (auto &grp : drainBatch.columns)
+            {
+              int64_t gkey = chunkKey(grp.chunkX, grp.chunkZ);
+              auto it2 = chunkMap.find(gkey);
+              uint32_t readyMask = grp.getReadySectionMask();
+              for (int s = 0; s < 24; ++s)
+              {
+                if (readyMask & (1u << s))
+                {
+                  SectionHeader *hdr = nullptr;
+                  if (it2 != chunkMap.end())
+                  {
+                    auto req = it2->second.sectionRequests[s];
+                    if (req && req->outputHeader)
+                      hdr = req->outputHeader;
+                  }
+                  biomeTargets.push_back(hdr);
+                }
+              }
+            }
+            if (!biomeTargets.empty())
+            {
+              size_t sc = biomeTargets.size();
+              std::vector<uint16_t> palettes(sc * BIOME_PALETTE_MAX_SIZE);
+              std::vector<uint8_t> indices(sc * BIOME_SAMPLE_COUNT);
+              std::vector<uint16_t> paletteSizes(sc);
+              GpuResult br = m_sectionExecutor->readbackBiomeResultsForFrame(
+                  readFrame, sc, palettes.data(), indices.data(), paletteSizes.data());
+              if (br == GpuResult::Success)
+              {
+                for (size_t s = 0; s < sc; ++s)
+                {
+                  SectionHeader *hdr = biomeTargets[s];
+                  if (!hdr)
+                    continue;
+                  std::memcpy(hdr->biome_indices, indices.data() + s * BIOME_SAMPLE_COUNT,
+                              BIOME_SAMPLE_COUNT);
+                  std::memcpy(hdr->biome_palette, palettes.data() + s * BIOME_PALETTE_MAX_SIZE,
+                              BIOME_PALETTE_MAX_SIZE * sizeof(uint16_t));
+                  hdr->biome_palette_size = paletteSizes[s];
+                  hdr->dominant_biome_id = palettes[s * BIOME_PALETTE_MAX_SIZE];
+                }
+              }
+            }
+          }
+        }
+      }
+
+      LOG_DEBUG(LOG_CAT, "executeSectionsPipelined: %zu sections completed", totalCompleted);
+      return totalCompleted;
     }
 
   } // namespace gpu

@@ -211,8 +211,8 @@ namespace crust
     class GpuGenerationService : public IService
     {
     public:
-      /// @param maxBatchSize 每個世界每次 tick 最大處理請求數
-      explicit GpuGenerationService(uint32_t maxBatchSize = 32);
+      /// @param maxBatchSize 每個世界每次 tick 最大處理請求數 (chunk columns)
+      explicit GpuGenerationService(uint32_t maxBatchSize = 64);
       ~GpuGenerationService() override = default;
 
       // ====== 世界管理 (在服務啟動前/後皆可呼叫) ======

@@ -142,8 +142,8 @@ namespace crust
       /// VE 批處理大小 (每批處理的 Region 數量)
       uint32_t veBatchSize = 16;
 
-      /// Section 批處理大小 (每批處理的 Section 數量)
-      uint32_t sectionBatchSize = 64;
+      /// 每批次最大 Chunk (Column) 數量 (以 chunk 為單位計數)
+      uint32_t chunkBatchSize = 64;
 
       // ========================================================================
       // 派生值計算
@@ -379,6 +379,24 @@ namespace crust
        * @return 成功完成數量
        */
       size_t executeSections(const std::vector<SectionRequest> &requests);
+
+      /**
+       * @brief 執行 Section 生成 (三重緩衝流水線版本)
+       *
+       * 使用 SectionGpuExecutor 的三重緩衝 API，
+       * GPU 計算與 CPU 讀回重疊執行，大幅提升吞吐量。
+       *
+       * @param requests Section 請求列表
+       * @return 成功完成數量
+       */
+      size_t executeSectionsPipelined(const std::vector<SectionRequest> &requests);
+
+      /**
+       * @brief 初始化三重緩衝資源 (在首次使用 executeSectionsPipelined 前呼叫)
+       * @param frameCount 幀數 (2 或 3)
+       * @return 是否成功
+       */
+      bool initTripleBuffering(uint32_t frameCount = 3);
 
       /**
        * @brief 等待 Section 執行完成

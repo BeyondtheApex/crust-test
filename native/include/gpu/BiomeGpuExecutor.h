@@ -95,6 +95,7 @@ namespace crust
      */
     class BiomeGpuExecutor
     {
+      friend class SectionGpuExecutor; // 三重緩衝: 允許 parent swap per-frame SSBOs
     public:
       BiomeGpuExecutor() = default;
       ~BiomeGpuExecutor();

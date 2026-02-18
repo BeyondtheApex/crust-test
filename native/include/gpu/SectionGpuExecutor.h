@@ -55,6 +55,7 @@
 #include "gpu/FlatTaskBuilder.h"
 #include "gpu/AquiferGridGpuExecutor.h"
 #include "gpu/BiomeGpuExecutor.h"
+#include "gpu/VerticalExistenceGpuExecutor.h"
 
 #ifdef CRUST_USE_VULKAN
 #include <vulkan/vulkan.h>
@@ -79,6 +80,9 @@ namespace crust
   namespace gpu
   {
 
+    // 前向声明
+    class VerticalExistenceGpuExecutor;
+
     /**
      * @struct SectionGpuExecutorConfig
      * @brief Section 生成执行器配置
@@ -96,7 +100,7 @@ namespace crust
       /// 海平面高度 - 必須設置
       int32_t seaLevel;
 
-      /// 最大批处理 Section 数量
+      /// 最大批处理 Column (Chunk) 数量
       int32_t maxBatchSize = 64;
 
       /// 密度采样 Cell 宽度 (1, 2, 4) - 必須設置
@@ -152,68 +156,6 @@ namespace crust
 
       /// 世界种子 (用于 OreVein 随机)
       uint32_t worldSeed = 0;
-    };
-
-    // ============================================================================
-    // GPU UBO 结构 (与 Shader 保持一致)
-    // ============================================================================
-
-    /**
-     * @struct SectionGenParamsUBO
-     * @brief Section 生成参数 UBO
-     *
-     * 包含:
-     * - Section 基本信息
-     * - Region Pool 槽位 (Aquifer 邻居查询)
-     *
-     * 3×2 Region 动态布局 (基于 zOffsetBase):
-     *
-     * 当 zOffsetBase = -1 (localZ < 2):
-     *   [0] [1] [2]    (rX-1,rZ-1) (rX,rZ-1) (rX+1,rZ-1)
-     *   [3] [4] [5]    (rX-1,rZ)   (rX,rZ)   (rX+1,rZ)    ← 当前 Region 在 [4]
-     *
-     * 当 zOffsetBase = 0 (localZ >= 2):
-     *   [0] [1] [2]    (rX-1,rZ)   (rX,rZ)   (rX+1,rZ)    ← 当前 Region 在 [1]
-     *   [3] [4] [5]    (rX-1,rZ+1) (rX,rZ+1) (rX+1,rZ+1)
-     *
-     * Phase 3 (Block Generator) 需要右下 2×2
-     * Phase 2.5 (Aquifer Grid) 使用全部 6 個動態選擇的 Slot
-     */
-    struct alignas(16) SectionGenParamsUBO
-    {
-      // ========================================================================
-      // Section 基本信息 (32 bytes)
-      // ========================================================================
-
-      int32_t sectionWorldX; // Section 世界 X 坐标 (方块)
-      int32_t sectionWorldY; // Section 世界 Y 坐标 (方块)
-      int32_t sectionWorldZ; // Section 世界 Z 坐标 (方块)
-      int32_t taskType;      // SectionTaskType 枚举值
-
-      int32_t coarseSurfaceY; // 粗粒度表面 Y (从 VE 获取)
-      int32_t seaLevel;       // 海平面高度
-      int32_t minWorldY;      // 世界最小 Y
-      int32_t maxWorldY;      // 世界最大 Y
-
-      // ========================================================================
-      // Region Pool 参数 (Aquifer 邻居查询) (80 bytes)
-      // ========================================================================
-
-      int32_t currentChunkX; // 当前 Section 所属 Chunk X
-      int32_t currentChunkZ; // 当前 Section 所属 Chunk Z
-      int32_t zOffsetBase;   // Z 方向偏移基准 (-1 或 0)
-      uint32_t sectionIndex; // 批处理中的 Section 索引
-
-      // 6 个 Region Slot 索引 + 2 padding (2 × ivec4 = 32 bytes)
-      // 布局基于 zOffsetBase 动态选择:
-      //   当 zOffsetBase=-1: [rX-1,rZ-1], [rX,rZ-1], [rX+1,rZ-1], [rX-1,rZ], [rX,rZ], [rX+1,rZ]
-      //   当 zOffsetBase=0:  [rX-1,rZ], [rX,rZ], [rX+1,rZ], [rX-1,rZ+1], [rX,rZ+1], [rX+1,rZ+1]
-      // -1 = 不需要此 Region
-      int32_t regionSlots[8];
-
-      // 6 个 Region 基准 Chunk 坐标 + padding (4 × ivec4 = 64 bytes)
-      // (X 和 Z 交替) 用于 Shader 计算 Chunk local 索引
-      int32_t regionBaseChunks[16]; // [baseX0, baseZ0, baseX1, baseZ1, ...]
     };
 
     // ============================================================================
@@ -306,7 +248,141 @@ namespace crust
 
     // 常量定义
     constexpr size_t SECTION_OUTPUT_SIZE = sizeof(SectionOutputData);
-    constexpr size_t SECTION_BATCH_MAX = 64;
+
+    // ============================================================================
+    // 可交換 GPU 資源 (Swappable Resources)
+    // ============================================================================
+
+    /**
+     * @struct MutableGpuResources
+     * @brief 可在 SectionGpuExecutor 默認實例和 FrameContext 之間交換的 GPU 資源
+     *
+     * 三重緩衝模式下，recordFrameCommands 通過 m_res 指標切換到 per-frame 副本，
+     * 使 executeTwoPhaseDispatch 等函數無需修改簽名即可操作不同幀的資源。
+     */
+    struct MutableGpuResources
+    {
+      // ====== Command / Sync ======
+      VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+      VkFence fence = VK_NULL_HANDLE;
+
+#if !CRUST_GPU_DEBUG_READBACK
+      VkEvent phase1CompleteEvent = VK_NULL_HANDLE;
+      VkEvent phase2CompleteEvent = VK_NULL_HANDLE;
+      VkEvent phase25CompleteEvent = VK_NULL_HANDLE;
+#endif
+
+      // ====== Phase 1 Interp 資源 ======
+      GpuBuffer phase1TaskSSBO;
+      GpuBuffer phase1PrefixSumSSBO;
+      GpuBuffer phase1IndirectBuffer;
+      GpuBuffer phase1GlobalConfigUBO;
+      GpuBuffer interpCacheSSBO;
+      GpuBuffer columnInfoSSBO;
+      GpuBuffer cacheAllInCellSSBO;
+      VkDescriptorSet phase1InterpDescriptor = VK_NULL_HANDLE;
+
+      // ====== Phase 2 Density 資源 ======
+      GpuBuffer densityOutputSSBO;
+      GpuBuffer phase2TaskSSBO;
+      GpuBuffer phase2PrefixSumSSBO;
+      GpuBuffer phase2IndirectBuffer;
+      GpuBuffer phase2GlobalConfigUBO;
+      VkDescriptorSet phase2Descriptor = VK_NULL_HANDLE;
+
+      // ====== Phase 3 Block Generation 資源 ======
+      GpuBuffer blockOutputSSBO;
+      GpuBuffer phase3TaskSSBO;
+      GpuBuffer phase3PrefixSumSSBO;
+      GpuBuffer phase3IndirectBuffer;
+      VkDescriptorSet phase3Descriptor = VK_NULL_HANDLE;
+
+      // ====== Task 數據 ======
+      FlatTaskBuildResult flatTaskResult;
+    };
+
+    // ============================================================================
+    // 多幀緩衝 (Triple Buffering) 支援
+    // ============================================================================
+
+    /// 最大同時在途幀數 (Triple Buffering)
+    static constexpr uint32_t MAX_FRAMES_IN_FLIGHT = 3;
+
+    /**
+     * @struct FrameContext
+     * @brief 每幀獨立的 GPU 資源上下文
+     *
+     * 三重緩衝架構:
+     *   Frame N:   GPU 正在計算 (Compute Shader)
+     *   Frame N-1: GPU 正在 DMA 拷貝結果到 Staging Buffer
+     *   Frame N-2: CPU 正在讀取 Staging Buffer 並寫入磁碟
+     *
+     * 每幀持有獨立的:
+     *   - Command Pool/Buffer + Fence (提交/同步)
+     *   - 所有可寫 SSBO (GPU 計算輸出)
+     *   - Staging Buffer (CPU 讀回)
+     *   - Descriptor Sets (綁定到本幀 SSBO)
+     *   - 任務元數據 (用於 CPU 讀回時映射)
+     */
+    struct FrameContext
+    {
+      // ====== Command Pool (每幀獨立, 不在 MutableGpuResources 中) ======
+      VkCommandPool commandPool = VK_NULL_HANDLE;
+
+      // ====== 可交換資源 (透過 m_res 指標切換) ======
+      MutableGpuResources res;
+
+      // ====== Phase 3 Block Staging (per-frame, CPU 讀回用) ======
+      GpuBuffer blockStagingBuffer; ///< HOST_VISIBLE+CACHED, CPU 讀回
+
+      // ====== Phase 2.5 Aquifer Grid 資源 ======
+      GpuBuffer aquiferTaskSSBO;
+      GpuBuffer aquiferPrefixSumSSBO;
+      GpuBuffer aquiferOutputSSBO;
+      GpuBuffer aquiferIndirectSSBO;
+
+      // ====== Phase 1.5 Biome 資源 ======
+      GpuBuffer biomeTaskSSBO;
+      GpuBuffer biomePrefixSumSSBO;
+      GpuBuffer biomeOutputSSBO;    ///< DEVICE_LOCAL
+      GpuBuffer biomeStagingBuffer; ///< HOST_VISIBLE+CACHED, CPU 讀回
+      GpuBuffer biomeIndirectBuffer;
+      GpuBuffer biomeGlobalConfigUBO;
+      GpuBuffer biomeColumnInfoSSBO;
+
+      // ====== Descriptor Sets (per-frame, 不在 MutableGpuResources 中的) ======
+      VkDescriptorSet aquiferDescriptor = VK_NULL_HANDLE;
+      VkDescriptorSet biomeDescriptor = VK_NULL_HANDLE;
+
+      // ====== 每幀元數據 ======
+      bool submitted = false;   ///< 本幀是否已提交 GPU
+      size_t totalSections = 0; ///< 本幀處理的 Section 數量
+
+      /// 本幀處理的 Column 資訊 (用於讀回時映射)
+      std::vector<ChunkColumnTaskGroup> columns;
+
+      // ====== VE 三重緩衝資源 (每幀獨立) ======
+      GpuBuffer veParamsBuffer;                           ///< VE params UBO (per-frame)
+      VkDescriptorSet veClassifyDescSet = VK_NULL_HANDLE; ///< VE classify descriptor set (per-frame)
+      VkEvent veCompleteEvent = VK_NULL_HANDLE;           ///< VE → Section 同步 Event
+      size_t veRegionCount = 0;                           ///< 本幀 VE dispatch 的 Region 數量
+      bool needsCrossFrameVESync = false;                 ///< 需要跨幀 VE 數據的記憶體屏障
+    };
+
+    /**
+     * @struct VEBatchData
+     * @brief 傳遞給 submitBatchAsync 的 VE 批次數據
+     *
+     * 如果 regionCount > 0，submitBatchAsync 會在提交前將 VE params
+     * 寫入幀的 veParamsBuffer，並在 recordFrameCommands 中錄製 VE dispatch。
+     * 如果 needsCrossFrameVESync 為 true，會插入跨幀記憶體屏障。
+     */
+    struct VEBatchData
+    {
+      const VerticalScanParamsUBO *params = nullptr; ///< VE 參數數組
+      size_t regionCount = 0;                        ///< VE 區域數量
+      bool needsCrossFrameVESync = false;            ///< 此幀依賴先前幀的 VE 數據
+    };
 
     // ============================================================================
     // GPU 执行器类
@@ -314,13 +390,22 @@ namespace crust
 
     /**
      * @class SectionGpuExecutor
-     * @brief GPU Section 生成执行器
+     * @brief GPU Section 生成执行器 (支援三重緩衝)
      *
      * 生命周期：
      * 1. 创建实例
      * 2. 调用 initialize() 初始化 Vulkan 资源
-     * 3. 多次调用 execute() 处理 Section 批次
+     * 3. 多次调用 submitBatchAsync() / waitAndReadback() 流水線處理
      * 4. 调用 shutdown() 释放资源
+     *
+     * 三重緩衝流水線:
+     *   submitBatchAsync(batch0)  → Frame 0 提交
+     *   submitBatchAsync(batch1)  → Frame 1 提交
+     *   submitBatchAsync(batch2)  → Frame 2 提交
+     *   waitAndReadback(frame0)   → CPU 讀回 Frame 0 結果
+     *   submitBatchAsync(batch3)  → Frame 0 重用,提交 batch3
+     *   waitAndReadback(frame1)   → CPU 讀回 Frame 1 結果
+     *   ...
      */
     class SectionGpuExecutor
     {
@@ -375,6 +460,90 @@ namespace crust
        */
       GpuResult waitIdle();
 
+      // ========================================================================
+      // 三重緩衝異步 API (新增)
+      // ========================================================================
+
+      /**
+       * @brief 初始化多幀資源 (在首次使用 submitBatchAsync 前呼叫)
+       * @param frameCount 幀數 (2-5,推薦 3)
+       */
+      GpuResult createFrameContexts(uint32_t frameCount);
+
+      /**
+       * @brief 獲取當前幀數 (三重緩衝 = 3)
+       */
+      uint32_t getFrameCount() const { return m_frameCount; }
+
+      /**
+       * @brief 異步提交一個批次到 GPU (非阻塞)
+       *
+       * 將批次錄入當前幀的 CommandBuffer 並提交:
+       * 1. 如果當前幀的 fence 未 signal (上次提交未完成),先等待
+       * 2. 填充 UBO + 錄制 Phase 1/1.5/2/2.5/3 + vkCmdCopyBuffer 到 Staging
+       * 3. vkQueueSubmit 後立即返回 (不等待 GPU 完成)
+       * 4. 推進到下一幀 (m_currentFrame = (m_currentFrame + 1) % frameCount)
+       *
+       * @param columns Column 任務組
+       * @param columnCount Column 數量
+       * @return 提交的幀索引 (用於 waitAndReadback)
+       */
+      uint32_t submitBatchAsync(const ChunkColumnTaskGroup *columns, size_t columnCount,
+                                const VEBatchData *veData = nullptr);
+
+      /**
+       * @brief 等待指定幀完成並讀回結果
+       *
+       * 1. vkWaitForFences 等待該幀完成
+       * 2. Map Staging Buffer → memcpy blocks/biomes 到用戶緩衝區
+       * 3. 標記該幀為可重用
+       *
+       * @param frameIndex 由 submitBatchAsync 返回的幀索引
+       * @param outputBuffer 用戶輸出緩衝區 (blocks)
+       * @param outputOffset 輸出偏移
+       * @return GpuResult
+       */
+      GpuResult waitAndReadback(uint32_t frameIndex,
+                                void *outputBuffer, size_t outputOffset);
+
+      /**
+       * @brief 讀回指定幀的 Biome 結果 (在 waitAndReadback 之後呼叫)
+       *
+       * @param frameIndex 幀索引
+       * @param sectionCount Section 數量
+       * @param outPalettes 輸出調色盤
+       * @param outIndices 輸出索引
+       * @param outPaletteSizes 輸出大小
+       * @return GpuResult
+       */
+      GpuResult readbackBiomeResultsForFrame(
+          uint32_t frameIndex,
+          size_t sectionCount,
+          uint16_t *outPalettes,
+          uint8_t *outIndices,
+          uint16_t *outPaletteSizes);
+
+      /**
+       * @brief 同步等待所有在途幀完成
+       */
+      GpuResult waitAllFrames();
+
+      /**
+       * @brief Map staging buffer for direct read (call after waitAndReadback)
+       * @return Pointer to packed block data (4096 uint16_t per section), nullptr on failure
+       */
+      const uint16_t *mapBlockStagingBuffer(uint32_t frameIndex);
+
+      /**
+       * @brief Unmap staging buffer (must call after mapBlockStagingBuffer)
+       */
+      void unmapBlockStagingBuffer(uint32_t frameIndex);
+
+      /**
+       * @brief 獲取指定幀的元數據 (Column 數量等)
+       */
+      const FrameContext &getFrame(uint32_t index) const { return m_frames[index]; }
+
       /**
        * 检查设备是否丢失
        */
@@ -401,6 +570,17 @@ namespace crust
        * 获取 Region Cache2D 池
        */
       GpuRegionCache2DPool *getRegionCache2DPool() const { return m_regionCache2dPool; }
+
+      /**
+       * 设置 VE 执行器指针 (用于三重缓冲中录制 VE dispatch)
+       * @param veExecutor VE 执行器指针，调用者负责生命周期管理
+       */
+      void setVEExecutor(VerticalExistenceGpuExecutor *veExecutor) { m_veExecutor = veExecutor; }
+
+      /**
+       * 获取 VE 执行器指针
+       */
+      VerticalExistenceGpuExecutor *getVEExecutor() const { return m_veExecutor; }
 
       /**
        * 获取自定义 Cache2D 数量 (编译 IR 后可用)
@@ -658,7 +838,7 @@ namespace crust
        *
        * 返回构建结果中包含 columnInfos，用于获取每个 Column 的 RegionSlotParams。
        */
-      const FlatTaskBuildResult &getLastFlatTaskBuildResult() const { return m_flatTaskResult; }
+      const FlatTaskBuildResult &getLastFlatTaskBuildResult() const { return m_res->flatTaskResult; }
 #endif
 
     private:
@@ -718,22 +898,10 @@ namespace crust
 
       // Command Pool 和 Buffer
       VkCommandPool m_commandPool = VK_NULL_HANDLE;
-      VkCommandBuffer m_commandBuffer = VK_NULL_HANDLE;
 
-      // 同步原语
-      VkFence m_fence = VK_NULL_HANDLE;
-
-      // VkEvent 用於 Phase 並行控制 (Production 模式)
-      // 三條並行鏈路: [Phase 1 → Phase 2] | [Phase 1.5] | [Phase 2.5]
-      // Phase 3 只等待 Phase 2 和 Phase 2.5，不等待 Phase 1.5
-#if !CRUST_GPU_DEBUG_READBACK
-      VkEvent m_phase1CompleteEvent = VK_NULL_HANDLE;  // Phase 1 完成事件 (供 Phase 2 等待)
-      VkEvent m_phase2CompleteEvent = VK_NULL_HANDLE;  // Phase 2 完成事件 (供 Phase 3 等待)
-      VkEvent m_phase25CompleteEvent = VK_NULL_HANDLE; // Phase 2.5 完成事件 (供 Phase 3 等待)
-#endif
-
-      // 参数 UBO
-      GpuBuffer m_paramsBuffer;
+      // ====== 可交換資源 (默認實例 + 活動指標) ======
+      MutableGpuResources m_defaultRes;
+      MutableGpuResources *m_res = &m_defaultRes;
 
       // 噪声数据 SSBO (与 VEGpuExecutor 共享格式)
       GpuBuffer m_noiseDataSSBO;
@@ -745,6 +913,9 @@ namespace crust
       // Region Cache2D 池 - VE 阶段预计算的 Region 数据
       // 包含 Cache2D 和表面高度，支持邻居查询
       GpuRegionCache2DPool *m_regionCache2dPool = nullptr;
+
+      // VE 执行器指针 (用于三重缓冲中录制 VE dispatch)
+      VerticalExistenceGpuExecutor *m_veExecutor = nullptr;
 
       // ========================================================================
       // Aquifer/OreVein/Climate 噪声 IR (Phase 2 噪声计算)
@@ -799,13 +970,7 @@ namespace crust
       /// Phase 2 Pipeline Layout (Push Constants: 48 bytes)
       VkPipelineLayout m_phase2PipelineLayout = VK_NULL_HANDLE;
 
-      /// Phase 2 Descriptor Set
-      VkDescriptorSet m_phase2Descriptor = VK_NULL_HANDLE;
-
-      /// Phase 2 Density 输出 SSBO (供 Phase 3 读取)
-      /// 布局: [sectionIdx * 4096 + blockIdx] = float density (per-block)
-      /// 多通道布局: [density...][veinToggle...][veinRidged...] (如果啟用)
-      GpuBuffer m_densityOutputSSBO;
+      // Phase 2 Descriptor Set 和 Density SSBO 已移入 MutableGpuResources
 
       /// Density 輸出 SSBO 的通道數 (1=只有 density, 3=density+veinToggle+veinRidged)
       uint32_t m_densityOutputChannelCount = 1;
@@ -832,59 +997,17 @@ namespace crust
       /// Phase 1 Interp 独立的 Pipeline Layout
       VkPipelineLayout m_phase1InterpPipelineLayout = VK_NULL_HANDLE;
 
-      /// Phase 1 Interp 独立的 Descriptor Set
-      VkDescriptorSet m_phase1InterpDescriptor = VK_NULL_HANDLE;
-
-      /// Phase 1 任务缓冲 SSBO (ColumnInterpTask[])
-      /// 布局: 扁平化的 Column 任务数组，每个任务 80 字节
-      GpuBuffer m_phase1TaskSSBO;
-
-      /// Phase 1 前缀和缓冲 SSBO (uint32_t[])
-      /// 布局: prefixSum[i] = 前 i 个 Column 的总角点数
-      GpuBuffer m_phase1PrefixSumSSBO;
-
-      /// Phase 1 Indirect Dispatch 缓冲
-      /// 布局: VkDispatchIndirectCommand (groupCountX, 1, 1)
-      GpuBuffer m_phase1IndirectBuffer;
-
-      /// Phase 1 全局配置 UBO
-      /// 布局: totalCornerCount, taskCount, interpNodeIdx, cellWidth, cellHeight 等
-      GpuBuffer m_phase1GlobalConfigUBO;
-
-      /// Interpolated 缓存 SSBO (输出)
-      /// 布局: [cornerOutputOffset + cornerIdx] = float (连续角点数据)
-      GpuBuffer m_interpCacheSSBO;
+      // Phase 1 Interp Descriptor Set, Task/PrefixSum/Indirect/GlobalConfig/InterpCache/ColumnInfo/CacheAllInCell
+      // SSBOs 已移入 MutableGpuResources
 
       /// Interpolated 缓存布局信息 (用於 Debug 讀回)
       InterpCacheInfo m_interpCacheInfo;
-
-      /// Column 信息数组 (用于 Phase 2 查找 Interp 数据)
-      /// 布局: ColumnInfo[] 每个 Column 的 cornerOutputOffset 和 yRange
-      GpuBuffer m_columnInfoSSBO;
-
-      /// CacheAllInCell 缓存 SSBO
-      /// 布局: [nodeIdx * pointsPerCell + cellInternalIdx]
-      GpuBuffer m_cacheAllInCellSSBO;
 
       // ========================================================================
       // Phase 2 扁平化资源 (SectionDensityTask + Indirect Dispatch)
       // ========================================================================
 
-      /// Phase 2 Section 任务缓冲 SSBO (SectionDensityTask[])
-      /// 布局: 扁平化的 Section 任务数组，每个任务 32 字节
-      GpuBuffer m_phase2TaskSSBO;
-
-      /// Phase 2 前缀和缓冲 SSBO
-      /// 布局: { taskCount, totalItems, prefixSum[] }
-      GpuBuffer m_phase2PrefixSumSSBO;
-
-      /// Phase 2 Indirect Dispatch 缓冲
-      /// 布局: VkDispatchIndirectCommand (groupCountX, 1, 1)
-      GpuBuffer m_phase2IndirectBuffer;
-
-      /// Phase 2 全局配置 UBO (扁平化版本)
-      /// 布局: cellWidth, cellHeight, totalFloatsPerSlot, fixedNoiseCount 等
-      GpuBuffer m_phase2GlobalConfigUBO;
+      // Phase 2 Task/PrefixSum/Indirect/GlobalConfig SSBOs 已移入 MutableGpuResources
 
       /// Phase 2 扁平化 Descriptor Set Layout
       VkDescriptorSetLayout m_phase2FlatSetLayout = VK_NULL_HANDLE;
@@ -895,12 +1018,7 @@ namespace crust
       /// Phase 2 扁平化 Descriptor Set
       VkDescriptorSet m_phase2FlatDescriptor = VK_NULL_HANDLE;
 
-      // ========================================================================
-      // FlatTaskBuilder 結果 (Phase 1/2/3 任務數據)
-      // ========================================================================
-
-      /// 扁平化任務構建結果 (包含 Phase 1/2/3 所有任務數據)
-      FlatTaskBuildResult m_flatTaskResult;
+      // FlatTaskBuildResult m_flatTaskResult 已移入 MutableGpuResources
 
       // ========================================================================
       // Phase 3 Block Generation 資源 (enableBlockGeneration = true 時使用)
@@ -918,28 +1036,8 @@ namespace crust
       /// Phase 3 專用 Descriptor Set Layout
       VkDescriptorSetLayout m_phase3SetLayout = VK_NULL_HANDLE;
 
-      /// Phase 3 專用 Descriptor Set
-      VkDescriptorSet m_phase3Descriptor = VK_NULL_HANDLE;
-
-      /// Block 輸出 SSBO (零拷貝到 SectionData.blocks[])
-      /// 布局: [sectionIdx * 4096 + blockIdx] = blockId (uint16_t)
-      GpuBuffer m_blockOutputSSBO;
-
-      // 注意: 舊的 m_regionParamsUBO (SectionRegionParamsGPU[]) 已移除
-      // Phase 3 現在使用扁平化 Task 結構 (SectionBlockTask)，其中包含 RegionSlotParams
-
-      // ========================================================================
-      // Phase 3 扁平化架構 SSBO (新增)
-      // ========================================================================
-
-      /// Phase 3 Task SSBO (SectionBlockTask[])
-      GpuBuffer m_phase3TaskSSBO;
-
-      /// Phase 3 PrefixSum SSBO (uint32_t[])
-      GpuBuffer m_phase3PrefixSumSSBO;
-
-      /// Phase 3 Indirect Dispatch Buffer
-      GpuBuffer m_phase3IndirectBuffer;
+      // Phase 3 Descriptor Set, Block Output, Task/PrefixSum/Indirect SSBOs
+      // 已移入 MutableGpuResources
 
       /// Phase 3 方塊 ID 配置
       BlockGenBlockIds m_blockIds;
@@ -983,6 +1081,39 @@ namespace crust
       /// [DEBUG] 最近一次 Phase 2.5 的任務構建結果 (用於解析讀回數據)
       AquiferGridBuildResult m_lastAquiferBuildResult;
 #endif
+
+      // ========================================================================
+      // 三重緩衝 (Triple Buffering) 資源
+      // ========================================================================
+
+      /// 幀上下文池
+      FrameContext m_frames[MAX_FRAMES_IN_FLIGHT];
+
+      /// 啟用的幀數量 (1=舊模式, 2=雙緩衝, 3=三重緩衝)
+      uint32_t m_frameCount = 1;
+
+      /// 當前提交幀索引 (模 m_frameCount 循環)
+      uint32_t m_currentFrame = 0;
+
+      /// 已提交但未讀回的幀數
+      uint32_t m_framesInFlight = 0;
+
+      /// 最舊的待讀回幀索引
+      uint32_t m_oldestPendingFrame = 0;
+
+      /// 多幀模式是否已初始化
+      bool m_multiFrameInitialized = false;
+
+      /// 銷毀所有幀資源
+      void destroyFrameContexts();
+
+      /// 為指定幀創建 Descriptor Sets 並綁定 SSBO
+      GpuResult createFrameDescriptorSets(uint32_t frameIndex);
+
+      /// 錄制命令到指定幀 (Phase 1→1.5→2→2.5→3 + Copy to Staging)
+      GpuResult recordFrameCommands(uint32_t frameIndex,
+                                    const ChunkColumnTaskGroup *columns,
+                                    size_t columnCount);
 #endif
     };
 
