@@ -3,6 +3,7 @@
  */
 
 #include "scheduler/GpuGenerationService.h"
+#include "scheduler/GpuPipelineExecutor.h"
 #include "gpu/WorldGenerator.h"
 #include "world/ChunkColumn.h"
 #include "memory/SectionData.h"
@@ -121,6 +122,33 @@ namespace crust
       return count;
     }
 
+    size_t GpuGenRequestRing::claimBatch(GpuGenRequest **outPtrs, size_t maxCount)
+    {
+      if (!header_ || !requests_ || !outPtrs)
+        return 0;
+
+      uint32_t w = header_->writeIndex.load(std::memory_order_acquire);
+      uint32_t c = claimIndex_.load(std::memory_order_relaxed);
+
+      if (w == c)
+        return 0;
+
+      uint32_t cap = header_->capacity;
+      uint32_t available = w >= c ? w - c : cap - c + w;
+      size_t count = std::min(static_cast<size_t>(available), maxCount);
+
+      for (size_t i = 0; i < count; ++i)
+      {
+        uint32_t idx = (c + static_cast<uint32_t>(i)) % cap;
+        outPtrs[i] = &requests_[idx];
+      }
+
+      // 推進 claimIndex — 這些條目現在已被認領，不會被再次讀取
+      claimIndex_.store((c + static_cast<uint32_t>(count)) % cap,
+                        std::memory_order_release);
+      return count;
+    }
+
     void GpuGenRequestRing::advanceRead(uint32_t count)
     {
       if (!header_)
@@ -129,6 +157,21 @@ namespace crust
       header_->readIndex.store(
           (r + count) % header_->capacity,
           std::memory_order_release);
+    }
+
+    void GpuGenRequestRing::resetClaim()
+    {
+      uint32_t r = header_ ? header_->readIndex.load(std::memory_order_relaxed) : 0;
+      claimIndex_.store(r, std::memory_order_relaxed);
+    }
+
+    bool GpuGenRequestRing::hasUnclaimed() const
+    {
+      if (!header_)
+        return false;
+      uint32_t w = header_->writeIndex.load(std::memory_order_acquire);
+      uint32_t c = claimIndex_.load(std::memory_order_relaxed);
+      return w != c;
     }
 
     bool GpuGenRequestRing::isActive() const
@@ -151,10 +194,23 @@ namespace crust
     // GpuGenerationService — 多世界 IService 實現
     // ============================================================================
 
-    GpuGenerationService::GpuGenerationService(uint32_t maxBatchSize)
-        : maxBatchSize_(maxBatchSize)
+    GpuGenerationService::GpuGenerationService(uint32_t maxBatchSize, bool usePipeline)
+        : maxBatchSize_(maxBatchSize), usePipeline_(usePipeline)
     {
       requestPtrs_.resize(maxBatchSize);
+      if (usePipeline_)
+      {
+        pipelineExecutor_ = std::make_unique<GpuPipelineExecutor>(maxBatchSize);
+      }
+    }
+
+    GpuGenerationService::~GpuGenerationService()
+    {
+      if (pipelineExecutor_)
+      {
+        pipelineExecutor_->stop();
+        pipelineExecutor_.reset();
+      }
     }
 
     bool GpuGenerationService::addWorld(
@@ -180,13 +236,27 @@ namespace crust
       entry->ring = std::move(ring);
       worlds_[worldId] = std::move(entry);
 
-      LOG_INFO(LOG_CAT, "World {} added ({} worlds total)", worldId, worlds_.size());
+      // 流水線模式: 註冊世界到全局 pipeline executor
+      if (usePipeline_ && pipelineExecutor_)
+      {
+        pipelineExecutor_->addWorld(worldId, generator, worlds_[worldId]->ring.get());
+      }
+
+      LOG_INFO(LOG_CAT, "World {} added ({} worlds total, pipeline={})",
+               worldId, worlds_.size(), usePipeline_);
       return true;
     }
 
     void GpuGenerationService::removeWorld(int32_t worldId)
     {
       std::lock_guard<std::mutex> lock(worldsMutex_);
+
+      // 從全局 pipeline executor 移除世界
+      if (usePipeline_ && pipelineExecutor_)
+      {
+        pipelineExecutor_->removeWorld(worldId);
+      }
+
       auto it = worlds_.find(worldId);
       if (it != worlds_.end())
       {
@@ -205,12 +275,23 @@ namespace crust
 
     void GpuGenerationService::onStart()
     {
-      LOG_INFO(LOG_CAT, "GPU Generation Service started ({} worlds)", worlds_.size());
+      LOG_INFO(LOG_CAT, "GPU Generation Service started ({} worlds, pipeline={})",
+               worlds_.size(), usePipeline_);
+
+      // 流水線模式: 啟動全局 executor
+      if (usePipeline_ && pipelineExecutor_)
+      {
+        pipelineExecutor_->start();
+      }
     }
 
     void GpuGenerationService::onTick(float /*dt*/)
     {
-      // 快照：短暫加鎖複製 shared_ptr，釋放鎖後處理
+      // 流水線模式: pipeline executor 自主運行，onTick 無需操作
+      if (usePipeline_)
+        return;
+
+      // 原始串行模式: 快照處理
       // 即使 removeWorld() 刪除 map entry，shared_ptr 保持 entry 存活
       std::vector<std::shared_ptr<GpuGenWorldEntry>> snapshot;
       {
@@ -274,6 +355,8 @@ namespace crust
             continue;
 
           int32_t sectionY = minSY + s;
+          // 確保 Section 存在 (若 Java 側未預先建立,則此處建立)
+          column->getOrCreateSection(sectionY);
           SectionData *sd = column->ensureSectionInflated(sectionY);
 
           gpu::WorldGenerator::SectionRequest sr;
@@ -314,6 +397,12 @@ namespace crust
 
     void GpuGenerationService::onStop()
     {
+      // 停止全局 pipeline executor
+      if (pipelineExecutor_)
+      {
+        pipelineExecutor_->stop();
+      }
+
       std::lock_guard<std::mutex> lock(worldsMutex_);
       uint64_t totalReq = 0, totalSec = 0;
       for (auto &[wid, entry] : worlds_)
@@ -324,12 +413,26 @@ namespace crust
         totalSec += s;
         LOG_INFO(LOG_CAT, "  World {}: {} requests, {} sections", wid, r, s);
       }
+
+      // 流水線模式: 從全局 executor 獲取統計
+      if (pipelineExecutor_)
+      {
+        totalReq += pipelineExecutor_->getTotalProcessed();
+        totalSec += pipelineExecutor_->getTotalSections();
+      }
+
       LOG_INFO(LOG_CAT, "GPU Generation Service stopped. Total: {} requests, {} sections",
                totalReq, totalSec);
     }
 
     bool GpuGenerationService::hasWork() const
     {
+      // 流水線模式: 委託全局 executor
+      if (usePipeline_ && pipelineExecutor_)
+      {
+        return pipelineExecutor_->hasWork();
+      }
+
       std::lock_guard<std::mutex> lock(worldsMutex_);
       for (auto &[wid, entry] : worlds_)
       {

@@ -24,6 +24,15 @@
 #include <unordered_map>
 #include <vector>
 
+// 前向聲明 pipeline executor
+namespace crust
+{
+  namespace scheduler
+  {
+    class GpuPipelineExecutor;
+  }
+}
+
 // 前向聲明，避免循環依賴
 namespace crust
 {
@@ -160,8 +169,22 @@ namespace crust
       /// @return 實際可用數量
       size_t peekBatch(GpuGenRequest **outPtrs, size_t maxCount);
 
+      /// 認領待處理請求 (推進 claimIndex, 不推進 readIndex)
+      /// Pipeline 專用: PrepThread 呼叫此方法避免重複讀取。
+      /// ReadbackThread 完成後才呼叫 advanceRead 推進 readIndex。
+      /// @param outPtrs  輸出指標陣列
+      /// @param maxCount 最多取幾個
+      /// @return 實際認領數量
+      size_t claimBatch(GpuGenRequest **outPtrs, size_t maxCount);
+
       /// 推進 readIndex (完成處理後調用)
       void advanceRead(uint32_t count);
+
+      /// 重置 claimIndex 到當前 readIndex (用於恢復/重置場景)
+      void resetClaim();
+
+      /// 是否有未被認領的待處理條目
+      bool hasUnclaimed() const;
 
       /// 是否啟用
       bool isActive() const;
@@ -174,6 +197,10 @@ namespace crust
       size_t sharedMemorySize_ = 0;
       GpuGenRingHeader *header_ = nullptr;
       GpuGenRequest *requests_ = nullptr;
+
+      /// Pipeline 專用: PrepThread 認領進度 (介於 readIndex 和 writeIndex 之間)
+      /// 不放在 shared memory header 中，因為 Java 端不需要此欄位。
+      std::atomic<uint32_t> claimIndex_{0};
     };
 
     // ============================================================================
@@ -207,13 +234,18 @@ namespace crust
      * 每次 onTick():
      *   for each world:
      *     peekBatch → 轉換 SectionRequest → executeSections → 標記 COMPLETE → advanceRead
+     *
+     * 流水線模式 (usePipeline=true):
+     *   每個世界使用 GpuPipelineExecutor (3線程)，onTick 為空操作。
+     *   PrepThread / GpuThread / ReadbackThread 自主運行。
      */
     class GpuGenerationService : public IService
     {
     public:
       /// @param maxBatchSize 每個世界每次 tick 最大處理請求數 (chunk columns)
-      explicit GpuGenerationService(uint32_t maxBatchSize = 64);
-      ~GpuGenerationService() override = default;
+      /// @param usePipeline true = 使用三線程流水線, false = 原始串行模式
+      explicit GpuGenerationService(uint32_t maxBatchSize = 64, bool usePipeline = false);
+      ~GpuGenerationService() override;
 
       // ====== 世界管理 (在服務啟動前/後皆可呼叫) ======
 
@@ -250,10 +282,14 @@ namespace crust
       void processWorld(GpuGenWorldEntry &entry);
 
       uint32_t maxBatchSize_;
+      bool usePipeline_;
       std::vector<GpuGenRequest *> requestPtrs_;
 
       mutable std::mutex worldsMutex_;
       std::unordered_map<int32_t, std::shared_ptr<GpuGenWorldEntry>> worlds_;
+
+      // 流水線執行器 (全局共用 3 線程, usePipeline_=true 時使用)
+      std::unique_ptr<GpuPipelineExecutor> pipelineExecutor_;
 
       // 輪詢起始索引 (round-robin fairness)
       size_t roundRobinStart_ = 0;

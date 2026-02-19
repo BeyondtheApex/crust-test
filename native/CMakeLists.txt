@@ -367,6 +367,7 @@ set(CRUST_SOURCES
     src/scheduler/TickScheduler.cpp
     src/scheduler/ServiceScheduler.cpp
     src/scheduler/GpuGenerationService.cpp
+    src/scheduler/GpuPipelineExecutor.cpp
     
     # Spatial 模块
     # src/spatial/SectionIndex.cpp  # 暂时不用,依赖旧 API

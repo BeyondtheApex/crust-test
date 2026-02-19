@@ -1,0 +1,263 @@
+/**
+ * @file GpuPipelineExecutor.h
+ * @brief CPU-GPU 全流水線執行器 (全局共用 3 線程，多世界)
+ *
+ * 三線程流水線設計:
+ *
+ *   PrepThread:    [Round-robin 讀取所有世界 Ring → chunkMap → preparedQueue]
+ *   GpuThread:     [pop → Region 管理 → VE 參數 → submitBatchAsync → readbackQueue]
+ *   ReadbackThread: [pop → memcpy blocks/biomes → 標記 COMPLETE → advanceRead]
+ *
+ * 時序 (多世界交錯):
+ *   PrepThread:     |--W0 J0--|--W1 J0--|--W0 J1--|--W1 J1--|
+ *   GpuThread:                |--W0 J0--|--W1 J0--|--W0 J1--|
+ *   ReadbackThread:                     |--W0 J0--|--W1 J0--|
+ *
+ * 全局共用 3 個線程處理所有世界，不會因世界數量增加而爆線程。
+ */
+
+#pragma once
+
+#include "gpu/SectionGpuExecutor.h"
+#include "gpu/SectionBatchQueue.h"
+#include "gpu/GpuRegionCache2DPool.h"
+#include "gpu/SectionSchedulingHelper.h"
+#include "gpu/VerticalExistenceGpuExecutor.h"
+#include "memory/SectionData.h"
+#include "scheduler/GpuGenerationService.h"
+
+#include <array>
+#include <atomic>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <queue>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace crust
+{
+  namespace gpu
+  {
+    class WorldGenerator;
+  }
+
+  namespace scheduler
+  {
+
+    // ============================================================================
+    // 線程安全阻塞佇列
+    // ============================================================================
+
+    template <typename T>
+    class PipelineQueue
+    {
+    public:
+      void push(T item)
+      {
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          queue_.push(std::move(item));
+        }
+        cv_.notify_one();
+      }
+
+      bool pop(T &out)
+      {
+        std::unique_lock<std::mutex> lock(mutex_);
+        cv_.wait(lock, [&]
+                 { return !queue_.empty() || shutdown_; });
+        if (shutdown_ && queue_.empty())
+          return false;
+        out = std::move(queue_.front());
+        queue_.pop();
+        return true;
+      }
+
+      bool tryPop(T &out, std::chrono::milliseconds timeout)
+      {
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (!cv_.wait_for(lock, timeout, [&]
+                          { return !queue_.empty() || shutdown_; }))
+          return false;
+        if (shutdown_ && queue_.empty())
+          return false;
+        out = std::move(queue_.front());
+        queue_.pop();
+        return true;
+      }
+
+      void shutdown()
+      {
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          shutdown_ = true;
+        }
+        cv_.notify_all();
+      }
+
+      size_t size() const
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return queue_.size();
+      }
+
+    private:
+      mutable std::mutex mutex_;
+      std::condition_variable cv_;
+      std::queue<T> queue_;
+      bool shutdown_ = false;
+    };
+
+    // ============================================================================
+    // 流水線數據類型
+    // ============================================================================
+
+    constexpr uint32_t PIPELINE_MAX_FRAMES = 8;
+
+    /// Section 讀回目標
+    struct SectionReadbackTarget
+    {
+      uint16_t *outputBlocks;
+      SectionHeader *outputHeader;
+    };
+
+    /// PrepThread 輸出的預處理 Chunk
+    struct PreprocessedChunk
+    {
+      int32_t chunkX;
+      int32_t chunkZ;
+      uint32_t sectionMask;
+      std::array<SectionReadbackTarget, 24> sectionTargets;
+    };
+
+    /// PrepThread → GpuThread 的任務單元 (攜帶世界信息)
+    struct PreprocessedJob
+    {
+      uint64_t jobId;
+      int32_t worldId;
+      gpu::WorldGenerator *generator; ///< 此世界的 generator
+      GpuGenRequestRing *ring;        ///< 此世界的 ring (用於 advanceRead)
+      std::vector<PreprocessedChunk> chunks;
+      std::vector<GpuGenRequest *> requests;
+      size_t requestCount;
+    };
+
+    /// GpuThread → ReadbackThread 的讀回單元
+    struct ReadbackItem
+    {
+      uint32_t frameIdx;
+      uint64_t jobId;
+      int32_t worldId;
+      gpu::SectionGpuExecutor *sectionExec; ///< 用於 map/unmap/biome
+      GpuGenRequestRing *ring;              ///< 用於 advanceRead
+      std::vector<SectionReadbackTarget> targets;
+      size_t sectionCount;
+    };
+
+    /// Job 完成追蹤 (ReadbackThread 使用)
+    struct JobCompletion
+    {
+      GpuGenRequestRing *ring;
+      std::vector<GpuGenRequest *> requests;
+      size_t requestCount;
+      size_t totalBatches;
+      std::atomic<size_t> completedBatches{0};
+    };
+
+    // ============================================================================
+    // GpuPipelineExecutor — 全局 3 線程，多世界共用
+    // ============================================================================
+
+    class GpuPipelineExecutor
+    {
+    public:
+      explicit GpuPipelineExecutor(uint32_t maxBatchSize);
+      ~GpuPipelineExecutor();
+
+      GpuPipelineExecutor(const GpuPipelineExecutor &) = delete;
+      GpuPipelineExecutor &operator=(const GpuPipelineExecutor &) = delete;
+
+      /// 註冊世界 (線程安全)
+      void addWorld(int32_t worldId, gpu::WorldGenerator *generator,
+                    GpuGenRequestRing *ring);
+
+      /// 移除世界 (線程安全)
+      void removeWorld(int32_t worldId);
+
+      /// 啟動 3 個流水線線程
+      void start();
+
+      /// 停止流水線
+      void stop();
+
+      /// 是否有任何世界有未完成工作
+      bool hasWork() const;
+
+      /// 統計
+      uint64_t getTotalProcessed() const { return totalProcessed_.load(std::memory_order_relaxed); }
+      uint64_t getTotalSections() const { return totalSections_.load(std::memory_order_relaxed); }
+
+    private:
+      /// 已註冊的世界上下文
+      struct WorldContext
+      {
+        int32_t worldId;
+        gpu::WorldGenerator *generator;
+        GpuGenRequestRing *ring;
+      };
+
+      // === 線程函數 ===
+      void prepThreadFunc();
+      void gpuThreadFunc();
+      void readbackThreadFunc();
+
+      // === Frame 釋放同步 (per-world) ===
+      int64_t frameKey(int32_t worldId, uint32_t frameIdx) const;
+      void waitFrameRelease(int32_t worldId, uint32_t frameIdx);
+      void signalFrameRelease(int32_t worldId, uint32_t frameIdx);
+
+      // === 配置 ===
+      uint32_t maxBatchSize_;
+
+      // === 世界管理 ===
+      mutable std::mutex worldsMutex_;
+      std::vector<WorldContext> worlds_;
+
+      // === 線程 ===
+      std::thread prepThread_;
+      std::thread gpuThread_;
+      std::thread readbackThread_;
+      std::atomic<bool> running_{false};
+
+      // === 佇列 ===
+      PipelineQueue<std::shared_ptr<PreprocessedJob>> preparedQueue_;
+      PipelineQueue<ReadbackItem> readbackQueue_;
+
+      // === Frame 釋放追蹤 (per-world, per-frame) ===
+      std::mutex frameReleaseMutex_;
+      std::condition_variable frameReleaseCv_;
+      std::unordered_map<int64_t, bool> frameReleased_; ///< key = worldId*MAX + frameIdx
+
+      // === Job 完成追蹤 ===
+      std::mutex jobCompletionMutex_;
+      std::unordered_map<uint64_t, std::shared_ptr<JobCompletion>> activeJobs_;
+      std::vector<uint64_t> jobCompletionOrder_;
+      uint64_t nextCompletionJobId_ = 0;
+
+      // === 統計 ===
+      std::atomic<uint64_t> totalProcessed_{0};
+      std::atomic<uint64_t> totalSections_{0};
+      std::atomic<uint64_t> nextJobId_{0};
+
+      // === PrepThread 臨時緩衝 ===
+      std::vector<GpuGenRequest *> requestPtrs_;
+
+      // === PrepThread round-robin ===
+      size_t prepRoundRobin_ = 0;
+    };
+
+  } // namespace scheduler
+} // namespace crust
