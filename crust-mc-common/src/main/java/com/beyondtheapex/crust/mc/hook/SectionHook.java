@@ -54,7 +54,16 @@ public final class SectionHook {
                                            BlockState state, boolean useLocks) {
         SectionCore core = getCore(self);
         if (core == null) return null;
-        return core.setBlockState(x, y, z, state);
+        BlockState old = core.setBlockState(x, y, z, state);
+        if (old != null && self.hasOnlyAir() && !state.isAir()) {
+            // Java 认为 section 为空 (NEC=0) 但实际正在放置非空方块。
+            // 同步 C++ 计数器以修正 hasOnlyAir()，否则后续对此 section 的
+            // getBlockState 调用会被原版短路为 AIR。
+            if (self instanceof ICrustSection cs) {
+                cs.ba_crust$syncCountersFromCore();
+            }
+        }
+        return old;
     }
 
     // ========================================================================
@@ -126,7 +135,16 @@ public final class SectionHook {
     public static boolean recalcBlockCounts(LevelChunkSection self) {
         SectionCore core = getCore(self);
         if (core == null) return false;
-        return core.recalcBlockCounts();
+        if (!core.recalcBlockCounts()) return false;
+        // 同步 C++ 计数器到 Java 字段，确保 hasOnlyAir() 返回正确值。
+        // 原版 ChunkAccess.getBlockState() 和 LevelChunk.getBlockState()
+        // 会先检查 hasOnlyAir()（即 nonEmptyBlockCount == 0），
+        // 如果为 true 则直接返回 AIR，不会调用 section.getBlockState()。
+        // 这会导致世界生成的 SURFACE/FEATURES 阶段读不到 NOISE 阶段写入的方块。
+        if (self instanceof ICrustSection cs) {
+            cs.ba_crust$syncCountersFromCore();
+        }
+        return true;
     }
 
     /**

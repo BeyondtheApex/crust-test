@@ -27,6 +27,13 @@ using namespace crust::scheduler;
 static std::unique_ptr<ServiceScheduler> g_scheduler;
 static std::mutex g_schedulerMutex;
 
+// 内部接口: 供其他 API 模块获取调度器指针
+namespace crust { namespace internal {
+    scheduler::ServiceScheduler* getGlobalScheduler() {
+        return g_scheduler.get();
+    }
+}}
+
 // 單一 GPU 生成服務 (多世界共用一個線程)
 static GpuGenerationService *g_gpuService = nullptr;
 

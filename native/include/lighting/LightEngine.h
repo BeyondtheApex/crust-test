@@ -36,7 +36,12 @@ namespace crust {
 class World;
 class ChunkColumn;
 class Section;
-class SectionDataPool;  // Per-World SectionData 对象池
+class SectionDataPool;
+
+namespace scheduler { class ServiceScheduler; }
+
+/// 区块坐标对
+struct ChunkCoord { int x, z; };
 
 // ============================================================================
 // Nibble 访问辅助 (半字节存储)
@@ -338,18 +343,27 @@ public:
     
     /**
      * 从邻居区块边界拉取光照到当前区块 (ScalableLux: propagateNeighbourLevels)
-     * 
-     * 当初始化区块光照时，邻居可能已有光照数据。
-     * 此函数从邻居边界读取光照值，并将其加入当前区块的增加队列。
-     * 只从已初始化光照的邻居拉取。
-     * 
-     * @param world 世界指针
-     * @param chunkX 区块 X 坐标
-     * @param chunkZ 区块 Z 坐标
-     * @param fromSection 起始 Section Y 索引
-     * @param toSection 结束 Section Y 索引
      */
     void propagateNeighbourLevels(World* world, int chunkX, int chunkZ, int fromSection, int toSection);
+    
+    // ========================================================================
+    // 批量并行光照初始化 (9色棋盘格分批)
+    // ========================================================================
+    
+    /**
+     * 批量并行初始化多个区块的光照
+     * 
+     * 使用 3×3 = 9色棋盘格分批，同批次区块间隔 ≥ 3，
+     * 确保 BFS 写区域（chunk ± 1）不重叠，无数据竞争。
+     * 每轮内通过 ServiceScheduler 并行执行。
+     * 
+     * @param world 世界指针
+     * @param chunks 区块坐标数组
+     * @param count 区块数量
+     * @param scheduler 调度器（nullptr = 串行执行）
+     */
+    void lightChunkBatch(World* world, const ChunkCoord* chunks, int count,
+                         scheduler::ServiceScheduler* scheduler = nullptr);
     
     // ========================================================================
     // 光照更新通知（已统一到 World::TypedDirtyTracker）
@@ -380,6 +394,57 @@ private:
      * @param x, y, z 方块坐标
      */
     void markBlockAffected(World* world, int x, int y, int z);
+    
+    // ========================================================================
+    // 并行光照内部 (per-chunk 本地队列, 无锁 BFS)
+    // ========================================================================
+    
+    /// per-chunk 本地 BFS 队列（无锁，仅单线程访问）
+    struct LocalLightQueues {
+        std::vector<LightNode> blockIncrease;
+        std::vector<LightNode> blockDecrease;
+        std::vector<LightNode> skyIncrease;
+        std::vector<LightNode> skyDecrease;
+        std::vector<int64_t> dirtySections;
+        
+        void clear() {
+            blockIncrease.clear(); blockDecrease.clear();
+            skyIncrease.clear();   skyDecrease.clear();
+            dirtySections.clear();
+        }
+        bool hasWork() const {
+            return !blockIncrease.empty() || !blockDecrease.empty() ||
+                   !skyIncrease.empty()   || !skyDecrease.empty();
+        }
+    };
+    
+    /// 独立区块光照初始化（使用本地队列，线程安全）
+    void lightChunkIsolated(World* world, int chunkX, int chunkZ);
+    
+    /// 扫描光源到本地队列
+    void initializeChunkLightSourcesLocal(World* world, int chunkX, int chunkZ, LocalLightQueues& queues);
+    
+    /// 初始化天空光到本地队列
+    void initializeSkyLightLocal(World* world, int chunkX, int chunkZ, LocalLightQueues& queues);
+    
+    /// 从邻居拉取光照到本地队列
+    void propagateNeighbourLevelsLocal(World* world, int chunkX, int chunkZ,
+                                       int fromSection, int toSection, LocalLightQueues& queues);
+    
+    /// 检查边界一致性到本地队列
+    void checkChunkEdgesLocal(World* world, int chunkX, int chunkZ,
+                              int fromSection, int toSection, LocalLightQueues& queues);
+    
+    /// 本地 BFS 光照传播（无 shard、无锁、无 thread_local）
+    /// queue 既是输入也是输出（BFS 在处理过程中追加新节点）
+    template<bool IsSkyLight, bool IsDecrease>
+    int propagateLightLocal(World* world,
+                            std::vector<LightNode>& queue,
+                            std::vector<LightNode>* otherQueue,
+                            std::vector<int64_t>& dirtySections);
+    
+    /// 处理本地队列的全部 BFS（减少优先）
+    int runLightUpdatesLocal(World* world, LocalLightQueues& queues);
     
     // ========================================================================
     // BFS 传播队列 (分片设计，与 World 的 16 分片锁对齐)

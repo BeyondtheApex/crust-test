@@ -10,9 +10,15 @@
 #include "memory/SectionData.h"
 #include "memory/SectionPool.h"
 #include "sync/DirtyTracker.h"
+#include "scheduler/ServiceScheduler.h"
 #include <vector>
 
 using namespace crust;
+
+// 内部接口: 从 api_scheduler.cpp 获取全局调度器
+namespace crust { namespace internal {
+    scheduler::ServiceScheduler* getGlobalScheduler();
+}}
 
 // ============================================================================
 // 光照引擎 API
@@ -170,6 +176,28 @@ CRUST_API void crust_lightChunk(int worldId, int chunkX, int chunkZ) {
     if (lightEngine) {
         lightEngine->lightChunk(world, chunkX, chunkZ);
     }
+}
+
+CRUST_API void crust_lightChunkBatch(int worldId, const int* chunkCoords, int count) {
+    if (count <= 0 || !chunkCoords) return;
+    
+    World* world = static_cast<World*>(WorldManager::getInstance().getWorld(worldId));
+    if (!world) return;
+    
+    LightEngine* lightEngine = world->getLightEngine();
+    if (!lightEngine) return;
+    
+    // 将交错数组 [x0,z0, x1,z1, ...] 转换为 ChunkCoord 数组
+    std::vector<ChunkCoord> coords(count);
+    for (int i = 0; i < count; ++i) {
+        coords[i].x = chunkCoords[i * 2];
+        coords[i].z = chunkCoords[i * 2 + 1];
+    }
+    
+    // 获取全局调度器
+    scheduler::ServiceScheduler* sched = internal::getGlobalScheduler();
+    
+    lightEngine->lightChunkBatch(world, coords.data(), count, sched);
 }
 
 // ============================================================================

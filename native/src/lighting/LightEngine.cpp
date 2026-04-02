@@ -11,8 +11,11 @@
 #include "sync/DirtyTracker.h"
 #include "BlockStateRegistry.h"
 #include "Logger.h"
+#include "scheduler/ServiceScheduler.h"
+#include "scheduler/JobTypes.h"
 #include <algorithm>
 #include <unordered_set>
+#include <immintrin.h>
 
 namespace crust {
 
@@ -420,8 +423,10 @@ int LightEngine::propagateLight(World* world, int maxUpdates, size_t shardIndex)
     };
     
     // ========== Helper Lambda: 脏Section标记（直接追加到vector，最后去重） ==========
+    // 注意：必须使用 DirtyTracker::packSectionPos 格式，
+    // 因为最终传给 DirtyTracker::markDirtyBulk → SharedDirtyTracker::unpackSectionPos 解码
     auto markSectionDirty = [](int sX, int sY, int sZ) {
-        int64_t packed = packSectionPos(sX, sY, sZ);
+        int64_t packed = DirtyTracker::packSectionPos(sX, sY, sZ);
         dirtySectionsVec.push_back(packed);
     };
     
@@ -2042,5 +2047,763 @@ void LightEngine::initializeChunkLightSources(World* world, int chunkX, int chun
         }
     }
 }
+
+// ============================================================================
+// 批量并行光照初始化 (9色棋盘格分批)
+// ============================================================================
+
+void LightEngine::lightChunkBatch(World* world, const ChunkCoord* chunks, int count,
+                                   scheduler::ServiceScheduler* scheduler) {
+    if (count <= 0) return;
+    
+    // 9色棋盘格分组: color = ((cx%3+3)%3)*3 + ((cz%3+3)%3)
+    // 同色区块间隔 >= 3，BFS 写区域(chunk±1)不重叠
+    std::array<std::vector<ChunkCoord>, 9> batches;
+    for (int i = 0; i < count; ++i) {
+        int cx = ((chunks[i].x % 3) + 3) % 3;
+        int cz = ((chunks[i].z % 3) + 3) % 3;
+        batches[cx * 3 + cz].push_back(chunks[i]);
+    }
+    
+    // 9轮顺序执行，每轮内通过 ServiceScheduler 并行
+    for (auto& batch : batches) {
+        if (batch.empty()) continue;
+        
+        if (scheduler && batch.size() > 1) {
+            auto handle = scheduler->submitParallel(
+                [this, world, &batch](int idx) {
+                    lightChunkIsolated(world, batch[idx].x, batch[idx].z);
+                },
+                static_cast<int>(batch.size()),
+                scheduler::JobPriority::HIGH);
+            handle.wait();
+        } else {
+            for (auto& c : batch) {
+                lightChunkIsolated(world, c.x, c.z);
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 独立区块光照初始化（使用本地队列，线程安全）
+// ============================================================================
+
+void LightEngine::lightChunkIsolated(World* world, int chunkX, int chunkZ) {
+    ChunkColumn* column = world->getColumn(chunkX, chunkZ);
+    if (!column) return;
+    
+    auto& pool = world->getContext().getSectionDataPool();
+    static constexpr int MIN_SECTION_Y = -4;
+    static constexpr int MAX_SECTION_Y = 19;
+    
+    // 阶段1: 清零光照数据
+    for (int sy = MIN_SECTION_Y; sy <= MAX_SECTION_Y; ++sy) {
+        Section* section = world->getSection(chunkX, sy, chunkZ);
+        if (!section) continue;
+        section->clearFlag(Section::FLAG_LIGHT_INITIALIZED);
+        SectionData* data = section->getSectionData(pool);
+        if (data) {
+            std::memset(data->block_light, 0, SECTION_BLOCK_LIGHT_SIZE);
+            std::memset(data->sky_light, 0, SECTION_SKY_LIGHT_SIZE);
+        }
+        section->getLODMutable().setUniformBlockLight(0);
+        section->getLODMutable().setUniformSkyLight(0);
+        section->setFlag(Section::FLAG_LIGHT_INITIALIZED);
+    }
+    
+    // 本地队列（栈上分配，无锁）
+    LocalLightQueues queues;
+    
+    // 阶段2-4: 初始化光源 + 天空光 + 邻居拉取
+    initializeChunkLightSourcesLocal(world, chunkX, chunkZ, queues);
+    initializeSkyLightLocal(world, chunkX, chunkZ, queues);
+    propagateNeighbourLevelsLocal(world, chunkX, chunkZ, MIN_SECTION_Y, MAX_SECTION_Y, queues);
+    
+    // 阶段5: BFS 传播
+    runLightUpdatesLocal(world, queues);
+    
+    // 阶段6-7: 边界检查 + 再次传播
+    checkChunkEdgesLocal(world, chunkX, chunkZ, MIN_SECTION_Y, MAX_SECTION_Y, queues);
+    runLightUpdatesLocal(world, queues);
+    
+    // 阶段8: 批量标记脏 Section
+    if (!queues.dirtySections.empty()) {
+        std::sort(queues.dirtySections.begin(), queues.dirtySections.end());
+        queues.dirtySections.erase(
+            std::unique(queues.dirtySections.begin(), queues.dirtySections.end()),
+            queues.dirtySections.end());
+        world->getContext().getDirtyTracker().markDirtyBulk(
+            DirtyType::LIGHT_AFFECTED,
+            queues.dirtySections.data(),
+            static_cast<int>(queues.dirtySections.size()));
+    }
+}
+
+// ============================================================================
+// 本地队列 BFS 处理（减少优先）
+// ============================================================================
+
+int LightEngine::runLightUpdatesLocal(World* world, LocalLightQueues& q) {
+    int total = 0;
+    bool hasWork = true;
+    while (hasWork) {
+        hasWork = false;
+        // 方块光减少（必须先于增加）
+        if (!q.blockDecrease.empty()) {
+            total += propagateLightLocal<false, true>(world, q.blockDecrease, &q.blockIncrease, q.dirtySections);
+            q.blockDecrease.clear();
+            hasWork = true;
+        }
+        // 方块光增加
+        if (!q.blockIncrease.empty()) {
+            total += propagateLightLocal<false, false>(world, q.blockIncrease, nullptr, q.dirtySections);
+            q.blockIncrease.clear();
+        }
+        // 天空光减少
+        if (!q.skyDecrease.empty()) {
+            total += propagateLightLocal<true, true>(world, q.skyDecrease, &q.skyIncrease, q.dirtySections);
+            q.skyDecrease.clear();
+            hasWork = true;
+        }
+        // 天空光增加
+        if (!q.skyIncrease.empty()) {
+            total += propagateLightLocal<true, false>(world, q.skyIncrease, nullptr, q.dirtySections);
+            q.skyIncrease.clear();
+        }
+    }
+    return total;
+}
+
+// ============================================================================
+// 扫描光源到本地队列
+// ============================================================================
+
+void LightEngine::initializeChunkLightSourcesLocal(World* world, int chunkX, int chunkZ,
+                                                     LocalLightQueues& queues) {
+    ChunkColumn* column = world->getColumn(chunkX, chunkZ);
+    if (!column) return;
+    
+    auto& pool = world->getContext().getSectionDataPool();
+    static constexpr int MIN_SECTION_Y = -4;
+    static constexpr int MAX_SECTION_Y = 19;
+    int worldXBase = chunkX << 4;
+    int worldZBase = chunkZ << 4;
+    
+    for (int sy = MIN_SECTION_Y; sy <= MAX_SECTION_Y; ++sy) {
+        Section* section = world->getSection(chunkX, sy, chunkZ);
+        if (!section || section->isEmpty()) continue;
+        
+        int worldYBase = sy << 4;
+        
+        if (section->getState() != SectionState::INFLATED) {
+            uint16_t dominantBlock = section->getLOD().dominant_block_id;
+            uint8_t emission = getBlockEmission(dominantBlock);
+            if (emission > 0) {
+                section->getLODMutable().setUniformBlockLight(emission);
+            }
+            continue;
+        }
+        
+        SectionData* data = section->getSectionData(pool);
+        if (!data) continue;
+        
+        for (int localY = 0; localY < 16; ++localY) {
+            for (int localZ = 0; localZ < 16; ++localZ) {
+                for (int localX = 0; localX < 16; ++localX) {
+                    int index = (localY << 8) | (localZ << 4) | localX;
+                    uint16_t blockId = data->blocks[index];
+                    uint8_t emission = getBlockEmission(blockId);
+                    if (emission > 0) {
+                        setNibble(data->block_light, index, emission);
+                        int worldX = worldXBase + localX;
+                        int worldY = worldYBase + localY;
+                        int worldZ = worldZBase + localZ;
+                        int64_t packedPos;
+                        World::packBlockPos(worldX, worldY, worldZ, packedPos);
+                        uint8_t flags = 0;
+                        if (BlockStateRegistry::instance().isConditionallyOpaque(blockId))
+                            flags |= FLAG_HAS_SIDED_TRANSPARENT;
+                        queues.blockIncrease.emplace_back(packedPos, emission, ALL_DIRECTIONS, flags);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 初始化天空光到本地队列
+// ============================================================================
+
+void LightEngine::initializeSkyLightLocal(World* world, int chunkX, int chunkZ,
+                                            LocalLightQueues& queues) {
+    constexpr int MIN_SECTION_Y = -4;
+    constexpr int MAX_SECTION_Y = 19;
+    constexpr int MAX_WORLD_Y = 319;
+    constexpr int MIN_WORLD_Y = -64;
+    
+    ChunkColumn* column = world->getColumn(chunkX, chunkZ);
+    if (!column) return;
+    
+    auto& pool = world->getContext().getSectionDataPool();
+    int worldXBase = chunkX << 4;
+    int worldZBase = chunkZ << 4;
+    const int16_t* heightmap = column->getHeightmapArray(HeightmapType::WORLD_SURFACE);
+    
+    // 找最小高度图值
+    int16_t minSurfaceY = MAX_WORLD_Y;
+    for (int idx = 0; idx < 256; ++idx) {
+        if (heightmap[idx] < minSurfaceY) minSurfaceY = heightmap[idx];
+    }
+    
+    // 按 Section 处理
+    for (int sy = MAX_SECTION_Y; sy >= MIN_SECTION_Y; --sy) {
+        int sectionTopY = (sy << 4) + 15;
+        int sectionBottomY = sy << 4;
+        Section* section = world->getSection(chunkX, sy, chunkZ);
+        if (!section) continue;
+        SectionData* data = section->getSectionData(pool);
+        
+        if (sectionBottomY >= minSurfaceY) {
+            // 整个 Section 在高度图以上
+            if (data) {
+                std::memset(data->sky_light, 0xFF, SECTION_SKY_LIGHT_SIZE);
+            } else {
+                section->getLODMutable().setUniformSkyLight(15);
+            }
+        } else if (sectionTopY >= minSurfaceY) {
+            // 部分在高度图以上 — SIMD 层级优化
+            if (!data) {
+                section->inflate(pool);
+                data = section->getSectionData(pool);
+            }
+            if (data) {
+                // 找最大高度图值（用于全层 memset 快速路径）
+                int16_t maxSY = -64;
+                for (int i = 0; i < 256; ++i)
+                    if (heightmap[i] > maxSY) maxSY = heightmap[i];
+                
+                // SSSE3 常量
+                static const __m128i EVEN_SH = _mm_setr_epi8(0,2,4,6,8,10,12,14,-1,-1,-1,-1,-1,-1,-1,-1);
+                static const __m128i ODD_SH  = _mm_setr_epi8(1,3,5,7,9,11,13,15,-1,-1,-1,-1,-1,-1,-1,-1);
+                static const __m128i NIB_LO  = _mm_set1_epi8(0x0F);
+                static const __m128i NIB_HI  = _mm_set1_epi8(static_cast<char>(0xF0));
+                static const __m128i ALL1    = _mm_set1_epi8(-1);
+                
+                for (int y = sectionTopY; y >= sectionBottomY; --y) {
+                    int localY = y & 15;
+                    uint8_t* layerBase = &data->sky_light[localY * 128];
+                    
+                    if (y >= maxSY) {
+                        // 所有 256 块在地表以上 → 128B memset
+                        std::memset(layerBase, 0xFF, 128);
+                    } else if (y < minSurfaceY) {
+                        break; // 以下全部低于地表，已被阶段1清零
+                    } else {
+                        // 混合层: SSSE3 逐 Z-row 处理 (16 iter × 8 bytes = 128B)
+                        __m128i yVec = _mm_set1_epi16(static_cast<int16_t>(y));
+                        for (int lz = 0; lz < 16; ++lz) {
+                            const int16_t* hRow = &heightmap[lz << 4];
+                            __m128i h07 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(hRow));
+                            __m128i h8F = _mm_loadu_si128(reinterpret_cast<const __m128i*>(hRow + 8));
+                            // y >= heightmap ≡ NOT(heightmap > y)
+                            __m128i m07 = _mm_andnot_si128(_mm_cmpgt_epi16(h07, yVec), ALL1);
+                            __m128i m8F = _mm_andnot_si128(_mm_cmpgt_epi16(h8F, yVec), ALL1);
+                            __m128i packed = _mm_packs_epi16(m07, m8F); // 16 bytes mask
+                            // 分离偶数/奇数 lx → 低/高 nibble
+                            __m128i evens = _mm_shuffle_epi8(packed, EVEN_SH);
+                            __m128i odds  = _mm_shuffle_epi8(packed, ODD_SH);
+                            __m128i result = _mm_or_si128(
+                                _mm_and_si128(evens, NIB_LO),
+                                _mm_and_si128(odds,  NIB_HI));
+                            _mm_storel_epi64(reinterpret_cast<__m128i*>(&layerBase[lz * 8]), result);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    
+    // 将 surfaceY 位置加入本地传播队列
+    for (int localZ = 0; localZ < 16; ++localZ) {
+        for (int localX = 0; localX < 16; ++localX) {
+            int surfaceY = heightmap[(localZ << 4) | localX];
+            if (surfaceY > MIN_WORLD_Y) {
+                int64_t packedPos;
+                World::packBlockPos(worldXBase + localX, surfaceY, worldZBase + localZ, packedPos);
+                uint8_t dirs = DIR_NEG_X | DIR_POS_X | DIR_NEG_Z | DIR_POS_Z | DIR_NEG_Y;
+                queues.skyIncrease.emplace_back(packedPos, static_cast<uint8_t>(15), dirs);
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 从邻居拉取光照到本地队列
+// ============================================================================
+
+void LightEngine::propagateNeighbourLevelsLocal(World* world, int chunkX, int chunkZ,
+                                                  int fromSection, int toSection,
+                                                  LocalLightQueues& queues) {
+    auto& pool = world->getContext().getSectionDataPool();
+    
+    static const int neighbourOffX[] = {-1, 1, 0, 0};
+    static const int neighbourOffZ[] = {0, 0, -1, 1};
+    static const uint8_t propagateDir[] = {
+        DIR_POS_X,   // -X邻居 -> 向+X传播
+        DIR_NEG_X,   // +X邻居 -> 向-X传播
+        DIR_POS_Z,   // -Z邻居 -> 向+Z传播
+        DIR_NEG_Z    // +Z邻居 -> 向-Z传播
+    };
+    
+    for (int sy = toSection; sy >= fromSection; --sy) {
+        Section* currSection = world->getSection(chunkX, sy, chunkZ);
+        if (!currSection) continue;
+        
+        for (int dir = 0; dir < 4; ++dir) {
+            int nChunkX = chunkX + neighbourOffX[dir];
+            int nChunkZ = chunkZ + neighbourOffZ[dir];
+            
+            Section* nbSection = world->getSection(nChunkX, sy, nChunkZ);
+            if (!nbSection || !nbSection->isLightInitialized()) continue;
+            
+            SectionData* nbData = nbSection->getSectionData(pool);
+            
+            int startX, endX, startZ, endZ;
+            if (neighbourOffX[dir] != 0) {
+                startX = endX = (neighbourOffX[dir] < 0) ? 15 : 0;
+                startZ = 0; endZ = 15;
+            } else {
+                startX = 0; endX = 15;
+                startZ = endZ = (neighbourOffZ[dir] < 0) ? 15 : 0;
+            }
+            
+            uint8_t uBlockLight = 0, uSkyLight = 0;
+            if (!nbData) {
+                uBlockLight = nbSection->getLOD().getUniformBlockLight();
+                uSkyLight = nbSection->getLOD().getUniformSkyLight();
+                if (uBlockLight <= 1 && uSkyLight <= 1) continue;
+            }
+            
+            for (int lx = startX; lx <= endX; ++lx) {
+                for (int lz = startZ; lz <= endZ; ++lz) {
+                    for (int ly = 0; ly < 16; ++ly) {
+                        int index = (ly << 8) | (lz << 4) | lx;
+                        uint8_t bLight, sLight;
+                        if (nbData) {
+                            bLight = getNibble(nbData->block_light, index);
+                            sLight = getNibble(nbData->sky_light, index);
+                        } else {
+                            bLight = uBlockLight;
+                            sLight = uSkyLight;
+                        }
+                        int nwx = (nChunkX << 4) + lx;
+                        int nwy = (sy << 4) + ly;
+                        int nwz = (nChunkZ << 4) + lz;
+                        int64_t pp;
+                        World::packBlockPos(nwx, nwy, nwz, pp);
+                        if (bLight > 1)
+                            queues.blockIncrease.emplace_back(pp, bLight, propagateDir[dir], FLAG_HAS_SIDED_TRANSPARENT);
+                        if (sLight > 1)
+                            queues.skyIncrease.emplace_back(pp, sLight, propagateDir[dir], FLAG_HAS_SIDED_TRANSPARENT);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 检查边界一致性到本地队列
+// ============================================================================
+
+void LightEngine::checkChunkEdgesLocal(World* world, int chunkX, int chunkZ,
+                                         int fromSection, int toSection,
+                                         LocalLightQueues& queues) {
+    static const int neighbourOffX[] = {-1, 1, 0, 0};
+    static const int neighbourOffZ[] = {0, 0, -1, 1};
+    static const int dirToFace[] = {4, 5, 2, 3};
+    auto& pool = world->getContext().getSectionDataPool();
+    
+    for (int dir = 0; dir < 4; ++dir) {
+        int nCX = chunkX + neighbourOffX[dir];
+        int nCZ = chunkZ + neighbourOffZ[dir];
+        if (!world->getColumn(nCX, nCZ)) continue;
+        
+        int startX, endX, startZ, endZ;
+        if (neighbourOffX[dir] != 0) {
+            startX = endX = (neighbourOffX[dir] < 0) ? 0 : 15;
+            startZ = 0; endZ = 15;
+        } else {
+            startX = 0; endX = 15;
+            startZ = endZ = (neighbourOffZ[dir] < 0) ? 0 : 15;
+        }
+        int faceDir = dirToFace[dir];
+        
+        for (int sy = fromSection; sy <= toSection; ++sy) {
+            Section* sec = world->getSection(chunkX, sy, chunkZ);
+            Section* nbSec = world->getSection(nCX, sy, nCZ);
+            if (!sec || !nbSec) continue;
+            if (!sec->isLightInitialized() && !nbSec->isLightInitialized()) continue;
+            if (sec->isEmpty() && nbSec->isEmpty()) continue;
+            
+            for (int lx = startX; lx <= endX; ++lx) {
+                for (int lz = startZ; lz <= endZ; ++lz) {
+                    for (int ly = 0; ly < 16; ++ly) {
+                        int wx = (chunkX << 4) + lx;
+                        int wy = (sy << 4) + ly;
+                        int wz = (chunkZ << 4) + lz;
+                        int nwx = wx + neighbourOffX[dir];
+                        int nwz = wz + neighbourOffZ[dir];
+                        
+                        int lx1 = wx & 15, ly1 = wy & 15, lz1 = wz & 15;
+                        int lx2 = nwx & 15, ly2 = wy & 15, lz2 = nwz & 15;
+                        
+                        uint16_t bid1 = sec->getBlock(pool, lx1, ly1, lz1);
+                        uint16_t bid2 = nbSec->getBlock(pool, lx2, ly2, lz2);
+                        if (!canLightPassDirection(bid1, bid2, faceDir)) continue;
+                        
+                        int op1 = getBlockOpacity(bid1);
+                        int op2 = getBlockOpacity(bid2);
+                        
+                        uint8_t bl1 = 0, bl2 = 0, sl1 = 0, sl2 = 0;
+                        if (SectionData* d = sec->getSectionData(pool)) {
+                            int idx = (ly1 << 8) | (lz1 << 4) | lx1;
+                            bl1 = getNibble(d->block_light, idx);
+                            sl1 = getNibble(d->sky_light, idx);
+                        } else {
+                            bl1 = sec->getLOD().getUniformBlockLight();
+                            sl1 = sec->getLOD().getUniformSkyLight();
+                        }
+                        if (SectionData* d = nbSec->getSectionData(pool)) {
+                            int idx = (ly2 << 8) | (lz2 << 4) | lx2;
+                            bl2 = getNibble(d->block_light, idx);
+                            sl2 = getNibble(d->sky_light, idx);
+                        } else {
+                            bl2 = nbSec->getLOD().getUniformBlockLight();
+                            sl2 = nbSec->getLOD().getUniformSkyLight();
+                        }
+                        
+                        int64_t pos1, pos2;
+                        World::packBlockPos(wx, wy, wz, pos1);
+                        World::packBlockPos(nwx, wy, nwz, pos2);
+                        
+                        // 方块光一致性
+                        {
+                            int ef1 = bl1 - std::max(1, op2);
+                            int ef2 = bl2 - std::max(1, op1);
+                            if (bl1 < ef2 && ef2 > 0)
+                                queues.blockIncrease.emplace_back(pos1, static_cast<uint8_t>(ef2));
+                            if (bl2 < ef1 && ef1 > 0)
+                                queues.blockIncrease.emplace_back(pos2, static_cast<uint8_t>(ef1));
+                        }
+                        // 天空光一致性
+                        {
+                            int ef1 = sl1 - std::max(1, op2);
+                            int ef2 = sl2 - std::max(1, op1);
+                            if (sl1 < ef2 && ef2 > 0)
+                                queues.skyIncrease.emplace_back(pos1, static_cast<uint8_t>(ef2));
+                            if (sl2 < ef1 && ef1 > 0)
+                                queues.skyIncrease.emplace_back(pos2, static_cast<uint8_t>(ef1));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 本地 BFS 光照传播（无 shard、无锁）
+// queue 既是输入也是输出：BFS 在处理过程中追加新节点到同一 vector
+// ============================================================================
+
+template<bool IsSkyLight, bool IsDecrease>
+int LightEngine::propagateLightLocal(World* world,
+                                      std::vector<LightNode>& queue,
+                                      std::vector<LightNode>* otherQueue,
+                                      std::vector<int64_t>& dirtySections) {
+    if (queue.empty()) return 0;
+    
+    int updates = 0;
+    size_t readPos = 0;
+    auto& pool = world->getContext().getSectionDataPool();
+    
+    static const int dx[] = {-1, 1, 0, 0, 0, 0};
+    static const int dy[] = {0, 0, -1, 1, 0, 0};
+    static const int dz[] = {0, 0, 0, 0, -1, 1};
+    static const int indexOffsets[] = {-1, 1, -256, 256, -16, 16};
+    static const uint8_t dirToBit[] = {DIR_NEG_X, DIR_POS_X, DIR_NEG_Y, DIR_POS_Y, DIR_NEG_Z, DIR_POS_Z};
+    static const int dirToFace[] = {4, 5, 0, 1, 2, 3};
+    
+    auto markDirty = [&](int sX, int sY, int sZ) {
+        dirtySections.push_back(DirtyTracker::packSectionPos(sX, sY, sZ));
+    };
+    auto markAllNeighbors = [&](int sX, int sY, int sZ) {
+        markDirty(sX, sY, sZ);
+        markDirty(sX-1, sY, sZ); markDirty(sX+1, sY, sZ);
+        markDirty(sX, sY-1, sZ); markDirty(sX, sY+1, sZ);
+        markDirty(sX, sY, sZ-1); markDirty(sX, sY, sZ+1);
+    };
+    auto markBoundary = [&](int sX, int sY, int sZ, int lx, int ly, int lz) {
+        if (lx == 0)       markDirty(sX-1, sY, sZ);
+        else if (lx == 15) markDirty(sX+1, sY, sZ);
+        if (ly == 0)       markDirty(sX, sY-1, sZ);
+        else if (ly == 15) markDirty(sX, sY+1, sZ);
+        if (lz == 0)       markDirty(sX, sY, sZ-1);
+        else if (lz == 15) markDirty(sX, sY, sZ+1);
+    };
+    
+    Section* cachedSection = nullptr;
+    int cSx = -999999, cSy = -999999, cSz = -999999;
+    
+    while (readPos < queue.size()) {
+        LightNode node = queue[readPos++];  // COPY: vector may reallocate
+        
+        int x, y, z;
+        World::unpackBlockPos(node.packedPos, x, y, z);
+        int sx = x >> 4, sy = y >> 4, sz = z >> 4;
+        
+        bool hit = cachedSection && (cSx == sx) && (cSy == sy) && (cSz == sz);
+        Section* section = hit ? cachedSection : world->getSection(sx, sy, sz);
+        if (!section) [[unlikely]] { cachedSection = nullptr; continue; }
+        
+        // UNIFORM Section 处理
+        if (!section->getSectionData(pool)) {
+            if constexpr (IsDecrease) {
+                uint8_t cur = IsSkyLight ? section->getLOD().getUniformSkyLight()
+                                         : section->getLOD().getUniformBlockLight();
+                if (cur > 0) {
+                    if constexpr (IsSkyLight) section->getLODMutable().setUniformSkyLight(0);
+                    else section->getLODMutable().setUniformBlockLight(0);
+                    markAllNeighbors(sx, sy, sz);
+                    updates++;
+                }
+            } else {
+                uint8_t cur = IsSkyLight ? section->getLOD().getUniformSkyLight()
+                                         : section->getLOD().getUniformBlockLight();
+                if (node.level > cur) {
+                    if constexpr (IsSkyLight) {
+                        section->getLODMutable().setUniformSkyLight(node.level);
+                        markAllNeighbors(sx, sy, sz);
+                        updates++;
+                        // 向下传播到下方 UNIFORM Section
+                        ChunkColumn* col = world->getColumn(sx, sz);
+                        if (col) {
+                            const int16_t* hm = col->getHeightmapArray(HeightmapType::WORLD_SURFACE);
+                            int16_t minY = 319;
+                            for (int i = 0; i < 256; ++i) if (hm[i] < minY) minY = hm[i];
+                            if (((sy - 1) << 4) + 15 < minY) {
+                                Section* below = world->getSection(sx, sy - 1, sz);
+                                if (below && !below->getSectionData(pool)) {
+                                    int64_t pos;
+                                    World::packBlockPos((sx<<4)+8, ((sy-1)<<4)+8, (sz<<4)+8, pos);
+                                    queue.emplace_back(pos, node.level, DIR_NEG_Y);
+                                }
+                            }
+                        }
+                    } else {
+                        section->getLODMutable().setUniformBlockLight(node.level);
+                        markDirty(sx, sy, sz);
+                        updates++;
+                    }
+                }
+            }
+            cachedSection = nullptr;
+            continue;
+        }
+        
+        // INFLATED Section: 逐方块 BFS
+        cachedSection = section;
+        cSx = sx; cSy = sy; cSz = sz;
+        SectionData* sd = section->getSectionData(pool);
+        uint8_t* lightArr = IsSkyLight ? sd->sky_light : sd->block_light;
+        uint16_t* blocks = sd->blocks;
+        
+        int lx = x & 15, ly = y & 15, lz = z & 15;
+        int index = (ly << 8) | (lz << 4) | lx;
+        bool inner = (lx >= 1 && lx <= 14 && ly >= 1 && ly <= 14 && lz >= 1 && lz <= 14);
+        uint16_t srcBlock = blocks[index];
+        uint8_t propLevel = node.level;
+        
+        if constexpr (IsDecrease) {
+            markDirty(sx, sy, sz);
+            markBoundary(sx, sy, sz, lx, ly, lz);
+            updates++;
+        } else {
+            bool write = false;
+            if (node.flags & FLAG_RECHECK_LEVEL) {
+                if (getNibble(lightArr, index) != node.level) continue;
+                updates++;
+            } else {
+                write = true;
+            }
+            if (write) {
+                setNibble(lightArr, index, propLevel);
+                markDirty(sx, sy, sz);
+                markBoundary(sx, sy, sz, lx, ly, lz);
+                updates++;
+            }
+        }
+        
+        // 6方向传播
+        for (int dir = 0; dir < 6; ++dir) {
+            if constexpr (!IsDecrease) {
+                if (!(node.directions & dirToBit[dir])) continue;
+            } else {
+                if (node.directions != ALL_DIRECTIONS && !(node.directions & dirToBit[dir])) continue;
+            }
+            
+            int nIdx, nLx, nLy, nLz, nSx, nSy, nSz;
+            Section* nSec; uint16_t* nBlk; uint8_t* nLight;
+            bool isUni = false;
+            
+            if (inner) [[likely]] {
+                nIdx = index + indexOffsets[dir];
+                nSec = section; nBlk = blocks; nLight = lightArr;
+                nSx = sx; nSy = sy; nSz = sz;
+                nLx = lx + dx[dir]; nLy = ly + dy[dir]; nLz = lz + dz[dir];
+            } else {
+                int nx = x+dx[dir], ny = y+dy[dir], nz = z+dz[dir];
+                nSx = nx>>4; nSy = ny>>4; nSz = nz>>4;
+                nLx = nx&15; nLy = ny&15; nLz = nz&15;
+                nIdx = (nLy<<8)|(nLz<<4)|nLx;
+                nSec = section; nBlk = blocks; nLight = lightArr;
+                if (nSx != sx || nSy != sy || nSz != sz) [[unlikely]] {
+                    nSec = world->getSection(nSx, nSy, nSz);
+                    if (!nSec) [[unlikely]] continue;
+                    if (nSec->getSectionData(pool)) {
+                        SectionData* nd = nSec->getSectionData(pool);
+                        nBlk = nd->blocks;
+                        nLight = IsSkyLight ? nd->sky_light : nd->block_light;
+                    } else { isUni = true; }
+                }
+            }
+            
+            uint16_t nbId; uint8_t nbLight;
+            if (isUni) {
+                nbId = nSec->getLOD().dominant_block_id;
+                nbLight = IsSkyLight ? nSec->getLOD().getUniformSkyLight()
+                                     : nSec->getLOD().getUniformBlockLight();
+            } else {
+                nbId = nBlk[nIdx];
+                nbLight = getNibble(nLight, nIdx);
+            }
+            
+            if constexpr (!IsDecrease) {
+                // ===== 增加: 传播光照 =====
+                int face = dirToFace[dir];
+                const auto& reg = BlockStateRegistry::instance();
+                if (node.flags & FLAG_HAS_SIDED_TRANSPARENT) {
+                    if (reg.getFaceOcclusion(srcBlock) & (1 << face)) continue;
+                }
+                if (reg.isConditionallyOpaque(nbId)) {
+                    static const int opp[] = {1,0,3,2,5,4};
+                    if (reg.getFaceOcclusion(nbId) & (1 << opp[face])) continue;
+                }
+                int opacity = getBlockOpacity(nbId);
+                int atten = std::max(1, opacity);
+                int nextInt = propLevel;
+                if constexpr (IsSkyLight) {
+                    if (dir != 2 || opacity > 0) nextInt -= atten;
+                } else { nextInt -= atten; }
+                if (nbLight >= nextInt) [[unlikely]] continue;
+                if (nextInt <= 0) [[unlikely]] continue;
+                uint8_t next = static_cast<uint8_t>(nextInt);
+                
+                if (nbLight < next) {
+                    uint8_t nDirs = ALL_DIRECTIONS & ~OPPOSITE_DIR[dir];
+                    uint8_t nFlags = reg.isConditionallyOpaque(nbId) ? FLAG_HAS_SIDED_TRANSPARENT : 0;
+                    if (isUni) {
+                        if constexpr (IsSkyLight) {
+                            if (dir == 2) {
+                                uint8_t cu = nSec->getLOD().getUniformSkyLight();
+                                if (next > cu) {
+                                    nSec->getLODMutable().setUniformSkyLight(next);
+                                    markDirty(nSx, nSy, nSz);
+                                    int64_t p; World::packBlockPos((nSx<<4)+8,(nSy<<4)+8,(nSz<<4)+8,p);
+                                    queue.emplace_back(p, next, DIR_NEG_Y);
+                                }
+                            }
+                        }
+                    } else {
+                        setNibble(nLight, nIdx, next);
+                        markDirty(nSx, nSy, nSz);
+                        markBoundary(nSx, nSy, nSz, nLx, nLy, nLz);
+                        int64_t np; World::packBlockPos((nSx<<4)|nLx,(nSy<<4)|nLy,(nSz<<4)|nLz,np);
+                        queue.emplace_back(np, next, nDirs, nFlags);
+                    }
+                }
+            } else {
+                // ===== 减少: 移除光照 =====
+                int face = dirToFace[dir];
+                const auto& reg = BlockStateRegistry::instance();
+                if (node.flags & FLAG_HAS_SIDED_TRANSPARENT) {
+                    if (reg.getFaceOcclusion(srcBlock) & (1 << face)) continue;
+                }
+                if (reg.isConditionallyOpaque(nbId)) {
+                    static const int opp[] = {1,0,3,2,5,4};
+                    if (reg.getFaceOcclusion(nbId) & (1 << opp[face])) continue;
+                }
+                if (nbLight == 0) continue;
+                
+                int nx = (nSx<<4)|nLx, ny = (nSy<<4)|nLy, nz = (nSz<<4)|nLz;
+                int64_t nbPos; World::packBlockPos(nx, ny, nz, nbPos);
+                uint8_t nDirs = ALL_DIRECTIONS & ~OPPOSITE_DIR[dir];
+                int opacity = getBlockOpacity(nbId);
+                int atten = std::max(1, opacity);
+                int target = std::max(0, static_cast<int>(node.level) - atten);
+                if constexpr (IsSkyLight) {
+                    if (dir == 2 && opacity == 0) target = node.level;
+                }
+                
+                if (nbLight > target) {
+                    uint8_t rf = FLAG_RECHECK_LEVEL;
+                    if (reg.isConditionallyOpaque(nbId)) rf |= FLAG_HAS_SIDED_TRANSPARENT;
+                    if (otherQueue) otherQueue->emplace_back(nbPos, nbLight, ALL_DIRECTIONS, rf);
+                    continue;
+                }
+                if constexpr (!IsSkyLight) {
+                    uint8_t em = getBlockEmission(nbId);
+                    if (em > 0) {
+                        uint8_t wf = FLAG_WRITE_LEVEL;
+                        if (reg.isConditionallyOpaque(nbId)) wf |= FLAG_HAS_SIDED_TRANSPARENT;
+                        if (otherQueue) otherQueue->emplace_back(nbPos, em, ALL_DIRECTIONS, wf);
+                    }
+                }
+                if (isUni) {
+                    if constexpr (IsSkyLight) {
+                        if (nSec->getLOD().getUniformSkyLight() > 0) {
+                            nSec->getLODMutable().setUniformSkyLight(0);
+                            markAllNeighbors(nSx, nSy, nSz);
+                        }
+                    } else {
+                        if (nSec->getLOD().getUniformBlockLight() > 0) {
+                            nSec->getLODMutable().setUniformBlockLight(0);
+                            markAllNeighbors(nSx, nSy, nSz);
+                        }
+                    }
+                    continue;
+                }
+                setNibble(nLight, nIdx, 0);
+                markDirty(nSx, nSy, nSz);
+                markBoundary(nSx, nSy, nSz, nLx, nLy, nLz);
+                if (target > 0) {
+                    uint8_t pf = reg.isConditionallyOpaque(nbId) ? FLAG_HAS_SIDED_TRANSPARENT : 0;
+                    queue.emplace_back(nbPos, static_cast<uint8_t>(target), nDirs, pf);
+                }
+            }
+        } // for dir
+    } // while
+    
+    return updates;
+}
+
+// 显式模板实例化
+template int LightEngine::propagateLightLocal<false, false>(World*, std::vector<LightNode>&, std::vector<LightNode>*, std::vector<int64_t>&);
+template int LightEngine::propagateLightLocal<false, true>(World*, std::vector<LightNode>&, std::vector<LightNode>*, std::vector<int64_t>&);
+template int LightEngine::propagateLightLocal<true, false>(World*, std::vector<LightNode>&, std::vector<LightNode>*, std::vector<int64_t>&);
+template int LightEngine::propagateLightLocal<true, true>(World*, std::vector<LightNode>&, std::vector<LightNode>*, std::vector<int64_t>&);
 
 } // namespace crust

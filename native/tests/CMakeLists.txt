@@ -10,6 +10,9 @@ cmake_minimum_required(VERSION 3.15)
 # DensityIR 测试
 add_subdirectory(testir)
 
+# 并行光照测试
+add_subdirectory(test_parallel_light)
+
 # GPU 模块测试 (需要 Vulkan SDK)
 if(USE_VULKAN AND Vulkan_FOUND)
     add_subdirectory(testgpu)

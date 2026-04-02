@@ -1002,6 +1002,19 @@ extern "C"
    */
   CRUST_API void crust_lightChunk(int worldId, int chunkX, int chunkZ);
 
+  /**
+   * 批量并行初始化多个区块的光照
+   *
+   * 使用 9色棋盘格分批确保同批次区块 BFS 写区域不重叠，
+   * 通过 ServiceScheduler 并行执行（需先调用 crust_schedulerStart）。
+   *
+   * @param worldId 世界 ID
+   * @param chunkCoords 交错的区块坐标数组 [x0,z0, x1,z1, ...]
+   * @param count 区块数量
+   */
+  CRUST_API void crust_lightChunkBatch(int worldId, const int *chunkCoords,
+                                        int count);
+
   // ============================================================================
   // 光照数据零拷贝访问 (FFM 直接读取 C++ 内存)
   //
