@@ -211,8 +211,6 @@ public class CrustSchedulerThread {
     // ========================================================================
     
     private void schedulerLoop() {
-        LOGGER.debug("[CrustScheduler] Thread started for world {}", worldId);
-        
         try {
             while (running.get() && !Thread.currentThread().isInterrupted()) {
                 boolean didWork = false;
@@ -239,8 +237,6 @@ public class CrustSchedulerThread {
                 LOGGER.error("[CrustScheduler] Thread error: {}", e.getMessage(), e);
             }
         }
-        
-        LOGGER.debug("[CrustScheduler] Thread exiting for world {}", worldId);
     }
     
     /**
@@ -259,9 +255,12 @@ public class CrustSchedulerThread {
     }
     
     /**
-     * 轮询 Timeline Semaphore 检测完成的批次
+     * 轮询 Timeline Semaphore 检测完成的批次 (deprecated — native interfaces removed)
      */
     private boolean pollTimelineCompletions() {
+        // TODO: VE timeline functions have been removed from native API
+        return false;
+        /*
         // 获取当前 Timeline 值
         long currentTimeline = CrustNative.crust_getVETimelineValue(worldId);
         long lastTimeline = lastTimelineValue.get();
@@ -298,15 +297,11 @@ public class CrustSchedulerThread {
                     }
                 }
             }
-            
-            if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-                LOGGER.debug("[CrustScheduler] Drained {} VE results, timeline {} -> {}", 
-                    actualCount, lastTimeline, currentTimeline);
-            }
         }
         
         lastTimelineValue.set(currentTimeline);
         return true;
+        */
     }
     
     /**

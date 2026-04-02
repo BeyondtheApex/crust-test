@@ -391,6 +391,14 @@ public:
      * 增量更新计数器（用于 Java 侧直接写入内存后调用）
      */
     void updateCounters(uint16_t oldId, uint16_t newId);
+
+    /**
+     * 重新扫描所有 4096 个 block 并重算 LODHeader 计数器
+     * 用于 bulkMode 结束后一次性修正计数器
+     * 
+     * @param pool SectionDataPool 引用
+     */
+    void rescanCounters(SectionDataPool& pool);
     
     // ========================================================================
     // 工具方法

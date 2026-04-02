@@ -5,7 +5,6 @@
 #include <cstring>
 #include <vector>
 #include <unordered_map>
-#include <sstream>
 
 namespace crust {
 namespace io {
@@ -29,27 +28,11 @@ int SectionDirectCodec::encodeData(ByteBuffer& buffer, const SectionData* data) 
     
     size_t startPos = buffer.getPosition();
     
-    // 1. 计算非空方块数量，同时收集调试信息
+    // 1. 计算非空方块数量
     int16_t nonEmptyCount = 0;
-    std::unordered_map<uint16_t, int> blockCounts;  // 方块类型统计
     for (int i = 0; i < SECTION_VOLUME; ++i) {
         if (data->blocks[i] != 0) {  // 0 = 空气
             ++nonEmptyCount;
-        }
-        blockCounts[data->blocks[i]]++;
-    }
-    
-    // DEBUG: 打印方块统计（限制输出频率）
-    static int debugCounter = 0;
-    if (++debugCounter <= 5) {  // 只打印前 5 个 section
-        std::ostringstream oss;
-        oss << "Section encode: nonEmptyCount=" << nonEmptyCount 
-            << ", unique blocks=" << blockCounts.size();
-        Logger::instance().log(LogLevel::LOG_INFO, "SectionCodec", "%s", oss.str().c_str());
-        
-        for (const auto& [blockId, count] : blockCounts) {
-            Logger::instance().log(LogLevel::LOG_INFO, "SectionCodec", 
-                "  blockId=%u, count=%d", blockId, count);
         }
     }
     

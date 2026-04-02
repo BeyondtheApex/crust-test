@@ -40,8 +40,6 @@ public class CrustWorldEvents {
             // 【关键】只注册服务端世界
             // 客户端使用原版逻辑，不需要 C++ 核心
             if (!(level instanceof ServerLevel)) {
-                LOGGER.debug("[Crust] Skipping client world registration: {}", 
-                    level.dimension().identifier());
                 return;
             }
             
@@ -102,7 +100,6 @@ public class CrustWorldEvents {
     private static void updateIpcActiveWorld(int worldId) {
         try {
             CrustNative.crust_setIpcActiveWorld(worldId);
-            LOGGER.debug("[Crust] IPC active world updated to {}", worldId);
         } catch (Throwable e) {
             // 忽略
         }

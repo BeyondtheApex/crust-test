@@ -57,8 +57,10 @@ public final class SectionHook {
         BlockState old = core.setBlockState(x, y, z, state);
         if (old != null && self.hasOnlyAir() && !state.isAir()) {
             // Java 认为 section 为空 (NEC=0) 但实际正在放置非空方块。
-            // 同步 C++ 计数器以修正 hasOnlyAir()，否则后续对此 section 的
-            // getBlockState 调用会被原版短路为 AIR。
+            // 同步计数器以修正 hasOnlyAir()，否则 ProtoChunk.getBlockState()
+            // 会短路返回 AIR，导致 SURFACE 阶段读不到 NOISE 写入的方块。
+            // bulkMode 期间: syncCountersFromCore 返回哨兵 {1,0,0}，
+            // 真正的计数器在 FEATURES 入口 rescan + sync 时修正。
             if (self instanceof ICrustSection cs) {
                 cs.ba_crust$syncCountersFromCore();
             }

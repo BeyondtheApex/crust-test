@@ -90,4 +90,16 @@ public interface ICrustSection {
      * @return [worldId, sx, sy, sz]，未绑定返回 null
      */
     int[] ba_crust$getCoords();
+
+    /**
+     * 查询是否处于 bulkMode（生成阶段跳过 native downcall，直接 FFM 读写内存）
+     */
+    boolean ba_crust$isBulkMode();
+
+    /**
+     * 设置 bulkMode
+     * true = 直接 FFM 内存读写，跳过计数器/锁
+     * false = 正常 native downcall 路径
+     */
+    void ba_crust$setBulkMode(boolean bulk);
 }

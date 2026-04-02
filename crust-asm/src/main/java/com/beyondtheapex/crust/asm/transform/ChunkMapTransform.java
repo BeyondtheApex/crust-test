@@ -6,14 +6,13 @@ import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.*;
 
 /**
- * ChunkMap ASM 变换 — 跳过 .mca 读写，强制重新生成
- *
- * <p>当前阶段的临时方案：所有区块强制重新生成，不读取也不写入 .mca 文件。</p>
+ * ChunkMap ASM 变换 — IO 拦截 + 区块生命周期管理
  *
  * <h2>变换内容</h2>
  * <ol>
  *   <li>覆写 readChunk → 委托到 ChunkMapHook.readChunk（返回空 Optional）</li>
  *   <li>覆写 save → 委托到 ChunkMapHook.save（返回 true，跳过写入）</li>
+ *   <li>在 scheduleUnload HEAD 注入非 LevelChunk 的 C++ Column 清理</li>
  * </ol>
  */
 @TransformTarget(
@@ -23,8 +22,9 @@ import org.objectweb.asm.tree.*;
     },
     optionalMethods = {
         "save;(Lnet/minecraft/world/level/chunk/ChunkAccess;)Z",
+        "scheduleUnload;(JLnet/minecraft/server/level/ChunkHolder;)V",
     },
-    description = "ChunkMap IO 拦截 — 跳过 .mca，强制重生成"
+    description = "ChunkMap IO 拦截 + 区块生命周期"
 )
 public class ChunkMapTransform extends CrustClassTransformer {
 
@@ -34,6 +34,11 @@ public class ChunkMapTransform extends CrustClassTransformer {
     // 目标方法描述符
     private static final String DESC_READ_CHUNK = "(Lnet/minecraft/world/level/ChunkPos;)Ljava/util/concurrent/CompletableFuture;";
     private static final String DESC_SAVE = "(Lnet/minecraft/world/level/chunk/ChunkAccess;)Z";
+    private static final String DESC_SCHEDULE_UNLOAD = "(JLnet/minecraft/server/level/ChunkHolder;)V";
+
+    // ChunkMap 字段
+    private static final String LEVEL_FIELD = "level";
+    private static final String LEVEL_DESC = "Lnet/minecraft/server/level/ServerLevel;";
 
     @Override
     public void transform(ClassNode classNode) {
@@ -42,6 +47,8 @@ public class ChunkMapTransform extends CrustClassTransformer {
                 overwriteReadChunk(method);
             } else if (matches(method, "save", DESC_SAVE)) {
                 overwriteSave(method);
+            } else if (matches(method, "scheduleUnload", DESC_SCHEDULE_UNLOAD)) {
+                injectScheduleUnloadHook(method);
             }
         }
     }
@@ -93,5 +100,64 @@ public class ChunkMapTransform extends CrustClassTransformer {
         method.instructions.add(insns);
         method.maxStack = 2;
         method.maxLocals = 2;
+    }
+
+    // ========================================================================
+    // scheduleUnload HEAD: 非 LevelChunk 的 C++ Column 清理
+    // ========================================================================
+
+    /**
+     * 在 scheduleUnload(long chunkPos, ChunkHolder chunkHolder) 方法头部注入:
+     *
+     * <pre>
+     * ChunkAccess chunk = chunkHolder.getLatestChunk();
+     * if (chunk != null && !(chunk instanceof LevelChunk)) {
+     *     ChunkMapHook.onNonLevelChunkDrop(chunk, this.level);
+     * }
+     * </pre>
+     *
+     * 参数槽位: this=0, chunkPos(long)=1-2, chunkHolder=3
+     */
+    private void injectScheduleUnloadHook(MethodNode method) {
+        InsnList patch = new InsnList();
+
+        // ChunkAccess chunk = chunkHolder.getLatestChunk();
+        patch.add(new VarInsnNode(Opcodes.ALOAD, 3)); // chunkHolder
+        patch.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL,
+                "net/minecraft/server/level/GenerationChunkHolder",
+                "getLatestChunk",
+                "()Lnet/minecraft/world/level/chunk/ChunkAccess;",
+                false));
+
+        // if (chunk == null) skip
+        LabelNode skipLabel = new LabelNode();
+        patch.add(new InsnNode(Opcodes.DUP));
+        patch.add(new JumpInsnNode(Opcodes.IFNULL, skipLabel));
+
+        // if (chunk instanceof LevelChunk) skip
+        patch.add(new InsnNode(Opcodes.DUP));
+        patch.add(new TypeInsnNode(Opcodes.INSTANCEOF,
+                "net/minecraft/world/level/chunk/LevelChunk"));
+        patch.add(new JumpInsnNode(Opcodes.IFNE, skipLabel));
+
+        // ChunkMapHook.onNonLevelChunkDrop(chunk, this.level)
+        patch.add(new VarInsnNode(Opcodes.ALOAD, 0)); // this (ChunkMap)
+        patch.add(new FieldInsnNode(Opcodes.GETFIELD, TARGET, LEVEL_FIELD, LEVEL_DESC));
+        patch.add(new MethodInsnNode(Opcodes.INVOKESTATIC, HOOK,
+                "onNonLevelChunkDrop",
+                "(Lnet/minecraft/world/level/chunk/ChunkAccess;"
+                        + LEVEL_DESC + ")V",
+                false));
+
+        LabelNode endLabel = new LabelNode();
+        patch.add(new JumpInsnNode(Opcodes.GOTO, endLabel));
+
+        // skipLabel: POP the DUP'd chunk reference
+        patch.add(skipLabel);
+        patch.add(new InsnNode(Opcodes.POP));
+
+        patch.add(endLabel);
+
+        method.instructions.insert(patch);
     }
 }

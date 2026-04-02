@@ -677,15 +677,6 @@ public class CrustNative {
     public static int CRUST_COLUMN_OFFSET_NONEMPTY_MASK() {
         return CRUST_COLUMN_OFFSET_NONEMPTY_MASK;
     }
-    private static final int CRUST_COLUMN_OFFSET_COARSE_EXIST_MASK = (int)72L;
-    /**
-     * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_COARSE_EXIST_MASK 72
-     * }
-     */
-    public static int CRUST_COLUMN_OFFSET_COARSE_EXIST_MASK() {
-        return CRUST_COLUMN_OFFSET_COARSE_EXIST_MASK;
-    }
     private static final int CRUST_COLUMN_SIZE_BITMASK = (int)32L;
     /**
      * {@snippet lang=c :
@@ -695,10 +686,10 @@ public class CrustNative {
     public static int CRUST_COLUMN_SIZE_BITMASK() {
         return CRUST_COLUMN_SIZE_BITMASK;
     }
-    private static final int CRUST_COLUMN_OFFSET_SECTION_HANDLES = (int)104L;
+    private static final int CRUST_COLUMN_OFFSET_SECTION_HANDLES = (int)72L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_SECTION_HANDLES 104
+     * #define CRUST_COLUMN_OFFSET_SECTION_HANDLES 72
      * }
      */
     public static int CRUST_COLUMN_OFFSET_SECTION_HANDLES() {
@@ -722,55 +713,55 @@ public class CrustNative {
     public static int CRUST_COLUMN_SECTION_HANDLES_SIZE() {
         return CRUST_COLUMN_SECTION_HANDLES_SIZE;
     }
-    private static final int CRUST_COLUMN_OFFSET_CHUNK_X = (int)1128L;
+    private static final int CRUST_COLUMN_OFFSET_CHUNK_X = (int)1096L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_CHUNK_X 1128
+     * #define CRUST_COLUMN_OFFSET_CHUNK_X 1096
      * }
      */
     public static int CRUST_COLUMN_OFFSET_CHUNK_X() {
         return CRUST_COLUMN_OFFSET_CHUNK_X;
     }
-    private static final int CRUST_COLUMN_OFFSET_CHUNK_Z = (int)1132L;
+    private static final int CRUST_COLUMN_OFFSET_CHUNK_Z = (int)1100L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_CHUNK_Z 1132
+     * #define CRUST_COLUMN_OFFSET_CHUNK_Z 1100
      * }
      */
     public static int CRUST_COLUMN_OFFSET_CHUNK_Z() {
         return CRUST_COLUMN_OFFSET_CHUNK_Z;
     }
-    private static final int CRUST_COLUMN_OFFSET_SECTION_COUNT = (int)1136L;
+    private static final int CRUST_COLUMN_OFFSET_SECTION_COUNT = (int)1104L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_SECTION_COUNT 1136
+     * #define CRUST_COLUMN_OFFSET_SECTION_COUNT 1104
      * }
      */
     public static int CRUST_COLUMN_OFFSET_SECTION_COUNT() {
         return CRUST_COLUMN_OFFSET_SECTION_COUNT;
     }
-    private static final int CRUST_COLUMN_OFFSET_CACHED_TOP_Y = (int)1138L;
+    private static final int CRUST_COLUMN_OFFSET_CACHED_TOP_Y = (int)1106L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_CACHED_TOP_Y 1138
+     * #define CRUST_COLUMN_OFFSET_CACHED_TOP_Y 1106
      * }
      */
     public static int CRUST_COLUMN_OFFSET_CACHED_TOP_Y() {
         return CRUST_COLUMN_OFFSET_CACHED_TOP_Y;
     }
-    private static final int CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y = (int)1140L;
+    private static final int CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y = (int)1108L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y 1140
+     * #define CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y 1108
      * }
      */
     public static int CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y() {
         return CRUST_COLUMN_OFFSET_CACHED_BOTTOM_Y;
     }
-    private static final int CRUST_COLUMN_OFFSET_FLAGS_COL = (int)1142L;
+    private static final int CRUST_COLUMN_OFFSET_FLAGS_COL = (int)1110L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_FLAGS_COL 1142
+     * #define CRUST_COLUMN_OFFSET_FLAGS_COL 1110
      * }
      */
     public static int CRUST_COLUMN_OFFSET_FLAGS_COL() {
@@ -857,6 +848,33 @@ public class CrustNative {
     public static int CRUST_COLUMN_OFFSET_COMPLETED_MASK() {
         return CRUST_COLUMN_OFFSET_COMPLETED_MASK;
     }
+    private static final int CRUST_COLUMN_OFFSET_VE_RESULT = (int)3520L;
+    /**
+     * {@snippet lang=c :
+     * #define CRUST_COLUMN_OFFSET_VE_RESULT 3520
+     * }
+     */
+    public static int CRUST_COLUMN_OFFSET_VE_RESULT() {
+        return CRUST_COLUMN_OFFSET_VE_RESULT;
+    }
+    private static final int CRUST_COLUMN_VE_RESULT_SIZE = (int)8L;
+    /**
+     * {@snippet lang=c :
+     * #define CRUST_COLUMN_VE_RESULT_SIZE 8
+     * }
+     */
+    public static int CRUST_COLUMN_VE_RESULT_SIZE() {
+        return CRUST_COLUMN_VE_RESULT_SIZE;
+    }
+    private static final int CRUST_COLUMN_OFFSET_VE_COMPUTED = (int)3520L;
+    /**
+     * {@snippet lang=c :
+     * #define CRUST_COLUMN_OFFSET_VE_COMPUTED 3520
+     * }
+     */
+    public static int CRUST_COLUMN_OFFSET_VE_COMPUTED() {
+        return CRUST_COLUMN_OFFSET_VE_COMPUTED;
+    }
     private static final int CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED = (int)3520L;
     /**
      * {@snippet lang=c :
@@ -866,19 +884,37 @@ public class CrustNative {
     public static int CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED() {
         return CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED;
     }
-    private static final int CRUST_COLUMN_OFFSET_VE_COMPUTED = (int)3521L;
+    private static final int CRUST_COLUMN_OFFSET_CACHE2D_GRID = (int)3536L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_VE_COMPUTED 3521
+     * #define CRUST_COLUMN_OFFSET_CACHE2D_GRID 3536
      * }
      */
-    public static int CRUST_COLUMN_OFFSET_VE_COMPUTED() {
-        return CRUST_COLUMN_OFFSET_VE_COMPUTED;
+    public static int CRUST_COLUMN_OFFSET_CACHE2D_GRID() {
+        return CRUST_COLUMN_OFFSET_CACHE2D_GRID;
     }
-    private static final int CRUST_COLUMN_OFFSET_SECTION_STATUS = (int)3584L;
+    private static final int CRUST_COLUMN_CACHE2D_GRID_SIZE = (int)704L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_SECTION_STATUS 3584
+     * #define CRUST_COLUMN_CACHE2D_GRID_SIZE 704
+     * }
+     */
+    public static int CRUST_COLUMN_CACHE2D_GRID_SIZE() {
+        return CRUST_COLUMN_CACHE2D_GRID_SIZE;
+    }
+    private static final int CRUST_COLUMN_OFFSET_GPU_CACHE_SLOT = (int)4240L;
+    /**
+     * {@snippet lang=c :
+     * #define CRUST_COLUMN_OFFSET_GPU_CACHE_SLOT 4240
+     * }
+     */
+    public static int CRUST_COLUMN_OFFSET_GPU_CACHE_SLOT() {
+        return CRUST_COLUMN_OFFSET_GPU_CACHE_SLOT;
+    }
+    private static final int CRUST_COLUMN_OFFSET_SECTION_STATUS = (int)4288L;
+    /**
+     * {@snippet lang=c :
+     * #define CRUST_COLUMN_OFFSET_SECTION_STATUS 4288
      * }
      */
     public static int CRUST_COLUMN_OFFSET_SECTION_STATUS() {
@@ -893,10 +929,10 @@ public class CrustNative {
     public static int CRUST_COLUMN_SECTION_STATUS_COUNT() {
         return CRUST_COLUMN_SECTION_STATUS_COUNT;
     }
-    private static final int CRUST_COLUMN_SIZE = (int)3840L;
+    private static final int CRUST_COLUMN_SIZE = (int)4544L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_SIZE 3840
+     * #define CRUST_COLUMN_SIZE 4544
      * }
      */
     public static int CRUST_COLUMN_SIZE() {
@@ -2343,246 +2379,6 @@ public class CrustNative {
         }
     }
 
-    private static class crust_getVEQueueAddress {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_LONG_LONG,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getVEQueueAddress");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * uint64_t crust_getVEQueueAddress(int worldId)
-     * }
-     */
-    public static FunctionDescriptor crust_getVEQueueAddress$descriptor() {
-        return crust_getVEQueueAddress.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * uint64_t crust_getVEQueueAddress(int worldId)
-     * }
-     */
-    public static MethodHandle crust_getVEQueueAddress$handle() {
-        return crust_getVEQueueAddress.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * uint64_t crust_getVEQueueAddress(int worldId)
-     * }
-     */
-    public static MemorySegment crust_getVEQueueAddress$address() {
-        return crust_getVEQueueAddress.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * uint64_t crust_getVEQueueAddress(int worldId)
-     * }
-     */
-    public static long crust_getVEQueueAddress(int worldId) {
-        var mh$ = crust_getVEQueueAddress.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getVEQueueAddress", worldId);
-            }
-            return (long)mh$.invokeExact(worldId);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_getVEQueueSize {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_LONG_LONG,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getVEQueueSize");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * uint64_t crust_getVEQueueSize(int worldId)
-     * }
-     */
-    public static FunctionDescriptor crust_getVEQueueSize$descriptor() {
-        return crust_getVEQueueSize.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * uint64_t crust_getVEQueueSize(int worldId)
-     * }
-     */
-    public static MethodHandle crust_getVEQueueSize$handle() {
-        return crust_getVEQueueSize.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * uint64_t crust_getVEQueueSize(int worldId)
-     * }
-     */
-    public static MemorySegment crust_getVEQueueSize$address() {
-        return crust_getVEQueueSize.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * uint64_t crust_getVEQueueSize(int worldId)
-     * }
-     */
-    public static long crust_getVEQueueSize(int worldId) {
-        var mh$ = crust_getVEQueueSize.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getVEQueueSize", worldId);
-            }
-            return (long)mh$.invokeExact(worldId);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_startVEProcessing {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_INT,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_startVEProcessing");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * int crust_startVEProcessing(int worldId)
-     * }
-     */
-    public static FunctionDescriptor crust_startVEProcessing$descriptor() {
-        return crust_startVEProcessing.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * int crust_startVEProcessing(int worldId)
-     * }
-     */
-    public static MethodHandle crust_startVEProcessing$handle() {
-        return crust_startVEProcessing.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * int crust_startVEProcessing(int worldId)
-     * }
-     */
-    public static MemorySegment crust_startVEProcessing$address() {
-        return crust_startVEProcessing.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * int crust_startVEProcessing(int worldId)
-     * }
-     */
-    public static int crust_startVEProcessing(int worldId) {
-        var mh$ = crust_startVEProcessing.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_startVEProcessing", worldId);
-            }
-            return (int)mh$.invokeExact(worldId);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_stopVEProcessing {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_INT,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_stopVEProcessing");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * int crust_stopVEProcessing(int worldId)
-     * }
-     */
-    public static FunctionDescriptor crust_stopVEProcessing$descriptor() {
-        return crust_stopVEProcessing.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * int crust_stopVEProcessing(int worldId)
-     * }
-     */
-    public static MethodHandle crust_stopVEProcessing$handle() {
-        return crust_stopVEProcessing.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * int crust_stopVEProcessing(int worldId)
-     * }
-     */
-    public static MemorySegment crust_stopVEProcessing$address() {
-        return crust_stopVEProcessing.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * int crust_stopVEProcessing(int worldId)
-     * }
-     */
-    public static int crust_stopVEProcessing(int worldId) {
-        var mh$ = crust_stopVEProcessing.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_stopVEProcessing", worldId);
-            }
-            return (int)mh$.invokeExact(worldId);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
     private static class crust_initDensityIR {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
@@ -2704,24 +2500,207 @@ public class CrustNative {
            throw new AssertionError("should not reach here", ex$);
         }
     }
-
-    // ==================== VE DensityIR API (manually added) ====================
-    
-    private static class crust_initVEDensityIR {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            C_INT,
-            C_INT,
-            C_INT,
-            C_POINTER,
-            C_LONG_LONG
-        );
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_initVEDensityIR");
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-    
+    private static final int CRUST_VE_IR_TEMPERATURE = (int)0L;
     /**
      * {@snippet lang=c :
-     * int crust_initVEDensityIR(int worldId, int irType, const uint8_t *irData, size_t irSize)
+     * enum <anonymous>.CRUST_VE_IR_TEMPERATURE = 0
+     * }
+     */
+    public static int CRUST_VE_IR_TEMPERATURE() {
+        return CRUST_VE_IR_TEMPERATURE;
+    }
+    private static final int CRUST_VE_IR_HUMIDITY = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.CRUST_VE_IR_HUMIDITY = 1
+     * }
+     */
+    public static int CRUST_VE_IR_HUMIDITY() {
+        return CRUST_VE_IR_HUMIDITY;
+    }
+    private static final int CRUST_VE_IR_CONTINENTALNESS = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.CRUST_VE_IR_CONTINENTALNESS = 2
+     * }
+     */
+    public static int CRUST_VE_IR_CONTINENTALNESS() {
+        return CRUST_VE_IR_CONTINENTALNESS;
+    }
+    private static final int CRUST_VE_IR_EROSION = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.CRUST_VE_IR_EROSION = 3
+     * }
+     */
+    public static int CRUST_VE_IR_EROSION() {
+        return CRUST_VE_IR_EROSION;
+    }
+    private static final int CRUST_VE_IR_RIDGES = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.CRUST_VE_IR_RIDGES = 4
+     * }
+     */
+    public static int CRUST_VE_IR_RIDGES() {
+        return CRUST_VE_IR_RIDGES;
+    }
+    private static final int CRUST_VE_IR_SHIFT_X = (int)5L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.CRUST_VE_IR_SHIFT_X = 5
+     * }
+     */
+    public static int CRUST_VE_IR_SHIFT_X() {
+        return CRUST_VE_IR_SHIFT_X;
+    }
+    private static final int CRUST_VE_IR_SHIFT_Z = (int)6L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.CRUST_VE_IR_SHIFT_Z = 6
+     * }
+     */
+    public static int CRUST_VE_IR_SHIFT_Z() {
+        return CRUST_VE_IR_SHIFT_Z;
+    }
+    private static final int CRUST_VE_IR_PRELIMINARY_SURFACE_LEVEL = (int)7L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.CRUST_VE_IR_PRELIMINARY_SURFACE_LEVEL = 7
+     * }
+     */
+    public static int CRUST_VE_IR_PRELIMINARY_SURFACE_LEVEL() {
+        return CRUST_VE_IR_PRELIMINARY_SURFACE_LEVEL;
+    }
+    private static final int CRUST_VE_IR_LAVA_NOISE = (int)8L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.CRUST_VE_IR_LAVA_NOISE = 8
+     * }
+     */
+    public static int CRUST_VE_IR_LAVA_NOISE() {
+        return CRUST_VE_IR_LAVA_NOISE;
+    }
+    private static final int CRUST_VE_IR_FLOODEDNESS = (int)9L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.CRUST_VE_IR_FLOODEDNESS = 9
+     * }
+     */
+    public static int CRUST_VE_IR_FLOODEDNESS() {
+        return CRUST_VE_IR_FLOODEDNESS;
+    }
+    private static final int CRUST_VE_IR_BARRIER_NOISE = (int)10L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.CRUST_VE_IR_BARRIER_NOISE = 10
+     * }
+     */
+    public static int CRUST_VE_IR_BARRIER_NOISE() {
+        return CRUST_VE_IR_BARRIER_NOISE;
+    }
+    private static final int CRUST_VE_IR_FLUID_SPREAD = (int)11L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.CRUST_VE_IR_FLUID_SPREAD = 11
+     * }
+     */
+    public static int CRUST_VE_IR_FLUID_SPREAD() {
+        return CRUST_VE_IR_FLUID_SPREAD;
+    }
+    private static final int CRUST_VE_IR_VEIN_TOGGLE = (int)12L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.CRUST_VE_IR_VEIN_TOGGLE = 12
+     * }
+     */
+    public static int CRUST_VE_IR_VEIN_TOGGLE() {
+        return CRUST_VE_IR_VEIN_TOGGLE;
+    }
+    private static final int CRUST_VE_IR_VEIN_RIDGED = (int)13L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.CRUST_VE_IR_VEIN_RIDGED = 13
+     * }
+     */
+    public static int CRUST_VE_IR_VEIN_RIDGED() {
+        return CRUST_VE_IR_VEIN_RIDGED;
+    }
+    private static final int CRUST_VE_IR_VEIN_GAP = (int)14L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.CRUST_VE_IR_VEIN_GAP = 14
+     * }
+     */
+    public static int CRUST_VE_IR_VEIN_GAP() {
+        return CRUST_VE_IR_VEIN_GAP;
+    }
+    private static final int CRUST_VE_IR_COUNT = (int)15L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.CRUST_VE_IR_COUNT = 15
+     * }
+     */
+    public static int CRUST_VE_IR_COUNT() {
+        return CRUST_VE_IR_COUNT;
+    }
+    private static final int CRUST_VE_IR_2D_COUNT = (int)7L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.CRUST_VE_IR_2D_COUNT = 7
+     * }
+     */
+    public static int CRUST_VE_IR_2D_COUNT() {
+        return CRUST_VE_IR_2D_COUNT;
+    }
+
+    private static class crust_initVEDensityIR {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_INT,
+            CrustNative.C_INT,
+            CrustNative.C_INT,
+            CrustNative.C_POINTER,
+            CrustNative.C_LONG_LONG
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_initVEDensityIR");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int crust_initVEDensityIR(int worldId, CrustVEIRType irType, const uint8_t *irData, size_t irSize)
+     * }
+     */
+    public static FunctionDescriptor crust_initVEDensityIR$descriptor() {
+        return crust_initVEDensityIR.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int crust_initVEDensityIR(int worldId, CrustVEIRType irType, const uint8_t *irData, size_t irSize)
+     * }
+     */
+    public static MethodHandle crust_initVEDensityIR$handle() {
+        return crust_initVEDensityIR.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int crust_initVEDensityIR(int worldId, CrustVEIRType irType, const uint8_t *irData, size_t irSize)
+     * }
+     */
+    public static MemorySegment crust_initVEDensityIR$address() {
+        return crust_initVEDensityIR.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int crust_initVEDensityIR(int worldId, CrustVEIRType irType, const uint8_t *irData, size_t irSize)
      * }
      */
     public static int crust_initVEDensityIR(int worldId, int irType, MemorySegment irData, long irSize) {
@@ -2732,21 +2711,53 @@ public class CrustNative {
             }
             return (int)mh$.invokeExact(worldId, irType, irData, irSize);
         } catch (Error | RuntimeException ex) {
-            throw ex;
+           throw ex;
         } catch (Throwable ex$) {
-            throw new AssertionError("should not reach here", ex$);
+           throw new AssertionError("should not reach here", ex$);
         }
     }
-    
+
     private static class crust_isVEDensityIRInitialized {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            C_INT,
-            C_INT
+            CrustNative.C_INT,
+            CrustNative.C_INT
         );
+
         public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_isVEDensityIRInitialized");
+
         public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
     }
-    
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int crust_isVEDensityIRInitialized(int worldId)
+     * }
+     */
+    public static FunctionDescriptor crust_isVEDensityIRInitialized$descriptor() {
+        return crust_isVEDensityIRInitialized.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int crust_isVEDensityIRInitialized(int worldId)
+     * }
+     */
+    public static MethodHandle crust_isVEDensityIRInitialized$handle() {
+        return crust_isVEDensityIRInitialized.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int crust_isVEDensityIRInitialized(int worldId)
+     * }
+     */
+    public static MemorySegment crust_isVEDensityIRInitialized$address() {
+        return crust_isVEDensityIRInitialized.ADDR;
+    }
+
     /**
      * {@snippet lang=c :
      * int crust_isVEDensityIRInitialized(int worldId)
@@ -2760,74 +2771,19 @@ public class CrustNative {
             }
             return (int)mh$.invokeExact(worldId);
         } catch (Error | RuntimeException ex) {
-            throw ex;
+           throw ex;
         } catch (Throwable ex$) {
-            throw new AssertionError("should not reach here", ex$);
+           throw new AssertionError("should not reach here", ex$);
         }
     }
 
-    private static final int CRUST_TASK_UNCLASSIFIED = (int)0L;
-    /**
-     * {@snippet lang=c :
-     * enum <anonymous>.CRUST_TASK_UNCLASSIFIED = 0
-     * }
-     */
-    public static int CRUST_TASK_UNCLASSIFIED() {
-        return CRUST_TASK_UNCLASSIFIED;
-    }
-    private static final int CRUST_TASK_SKY = (int)1L;
-    /**
-     * {@snippet lang=c :
-     * enum <anonymous>.CRUST_TASK_SKY = 1
-     * }
-     */
-    public static int CRUST_TASK_SKY() {
-        return CRUST_TASK_SKY;
-    }
-    private static final int CRUST_TASK_DEEP_UNDERGROUND = (int)2L;
-    /**
-     * {@snippet lang=c :
-     * enum <anonymous>.CRUST_TASK_DEEP_UNDERGROUND = 2
-     * }
-     */
-    public static int CRUST_TASK_DEEP_UNDERGROUND() {
-        return CRUST_TASK_DEEP_UNDERGROUND;
-    }
-    private static final int CRUST_TASK_SURFACE_NORMAL = (int)3L;
-    /**
-     * {@snippet lang=c :
-     * enum <anonymous>.CRUST_TASK_SURFACE_NORMAL = 3
-     * }
-     */
-    public static int CRUST_TASK_SURFACE_NORMAL() {
-        return CRUST_TASK_SURFACE_NORMAL;
-    }
-    private static final int CRUST_TASK_SURFACE_STRUCT = (int)4L;
-    /**
-     * {@snippet lang=c :
-     * enum <anonymous>.CRUST_TASK_SURFACE_STRUCT = 4
-     * }
-     */
-    public static int CRUST_TASK_SURFACE_STRUCT() {
-        return CRUST_TASK_SURFACE_STRUCT;
-    }
-    private static final int CRUST_TASK_UNDERGROUND_STRUCT = (int)5L;
-    /**
-     * {@snippet lang=c :
-     * enum <anonymous>.CRUST_TASK_UNDERGROUND_STRUCT = 5
-     * }
-     */
-    public static int CRUST_TASK_UNDERGROUND_STRUCT() {
-        return CRUST_TASK_UNDERGROUND_STRUCT;
-    }
-
-    private static class crust_getVETimelineValue {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_LONG_LONG,
-            CrustNative.C_INT
+    private static class crust_setWorldSeed {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            CrustNative.C_INT,
+            CrustNative.C_LONG_LONG
         );
 
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getVETimelineValue");
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_setWorldSeed");
 
         public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
     }
@@ -2835,45 +2791,45 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * uint64_t crust_getVETimelineValue(int worldId)
+     * void crust_setWorldSeed(int worldId, int64_t seed)
      * }
      */
-    public static FunctionDescriptor crust_getVETimelineValue$descriptor() {
-        return crust_getVETimelineValue.DESC;
+    public static FunctionDescriptor crust_setWorldSeed$descriptor() {
+        return crust_setWorldSeed.DESC;
     }
 
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * uint64_t crust_getVETimelineValue(int worldId)
+     * void crust_setWorldSeed(int worldId, int64_t seed)
      * }
      */
-    public static MethodHandle crust_getVETimelineValue$handle() {
-        return crust_getVETimelineValue.HANDLE;
+    public static MethodHandle crust_setWorldSeed$handle() {
+        return crust_setWorldSeed.HANDLE;
     }
 
     /**
      * Address for:
      * {@snippet lang=c :
-     * uint64_t crust_getVETimelineValue(int worldId)
+     * void crust_setWorldSeed(int worldId, int64_t seed)
      * }
      */
-    public static MemorySegment crust_getVETimelineValue$address() {
-        return crust_getVETimelineValue.ADDR;
+    public static MemorySegment crust_setWorldSeed$address() {
+        return crust_setWorldSeed.ADDR;
     }
 
     /**
      * {@snippet lang=c :
-     * uint64_t crust_getVETimelineValue(int worldId)
+     * void crust_setWorldSeed(int worldId, int64_t seed)
      * }
      */
-    public static long crust_getVETimelineValue(int worldId) {
-        var mh$ = crust_getVETimelineValue.HANDLE;
+    public static void crust_setWorldSeed(int worldId, long seed) {
+        var mh$ = crust_setWorldSeed.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getVETimelineValue", worldId);
+                traceDowncall("crust_setWorldSeed", worldId, seed);
             }
-            return (long)mh$.invokeExact(worldId);
+            mh$.invokeExact(worldId, seed);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -2881,13 +2837,16 @@ public class CrustNative {
         }
     }
 
-    private static class crust_getVECompletedCount {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+    private static class crust_setAquiferSeeds {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            CrustNative.C_INT,
+            CrustNative.C_INT,
+            CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_INT
         );
 
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getVECompletedCount");
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_setAquiferSeeds");
 
         public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
     }
@@ -2895,45 +2854,45 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * uint32_t crust_getVECompletedCount(int worldId)
+     * void crust_setAquiferSeeds(int worldId, uint32_t loX, uint32_t loY, uint32_t hiX, uint32_t hiY)
      * }
      */
-    public static FunctionDescriptor crust_getVECompletedCount$descriptor() {
-        return crust_getVECompletedCount.DESC;
+    public static FunctionDescriptor crust_setAquiferSeeds$descriptor() {
+        return crust_setAquiferSeeds.DESC;
     }
 
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * uint32_t crust_getVECompletedCount(int worldId)
+     * void crust_setAquiferSeeds(int worldId, uint32_t loX, uint32_t loY, uint32_t hiX, uint32_t hiY)
      * }
      */
-    public static MethodHandle crust_getVECompletedCount$handle() {
-        return crust_getVECompletedCount.HANDLE;
+    public static MethodHandle crust_setAquiferSeeds$handle() {
+        return crust_setAquiferSeeds.HANDLE;
     }
 
     /**
      * Address for:
      * {@snippet lang=c :
-     * uint32_t crust_getVECompletedCount(int worldId)
+     * void crust_setAquiferSeeds(int worldId, uint32_t loX, uint32_t loY, uint32_t hiX, uint32_t hiY)
      * }
      */
-    public static MemorySegment crust_getVECompletedCount$address() {
-        return crust_getVECompletedCount.ADDR;
+    public static MemorySegment crust_setAquiferSeeds$address() {
+        return crust_setAquiferSeeds.ADDR;
     }
 
     /**
      * {@snippet lang=c :
-     * uint32_t crust_getVECompletedCount(int worldId)
+     * void crust_setAquiferSeeds(int worldId, uint32_t loX, uint32_t loY, uint32_t hiX, uint32_t hiY)
      * }
      */
-    public static int crust_getVECompletedCount(int worldId) {
-        var mh$ = crust_getVECompletedCount.HANDLE;
+    public static void crust_setAquiferSeeds(int worldId, int loX, int loY, int hiX, int hiY) {
+        var mh$ = crust_setAquiferSeeds.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getVECompletedCount", worldId);
+                traceDowncall("crust_setAquiferSeeds", worldId, loX, loY, hiX, hiY);
             }
-            return (int)mh$.invokeExact(worldId);
+            mh$.invokeExact(worldId, loX, loY, hiX, hiY);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -2941,75 +2900,150 @@ public class CrustNative {
         }
     }
 
-    private static class crust_drainVEResults {
+    private static class crust_setOreVeinSeeds {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            CrustNative.C_INT,
+            CrustNative.C_INT,
+            CrustNative.C_INT,
+            CrustNative.C_INT,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_setOreVeinSeeds");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void crust_setOreVeinSeeds(int worldId, uint32_t loX, uint32_t loY, uint32_t hiX, uint32_t hiY)
+     * }
+     */
+    public static FunctionDescriptor crust_setOreVeinSeeds$descriptor() {
+        return crust_setOreVeinSeeds.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void crust_setOreVeinSeeds(int worldId, uint32_t loX, uint32_t loY, uint32_t hiX, uint32_t hiY)
+     * }
+     */
+    public static MethodHandle crust_setOreVeinSeeds$handle() {
+        return crust_setOreVeinSeeds.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void crust_setOreVeinSeeds(int worldId, uint32_t loX, uint32_t loY, uint32_t hiX, uint32_t hiY)
+     * }
+     */
+    public static MemorySegment crust_setOreVeinSeeds$address() {
+        return crust_setOreVeinSeeds.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void crust_setOreVeinSeeds(int worldId, uint32_t loX, uint32_t loY, uint32_t hiX, uint32_t hiY)
+     * }
+     */
+    public static void crust_setOreVeinSeeds(int worldId, int loX, int loY, int hiX, int hiY) {
+        var mh$ = crust_setOreVeinSeeds.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_setOreVeinSeeds", worldId, loX, loY, hiX, hiY);
+            }
+            mh$.invokeExact(worldId, loX, loY, hiX, hiY);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_setBlockIds {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            CrustNative.C_INT,
+            CrustNative.C_SHORT,
+            CrustNative.C_SHORT,
+            CrustNative.C_SHORT,
+            CrustNative.C_SHORT,
+            CrustNative.C_SHORT,
+            CrustNative.C_SHORT,
+            CrustNative.C_SHORT,
+            CrustNative.C_SHORT,
+            CrustNative.C_SHORT,
+            CrustNative.C_SHORT,
+            CrustNative.C_SHORT,
+            CrustNative.C_SHORT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_setBlockIds");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void crust_setBlockIds(int worldId, uint16_t air, uint16_t stone, uint16_t bedrock, uint16_t water, uint16_t lava, uint16_t deepslate, uint16_t copperOre, uint16_t rawCopperBlock, uint16_t granite, uint16_t deepslateIronOre, uint16_t rawIronBlock, uint16_t tuff)
+     * }
+     */
+    public static FunctionDescriptor crust_setBlockIds$descriptor() {
+        return crust_setBlockIds.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void crust_setBlockIds(int worldId, uint16_t air, uint16_t stone, uint16_t bedrock, uint16_t water, uint16_t lava, uint16_t deepslate, uint16_t copperOre, uint16_t rawCopperBlock, uint16_t granite, uint16_t deepslateIronOre, uint16_t rawIronBlock, uint16_t tuff)
+     * }
+     */
+    public static MethodHandle crust_setBlockIds$handle() {
+        return crust_setBlockIds.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void crust_setBlockIds(int worldId, uint16_t air, uint16_t stone, uint16_t bedrock, uint16_t water, uint16_t lava, uint16_t deepslate, uint16_t copperOre, uint16_t rawCopperBlock, uint16_t granite, uint16_t deepslateIronOre, uint16_t rawIronBlock, uint16_t tuff)
+     * }
+     */
+    public static MemorySegment crust_setBlockIds$address() {
+        return crust_setBlockIds.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void crust_setBlockIds(int worldId, uint16_t air, uint16_t stone, uint16_t bedrock, uint16_t water, uint16_t lava, uint16_t deepslate, uint16_t copperOre, uint16_t rawCopperBlock, uint16_t granite, uint16_t deepslateIronOre, uint16_t rawIronBlock, uint16_t tuff)
+     * }
+     */
+    public static void crust_setBlockIds(int worldId, short air, short stone, short bedrock, short water, short lava, short deepslate, short copperOre, short rawCopperBlock, short granite, short deepslateIronOre, short rawIronBlock, short tuff) {
+        var mh$ = crust_setBlockIds.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_setBlockIds", worldId, air, stone, bedrock, water, lava, deepslate, copperOre, rawCopperBlock, granite, deepslateIronOre, rawIronBlock, tuff);
+            }
+            mh$.invokeExact(worldId, air, stone, bedrock, water, lava, deepslate, copperOre, rawCopperBlock, granite, deepslateIronOre, rawIronBlock, tuff);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_setBiomeSearchTree {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_INT,
             CrustNative.C_INT,
             CrustNative.C_POINTER,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_drainVEResults");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * uint32_t crust_drainVEResults(int worldId, CrustVEResult *outBuffer, uint32_t maxCount)
-     * }
-     */
-    public static FunctionDescriptor crust_drainVEResults$descriptor() {
-        return crust_drainVEResults.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * uint32_t crust_drainVEResults(int worldId, CrustVEResult *outBuffer, uint32_t maxCount)
-     * }
-     */
-    public static MethodHandle crust_drainVEResults$handle() {
-        return crust_drainVEResults.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * uint32_t crust_drainVEResults(int worldId, CrustVEResult *outBuffer, uint32_t maxCount)
-     * }
-     */
-    public static MemorySegment crust_drainVEResults$address() {
-        return crust_drainVEResults.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * uint32_t crust_drainVEResults(int worldId, CrustVEResult *outBuffer, uint32_t maxCount)
-     * }
-     */
-    public static int crust_drainVEResults(int worldId, MemorySegment outBuffer, int maxCount) {
-        var mh$ = crust_drainVEResults.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_drainVEResults", worldId, outBuffer, maxCount);
-            }
-            return (int)mh$.invokeExact(worldId, outBuffer, maxCount);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_getVEResultBufferAddress {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             CrustNative.C_LONG_LONG,
             CrustNative.C_INT
         );
 
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getVEResultBufferAddress");
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_setBiomeSearchTree");
 
         public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
     }
@@ -3017,105 +3051,45 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * uint64_t crust_getVEResultBufferAddress(int worldId)
+     * int crust_setBiomeSearchTree(int worldId, const uint8_t *data, size_t size, uint32_t count)
      * }
      */
-    public static FunctionDescriptor crust_getVEResultBufferAddress$descriptor() {
-        return crust_getVEResultBufferAddress.DESC;
+    public static FunctionDescriptor crust_setBiomeSearchTree$descriptor() {
+        return crust_setBiomeSearchTree.DESC;
     }
 
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * uint64_t crust_getVEResultBufferAddress(int worldId)
+     * int crust_setBiomeSearchTree(int worldId, const uint8_t *data, size_t size, uint32_t count)
      * }
      */
-    public static MethodHandle crust_getVEResultBufferAddress$handle() {
-        return crust_getVEResultBufferAddress.HANDLE;
+    public static MethodHandle crust_setBiomeSearchTree$handle() {
+        return crust_setBiomeSearchTree.HANDLE;
     }
 
     /**
      * Address for:
      * {@snippet lang=c :
-     * uint64_t crust_getVEResultBufferAddress(int worldId)
+     * int crust_setBiomeSearchTree(int worldId, const uint8_t *data, size_t size, uint32_t count)
      * }
      */
-    public static MemorySegment crust_getVEResultBufferAddress$address() {
-        return crust_getVEResultBufferAddress.ADDR;
+    public static MemorySegment crust_setBiomeSearchTree$address() {
+        return crust_setBiomeSearchTree.ADDR;
     }
 
     /**
      * {@snippet lang=c :
-     * uint64_t crust_getVEResultBufferAddress(int worldId)
+     * int crust_setBiomeSearchTree(int worldId, const uint8_t *data, size_t size, uint32_t count)
      * }
      */
-    public static long crust_getVEResultBufferAddress(int worldId) {
-        var mh$ = crust_getVEResultBufferAddress.HANDLE;
+    public static int crust_setBiomeSearchTree(int worldId, MemorySegment data, long size, int count) {
+        var mh$ = crust_setBiomeSearchTree.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getVEResultBufferAddress", worldId);
+                traceDowncall("crust_setBiomeSearchTree", worldId, data, size, count);
             }
-            return (long)mh$.invokeExact(worldId);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_getVEResultBufferCapacity {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_INT,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_getVEResultBufferCapacity");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * uint32_t crust_getVEResultBufferCapacity(int worldId)
-     * }
-     */
-    public static FunctionDescriptor crust_getVEResultBufferCapacity$descriptor() {
-        return crust_getVEResultBufferCapacity.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * uint32_t crust_getVEResultBufferCapacity(int worldId)
-     * }
-     */
-    public static MethodHandle crust_getVEResultBufferCapacity$handle() {
-        return crust_getVEResultBufferCapacity.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * uint32_t crust_getVEResultBufferCapacity(int worldId)
-     * }
-     */
-    public static MemorySegment crust_getVEResultBufferCapacity$address() {
-        return crust_getVEResultBufferCapacity.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * uint32_t crust_getVEResultBufferCapacity(int worldId)
-     * }
-     */
-    public static int crust_getVEResultBufferCapacity(int worldId) {
-        var mh$ = crust_getVEResultBufferCapacity.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_getVEResultBufferCapacity", worldId);
-            }
-            return (int)mh$.invokeExact(worldId);
+            return (int)mh$.invokeExact(worldId, data, size, count);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -4282,6 +4256,65 @@ public class CrustNative {
                 traceDowncall("crust_updateColumnSectionStatus", columnPtr, sectionY, isEmpty);
             }
             mh$.invokeExact(columnPtr, sectionY, isEmpty);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_rescanColumnCounters {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            CrustNative.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_rescanColumnCounters");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void crust_rescanColumnCounters(void *columnPtr)
+     * }
+     */
+    public static FunctionDescriptor crust_rescanColumnCounters$descriptor() {
+        return crust_rescanColumnCounters.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void crust_rescanColumnCounters(void *columnPtr)
+     * }
+     */
+    public static MethodHandle crust_rescanColumnCounters$handle() {
+        return crust_rescanColumnCounters.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void crust_rescanColumnCounters(void *columnPtr)
+     * }
+     */
+    public static MemorySegment crust_rescanColumnCounters$address() {
+        return crust_rescanColumnCounters.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void crust_rescanColumnCounters(void *columnPtr)
+     * }
+     */
+    public static void crust_rescanColumnCounters(MemorySegment columnPtr) {
+        var mh$ = crust_rescanColumnCounters.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_rescanColumnCounters", columnPtr);
+            }
+            mh$.invokeExact(columnPtr);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -8552,6 +8585,67 @@ public class CrustNative {
                 traceDowncall("crust_lightChunk", worldId, chunkX, chunkZ);
             }
             mh$.invokeExact(worldId, chunkX, chunkZ);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_lightChunkBatch {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            CrustNative.C_INT,
+            CrustNative.C_POINTER,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_lightChunkBatch");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void crust_lightChunkBatch(int worldId, const int *chunkCoords, int count)
+     * }
+     */
+    public static FunctionDescriptor crust_lightChunkBatch$descriptor() {
+        return crust_lightChunkBatch.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void crust_lightChunkBatch(int worldId, const int *chunkCoords, int count)
+     * }
+     */
+    public static MethodHandle crust_lightChunkBatch$handle() {
+        return crust_lightChunkBatch.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void crust_lightChunkBatch(int worldId, const int *chunkCoords, int count)
+     * }
+     */
+    public static MemorySegment crust_lightChunkBatch$address() {
+        return crust_lightChunkBatch.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void crust_lightChunkBatch(int worldId, const int *chunkCoords, int count)
+     * }
+     */
+    public static void crust_lightChunkBatch(int worldId, MemorySegment chunkCoords, int count) {
+        var mh$ = crust_lightChunkBatch.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_lightChunkBatch", worldId, chunkCoords, count);
+            }
+            mh$.invokeExact(worldId, chunkCoords, count);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -16652,17 +16746,12 @@ public class CrustNative {
         }
     }
 
-    private static class crust_encodeSectionNetwork {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_INT,
-            CrustNative.C_POINTER,
-            CrustNative.C_INT,
-            CrustNative.C_SHORT,
-            CrustNative.C_POINTER,
-            CrustNative.C_POINTER
+    private static class crust_setCodecProfile {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            CrustNative.C_INT
         );
 
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_encodeSectionNetwork");
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_setCodecProfile");
 
         public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
     }
@@ -16670,170 +16759,45 @@ public class CrustNative {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * int32_t crust_encodeSectionNetwork(uint8_t *outputBuffer, int32_t outputBufferSize, int16_t nonEmptyBlockCount, const int32_t *blockStates, const int32_t *biomes)
+     * void crust_setCodecProfile(int writeDataArrayLength)
      * }
      */
-    public static FunctionDescriptor crust_encodeSectionNetwork$descriptor() {
-        return crust_encodeSectionNetwork.DESC;
+    public static FunctionDescriptor crust_setCodecProfile$descriptor() {
+        return crust_setCodecProfile.DESC;
     }
 
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * int32_t crust_encodeSectionNetwork(uint8_t *outputBuffer, int32_t outputBufferSize, int16_t nonEmptyBlockCount, const int32_t *blockStates, const int32_t *biomes)
+     * void crust_setCodecProfile(int writeDataArrayLength)
      * }
      */
-    public static MethodHandle crust_encodeSectionNetwork$handle() {
-        return crust_encodeSectionNetwork.HANDLE;
+    public static MethodHandle crust_setCodecProfile$handle() {
+        return crust_setCodecProfile.HANDLE;
     }
 
     /**
      * Address for:
      * {@snippet lang=c :
-     * int32_t crust_encodeSectionNetwork(uint8_t *outputBuffer, int32_t outputBufferSize, int16_t nonEmptyBlockCount, const int32_t *blockStates, const int32_t *biomes)
+     * void crust_setCodecProfile(int writeDataArrayLength)
      * }
      */
-    public static MemorySegment crust_encodeSectionNetwork$address() {
-        return crust_encodeSectionNetwork.ADDR;
+    public static MemorySegment crust_setCodecProfile$address() {
+        return crust_setCodecProfile.ADDR;
     }
 
     /**
      * {@snippet lang=c :
-     * int32_t crust_encodeSectionNetwork(uint8_t *outputBuffer, int32_t outputBufferSize, int16_t nonEmptyBlockCount, const int32_t *blockStates, const int32_t *biomes)
+     * void crust_setCodecProfile(int writeDataArrayLength)
      * }
      */
-    public static int crust_encodeSectionNetwork(MemorySegment outputBuffer, int outputBufferSize, short nonEmptyBlockCount, MemorySegment blockStates, MemorySegment biomes) {
-        var mh$ = crust_encodeSectionNetwork.HANDLE;
+    public static void crust_setCodecProfile(int writeDataArrayLength) {
+        var mh$ = crust_setCodecProfile.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_encodeSectionNetwork", outputBuffer, outputBufferSize, nonEmptyBlockCount, blockStates, biomes);
+                traceDowncall("crust_setCodecProfile", writeDataArrayLength);
             }
-            return (int)mh$.invokeExact(outputBuffer, outputBufferSize, nonEmptyBlockCount, blockStates, biomes);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_decodeSectionNetwork {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_INT,
-            CrustNative.C_POINTER,
-            CrustNative.C_INT,
-            CrustNative.C_POINTER,
-            CrustNative.C_POINTER,
-            CrustNative.C_POINTER
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_decodeSectionNetwork");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * int32_t crust_decodeSectionNetwork(const uint8_t *inputBuffer, int32_t inputBufferSize, int16_t *nonEmptyBlockCount, int32_t *blockStates, int32_t *biomes)
-     * }
-     */
-    public static FunctionDescriptor crust_decodeSectionNetwork$descriptor() {
-        return crust_decodeSectionNetwork.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * int32_t crust_decodeSectionNetwork(const uint8_t *inputBuffer, int32_t inputBufferSize, int16_t *nonEmptyBlockCount, int32_t *blockStates, int32_t *biomes)
-     * }
-     */
-    public static MethodHandle crust_decodeSectionNetwork$handle() {
-        return crust_decodeSectionNetwork.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * int32_t crust_decodeSectionNetwork(const uint8_t *inputBuffer, int32_t inputBufferSize, int16_t *nonEmptyBlockCount, int32_t *blockStates, int32_t *biomes)
-     * }
-     */
-    public static MemorySegment crust_decodeSectionNetwork$address() {
-        return crust_decodeSectionNetwork.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * int32_t crust_decodeSectionNetwork(const uint8_t *inputBuffer, int32_t inputBufferSize, int16_t *nonEmptyBlockCount, int32_t *blockStates, int32_t *biomes)
-     * }
-     */
-    public static int crust_decodeSectionNetwork(MemorySegment inputBuffer, int inputBufferSize, MemorySegment nonEmptyBlockCount, MemorySegment blockStates, MemorySegment biomes) {
-        var mh$ = crust_decodeSectionNetwork.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_decodeSectionNetwork", inputBuffer, inputBufferSize, nonEmptyBlockCount, blockStates, biomes);
-            }
-            return (int)mh$.invokeExact(inputBuffer, inputBufferSize, nonEmptyBlockCount, blockStates, biomes);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_calculateSectionEncodedSize {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_INT,
-            CrustNative.C_POINTER,
-            CrustNative.C_POINTER
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_calculateSectionEncodedSize");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * int32_t crust_calculateSectionEncodedSize(const int32_t *blockStates, const int32_t *biomes)
-     * }
-     */
-    public static FunctionDescriptor crust_calculateSectionEncodedSize$descriptor() {
-        return crust_calculateSectionEncodedSize.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * int32_t crust_calculateSectionEncodedSize(const int32_t *blockStates, const int32_t *biomes)
-     * }
-     */
-    public static MethodHandle crust_calculateSectionEncodedSize$handle() {
-        return crust_calculateSectionEncodedSize.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * int32_t crust_calculateSectionEncodedSize(const int32_t *blockStates, const int32_t *biomes)
-     * }
-     */
-    public static MemorySegment crust_calculateSectionEncodedSize$address() {
-        return crust_calculateSectionEncodedSize.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * int32_t crust_calculateSectionEncodedSize(const int32_t *blockStates, const int32_t *biomes)
-     * }
-     */
-    public static int crust_calculateSectionEncodedSize(MemorySegment blockStates, MemorySegment biomes) {
-        var mh$ = crust_calculateSectionEncodedSize.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_calculateSectionEncodedSize", blockStates, biomes);
-            }
-            return (int)mh$.invokeExact(blockStates, biomes);
+            mh$.invokeExact(writeDataArrayLength);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -19692,6 +19656,768 @@ public class CrustNative {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+
+    private static class crust_schedulerStart {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_INT,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_schedulerStart");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int crust_schedulerStart(int workerCount)
+     * }
+     */
+    public static FunctionDescriptor crust_schedulerStart$descriptor() {
+        return crust_schedulerStart.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int crust_schedulerStart(int workerCount)
+     * }
+     */
+    public static MethodHandle crust_schedulerStart$handle() {
+        return crust_schedulerStart.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int crust_schedulerStart(int workerCount)
+     * }
+     */
+    public static MemorySegment crust_schedulerStart$address() {
+        return crust_schedulerStart.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int crust_schedulerStart(int workerCount)
+     * }
+     */
+    public static int crust_schedulerStart(int workerCount) {
+        var mh$ = crust_schedulerStart.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_schedulerStart", workerCount);
+            }
+            return (int)mh$.invokeExact(workerCount);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    /**
+     * Variadic invoker class for:
+     * {@snippet lang=c :
+     * void crust_schedulerStop()
+     * }
+     */
+    public static class crust_schedulerStop {
+        private static final FunctionDescriptor BASE_DESC = FunctionDescriptor.ofVoid(        );
+        private static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_schedulerStop");
+
+        private final MethodHandle handle;
+        private final FunctionDescriptor descriptor;
+        private final MethodHandle spreader;
+
+        private crust_schedulerStop(MethodHandle handle, FunctionDescriptor descriptor, MethodHandle spreader) {
+            this.handle = handle;
+            this.descriptor = descriptor;
+            this.spreader = spreader;
+        }
+
+        /**
+         * Variadic invoker factory for:
+         * {@snippet lang=c :
+         * void crust_schedulerStop()
+         * }
+         */
+        public static crust_schedulerStop makeInvoker(MemoryLayout... layouts) {
+            FunctionDescriptor desc$ = BASE_DESC.appendArgumentLayouts(layouts);
+            Linker.Option fva$ = Linker.Option.firstVariadicArg(BASE_DESC.argumentLayouts().size());
+            var mh$ = Linker.nativeLinker().downcallHandle(ADDR, desc$, fva$);
+            var spreader$ = mh$.asSpreader(Object[].class, layouts.length);
+            return new crust_schedulerStop(mh$, desc$, spreader$);
+        }
+
+        /**
+         * {@return the address}
+         */
+        public static MemorySegment address() {
+            return ADDR;
+        }
+
+        /**
+         * {@return the specialized method handle}
+         */
+        public MethodHandle handle() {
+            return handle;
+        }
+
+        /**
+         * {@return the specialized descriptor}
+         */
+        public FunctionDescriptor descriptor() {
+            return descriptor;
+        }
+
+        public void apply(Object... x0) {
+            try {
+                if (TRACE_DOWNCALLS) {
+                    traceDowncall("crust_schedulerStop", x0);
+                }
+                 spreader.invokeExact(x0);
+            } catch(IllegalArgumentException | ClassCastException ex$)  {
+                throw ex$; // rethrow IAE from passing wrong number/type of args
+            } catch (Throwable ex$) {
+               throw new AssertionError("should not reach here", ex$);
+            }
+        }
+    }
+
+    /**
+     * Variadic invoker class for:
+     * {@snippet lang=c :
+     * int crust_schedulerIsRunning()
+     * }
+     */
+    public static class crust_schedulerIsRunning {
+        private static final FunctionDescriptor BASE_DESC = FunctionDescriptor.of(
+                CrustNative.C_INT        );
+        private static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_schedulerIsRunning");
+
+        private final MethodHandle handle;
+        private final FunctionDescriptor descriptor;
+        private final MethodHandle spreader;
+
+        private crust_schedulerIsRunning(MethodHandle handle, FunctionDescriptor descriptor, MethodHandle spreader) {
+            this.handle = handle;
+            this.descriptor = descriptor;
+            this.spreader = spreader;
+        }
+
+        /**
+         * Variadic invoker factory for:
+         * {@snippet lang=c :
+         * int crust_schedulerIsRunning()
+         * }
+         */
+        public static crust_schedulerIsRunning makeInvoker(MemoryLayout... layouts) {
+            FunctionDescriptor desc$ = BASE_DESC.appendArgumentLayouts(layouts);
+            Linker.Option fva$ = Linker.Option.firstVariadicArg(BASE_DESC.argumentLayouts().size());
+            var mh$ = Linker.nativeLinker().downcallHandle(ADDR, desc$, fva$);
+            var spreader$ = mh$.asSpreader(Object[].class, layouts.length);
+            return new crust_schedulerIsRunning(mh$, desc$, spreader$);
+        }
+
+        /**
+         * {@return the address}
+         */
+        public static MemorySegment address() {
+            return ADDR;
+        }
+
+        /**
+         * {@return the specialized method handle}
+         */
+        public MethodHandle handle() {
+            return handle;
+        }
+
+        /**
+         * {@return the specialized descriptor}
+         */
+        public FunctionDescriptor descriptor() {
+            return descriptor;
+        }
+
+        public int apply(Object... x0) {
+            try {
+                if (TRACE_DOWNCALLS) {
+                    traceDowncall("crust_schedulerIsRunning", x0);
+                }
+                return (int) spreader.invokeExact(x0);
+            } catch(IllegalArgumentException | ClassCastException ex$)  {
+                throw ex$; // rethrow IAE from passing wrong number/type of args
+            } catch (Throwable ex$) {
+               throw new AssertionError("should not reach here", ex$);
+            }
+        }
+    }
+
+    /**
+     * Variadic invoker class for:
+     * {@snippet lang=c :
+     * uint32_t crust_schedulerGetWorkerCount()
+     * }
+     */
+    public static class crust_schedulerGetWorkerCount {
+        private static final FunctionDescriptor BASE_DESC = FunctionDescriptor.of(
+                CrustNative.C_INT        );
+        private static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_schedulerGetWorkerCount");
+
+        private final MethodHandle handle;
+        private final FunctionDescriptor descriptor;
+        private final MethodHandle spreader;
+
+        private crust_schedulerGetWorkerCount(MethodHandle handle, FunctionDescriptor descriptor, MethodHandle spreader) {
+            this.handle = handle;
+            this.descriptor = descriptor;
+            this.spreader = spreader;
+        }
+
+        /**
+         * Variadic invoker factory for:
+         * {@snippet lang=c :
+         * uint32_t crust_schedulerGetWorkerCount()
+         * }
+         */
+        public static crust_schedulerGetWorkerCount makeInvoker(MemoryLayout... layouts) {
+            FunctionDescriptor desc$ = BASE_DESC.appendArgumentLayouts(layouts);
+            Linker.Option fva$ = Linker.Option.firstVariadicArg(BASE_DESC.argumentLayouts().size());
+            var mh$ = Linker.nativeLinker().downcallHandle(ADDR, desc$, fva$);
+            var spreader$ = mh$.asSpreader(Object[].class, layouts.length);
+            return new crust_schedulerGetWorkerCount(mh$, desc$, spreader$);
+        }
+
+        /**
+         * {@return the address}
+         */
+        public static MemorySegment address() {
+            return ADDR;
+        }
+
+        /**
+         * {@return the specialized method handle}
+         */
+        public MethodHandle handle() {
+            return handle;
+        }
+
+        /**
+         * {@return the specialized descriptor}
+         */
+        public FunctionDescriptor descriptor() {
+            return descriptor;
+        }
+
+        public int apply(Object... x0) {
+            try {
+                if (TRACE_DOWNCALLS) {
+                    traceDowncall("crust_schedulerGetWorkerCount", x0);
+                }
+                return (int) spreader.invokeExact(x0);
+            } catch(IllegalArgumentException | ClassCastException ex$)  {
+                throw ex$; // rethrow IAE from passing wrong number/type of args
+            } catch (Throwable ex$) {
+               throw new AssertionError("should not reach here", ex$);
+            }
+        }
+    }
+
+    /**
+     * Variadic invoker class for:
+     * {@snippet lang=c :
+     * uint32_t crust_schedulerGetServiceCount()
+     * }
+     */
+    public static class crust_schedulerGetServiceCount {
+        private static final FunctionDescriptor BASE_DESC = FunctionDescriptor.of(
+                CrustNative.C_INT        );
+        private static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_schedulerGetServiceCount");
+
+        private final MethodHandle handle;
+        private final FunctionDescriptor descriptor;
+        private final MethodHandle spreader;
+
+        private crust_schedulerGetServiceCount(MethodHandle handle, FunctionDescriptor descriptor, MethodHandle spreader) {
+            this.handle = handle;
+            this.descriptor = descriptor;
+            this.spreader = spreader;
+        }
+
+        /**
+         * Variadic invoker factory for:
+         * {@snippet lang=c :
+         * uint32_t crust_schedulerGetServiceCount()
+         * }
+         */
+        public static crust_schedulerGetServiceCount makeInvoker(MemoryLayout... layouts) {
+            FunctionDescriptor desc$ = BASE_DESC.appendArgumentLayouts(layouts);
+            Linker.Option fva$ = Linker.Option.firstVariadicArg(BASE_DESC.argumentLayouts().size());
+            var mh$ = Linker.nativeLinker().downcallHandle(ADDR, desc$, fva$);
+            var spreader$ = mh$.asSpreader(Object[].class, layouts.length);
+            return new crust_schedulerGetServiceCount(mh$, desc$, spreader$);
+        }
+
+        /**
+         * {@return the address}
+         */
+        public static MemorySegment address() {
+            return ADDR;
+        }
+
+        /**
+         * {@return the specialized method handle}
+         */
+        public MethodHandle handle() {
+            return handle;
+        }
+
+        /**
+         * {@return the specialized descriptor}
+         */
+        public FunctionDescriptor descriptor() {
+            return descriptor;
+        }
+
+        public int apply(Object... x0) {
+            try {
+                if (TRACE_DOWNCALLS) {
+                    traceDowncall("crust_schedulerGetServiceCount", x0);
+                }
+                return (int) spreader.invokeExact(x0);
+            } catch(IllegalArgumentException | ClassCastException ex$)  {
+                throw ex$; // rethrow IAE from passing wrong number/type of args
+            } catch (Throwable ex$) {
+               throw new AssertionError("should not reach here", ex$);
+            }
+        }
+    }
+
+    private static class crust_schedulerGetWorkerUtilization {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_FLOAT,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_schedulerGetWorkerUtilization");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * float crust_schedulerGetWorkerUtilization(uint32_t workerIndex)
+     * }
+     */
+    public static FunctionDescriptor crust_schedulerGetWorkerUtilization$descriptor() {
+        return crust_schedulerGetWorkerUtilization.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * float crust_schedulerGetWorkerUtilization(uint32_t workerIndex)
+     * }
+     */
+    public static MethodHandle crust_schedulerGetWorkerUtilization$handle() {
+        return crust_schedulerGetWorkerUtilization.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * float crust_schedulerGetWorkerUtilization(uint32_t workerIndex)
+     * }
+     */
+    public static MemorySegment crust_schedulerGetWorkerUtilization$address() {
+        return crust_schedulerGetWorkerUtilization.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * float crust_schedulerGetWorkerUtilization(uint32_t workerIndex)
+     * }
+     */
+    public static float crust_schedulerGetWorkerUtilization(int workerIndex) {
+        var mh$ = crust_schedulerGetWorkerUtilization.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_schedulerGetWorkerUtilization", workerIndex);
+            }
+            return (float)mh$.invokeExact(workerIndex);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_schedulerSubmitJob {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_INT,
+            CrustNative.C_POINTER,
+            CrustNative.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_schedulerSubmitJob");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int crust_schedulerSubmitJob(void (*taskFn)(void *), void *userData)
+     * }
+     */
+    public static FunctionDescriptor crust_schedulerSubmitJob$descriptor() {
+        return crust_schedulerSubmitJob.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int crust_schedulerSubmitJob(void (*taskFn)(void *), void *userData)
+     * }
+     */
+    public static MethodHandle crust_schedulerSubmitJob$handle() {
+        return crust_schedulerSubmitJob.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int crust_schedulerSubmitJob(void (*taskFn)(void *), void *userData)
+     * }
+     */
+    public static MemorySegment crust_schedulerSubmitJob$address() {
+        return crust_schedulerSubmitJob.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int crust_schedulerSubmitJob(void (*taskFn)(void *), void *userData)
+     * }
+     */
+    public static int crust_schedulerSubmitJob(MemorySegment taskFn, MemorySegment userData) {
+        var mh$ = crust_schedulerSubmitJob.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_schedulerSubmitJob", taskFn, userData);
+            }
+            return (int)mh$.invokeExact(taskFn, userData);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_gpuGenServiceCreate {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_INT,
+            CrustNative.C_INT,
+            CrustNative.C_INT,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_gpuGenServiceCreate");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int crust_gpuGenServiceCreate(int worldId, uint32_t ringCapacity, uint32_t maxBatchSize)
+     * }
+     */
+    public static FunctionDescriptor crust_gpuGenServiceCreate$descriptor() {
+        return crust_gpuGenServiceCreate.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int crust_gpuGenServiceCreate(int worldId, uint32_t ringCapacity, uint32_t maxBatchSize)
+     * }
+     */
+    public static MethodHandle crust_gpuGenServiceCreate$handle() {
+        return crust_gpuGenServiceCreate.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int crust_gpuGenServiceCreate(int worldId, uint32_t ringCapacity, uint32_t maxBatchSize)
+     * }
+     */
+    public static MemorySegment crust_gpuGenServiceCreate$address() {
+        return crust_gpuGenServiceCreate.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int crust_gpuGenServiceCreate(int worldId, uint32_t ringCapacity, uint32_t maxBatchSize)
+     * }
+     */
+    public static int crust_gpuGenServiceCreate(int worldId, int ringCapacity, int maxBatchSize) {
+        var mh$ = crust_gpuGenServiceCreate.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_gpuGenServiceCreate", worldId, ringCapacity, maxBatchSize);
+            }
+            return (int)mh$.invokeExact(worldId, ringCapacity, maxBatchSize);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_gpuGenRingAddress {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_LONG_LONG,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_gpuGenRingAddress");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * uint64_t crust_gpuGenRingAddress(int worldId)
+     * }
+     */
+    public static FunctionDescriptor crust_gpuGenRingAddress$descriptor() {
+        return crust_gpuGenRingAddress.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * uint64_t crust_gpuGenRingAddress(int worldId)
+     * }
+     */
+    public static MethodHandle crust_gpuGenRingAddress$handle() {
+        return crust_gpuGenRingAddress.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * uint64_t crust_gpuGenRingAddress(int worldId)
+     * }
+     */
+    public static MemorySegment crust_gpuGenRingAddress$address() {
+        return crust_gpuGenRingAddress.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * uint64_t crust_gpuGenRingAddress(int worldId)
+     * }
+     */
+    public static long crust_gpuGenRingAddress(int worldId) {
+        var mh$ = crust_gpuGenRingAddress.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_gpuGenRingAddress", worldId);
+            }
+            return (long)mh$.invokeExact(worldId);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_gpuGenRingSize {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_LONG_LONG,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_gpuGenRingSize");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * uint64_t crust_gpuGenRingSize(int worldId)
+     * }
+     */
+    public static FunctionDescriptor crust_gpuGenRingSize$descriptor() {
+        return crust_gpuGenRingSize.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * uint64_t crust_gpuGenRingSize(int worldId)
+     * }
+     */
+    public static MethodHandle crust_gpuGenRingSize$handle() {
+        return crust_gpuGenRingSize.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * uint64_t crust_gpuGenRingSize(int worldId)
+     * }
+     */
+    public static MemorySegment crust_gpuGenRingSize$address() {
+        return crust_gpuGenRingSize.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * uint64_t crust_gpuGenRingSize(int worldId)
+     * }
+     */
+    public static long crust_gpuGenRingSize(int worldId) {
+        var mh$ = crust_gpuGenRingSize.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_gpuGenRingSize", worldId);
+            }
+            return (long)mh$.invokeExact(worldId);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_gpuGenGetProcessedCount {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_LONG_LONG,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_gpuGenGetProcessedCount");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * uint64_t crust_gpuGenGetProcessedCount(int worldId)
+     * }
+     */
+    public static FunctionDescriptor crust_gpuGenGetProcessedCount$descriptor() {
+        return crust_gpuGenGetProcessedCount.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * uint64_t crust_gpuGenGetProcessedCount(int worldId)
+     * }
+     */
+    public static MethodHandle crust_gpuGenGetProcessedCount$handle() {
+        return crust_gpuGenGetProcessedCount.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * uint64_t crust_gpuGenGetProcessedCount(int worldId)
+     * }
+     */
+    public static MemorySegment crust_gpuGenGetProcessedCount$address() {
+        return crust_gpuGenGetProcessedCount.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * uint64_t crust_gpuGenGetProcessedCount(int worldId)
+     * }
+     */
+    public static long crust_gpuGenGetProcessedCount(int worldId) {
+        var mh$ = crust_gpuGenGetProcessedCount.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_gpuGenGetProcessedCount", worldId);
+            }
+            return (long)mh$.invokeExact(worldId);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_gpuGenGetSectionsGenerated {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_LONG_LONG,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_gpuGenGetSectionsGenerated");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * uint64_t crust_gpuGenGetSectionsGenerated(int worldId)
+     * }
+     */
+    public static FunctionDescriptor crust_gpuGenGetSectionsGenerated$descriptor() {
+        return crust_gpuGenGetSectionsGenerated.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * uint64_t crust_gpuGenGetSectionsGenerated(int worldId)
+     * }
+     */
+    public static MethodHandle crust_gpuGenGetSectionsGenerated$handle() {
+        return crust_gpuGenGetSectionsGenerated.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * uint64_t crust_gpuGenGetSectionsGenerated(int worldId)
+     * }
+     */
+    public static MemorySegment crust_gpuGenGetSectionsGenerated$address() {
+        return crust_gpuGenGetSectionsGenerated.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * uint64_t crust_gpuGenGetSectionsGenerated(int worldId)
+     * }
+     */
+    public static long crust_gpuGenGetSectionsGenerated(int worldId) {
+        var mh$ = crust_gpuGenGetSectionsGenerated.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_gpuGenGetSectionsGenerated", worldId);
+            }
+            return (long)mh$.invokeExact(worldId);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
     private static final int _VCRUNTIME_DISABLED_WARNINGS = (int)4514L;
     /**
      * {@snippet lang=c :
@@ -20176,7 +20902,7 @@ public class CrustNative {
             C_POINTER.withName("packedData"),
             C_INT.withName("packedDataLength"),
             MemoryLayout.paddingLayout(4)
-        ).withName("$anon$724:9");
+        ).withName("$anon$743:11");
     
         /**
          * The layout of this struct
@@ -20467,7 +21193,7 @@ public class CrustNative {
             C_INT.withName("padding"),
             C_LONG_LONG.withName("triggerTick"),
             C_LONG_LONG.withName("subTickOrder")
-        ).withName("$anon$1623:9");
+        ).withName("$anon$1659:11");
     
         /**
          * The layout of this struct
@@ -20974,7 +21700,7 @@ public class CrustNative {
             C_CHAR.withName("flags"),
             C_INT.withName("nbtSize"),
             C_POINTER.withName("nbtData")
-        ).withName("$anon$1566:9");
+        ).withName("$anon$1599:11");
     
         /**
          * The layout of this struct
@@ -21321,7 +22047,7 @@ public class CrustNative {
             C_SHORT.withName("reserved2"),
             C_INT.withName("nbtSize"),
             C_POINTER.withName("nbtData")
-        ).withName("$anon$1761:9");
+        ).withName("$anon$1798:11");
     
         /**
          * The layout of this struct
@@ -22392,403 +23118,6 @@ public class CrustNative {
             } catch (Throwable ex$) {
                 throw new AssertionError("should not reach here", ex$);
             }
-        }
-    }
-
-    public static class CrustVEResult {
-    
-        CrustVEResult() {
-            // Should not be called directly
-        }
-    
-        private static final GroupLayout $LAYOUT = MemoryLayout.structLayout(
-            C_INT.withName("chunkX"),
-            C_INT.withName("chunkZ"),
-            MemoryLayout.sequenceLayout(4, C_LONG_LONG).withName("coarseMask"),
-            C_INT.withName("surfaceSectionY"),
-            MemoryLayout.sequenceLayout(24, C_CHAR).withName("taskTypes"),
-            C_INT.withName("flags")
-        ).withName("$anon$347:9");
-    
-        /**
-         * The layout of this struct
-         */
-        public static final GroupLayout layout() {
-            return $LAYOUT;
-        }
-    
-        private static final OfInt chunkX$LAYOUT = (OfInt)$LAYOUT.select(groupElement("chunkX"));
-    
-        /**
-         * Layout for field:
-         * {@snippet lang=c :
-         * int32_t chunkX
-         * }
-         */
-        public static final OfInt chunkX$layout() {
-            return chunkX$LAYOUT;
-        }
-    
-        private static final long chunkX$OFFSET = $LAYOUT.byteOffset(groupElement("chunkX"));
-    
-        /**
-         * Offset for field:
-         * {@snippet lang=c :
-         * int32_t chunkX
-         * }
-         */
-        public static final long chunkX$offset() {
-            return chunkX$OFFSET;
-        }
-    
-        /**
-         * Getter for field:
-         * {@snippet lang=c :
-         * int32_t chunkX
-         * }
-         */
-        public static int chunkX(MemorySegment struct) {
-            return struct.get(chunkX$LAYOUT, chunkX$OFFSET);
-        }
-    
-        /**
-         * Setter for field:
-         * {@snippet lang=c :
-         * int32_t chunkX
-         * }
-         */
-        public static void chunkX(MemorySegment struct, int fieldValue) {
-            struct.set(chunkX$LAYOUT, chunkX$OFFSET, fieldValue);
-        }
-    
-        private static final OfInt chunkZ$LAYOUT = (OfInt)$LAYOUT.select(groupElement("chunkZ"));
-    
-        /**
-         * Layout for field:
-         * {@snippet lang=c :
-         * int32_t chunkZ
-         * }
-         */
-        public static final OfInt chunkZ$layout() {
-            return chunkZ$LAYOUT;
-        }
-    
-        private static final long chunkZ$OFFSET = $LAYOUT.byteOffset(groupElement("chunkZ"));
-    
-        /**
-         * Offset for field:
-         * {@snippet lang=c :
-         * int32_t chunkZ
-         * }
-         */
-        public static final long chunkZ$offset() {
-            return chunkZ$OFFSET;
-        }
-    
-        /**
-         * Getter for field:
-         * {@snippet lang=c :
-         * int32_t chunkZ
-         * }
-         */
-        public static int chunkZ(MemorySegment struct) {
-            return struct.get(chunkZ$LAYOUT, chunkZ$OFFSET);
-        }
-    
-        /**
-         * Setter for field:
-         * {@snippet lang=c :
-         * int32_t chunkZ
-         * }
-         */
-        public static void chunkZ(MemorySegment struct, int fieldValue) {
-            struct.set(chunkZ$LAYOUT, chunkZ$OFFSET, fieldValue);
-        }
-    
-        private static final SequenceLayout coarseMask$LAYOUT = (SequenceLayout)$LAYOUT.select(groupElement("coarseMask"));
-    
-        /**
-         * Layout for field:
-         * {@snippet lang=c :
-         * uint64_t coarseMask[4]
-         * }
-         */
-        public static final SequenceLayout coarseMask$layout() {
-            return coarseMask$LAYOUT;
-        }
-    
-        private static final long coarseMask$OFFSET = $LAYOUT.byteOffset(groupElement("coarseMask"));
-    
-        /**
-         * Offset for field:
-         * {@snippet lang=c :
-         * uint64_t coarseMask[4]
-         * }
-         */
-        public static final long coarseMask$offset() {
-            return coarseMask$OFFSET;
-        }
-    
-        /**
-         * Getter for field:
-         * {@snippet lang=c :
-         * uint64_t coarseMask[4]
-         * }
-         */
-        public static MemorySegment coarseMask(MemorySegment struct) {
-            return struct.asSlice(coarseMask$OFFSET, coarseMask$LAYOUT.byteSize());
-        }
-    
-        /**
-         * Setter for field:
-         * {@snippet lang=c :
-         * uint64_t coarseMask[4]
-         * }
-         */
-        public static void coarseMask(MemorySegment struct, MemorySegment fieldValue) {
-            MemorySegment.copy(fieldValue, 0L, struct, coarseMask$OFFSET, coarseMask$LAYOUT.byteSize());
-        }
-    
-        private static long[] coarseMask$DIMS = { 4 };
-    
-        /**
-         * Dimensions for array field:
-         * {@snippet lang=c :
-         * uint64_t coarseMask[4]
-         * }
-         */
-        public static long[] coarseMask$dimensions() {
-            return coarseMask$DIMS;
-        }
-        private static final VarHandle coarseMask$ELEM_HANDLE = coarseMask$LAYOUT.varHandle(sequenceElement());
-    
-        /**
-         * Indexed getter for field:
-         * {@snippet lang=c :
-         * uint64_t coarseMask[4]
-         * }
-         */
-        public static long coarseMask(MemorySegment struct, long index0) {
-            return (long)coarseMask$ELEM_HANDLE.get(struct, coarseMask$OFFSET, index0);
-        }
-    
-        /**
-         * Indexed setter for field:
-         * {@snippet lang=c :
-         * uint64_t coarseMask[4]
-         * }
-         */
-        public static void coarseMask(MemorySegment struct, long index0, long fieldValue) {
-            coarseMask$ELEM_HANDLE.set(struct, coarseMask$OFFSET, index0, fieldValue);
-        }
-    
-        private static final OfInt surfaceSectionY$LAYOUT = (OfInt)$LAYOUT.select(groupElement("surfaceSectionY"));
-    
-        /**
-         * Layout for field:
-         * {@snippet lang=c :
-         * int32_t surfaceSectionY
-         * }
-         */
-        public static final OfInt surfaceSectionY$layout() {
-            return surfaceSectionY$LAYOUT;
-        }
-    
-        private static final long surfaceSectionY$OFFSET = $LAYOUT.byteOffset(groupElement("surfaceSectionY"));
-    
-        /**
-         * Offset for field:
-         * {@snippet lang=c :
-         * int32_t surfaceSectionY
-         * }
-         */
-        public static final long surfaceSectionY$offset() {
-            return surfaceSectionY$OFFSET;
-        }
-    
-        /**
-         * Getter for field:
-         * {@snippet lang=c :
-         * int32_t surfaceSectionY
-         * }
-         */
-        public static int surfaceSectionY(MemorySegment struct) {
-            return struct.get(surfaceSectionY$LAYOUT, surfaceSectionY$OFFSET);
-        }
-    
-        /**
-         * Setter for field:
-         * {@snippet lang=c :
-         * int32_t surfaceSectionY
-         * }
-         */
-        public static void surfaceSectionY(MemorySegment struct, int fieldValue) {
-            struct.set(surfaceSectionY$LAYOUT, surfaceSectionY$OFFSET, fieldValue);
-        }
-    
-        private static final SequenceLayout taskTypes$LAYOUT = (SequenceLayout)$LAYOUT.select(groupElement("taskTypes"));
-    
-        /**
-         * Layout for field:
-         * {@snippet lang=c :
-         * uint8_t taskTypes[24]
-         * }
-         */
-        public static final SequenceLayout taskTypes$layout() {
-            return taskTypes$LAYOUT;
-        }
-    
-        private static final long taskTypes$OFFSET = $LAYOUT.byteOffset(groupElement("taskTypes"));
-    
-        /**
-         * Offset for field:
-         * {@snippet lang=c :
-         * uint8_t taskTypes[24]
-         * }
-         */
-        public static final long taskTypes$offset() {
-            return taskTypes$OFFSET;
-        }
-    
-        /**
-         * Getter for field:
-         * {@snippet lang=c :
-         * uint8_t taskTypes[24]
-         * }
-         */
-        public static MemorySegment taskTypes(MemorySegment struct) {
-            return struct.asSlice(taskTypes$OFFSET, taskTypes$LAYOUT.byteSize());
-        }
-    
-        /**
-         * Setter for field:
-         * {@snippet lang=c :
-         * uint8_t taskTypes[24]
-         * }
-         */
-        public static void taskTypes(MemorySegment struct, MemorySegment fieldValue) {
-            MemorySegment.copy(fieldValue, 0L, struct, taskTypes$OFFSET, taskTypes$LAYOUT.byteSize());
-        }
-    
-        private static long[] taskTypes$DIMS = { 24 };
-    
-        /**
-         * Dimensions for array field:
-         * {@snippet lang=c :
-         * uint8_t taskTypes[24]
-         * }
-         */
-        public static long[] taskTypes$dimensions() {
-            return taskTypes$DIMS;
-        }
-        private static final VarHandle taskTypes$ELEM_HANDLE = taskTypes$LAYOUT.varHandle(sequenceElement());
-    
-        /**
-         * Indexed getter for field:
-         * {@snippet lang=c :
-         * uint8_t taskTypes[24]
-         * }
-         */
-        public static byte taskTypes(MemorySegment struct, long index0) {
-            return (byte)taskTypes$ELEM_HANDLE.get(struct, taskTypes$OFFSET, index0);
-        }
-    
-        /**
-         * Indexed setter for field:
-         * {@snippet lang=c :
-         * uint8_t taskTypes[24]
-         * }
-         */
-        public static void taskTypes(MemorySegment struct, long index0, byte fieldValue) {
-            taskTypes$ELEM_HANDLE.set(struct, taskTypes$OFFSET, index0, fieldValue);
-        }
-    
-        private static final OfInt flags$LAYOUT = (OfInt)$LAYOUT.select(groupElement("flags"));
-    
-        /**
-         * Layout for field:
-         * {@snippet lang=c :
-         * uint32_t flags
-         * }
-         */
-        public static final OfInt flags$layout() {
-            return flags$LAYOUT;
-        }
-    
-        private static final long flags$OFFSET = $LAYOUT.byteOffset(groupElement("flags"));
-    
-        /**
-         * Offset for field:
-         * {@snippet lang=c :
-         * uint32_t flags
-         * }
-         */
-        public static final long flags$offset() {
-            return flags$OFFSET;
-        }
-    
-        /**
-         * Getter for field:
-         * {@snippet lang=c :
-         * uint32_t flags
-         * }
-         */
-        public static int flags(MemorySegment struct) {
-            return struct.get(flags$LAYOUT, flags$OFFSET);
-        }
-    
-        /**
-         * Setter for field:
-         * {@snippet lang=c :
-         * uint32_t flags
-         * }
-         */
-        public static void flags(MemorySegment struct, int fieldValue) {
-            struct.set(flags$LAYOUT, flags$OFFSET, fieldValue);
-        }
-    
-        /**
-         * Obtains a slice of {@code arrayParam} which selects the array element at {@code index}.
-         * The returned segment has address {@code arrayParam.address() + index * layout().byteSize()}
-         */
-        public static MemorySegment asSlice(MemorySegment array, long index) {
-            return array.asSlice(layout().byteSize() * index);
-        }
-    
-        /**
-         * The size (in bytes) of this struct
-         */
-        public static long sizeof() { return layout().byteSize(); }
-    
-        /**
-         * Allocate a segment of size {@code layout().byteSize()} using {@code allocator}
-         */
-        public static MemorySegment allocate(SegmentAllocator allocator) {
-            return allocator.allocate(layout());
-        }
-    
-        /**
-         * Allocate an array of size {@code elementCount} using {@code allocator}.
-         * The returned segment has size {@code elementCount * layout().byteSize()}.
-         */
-        public static MemorySegment allocateArray(long elementCount, SegmentAllocator allocator) {
-            return allocator.allocate(MemoryLayout.sequenceLayout(elementCount, layout()));
-        }
-    
-        /**
-         * Reinterprets {@code addr} using target {@code arena} and {@code cleanupAction} (if any).
-         * The returned segment has size {@code layout().byteSize()}
-         */
-        public static MemorySegment reinterpret(MemorySegment addr, Arena arena, Consumer<MemorySegment> cleanup) {
-            return reinterpret(addr, 1, arena, cleanup);
-        }
-    
-        /**
-         * Reinterprets {@code addr} using target {@code arena} and {@code cleanupAction} (if any).
-         * The returned segment has size {@code elementCount * layout().byteSize()}
-         */
-        public static MemorySegment reinterpret(MemorySegment addr, long elementCount, Arena arena, Consumer<MemorySegment> cleanup) {
-            return addr.reinterpret(layout().byteSize() * elementCount, arena, cleanup);
         }
     }
 }

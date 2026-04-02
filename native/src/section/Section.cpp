@@ -7,7 +7,6 @@
 #include <new>
 #include <algorithm>
 #include <cstring>
-#include <unordered_map>  // for computeLODFromBlocks
 
 namespace crust {
 
@@ -450,41 +449,52 @@ void Section::computeLODFromBlocks(SectionDataPool& pool) {
     SectionData* data = getDataPtr(pool);
     if (state_ != SectionState::INFLATED || !data) return;
 
-    auto& registry = BlockStateRegistry::instance();
-    std::unordered_map<uint16_t, int> counts;
+    const BlockStateData* states = BlockStateRegistry::instance().getStatesArray();
+    const uint16_t* blocks = data->blocks;
+    
+    // thread_local 平坦直方图: 避免 unordered_map 的堆分配开销
+    // 128KB per thread，仅清理使用过的条目 → O(unique) 而非 O(65536)
+    static thread_local uint16_t histogram[MAX_BLOCK_STATES] = {};
+    uint16_t usedIds[SECTION_VOLUME]; // 最多 4096 个不同 ID
+    int usedCount = 0;
+    
     int nonEmpty = 0;
     int ticking = 0;
     int fluid = 0;
-
-    // 遍历 blocks 数组
-    const uint16_t* blocks = data->blocks;
+    
+    // 单趟遍历: 直方图 + flags 计数
     for (int i = 0; i < SECTION_VOLUME; ++i) {
         uint16_t id = blocks[i];
-        counts[id]++;
         
-        if (id != 0) { // 假设 0 是空气
+        if (histogram[id]++ == 0) {
+            usedIds[usedCount++] = id;
+        }
+        
+        if (id != 0) {
             nonEmpty++;
-            BlockFlags props = registry.getProperties(id);
-            if (registry.isRandomlyTicking(props)) ticking++;
-            if (registry.hasFluid(props)) fluid++;
+            // 直接访问 flags 字节, 用位移提取 — 避免逐元素函数调用
+            uint8_t flags = states ? states[id].flags : 0;
+            ticking += (flags >> 1) & 1; // IsRandomlyTicking = bit 1
+            fluid   += (flags >> 2) & 1; // HasFluid = bit 2
         }
     }
 
-    // 寻找主导方块
+    // 在 usedIds 中找主导方块 + 清理直方图
     uint16_t domId = 0;
-    int maxC = -1;
-    for (auto& p : counts) {
-        if (p.second > maxC) {
-            maxC = p.second;
-            domId = p.first;
+    uint16_t maxC = 0;
+    for (int i = 0; i < usedCount; ++i) {
+        uint16_t id = usedIds[i];
+        if (histogram[id] > maxC) {
+            maxC = histogram[id];
+            domId = id;
         }
+        histogram[id] = 0; // O(unique) 清理
     }
 
     lod_.dominant_block_id = domId;
     lod_.nonEmptyCount = nonEmpty;
     lod_.tickingCount = ticking;
     lod_.fluidCount = fluid;
-    // 简单计算其他属性
     lod_.average_light = (nonEmpty == 0) ? 15 : 0;
     lod_.physics_mask = (domId != 0) ? 1 : 0; 
 }
@@ -518,6 +528,10 @@ void Section::updateCounters(uint16_t oldId, uint16_t newId) {
     else if (oldFluid && !newFluid) lod_.fluidCount--;
 
     // SectionData 不再持有 LOD 副本，Java 通过 Section* 读取 Section.lod_
+}
+
+void Section::rescanCounters(SectionDataPool& pool) {
+    computeLODFromBlocks(pool);
 }
 
 // ============================================================================

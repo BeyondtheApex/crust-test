@@ -180,6 +180,16 @@ public class SectionTransform extends CrustClassTransformer {
         // 10. ba_crust$getCoords()[I
         genDelegateReturn(classNode, "ba_crust$getCoords", "()[I",
             "getCoords", "()[I", Opcodes.ARETURN);
+
+        // 11. ba_crust$isBulkMode()Z
+        genDelegateReturn(classNode, "ba_crust$isBulkMode", "()Z",
+            "isBulkMode", "()Z", Opcodes.IRETURN);
+
+        // 12. ba_crust$setBulkMode(Z)V
+        genDelegateVoid(classNode, "ba_crust$setBulkMode",
+            "(Z)V",
+            "setBulkMode", "(Z)V",
+            new int[]{1}, new int[]{Opcodes.ILOAD});
     }
 
     // -- 生成 void 委托方法: this.core.xxxx(args) --

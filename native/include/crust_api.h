@@ -352,6 +352,17 @@ extern "C"
   /** 通过 Column 更新 Section 非空状态 */
   CRUST_API void crust_updateColumnSectionStatus(void *columnPtr, int sectionY, int isEmpty);
 
+  /**
+   * 重新扫描 Column 中所有已膨胀 Section 的方块计数器 (LODHeader)
+   *
+   * 遍历所有 Section，对已 INFLATED 的调用 computeLODFromBlocks()。
+   * 用于 bulkMode 结束后（FEATURES 入口）一次性修正跳过的计数器。
+   * 同时同步 ChunkColumn 的 nonEmptyMask。
+   *
+   * @param columnPtr ChunkColumn* 指针
+   */
+  CRUST_API void crust_rescanColumnCounters(void *columnPtr);
+
   // ----------------------------------------------------------------------------
   // Section 数据访问
   // ----------------------------------------------------------------------------

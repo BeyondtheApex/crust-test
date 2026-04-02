@@ -147,6 +147,25 @@ CRUST_API void crust_updateColumnSectionStatus(void* columnPtr, int sectionY, in
     column->updateNonEmptyStatus(sectionY, isEmpty == 0);
 }
 
+/**
+ * 重新扫描 Column 中所有已膨胀 Section 的方块计数器
+ */
+CRUST_API void crust_rescanColumnCounters(void* columnPtr) {
+    if (!columnPtr) return;
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    auto& pool = column->getWorld()->getContext().getSectionDataPool();
+    // 遍历所有可能的 sectionY [-128, 127]
+    for (int sy = -128; sy < -128 + 256; ++sy) {
+        Section* section = column->getSection(sy);
+        if (!section) continue;
+        if (section->isInflated()) {
+            section->rescanCounters(pool);
+            // 同步 nonEmptyMask
+            column->updateNonEmptyStatus(sy, !section->isEmpty());
+        }
+    }
+}
+
 // ============================================================================
 // Section 数据访问 API (需要 Pool)
 // ============================================================================

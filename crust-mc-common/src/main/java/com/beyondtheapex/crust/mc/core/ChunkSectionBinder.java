@@ -93,11 +93,7 @@ public class ChunkSectionBinder {
             }
         }
         
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[Crust] Bound {} sections for chunk [{},{}] worldId={}, column=0x{}", 
-                sectionCount, chunkPos.x, chunkPos.z, worldId, 
-                columnPtr != null ? Long.toHexString(columnPtr.address()) : "null");
-        }
+
     }
     
     /**
@@ -118,10 +114,7 @@ public class ChunkSectionBinder {
         // 只卸载，不保存到 LMDB — 数据直接丢弃
         CrustChunk.unloadChunk(worldId, chunkPos.x, chunkPos.z);
         
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[Crust] Unloaded chunk [{},{}] worldId={}",
-                chunkPos.x, chunkPos.z, worldId);
-        }
+
     }
     
     /**

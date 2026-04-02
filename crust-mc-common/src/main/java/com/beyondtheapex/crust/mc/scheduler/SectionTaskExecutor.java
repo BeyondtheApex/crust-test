@@ -120,11 +120,6 @@ public class SectionTaskExecutor {
         // 这是 Chunk 级别的操作，只在 Y=0 的 Section 执行一次
         var pos = context.pos();
         
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[Crust] STRUCTURE_STARTS for Section({},{},{})", 
-                pos.x(), pos.y(), pos.z());
-        }
-        
         // 只在 Y=0 时执行（避免重复执行 Chunk 级别操作）
         if (pos.y() != 0) {
             return;
@@ -146,11 +141,6 @@ public class SectionTaskExecutor {
         // 这是 Chunk 级别的操作，只在 Y=0 的 Section 执行一次
         var pos = context.pos();
         
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[Crust] STRUCTURE_REFERENCES for Section({},{},{})", 
-                pos.x(), pos.y(), pos.z());
-        }
-        
         // 只在 Y=0 时执行
         if (pos.y() != 0) {
             return;
@@ -166,11 +156,6 @@ public class SectionTaskExecutor {
         // BIOMES: 生成生物群系
         // 原版是 Chunk 级别，这里只在 Y=0 执行一次
         var pos = context.pos();
-        
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[Crust] BIOMES for Section({},{},{})", 
-                pos.x(), pos.y(), pos.z());
-        }
         
         // 只在 Y=0 时执行（Chunk 级别操作）
         if (pos.y() != 0) {
@@ -194,11 +179,6 @@ public class SectionTaskExecutor {
         // 原版是 Chunk 级别，未来可以改造为 Section 级别
         var pos = context.pos();
         
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[Crust] NOISE for Section({},{},{})", 
-                pos.x(), pos.y(), pos.z());
-        }
-        
         // 只在 Y=0 时执行（Chunk 级别操作）
         if (pos.y() != 0) {
             return;
@@ -220,11 +200,6 @@ public class SectionTaskExecutor {
         // 原版是 Chunk 级别，只在 Y=0 执行
         var pos = context.pos();
         
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[Crust] SURFACE for Section({},{},{})", 
-                pos.x(), pos.y(), pos.z());
-        }
-        
         // 只在 Y=0 时执行
         if (pos.y() != 0) {
             return;
@@ -241,11 +216,6 @@ public class SectionTaskExecutor {
         // 原版是 Chunk 级别，只在 Y=0 执行
         var pos = context.pos();
         
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[Crust] CARVERS for Section({},{},{})", 
-                pos.x(), pos.y(), pos.z());
-        }
-        
         // 只在 Y=0 时执行
         if (pos.y() != 0) {
             return;
@@ -261,11 +231,6 @@ public class SectionTaskExecutor {
         // FEATURES: 地物生成（树、矿石等）
         // 原版是 Chunk 级别，只在 Y=0 执行
         var pos = context.pos();
-        
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[Crust] FEATURES for Section({},{},{})", 
-                pos.x(), pos.y(), pos.z());
-        }
         
         // 只在 Y=0 时执行
         if (pos.y() != 0) {
@@ -284,11 +249,6 @@ public class SectionTaskExecutor {
         // 这个可以真正按 Section 执行
         var pos = context.pos();
         
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[Crust] INITIALIZE_LIGHT for Section({},{},{})", 
-                pos.x(), pos.y(), pos.z());
-        }
-        
         MemorySegment sectionPtr = context.getSectionPointer();
         if (sectionPtr == null) return;
         
@@ -306,11 +266,6 @@ public class SectionTaskExecutor {
         // 这个可以真正按 Section 执行
         var pos = context.pos();
         
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[Crust] LIGHT for Section({},{},{})", 
-                pos.x(), pos.y(), pos.z());
-        }
-        
         // TODO: 调用 C++ 光照引擎或原版 ThreadedLevelLightEngine
     }
     
@@ -318,11 +273,6 @@ public class SectionTaskExecutor {
         // SPAWN: 生成原始生物
         // 原版是 Chunk 级别，只在 Y=0 执行
         var pos = context.pos();
-        
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[Crust] SPAWN for Section({},{},{})", 
-                pos.x(), pos.y(), pos.z());
-        }
         
         // 只在 Y=0 时执行
         if (pos.y() != 0) {
@@ -338,11 +288,6 @@ public class SectionTaskExecutor {
     private static void executeFull(SectionGenContext context) {
         // FULL: 完成生成
         var pos = context.pos();
-        
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[Crust] FULL for Section({},{},{})", 
-                pos.x(), pos.y(), pos.z());
-        }
         
         // Section 级别：无特殊操作
         // Chunk 级别的 FULL 转换在其他地方处理（ProtoChunk → LevelChunk）

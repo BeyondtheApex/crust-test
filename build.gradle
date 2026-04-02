@@ -134,8 +134,8 @@ neoForge {
         minecraftVersion = project.parchment_minecraft_version
     }
 
-    // Access Transformers — 由 crust-neoforge 子模块提供
-    // accessTransformers = project.files('src/main/resources/META-INF/accesstransformer.cfg')
+    // Access Transformers — 指向 crust-neoforge 子模块的 AT 文件
+    accessTransformers = project.files(project(':crust-neoforge').file('src/main/resources/META-INF/accesstransformer.cfg'))
 
     // Default run configurations.
     // These can be tweaked, removed, or duplicated as needed.

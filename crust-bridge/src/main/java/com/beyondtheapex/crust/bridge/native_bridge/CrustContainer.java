@@ -224,7 +224,6 @@ public class CrustContainer {
         // }
         
         // 暂时只记录日志
-        LOGGER.debug("[Crust] ItemAux types ready: {} entries (C++ registration pending)", data.length / 2);
     }
     
     /**

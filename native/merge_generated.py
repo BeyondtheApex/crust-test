@@ -303,17 +303,11 @@ def merge_files():
 
 
 def cleanup_old_files(main_class: str, shared_class: str):
-    """删除不再需要的分散文件"""
-    files_to_delete = [
-        f"{main_class}.java",
-        f"{shared_class}.java",
-    ] + [f"{c}.java" for c in STRUCT_CLASSES]
-    
-    for filename in files_to_delete:
-        path = GENERATED_DIR / filename
-        if path.exists():
+    """删除不再需要的分散文件（保留 CrustNative.java）"""
+    for path in GENERATED_DIR.glob("*.java"):
+        if path.name != f"{OUTPUT_CLASS_NAME}.java":
             os.remove(path)
-            print(f"  Deleted: {filename}")
+            print(f"  Deleted: {path.name}")
 
 
 if __name__ == "__main__":

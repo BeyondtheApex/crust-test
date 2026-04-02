@@ -46,8 +46,6 @@ public class CrustRegionManager implements AutoCloseable {
             if (this.managerId < 0) {
                 throw new RuntimeException("Failed to create RegionManager: " + managerId);
             }
-            
-            LOGGER.debug("[Crust] Created RegionManager #{} at {}", managerId, basePath);
         }
     }
     
@@ -317,7 +315,6 @@ public class CrustRegionManager implements AutoCloseable {
             closed = true;
             try {
                 CrustNative.crust_destroyRegionManager(managerId);
-                LOGGER.debug("[Crust] Destroyed RegionManager #{}", managerId);
             } catch (Throwable e) {
                 LOGGER.error("[Crust] destroyRegionManager failed: {}", e.getMessage());
             }

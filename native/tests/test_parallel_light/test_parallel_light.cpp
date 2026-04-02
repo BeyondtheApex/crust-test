@@ -6,6 +6,8 @@
  * 2. 批量初始化后，通过 checkBlock 移除所有光源，检测幽灵光照
  *
  * 数据来源: 从 crust_dumps/ 加载的真实游戏数据
+ *
+ * 注意: 吞吐量基准测试已移至 test_light_throughput.cpp (独立二进制)
  */
 
 #include <gtest/gtest.h>
@@ -22,6 +24,7 @@
 #include <vector>
 #include <set>
 #include <map>
+#include <deque>
 
 namespace crust {
 namespace test {
@@ -67,6 +70,7 @@ class ParallelLightTest : public ::testing::Test {
 protected:
     static TestLightEnvironment testEnv;
     static bool envLoaded;
+    static int nextWorldId;
 
     World* world = nullptr;
     LightEngine* lightEngine = nullptr;
@@ -92,7 +96,7 @@ protected:
     void SetUp() override {
         if (!envLoaded) return;
 
-        worldId = 200;
+        worldId = nextWorldId++;
         world = new World(worldId, false);
         ASSERT_NE(world, nullptr);
 
@@ -238,6 +242,7 @@ protected:
 
 TestLightEnvironment ParallelLightTest::testEnv;
 bool ParallelLightTest::envLoaded = false;
+int ParallelLightTest::nextWorldId = 200;
 
 // ============================================================================
 // Test 1: 环境加载验证

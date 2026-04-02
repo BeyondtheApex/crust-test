@@ -198,7 +198,6 @@ public class CrustWorldManager {
     private static void bindLightEngine(Level level, int worldId) {
         // 【关键】跳过客户端世界 - 客户端使用原版光照引擎接收服务端传来的光照数据
         if (!(level instanceof ServerLevel)) {
-            LOGGER.debug("[Crust] Skipping LightEngine binding for client world {}", worldId);
             return;
         }
         
@@ -206,7 +205,6 @@ public class CrustWorldManager {
             LevelLightEngine lightEngine = level.getLightEngine();
             if (lightEngine instanceof CrustLightEngineBridge bridge) {
                 bridge.crust$setWorldId(worldId);
-                LOGGER.debug("[Crust] LightEngine bound for world {}", worldId);
             } else {
                 LOGGER.warn("[Crust] LightEngine is not a CrustLightEngineBridge: {}", 
                     lightEngine.getClass().getName());

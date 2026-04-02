@@ -89,6 +89,15 @@ public final class ChunkHook {
 
         ChunkSectionBinder.bindSectionsOnConstruct(
                 sections, chunkPos, heightAccessor, biomeRegistry);
+
+        // ProtoChunk 生成阶段启用 bulkMode：直接 FFM 内存读写，跳过 native downcall
+        if (!(self instanceof LevelChunk)) {
+            for (LevelChunkSection section : sections) {
+                if (section instanceof ICrustSection cs && cs.ba_crust$isBound()) {
+                    cs.ba_crust$setBulkMode(true);
+                }
+            }
+        }
     }
 
     /**

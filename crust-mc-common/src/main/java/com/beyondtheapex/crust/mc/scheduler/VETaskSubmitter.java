@@ -97,7 +97,6 @@ public class VETaskSubmitter {
         this.worldId = worldId;
         this.queueMemory = null;
         this.capacity = 0;
-        LOGGER.debug("[VETaskSubmitter] Created for world {}", worldId);
     }
     
     /**
@@ -186,12 +185,7 @@ public class VETaskSubmitter {
         // 记录已提交的 Chunk
         long key = new ChunkCoord(chunkX, chunkZ).toKey();
         submittedChunks.put(key, new ChunkCoord(chunkX, chunkZ));
-        
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[VETaskSubmitter] Submitted chunk ({},{}) at slot {}", 
-                chunkX, chunkZ, slotIdx);
-        }
-        
+
         return true;
     }
     
@@ -325,6 +319,5 @@ public class VETaskSubmitter {
         clear();
         queueMemory = null;
         capacity = 0;
-        LOGGER.debug("[VETaskSubmitter] Shutdown for world {}", worldId);
     }
 }

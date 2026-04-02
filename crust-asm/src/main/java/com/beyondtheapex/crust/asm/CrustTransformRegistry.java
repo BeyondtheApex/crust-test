@@ -51,6 +51,7 @@ public final class CrustTransformRegistry {
         register(new ChunkAccessTransform());
         register(new ChunkTransform());
         register(new ChunkMapTransform());
+        register(new ChunkStatusTransform());
     }
 
     /**

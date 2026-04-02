@@ -126,13 +126,6 @@ public class CrustChunk {
                 }
             }
             
-            if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-                LOGGER.debug("[Crust] bindChunk: chunk [{},{}] {} sections, column={}, result={}",
-                    chunkX, chunkZ, sectionCount, 
-                    columnAddr != 0L ? String.format("0x%X", columnAddr) : "null",
-                    result == 1 ? "from LMDB" : "new");
-            }
-            
             return new ChunkBindingResult(column, sections, result == 1);
         } catch (Throwable e) {
             LOGGER.error("[Crust] bindChunk failed: {}", e.getMessage());
@@ -236,9 +229,6 @@ public class CrustChunk {
         if (NativeLoader.isNotInitialized()) return;
         try {
             CrustNative.crust_unloadChunk(worldId, chunkX, chunkZ);
-            if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-                LOGGER.debug("[Crust] unloadChunk: [{},{}]", chunkX, chunkZ);
-            }
         } catch (Throwable e) {
             LOGGER.error("[Crust] unloadChunk failed: {}", e.getMessage());
         }
@@ -259,9 +249,6 @@ public class CrustChunk {
         if (NativeLoader.isNotInitialized()) return;
         try {
             CrustNative.crust_saveAndUnloadChunk(managerId, worldId, chunkX, chunkZ);
-            if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-                LOGGER.debug("[Crust] saveAndUnloadChunk: [{},{}]", chunkX, chunkZ);
-            }
         } catch (Throwable e) {
             LOGGER.error("[Crust] saveAndUnloadChunk failed: {}", e.getMessage());
         }
@@ -352,6 +339,21 @@ public class CrustChunk {
             return ptr.reinterpret(SECTION_DATA_SIZE);
         } catch (Throwable e) {
             return null;
+        }
+    }
+
+    /**
+     * 重新扫描 Column 中所有已膨胀 Section 的方块计数器 (LODHeader)
+     * 用于 bulkMode 结束后一次性修正跳过的计数器。
+     * 
+     * @param column Column 指针
+     */
+    public static void rescanColumnCounters(MemorySegment column) {
+        if (NativeLoader.isNotInitialized() || column == null) return;
+        try {
+            CrustNative.crust_rescanColumnCounters(column);
+        } catch (Throwable e) {
+            LOGGER.error("[Crust] rescanColumnCounters failed: {}", e.getMessage());
         }
     }
     

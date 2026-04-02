@@ -43,3 +43,24 @@ target_compile_definitions(parallel_light_tests PRIVATE
 # 启用测试
 enable_testing()
 add_test(NAME ParallelLightTests COMMAND parallel_light_tests)
+
+# ============================================================================
+# 吞吐量基准测试 (独立二进制, 避免 World 生命周期冲突)
+# ============================================================================
+add_executable(light_throughput_bench
+    test_light_throughput.cpp
+    ../old/TestRegionLoader.cpp
+)
+target_link_libraries(light_throughput_bench
+    $<TARGET_OBJECTS:crust_core>
+    crust_deps
+    GTest::gtest
+    GTest::gtest_main
+)
+target_include_directories(light_throughput_bench PRIVATE
+    $<TARGET_PROPERTY:crust_core,INCLUDE_DIRECTORIES>
+)
+target_compile_definitions(light_throughput_bench PRIVATE
+    $<TARGET_PROPERTY:crust_core,COMPILE_DEFINITIONS>
+)
+add_test(NAME LightThroughputBench COMMAND light_throughput_bench)

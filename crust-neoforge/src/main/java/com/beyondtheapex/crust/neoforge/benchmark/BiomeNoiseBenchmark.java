@@ -323,7 +323,7 @@ public class BiomeNoiseBenchmark {
      */
     private void exportRandomSeeds(StringBuilder json, RandomState randomState) {
         try {
-            // 獲取 Aquifer 種子
+            // 獲取 Aquifer 種子 (通過 Access Transformer 公開，AT 同時在根項目和子模塊中聲明)
             var aquiferFactory = randomState.aquiferRandom();
             var aquiferImpl = (net.minecraft.world.level.levelgen.XoroshiroRandomSource.XoroshiroPositionalRandomFactory) aquiferFactory;
             long aquiferSeedLo = aquiferImpl.seedLo;

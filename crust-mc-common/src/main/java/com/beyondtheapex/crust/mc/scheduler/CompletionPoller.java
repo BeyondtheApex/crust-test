@@ -61,7 +61,6 @@ public class CompletionPoller {
     
     public CompletionPoller(int worldId) {
         this.worldId = worldId;
-        LOGGER.debug("[CompletionPoller] Created for world {}", worldId);
     }
     
     // ========================================================================
@@ -125,20 +124,18 @@ public class CompletionPoller {
             if (veCompletionCallback != null) {
                 veCompletionCallback.accept(result);
             }
-            
-            if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-                LOGGER.debug("[CompletionPoller] VE completed for ({},{}) surfaceY={}", 
-                    result.chunkX(), result.chunkZ(), result.surfaceSectionY());
-            }
         }
         
         return completed.size();
     }
     
     /**
-     * 从 ChunkColumn 读取 VE 结果
+     * 从 ChunkColumn 读取 VE 结果 (deprecated — native constant removed)
      */
     private VECompletionResult readVEResult(MemorySegment column, int chunkX, int chunkZ) {
+        // TODO: CRUST_COLUMN_OFFSET_COARSE_EXIST_MASK has been removed from native API
+        return new VECompletionResult(chunkX, chunkZ, -128);
+        /*
         // 读取 coarseExistMask[4]
         long[] mask = new long[4];
         long baseOffset = CrustNative.CRUST_COLUMN_OFFSET_COARSE_EXIST_MASK();
@@ -150,6 +147,7 @@ public class CompletionPoller {
         int surfaceY = findSurfaceSectionY(mask);
         
         return new VECompletionResult(chunkX, chunkZ, surfaceY);
+        */
     }
     
     /**
@@ -194,26 +192,8 @@ public class CompletionPoller {
      * @return true=存在方块, false=不存在或VE未完成
      */
     public boolean hasSectionExistence(int chunkX, int chunkZ, int sectionY) {
-        MemorySegment column = CrustChunk.getColumnSegment(worldId, chunkX, chunkZ);
-        if (column == null) {
-            return false;
-        }
-        
-        // 检查 VE 是否完成
-        if (column.get(ValueLayout.JAVA_BYTE, 
-                CrustNative.CRUST_COLUMN_OFFSET_VE_COMPUTED()) == 0) {
-            return false;
-        }
-        
-        // 读取对应的 bit
-        int bitIndex = sectionY + 128;
-        int wordIndex = bitIndex / 64;
-        int bitOffset = bitIndex % 64;
-        
-        long mask = column.get(ValueLayout.JAVA_LONG, 
-            CrustNative.CRUST_COLUMN_OFFSET_COARSE_EXIST_MASK() + wordIndex * 8L);
-        
-        return (mask & (1L << bitOffset)) != 0;
+        // TODO: CRUST_COLUMN_OFFSET_COARSE_EXIST_MASK has been removed from native API
+        return false;
     }
     
     /**
@@ -222,24 +202,8 @@ public class CompletionPoller {
      * @return 表面 Y，VE 未完成返回 Integer.MIN_VALUE
      */
     public int getSurfaceSectionY(int chunkX, int chunkZ) {
-        MemorySegment column = CrustChunk.getColumnSegment(worldId, chunkX, chunkZ);
-        if (column == null) {
-            return Integer.MIN_VALUE;
-        }
-        
-        if (column.get(ValueLayout.JAVA_BYTE, 
-                CrustNative.CRUST_COLUMN_OFFSET_VE_COMPUTED()) == 0) {
-            return Integer.MIN_VALUE;
-        }
-        
-        // 读取 mask 并计算
-        long[] mask = new long[4];
-        long baseOffset = CrustNative.CRUST_COLUMN_OFFSET_COARSE_EXIST_MASK();
-        for (int i = 0; i < 4; i++) {
-            mask[i] = column.get(ValueLayout.JAVA_LONG, baseOffset + i * 8L);
-        }
-        
-        return findSurfaceSectionY(mask);
+        // TODO: CRUST_COLUMN_OFFSET_COARSE_EXIST_MASK has been removed from native API
+        return Integer.MIN_VALUE;
     }
     
     // ========================================================================
@@ -256,7 +220,6 @@ public class CompletionPoller {
     
     public void shutdown() {
         shutdown = true;
-        LOGGER.debug("[CompletionPoller] Shutdown for world {}", worldId);
     }
     
     public boolean isShutdown() {

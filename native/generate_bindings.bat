@@ -56,6 +56,8 @@ REM Step 3: 运行 jextract
 echo [Step 3] Running jextract...
 echo.
 
+REM Note: jextract 25 no longer supports glob patterns in --include-function.
+REM We generate all bindings and rely on merge_generated.py to select relevant ones.
 call %JEXTRACT% ^
     --target-package %PACKAGE% ^
     --output %OUTPUT_DIR% ^
@@ -63,7 +65,6 @@ call %JEXTRACT% ^
     --use-system-load-library ^
     --include-dir include ^
     --header-class-name CrustNativeFFM ^
-    --include-function "crust_*" ^
     %API_HEADER%
 
 if %ERRORLEVEL% neq 0 (

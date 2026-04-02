@@ -240,12 +240,7 @@ public class SectionQueue {
             // 提交 VE 任务 (使用 task 中已有的 columnPtr)
             boolean submitted = veTaskSubmitter.submitChunkWithColumn(
                 task.chunkX, task.chunkZ, task.columnPtr);
-            
-            if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-                LOGGER.debug("[SectionQueue] Triggered VE for ({},{}) due to section {}", 
-                    task.chunkX, task.chunkZ, task.sectionY);
-            }
-            
+
             if (!submitted) {
                 LOGGER.warn("[SectionQueue] Failed to submit VE for ({},{})", 
                     task.chunkX, task.chunkZ);
@@ -308,11 +303,6 @@ public class SectionQueue {
                 readyQueue.add(task);
                 movedCount++;
             }
-        }
-        
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG && movedCount > 0) {
-            LOGGER.debug("[SectionQueue] Moved {} sections to ready queue for chunk ({},{})", 
-                movedCount, chunkX, chunkZ);
         }
     }
     

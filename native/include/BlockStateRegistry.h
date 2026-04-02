@@ -306,6 +306,14 @@ public:
     }
     
     /**
+     * 获取 BlockStateData 数组指针 (用于批量查询, 避免逐元素虚调用)
+     * @return states 数组指针，或 nullptr 如未初始化
+     */
+    const BlockStateData* getStatesArray() const {
+        return data_ ? data_->states : nullptr;
+    }
+    
+    /**
      * 获取共享内存数据指针 (用于导出)
      */
     const SharedBlockRegistry* getSharedData() const { return data_; }

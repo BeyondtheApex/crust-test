@@ -25,14 +25,10 @@ public class CrustWorld {
         CrustNative.crust_getWorldCount.makeInvoker();
     
     // ========================================================================
-    // VE Queue API
+    // VE Queue API (deprecated — native interfaces removed)
     // ========================================================================
     
-    /**
-     * 获取 VE 队列共享内存地址
-     * @param worldId 世界 ID
-     * @return 队列地址，失败返回 0
-     */
+    /*
     public static long getVEQueueAddress(int worldId) {
         if (NativeLoader.isNotInitialized()) return 0;
         try {
@@ -43,11 +39,6 @@ public class CrustWorld {
         }
     }
     
-    /**
-     * 获取 VE 队列共享内存大小
-     * @param worldId 世界 ID
-     * @return 队列大小（字节），失败返回 0
-     */
     public static long getVEQueueSize(int worldId) {
         if (NativeLoader.isNotInitialized()) return 0;
         try {
@@ -58,11 +49,6 @@ public class CrustWorld {
         }
     }
     
-    /**
-     * 启动 VE 后台处理线程
-     * @param worldId 世界 ID
-     * @return 是否成功
-     */
     public static boolean startVEProcessing(int worldId) {
         if (NativeLoader.isNotInitialized()) return false;
         try {
@@ -73,11 +59,6 @@ public class CrustWorld {
         }
     }
     
-    /**
-     * 停止 VE 后台处理线程
-     * @param worldId 世界 ID
-     * @return 是否成功
-     */
     public static boolean stopVEProcessing(int worldId) {
         if (NativeLoader.isNotInitialized()) return false;
         try {
@@ -87,6 +68,7 @@ public class CrustWorld {
             return false;
         }
     }
+    */
     
     // ========================================================================
     // Section Queue API

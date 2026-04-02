@@ -90,8 +90,8 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
         // 初始化 VE 阶段专用 DensityIRs (erosion, depth, lavaNoise, floodedness, initialDensity)
         initVEDensityIRs();
         
-        // 绑定 VE 请求队列 (从 Native 获取共享内存地址)
-        bindVEQueue();
+        // 绑定 VE 请求队列 (deprecated — native interfaces removed)
+        // bindVEQueue();
         
         // 设置关联
         this.completionPoller.setVESubmitter(veTaskSubmitter);
@@ -254,7 +254,7 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
             }
             
             if (CrustWorld.initVEDensityIR(worldId, irType, irData)) {
-                LOGGER.debug("[Crust] VE IR [{}] initialized: {} bytes", name, irData.length);
+                // success
             } else {
                 LOGGER.error("[Crust] Failed to init VE IR: {}", name);
             }
@@ -264,8 +264,9 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
     }
     
     /**
-     * 绑定 VE 请求队列到共享内存
+     * 绑定 VE 请求队列到共享内存 (deprecated — native interfaces removed)
      */
+    /*
     private void bindVEQueue() {
         long queueAddress = CrustWorld.getVEQueueAddress(worldId);
         long queueSize = CrustWorld.getVEQueueSize(worldId);
@@ -285,6 +286,7 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
             LOGGER.warn("[Crust] VE Queue not available for world {}", worldId);
         }
     }
+    */
     
     // ========================================================================
     // StatusAdvancingScheduler 抽象方法实现
@@ -353,11 +355,6 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
         
         // 初始化状态（不存储 Section 指针）
         holder.getItem().set(new SectionState(null, null, status));
-        
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[Crust] Section({},{},{}) holder created with status {}", 
-                pos.x(), pos.y(), pos.z(), status);
-        }
     }
     
     @Override
@@ -365,11 +362,6 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
         super.onItemRemoval(holder);
         
         SectionPos pos = holder.getKey();
-        
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[Crust] Section({},{},{}) holder removed", 
-                pos.x(), pos.y(), pos.z());
-        }
     }
     
     @Override
@@ -380,10 +372,6 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
         
         // 状态更新由 SectionTaskExecutor 完成，这里只记录日志
         SectionPos pos = holder.getKey();
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[Crust] Section({},{},{}) upgraded to {}", 
-                pos.x(), pos.y(), pos.z(), statusReached);
-        }
     }
     
     @Override
@@ -393,10 +381,6 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
         super.onItemDowngrade(holder, statusReached);
         
         SectionPos pos = holder.getKey();
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[Crust] Section({},{},{}) downgraded to {}", 
-                pos.x(), pos.y(), pos.z(), statusReached);
-        }
     }
     
     // ========================================================================
@@ -512,10 +496,6 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
                 );
                 onVECompleted(oldResult);
             });
-            
-            if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG && processed > 0) {
-                LOGGER.debug("[Crust] tickGpuPolling: processed {} VE completions", processed);
-            }
         } else {
             // 回退: 使用旧的轮询方式
             veTaskSubmitter.submitAllPending();
@@ -564,12 +544,7 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
         int chunkX = result.chunkX();
         int chunkZ = result.chunkZ();
         int surfaceSectionY = result.surfaceSectionY();
-        
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[Crust] VE completed for ({},{}) surfaceY={}", 
-                chunkX, chunkZ, surfaceSectionY);
-        }
-        
+
         // 获取 ChunkColumn 指针
         MemorySegment columnPtr = CrustChunk.getColumnSegment(worldId, chunkX, chunkZ);
         if (columnPtr == null) {
@@ -589,11 +564,6 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
             if (writeSectionTaskType(columnPtr, task)) {
                 writtenCount++;
             }
-        }
-        
-        if (com.beyondtheapex.crust.bridge.CrustConfig.DEBUG) {
-            LOGGER.debug("[Crust] Wrote taskType to {}/{} sections for chunk ({},{})", 
-                writtenCount, tasks.size(), chunkX, chunkZ);
         }
     }
     
