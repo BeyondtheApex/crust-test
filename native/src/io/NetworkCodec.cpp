@@ -2,91 +2,26 @@
 #include "io/VarInt.h"
 #include "io/NetworkPalette.h"
 #include "io/SectionDirectCodec.h"
+#include "Logger.h"
 
 using namespace crust;
 using namespace crust::io;
 
+// ============================================================================
+// Codec Profile 配置 API
+// ============================================================================
+
+extern "C" CRUST_API void crust_setCodecProfile(int writeDataArrayLength) {
+    auto& profile = CodecProfile::instance();
+    profile.writeDataArrayLength = (writeDataArrayLength != 0);
+    
+    Logger::instance().log(LogLevel::LOG_INFO, "CodecProfile",
+        "writeDataArrayLength=%s",
+        profile.writeDataArrayLength ? "true" : "false");
+}
+
 // 光照编解码常量
 static constexpr int LIGHT_DATA_SIZE = 2048;
-
-// ============================================================================
-// 注意：独立的 Section 编码 API (crust_encodeSectionByPtr/crust_calculateEncodedSizeByPtr) 已移除。
-// Section 的编码现在通过 ChunkColumn 进行，以确保正确的 Per-World 池隔离。
-// ============================================================================
-
-// ============================================================================
-// Section 通用编解码 (使用外部数组，兼容旧接口)
-// ============================================================================
-
-extern "C" int32_t crust_encodeSectionNetwork(
-    uint8_t* outputBuffer,
-    int32_t outputBufferSize,
-    int16_t nonEmptyBlockCount,
-    const int32_t* blockStates,
-    const int32_t* biomes
-) {
-        if (!outputBuffer || !blockStates || !biomes) return -1;
-        
-        ByteBuffer buffer(outputBuffer, outputBufferSize);
-        size_t startPos = buffer.getPosition();
-        
-        // 写入 nonEmptyBlockCount
-        if (!buffer.writeShort(nonEmptyBlockCount)) return -1;
-        
-        // 编码方块
-        int blockBytes = PalettedContainerCodec::encode(
-            buffer, blockStates, ContainerStrategy::SECTION_STATES);
-        if (blockBytes < 0) return -1;
-        
-        // 编码生物群系
-        int biomeBytes = PalettedContainerCodec::encode(
-            buffer, biomes, ContainerStrategy::SECTION_BIOMES);
-        if (biomeBytes < 0) return -1;
-        
-        return static_cast<int32_t>(buffer.getPosition() - startPos);
-}
-
-extern "C" int32_t crust_decodeSectionNetwork(
-    const uint8_t* inputBuffer,
-    int32_t inputBufferSize,
-    int16_t* nonEmptyBlockCount,
-    int32_t* blockStates,
-    int32_t* biomes
-) {
-        if (!inputBuffer || !nonEmptyBlockCount || !blockStates || !biomes) return -1;
-        
-        ByteBuffer buffer(const_cast<uint8_t*>(inputBuffer), inputBufferSize);
-        size_t startPos = buffer.getPosition();
-        
-        // 读取 nonEmptyBlockCount
-        if (!buffer.readShort(*nonEmptyBlockCount)) return -1;
-        
-        // 解码方块
-        int blockBytes = PalettedContainerCodec::decode(
-            buffer, blockStates, ContainerStrategy::SECTION_STATES);
-        if (blockBytes < 0) return -1;
-        
-        // 解码生物群系
-        int biomeBytes = PalettedContainerCodec::decode(
-            buffer, biomes, ContainerStrategy::SECTION_BIOMES);
-        if (biomeBytes < 0) return -1;
-        
-        return static_cast<int32_t>(buffer.getPosition() - startPos);
-}
-
-extern "C" int32_t crust_calculateSectionEncodedSize(
-    const int32_t* blockStates,
-    const int32_t* biomes
-) {
-        if (!blockStates || !biomes) return -1;
-        
-        int size = 2; // nonEmptyBlockCount (short)
-        size += PalettedContainerCodec::calculateEncodedSize(
-            blockStates, ContainerStrategy::SECTION_STATES);
-        size += PalettedContainerCodec::calculateEncodedSize(
-            biomes, ContainerStrategy::SECTION_BIOMES);
-        return size;
-}
 
 // ============================================================================
 // Light 编解码 (内联实现，不依赖 LightCodec)

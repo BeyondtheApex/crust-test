@@ -1,0 +1,20 @@
+plugins {
+    id 'java-library'
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+repositories {
+    mavenCentral()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    // FFM 是 Java 21 预览功能
+    options.compilerArgs += ['--enable-preview']
+}
+
+dependencies {
+    // SLF4J 日志（不引入实现，由上层提供）
+    compileOnly 'org.slf4j:slf4j-api:2.0.16'
+}

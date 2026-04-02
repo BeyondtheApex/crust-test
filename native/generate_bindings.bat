@@ -10,8 +10,8 @@ setlocal
 REM 配置路径
 set JEXTRACT=..\game\jextract-25\bin\jextract.bat
 set API_HEADER=include\crust_api_c.h
-set OUTPUT_DIR=..\src\main\java
-set PACKAGE=com.beyondtheapex.crust.generated
+set OUTPUT_DIR=..\crust-bridge\src\main\java
+set PACKAGE=com.beyondtheapex.crust.bridge.generated
 
 echo ========================================
 echo Crust FFM Binding Generator
@@ -47,8 +47,8 @@ echo.
 
 REM Step 2: 清理旧的生成文件
 echo [Step 2] Cleaning old generated files...
-if exist "%OUTPUT_DIR%\com\beyondtheapex\crust\generated" (
-    rmdir /s /q "%OUTPUT_DIR%\com\beyondtheapex\crust\generated"
+if exist "%OUTPUT_DIR%\com\beyondtheapex\crust\bridge\generated" (
+    rmdir /s /q "%OUTPUT_DIR%\com\beyondtheapex\crust\bridge\generated"
 )
 echo.
 
@@ -63,6 +63,7 @@ call %JEXTRACT% ^
     --use-system-load-library ^
     --include-dir include ^
     --header-class-name CrustNativeFFM ^
+    --include-function "crust_*" ^
     %API_HEADER%
 
 if %ERRORLEVEL% neq 0 (

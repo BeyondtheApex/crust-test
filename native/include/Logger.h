@@ -245,7 +245,7 @@ namespace crust
       {
         return std::string(format); // 格式化失敗，返回原始字串
       }
-      return std::string(buffer, std::min(len, static_cast<int>(sizeof(buffer) - 1)));
+      return std::string(buffer, (std::min)(len, static_cast<int>(sizeof(buffer) - 1)));
     }
 
     LogCallback callback_;

@@ -1,0 +1,81 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.124'
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+// --- Plugin 源集：ClassProcessorProvider（FMLModType: LIBRARY → 早于游戏内容加载）---
+sourceSets {
+    plugin
+}
+
+neoForge {
+    version = project.neo_version
+
+    parchment {
+        mappingsVersion = project.parchment_mappings_version
+        minecraftVersion = project.parchment_minecraft_version
+    }
+
+    // Access Transformers
+    accessTransformers = project.files('src/main/resources/META-INF/accesstransformer.cfg')
+
+    // 让 plugin 源集能访问 NeoForge SPI（SimpleClassProcessor 等）
+    addModdingDependenciesTo sourceSets.plugin
+}
+
+dependencies {
+    api project(':crust-asm')
+    api project(':crust-bridge')
+    api project(':crust-mc-common')
+
+    // Plugin 源集需要 crust-asm（CrustTransformRegistry、CrustClassTransformer）
+    pluginImplementation project(':crust-asm')
+}
+
+// --- Plugin JAR：包含 ClassProcessorProvider + crust-asm，FMLModType: LIBRARY ---
+// 生产环境：作为 JiJ 嵌入主 mod JAR，被 FML 识别为 LIBRARY → 加载到插件类加载器
+// 开发环境：通过 neoForge.mods 注册，直接加入类路径
+def pluginJar = tasks.register("pluginJar", Jar) {
+    from(sourceSets.plugin.output)
+    from(project(':crust-asm').sourceSets.main.output)
+    archiveClassifier = "plugin"
+    manifest {
+        attributes(
+                'FMLModType': 'LIBRARY',
+                'Automatic-Module-Name': 'ba.crust.plugin'
+        )
+    }
+}
+
+dependencies {
+    jarJar files(pluginJar)
+}
+
+// --- 模板处理：neoforge.mods.toml ---
+var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
+    var replaceProperties = [
+            minecraft_version      : project.property('minecraft_version'),
+            minecraft_version_range: project.property('minecraft_version_range'),
+            neo_version            : project.property('neo_version'),
+            loader_version_range   : project.property('loader_version_range'),
+            mod_id                 : project.property('mod_id'),
+            mod_name               : project.property('mod_name'),
+            mod_license            : project.property('mod_license'),
+            mod_version            : project.property('mod_version'),
+            mod_authors            : project.property('mod_authors'),
+            mod_description        : project.property('mod_description')
+    ]
+    inputs.properties replaceProperties
+    expand replaceProperties
+    from "src/main/templates"
+    into "build/generated/sources/modMetadata"
+}
+sourceSets.main.resources.srcDir generateModMetadata
+neoForge.ideSyncTask generateModMetadata
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.compilerArgs += ['--enable-preview']
+}

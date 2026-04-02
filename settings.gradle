@@ -1,9 +1,19 @@
 pluginManagement {
     repositories {
         gradlePluginPortal()
+        maven { url = 'https://maven.neoforged.net/releases' }
     }
 }
 
 plugins {
     id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
 }
+
+rootProject.name = 'crust'
+
+// ===== 新模块化架构 =====
+include 'crust-asm'           // 纯 ASM 变换（零 MC/加载器依赖）
+include 'crust-bridge'        // FFM + 纯逻辑（零 MC 依赖）
+include 'crust-mc-common'     // MC 版本相关但加载器无关
+include 'crust-neoforge'      // NeoForge 适配（极薄）
+include 'crust-fabric'        // Fabric 适配（占位）

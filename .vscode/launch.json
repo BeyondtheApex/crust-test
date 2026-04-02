@@ -37,21 +37,65 @@
     {
       "type": "java",
       "request": "launch",
-      "name": "Client",
+      "name": "crust-neoforge - Client",
       "presentation": {
-        "group": "Mod Development - crust-test",
+        "group": "Mod Development - crust-neoforge",
         "order": 0
       },
-      "projectName": "crust-test",
+      "projectName": "crust-neoforge",
       "mainClass": "net.neoforged.devlaunch.Main",
       "args": [
-        "@/Users/kevin/Documents/code/mc/crust-test/build/moddev/clientRunProgramArgs.txt"
+        "@F:\\code\\mc\\crust\\crust-neoforge\\build\\moddev\\clientRunProgramArgs.txt"
       ],
       "vmArgs": [
-        "@/Users/kevin/Documents/code/mc/crust-test/build/moddev/clientRunVmArgs.txt",
-        "-Dfml.modFolders\u003dba_crust%%/Users/kevin/Documents/code/mc/crust-test/bin/main"
+        "@F:\\code\\mc\\crust\\crust-neoforge\\build\\moddev\\clientRunVmArgs.txt",
+        "-Dfml.modFolders\u003dba_crust%%F:\\code\\mc\\crust\\crust-neoforge\\bin\\main"
       ],
-      "cwd": "${workspaceFolder}/run",
+      "cwd": "${workspaceFolder}\\crust-neoforge\\run",
+      "env": {},
+      "console": "internalConsole",
+      "shortenCommandLine": "none"
+    },
+    {
+      "type": "java",
+      "request": "launch",
+      "name": "crust-neoforge - Server",
+      "presentation": {
+        "group": "Mod Development - crust-neoforge",
+        "order": 1
+      },
+      "projectName": "crust-neoforge",
+      "mainClass": "net.neoforged.devlaunch.Main",
+      "args": [
+        "@F:\\code\\mc\\crust\\crust-neoforge\\build\\moddev\\serverRunProgramArgs.txt"
+      ],
+      "vmArgs": [
+        "@F:\\code\\mc\\crust\\crust-neoforge\\build\\moddev\\serverRunVmArgs.txt",
+        "-Dfml.modFolders\u003dba_crust%%F:\\code\\mc\\crust\\crust-neoforge\\bin\\main"
+      ],
+      "cwd": "${workspaceFolder}\\crust-neoforge\\run",
+      "env": {},
+      "console": "internalConsole",
+      "shortenCommandLine": "none"
+    },
+    {
+      "type": "java",
+      "request": "launch",
+      "name": "Client",
+      "presentation": {
+        "group": "Mod Development - crust",
+        "order": 0
+      },
+      "projectName": "crust",
+      "mainClass": "net.neoforged.devlaunch.Main",
+      "args": [
+        "@F:\\code\\mc\\crust\\build\\moddev\\clientRunProgramArgs.txt"
+      ],
+      "vmArgs": [
+        "@F:\\code\\mc\\crust\\build\\moddev\\clientRunVmArgs.txt",
+        "-Dfml.modFolders\u003dba_crust%%F:\\code\\mc\\crust\\crust-neoforge\\bin\\main;ba_crust%%F:\\code\\mc\\crust\\crust-mc-common\\bin\\main;ba_crust%%F:\\code\\mc\\crust\\crust-bridge\\bin\\main;ba_crust%%F:\\code\\mc\\crust\\crust-asm\\bin\\main;ba_crust_plugin%%F:\\code\\mc\\crust\\crust-neoforge\\bin\\plugin"
+      ],
+      "cwd": "${workspaceFolder}\\run",
       "env": {},
       "console": "internalConsole",
       "shortenCommandLine": "none"
@@ -61,19 +105,19 @@
       "request": "launch",
       "name": "Data",
       "presentation": {
-        "group": "Mod Development - crust-test",
+        "group": "Mod Development - crust",
         "order": 1
       },
-      "projectName": "crust-test",
+      "projectName": "crust",
       "mainClass": "net.neoforged.devlaunch.Main",
       "args": [
-        "@/Users/kevin/Documents/code/mc/crust-test/build/moddev/dataRunProgramArgs.txt"
+        "@F:\\code\\mc\\crust\\build\\moddev\\dataRunProgramArgs.txt"
       ],
       "vmArgs": [
-        "@/Users/kevin/Documents/code/mc/crust-test/build/moddev/dataRunVmArgs.txt",
-        "-Dfml.modFolders\u003dba_crust%%/Users/kevin/Documents/code/mc/crust-test/bin/main"
+        "@F:\\code\\mc\\crust\\build\\moddev\\dataRunVmArgs.txt",
+        "-Dfml.modFolders\u003dba_crust%%F:\\code\\mc\\crust\\crust-neoforge\\bin\\main;ba_crust%%F:\\code\\mc\\crust\\crust-mc-common\\bin\\main;ba_crust%%F:\\code\\mc\\crust\\crust-bridge\\bin\\main;ba_crust%%F:\\code\\mc\\crust\\crust-asm\\bin\\main;ba_crust_plugin%%F:\\code\\mc\\crust\\crust-neoforge\\bin\\plugin"
       ],
-      "cwd": "${workspaceFolder}/run",
+      "cwd": "${workspaceFolder}\\run",
       "env": {},
       "console": "internalConsole",
       "shortenCommandLine": "none"
@@ -83,19 +127,19 @@
       "request": "launch",
       "name": "GameTestServer",
       "presentation": {
-        "group": "Mod Development - crust-test",
+        "group": "Mod Development - crust",
         "order": 2
       },
-      "projectName": "crust-test",
+      "projectName": "crust",
       "mainClass": "net.neoforged.devlaunch.Main",
       "args": [
-        "@/Users/kevin/Documents/code/mc/crust-test/build/moddev/gameTestServerRunProgramArgs.txt"
+        "@F:\\code\\mc\\crust\\build\\moddev\\gameTestServerRunProgramArgs.txt"
       ],
       "vmArgs": [
-        "@/Users/kevin/Documents/code/mc/crust-test/build/moddev/gameTestServerRunVmArgs.txt",
-        "-Dfml.modFolders\u003dba_crust%%/Users/kevin/Documents/code/mc/crust-test/bin/main"
+        "@F:\\code\\mc\\crust\\build\\moddev\\gameTestServerRunVmArgs.txt",
+        "-Dfml.modFolders\u003dba_crust%%F:\\code\\mc\\crust\\crust-neoforge\\bin\\main;ba_crust%%F:\\code\\mc\\crust\\crust-mc-common\\bin\\main;ba_crust%%F:\\code\\mc\\crust\\crust-bridge\\bin\\main;ba_crust%%F:\\code\\mc\\crust\\crust-asm\\bin\\main;ba_crust_plugin%%F:\\code\\mc\\crust\\crust-neoforge\\bin\\plugin"
       ],
-      "cwd": "${workspaceFolder}/run",
+      "cwd": "${workspaceFolder}\\run",
       "env": {},
       "console": "internalConsole",
       "shortenCommandLine": "none"
@@ -105,19 +149,19 @@
       "request": "launch",
       "name": "Server",
       "presentation": {
-        "group": "Mod Development - crust-test",
+        "group": "Mod Development - crust",
         "order": 3
       },
-      "projectName": "crust-test",
+      "projectName": "crust",
       "mainClass": "net.neoforged.devlaunch.Main",
       "args": [
-        "@/Users/kevin/Documents/code/mc/crust-test/build/moddev/serverRunProgramArgs.txt"
+        "@F:\\code\\mc\\crust\\build\\moddev\\serverRunProgramArgs.txt"
       ],
       "vmArgs": [
-        "@/Users/kevin/Documents/code/mc/crust-test/build/moddev/serverRunVmArgs.txt",
-        "-Dfml.modFolders\u003dba_crust%%/Users/kevin/Documents/code/mc/crust-test/bin/main"
+        "@F:\\code\\mc\\crust\\build\\moddev\\serverRunVmArgs.txt",
+        "-Dfml.modFolders\u003dba_crust%%F:\\code\\mc\\crust\\crust-neoforge\\bin\\main;ba_crust%%F:\\code\\mc\\crust\\crust-mc-common\\bin\\main;ba_crust%%F:\\code\\mc\\crust\\crust-bridge\\bin\\main;ba_crust%%F:\\code\\mc\\crust\\crust-asm\\bin\\main;ba_crust_plugin%%F:\\code\\mc\\crust\\crust-neoforge\\bin\\plugin"
       ],
-      "cwd": "${workspaceFolder}/run",
+      "cwd": "${workspaceFolder}\\run",
       "env": {},
       "console": "internalConsole",
       "shortenCommandLine": "none"

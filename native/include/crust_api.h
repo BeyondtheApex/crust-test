@@ -2382,54 +2382,21 @@ extern "C"
    */
   CRUST_API void crust_setSkyLightDataDirect(uint32_t sectionHandle, const uint8_t *lightData);
 
-  // ----------------------------------------------------------------------------
-  // Section 通用编解码 (使用外部数组，兼容旧接口)
-  // ----------------------------------------------------------------------------
+  // ============================================================================
+  // Codec Profile 配置
+  // ============================================================================
 
   /**
-   * 编码区段数据到网络格式
-   *
-   * @param outputBuffer 输出缓冲区
-   * @param outputBufferSize 缓冲区大小
-   * @param nonEmptyBlockCount 非空方块数量
-   * @param blockStates 4096个方块状态ID (int32)
-   * @param biomes 64个生物群系ID (int32)
-   * @return 写入的字节数，失败返回-1
+   * 设置编解码配置
+   * 
+   * 不同 MC 版本的 PalettedContainer 网络格式有差异，
+   * Java 端在启动时探测格式并调用此函数配置 C++ 编解码器。
+   * 
+   * @param writeDataArrayLength 是否写 bit storage 长度前缀
+   *        1 = 1.21.1 格式 (VarInt 长度 + long[])
+   *        0 = 1.21.11+ 格式 (固定大小 long[], 无长度前缀)
    */
-  CRUST_API int32_t crust_encodeSectionNetwork(
-      uint8_t *outputBuffer,
-      int32_t outputBufferSize,
-      int16_t nonEmptyBlockCount,
-      const int32_t *blockStates,
-      const int32_t *biomes);
-
-  /**
-   * 从网络格式解码区段数据
-   *
-   * @param inputBuffer 输入缓冲区
-   * @param inputBufferSize 缓冲区大小
-   * @param nonEmptyBlockCount 输出: 非空方块数量
-   * @param blockStates 输出: 4096个方块状态ID
-   * @param biomes 输出: 64个生物群系ID
-   * @return 读取的字节数，失败返回-1
-   */
-  CRUST_API int32_t crust_decodeSectionNetwork(
-      const uint8_t *inputBuffer,
-      int32_t inputBufferSize,
-      int16_t *nonEmptyBlockCount,
-      int32_t *blockStates,
-      int32_t *biomes);
-
-  /**
-   * 计算区段编码后的大小
-   *
-   * @param blockStates 4096个方块状态ID
-   * @param biomes 64个生物群系ID
-   * @return 编码后的字节数
-   */
-  CRUST_API int32_t crust_calculateSectionEncodedSize(
-      const int32_t *blockStates,
-      const int32_t *biomes);
+  CRUST_API void crust_setCodecProfile(int writeDataArrayLength);
 
   // ----------------------------------------------------------------------------
   // Light 编解码

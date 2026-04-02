@@ -22,6 +22,27 @@ namespace crust {
 namespace io {
 
 /**
+ * 编解码配置 (Codec Profile)
+ * 
+ * 不同 Minecraft 版本的网络格式可能有差异，此结构体存储
+ * 启动时从 Java 探测到的编码参数，供编解码器使用。
+ * 
+ * 设计原则：一次设置，零成本访问。所有字段在启动时写入，
+ * 运行时只读 — 无锁、无分支预测惩罚（稳态后）。
+ */
+struct CodecProfile {
+    /**
+     * 写入 bit storage 前是否需要 VarInt 长度前缀
+     * - true:  1.21.1 格式 (writeVarInt(dataSize) + writeLongArray)
+     * - false: 1.21.11+ 格式 (writeFixedSizeLongArray, 无长度前缀)
+     */
+    bool writeDataArrayLength = true;
+    
+    // 全局单例，启动时设置
+    static CodecProfile& instance();
+};
+
+/**
  * 调色板类型
  */
 enum class PaletteType {

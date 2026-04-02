@@ -1,0 +1,47 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.124'
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+neoForge {
+    // 仅需要 Minecraft 类，不需要 NeoForge API
+    version = project.neo_version
+
+    parchment {
+        mappingsVersion = project.parchment_mappings_version
+        minecraftVersion = project.parchment_minecraft_version
+    }
+
+    accessTransformers = project.files('src/main/resources/META-INF/accesstransformer.cfg')
+}
+
+repositories {
+    mavenCentral()
+    maven {
+        url "https://jitpack.io"
+        // JitPack POM 中版本号为 master-SNAPSHOT，与请求版本不一致
+        // 跳过 POM 校验，仅使用 artifact（transitive deps 手动声明）
+        metadataSources {
+            artifact()
+        }
+    }
+}
+
+dependencies {
+    // 依赖自身模块
+    api project(':crust-asm')
+    api project(':crust-bridge')
+
+    // FlowSched - 调度框架 (来自 C2ME)
+    implementation "com.github.RelativityMC:FlowSched:master-ecfe547c04-1"
+
+    // RxJava - FlowSched 的依赖
+    implementation "io.reactivex.rxjava3:rxjava:3.1.12"
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.compilerArgs += ['--enable-preview']
+}

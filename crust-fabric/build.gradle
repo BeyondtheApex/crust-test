@@ -1,0 +1,27 @@
+plugins {
+    id 'java-library'
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+repositories {
+    mavenCentral()
+}
+
+// 注：Fabric 适配尚未实现，此为占位模块。
+// 未来需添加 fabric-loom 插件和 Fabric API 依赖。
+
+dependencies {
+    api project(':crust-asm')
+    api project(':crust-bridge')
+    // api project(':crust-mc-common')  // Fabric 需要不同的 MC 映射
+
+    // 占位 — 未来添加:
+    // modImplementation "net.fabricmc:fabric-loader:..."
+    // modImplementation "net.fabricmc.fabric-api:fabric-api:..."
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.compilerArgs += ['--enable-preview']
+}

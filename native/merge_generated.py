@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 # 配置
-GENERATED_DIR = Path(__file__).parent.parent / "src/main/java/com/beyondtheapex/crust/generated"
+GENERATED_DIR = Path(__file__).parent.parent / "crust-bridge/src/main/java/com/beyondtheapex/crust/bridge/generated"
 OUTPUT_FILE = GENERATED_DIR / "CrustNative.java"
 OUTPUT_CLASS_NAME = "CrustNative"
 
@@ -282,7 +282,7 @@ def merge_files():
     print("  Removed System.loadLibrary (NativeLoader handles loading)")
     
     # 添加 FFMCompat 导入
-    import_line = "import com.beyondtheapex.crust.native_bridge.FFMCompat;"
+    import_line = "import com.beyondtheapex.crust.bridge.native_bridge.FFMCompat;"
     if import_line not in output_content:
         # 在最后一个 import 后添加
         output_content = re.sub(

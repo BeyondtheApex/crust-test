@@ -11,6 +11,15 @@ namespace crust {
 namespace io {
 
 // ============================================================================
+// CodecProfile 单例
+// ============================================================================
+
+CodecProfile& CodecProfile::instance() {
+    static CodecProfile profile;
+    return profile;
+}
+
+// ============================================================================
 // ContainerStrategy 静态实例
 // ============================================================================
 
@@ -249,9 +258,13 @@ int PalettedContainerCodec::encode(ByteBuffer& buffer, const int32_t* values,
     // GLOBAL 调色板不写入任何调色板数据
     
     // 写入位存储
+    const bool writeLenPrefix = CodecProfile::instance().writeDataArrayLength;
     if (bits == 0) {
-        // 单值不需要位存储，但仍需写入空数组
-        if (!buffer.writeVarInt(0)) return -1;
+        // 单值不需要位存储
+        if (writeLenPrefix) {
+            if (!buffer.writeVarInt(0)) return -1;
+        }
+        // 1.21.11+: ZeroBitStorage 不写任何数据
     } else {
         // 创建位存储并填充
         BitStorage storage(bits, strategy.size);
@@ -264,8 +277,10 @@ int PalettedContainerCodec::encode(ByteBuffer& buffer, const int32_t* values,
             storage.fill(indices.data());
         }
         
-        // 写入 long 数组长度和数据
-        if (!buffer.writeVarInt(static_cast<int32_t>(storage.getDataSize()))) return -1;
+        // 写入 long 数组
+        if (writeLenPrefix) {
+            if (!buffer.writeVarInt(static_cast<int32_t>(storage.getDataSize()))) return -1;
+        }
         if (!buffer.writeLongArray(storage.getData(), storage.getDataSize())) return -1;
     }
     
@@ -313,25 +328,19 @@ int PalettedContainerCodec::decode(ByteBuffer& buffer, int32_t* values,
     // GLOBAL 调色板不读取调色板数据
     
     // 读取位存储
-    int32_t dataSize;
-    if (!buffer.readVarInt(dataSize)) return -1;
-    
-    // 验证 dataSize 合理性
-    if (dataSize < 0 || dataSize > 4096) {
-        return -1;
-    }
-    
+    const bool readLenPrefix = CodecProfile::instance().writeDataArrayLength;
     if (bits == 0) {
+        // 跳过可能的长度前缀
+        if (readLenPrefix) {
+            int32_t zeroDummy;
+            if (!buffer.readVarInt(zeroDummy)) return -1;
+        }
         // 单值：填充所有位置
         int32_t value = palette.empty() ? 0 : palette[0];
         for (int i = 0; i < strategy.size; ++i) {
             values[i] = value;
         }
     } else {
-        // 读取 long 数组
-        std::vector<int64_t> data(dataSize);
-        if (!buffer.readLongArray(data.data(), dataSize)) return -1;
-        
         // 验证位宽在 BitStorage 允许的范围内
         if (bits < 1 || bits > 32) {
             return -1;
@@ -340,9 +349,20 @@ int PalettedContainerCodec::decode(ByteBuffer& buffer, int32_t* values,
         // 计算预期的数据大小
         int valuesPerLong = 64 / bits;
         size_t expectedDataSize = (strategy.size + valuesPerLong - 1) / valuesPerLong;
-        if (static_cast<size_t>(dataSize) != expectedDataSize) {
-            return -1;  // 数据大小不匹配
+        
+        int32_t dataSize;
+        if (readLenPrefix) {
+            if (!buffer.readVarInt(dataSize)) return -1;
+            if (dataSize < 0 || static_cast<size_t>(dataSize) != expectedDataSize) {
+                return -1;
+            }
+        } else {
+            dataSize = static_cast<int32_t>(expectedDataSize);
         }
+        
+        // 读取 long 数组
+        std::vector<int64_t> data(dataSize);
+        if (!buffer.readLongArray(data.data(), dataSize)) return -1;
         
         // 创建位存储并提取
         BitStorage storage(bits, strategy.size, data.data(), dataSize);
@@ -390,11 +410,16 @@ int PalettedContainerCodec::calculateEncodedSize(const int32_t* values,
     }
     
     // 位存储大小
+    const bool writeLenPrefix = CodecProfile::instance().writeDataArrayLength;
     if (bits == 0) {
-        size += VarInt::getByteSize(0);
+        if (writeLenPrefix) {
+            size += VarInt::getByteSize(0);
+        }
     } else {
         size_t dataSize = BitStorage::calculateDataSize(bits, strategy.size);
-        size += VarInt::getByteSize(static_cast<int32_t>(dataSize));
+        if (writeLenPrefix) {
+            size += VarInt::getByteSize(static_cast<int32_t>(dataSize));
+        }
         size += static_cast<int>(dataSize * 8);
     }
     
