@@ -8,6 +8,8 @@
 #include "gpu/SectionBatchQueue.h"
 #include "memory/SectionData.h"
 #include "Logger.h"
+#include <atomic>
+#include <future>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -240,6 +242,9 @@ namespace crust
       veConfig.minWorldY = m_config.minY;
       veConfig.maxWorldY = m_config.maxY;
       veConfig.seaLevel = m_config.seaLevel;
+      // VE maxBatchSize 足够覆盖一次 chunk batch 所需的所有 regions
+      // 最坏情况: chunkBatchSize 个 chunks 各自在不同 region → chunkBatchSize 个 regions
+      veConfig.maxBatchSize = static_cast<int32_t>(m_config.chunkBatchSize);
 
       // 構建 VE IR 數組
       const generator::DensityIR *veIRs[VerticalExistenceGpuExecutor::IR_COUNT];
@@ -297,6 +302,14 @@ namespace crust
     bool WorldGenerator::initSectionExecutor()
     {
       LOG_INFO(LOG_CAT, "[Step 4] Initializing Section Executor...");
+
+      // 運行時校驗: chunkBatchSize 不能超過編譯時 SSBO 上限
+      if (m_config.chunkBatchSize > SectionBatchLimits::MAX_COLUMNS_PER_BATCH)
+      {
+        LOG_WARN(LOG_CAT, "chunkBatchSize (%u) > MAX_COLUMNS_PER_BATCH (%u), clamping",
+                 m_config.chunkBatchSize, SectionBatchLimits::MAX_COLUMNS_PER_BATCH);
+        m_config.chunkBatchSize = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
+      }
 
       auto finalDensityIdx = static_cast<uint32_t>(WorldGeneratorIRType::FinalDensity);
       const generator::DensityIR *finalDensityIR = m_irs[finalDensityIdx];
@@ -1089,9 +1102,107 @@ namespace crust
       size_t veParamsOffset = 0;    // 已分配的 VE 參數偏移
       bool anyVEDispatched = false; // 是否有任何幀已 dispatch VE
 
-      size_t totalCompleted = 0;
+      std::atomic<size_t> totalCompleted{0};
       std::vector<uint32_t> pendingFrames;     // 已提交待讀回的 frame indices
       std::vector<size_t> pendingBatchIndices; // 對應的 batch index
+
+      // Async readback: 每個 frame 一個 future, 用於異步 memcpy
+      std::vector<std::future<void>> readbackFutures(frameCount);
+
+      // Helper: 等待所有未完成的異步 readback
+      auto waitAllReadbacks = [&readbackFutures]()
+      {
+        for (auto &f : readbackFutures)
+        {
+          if (f.valid())
+            f.get();
+        }
+      };
+
+      // Helper lambda: 執行 block + biome 的 memcpy 工作 (可在工作線程執行)
+      auto doReadbackMemcpy = [this, &allBatches, &chunkMap, &chunkKey, &totalCompleted](
+                                  uint32_t readFrame, size_t readBatchIdx)
+      {
+        // Block data memcpy
+        const uint16_t *gpuBlocks = m_sectionExecutor->mapBlockStagingBuffer(readFrame);
+        if (gpuBlocks)
+        {
+          auto &rb = allBatches[readBatchIdx];
+          size_t readbackIdx = 0;
+          for (auto &grp : rb.columns)
+          {
+            int64_t gkey = chunkKey(grp.chunkX, grp.chunkZ);
+            auto it = chunkMap.find(gkey);
+            uint32_t readyMask = grp.getReadySectionMask();
+            for (int s = 0; s < 24; s++)
+            {
+              if (!(readyMask & (1u << s)))
+                continue;
+              if (it != chunkMap.end())
+              {
+                auto req = it->second.sectionRequests[s];
+                if (req && req->outputBlocks)
+                {
+                  const uint16_t *src = gpuBlocks + readbackIdx * 4096;
+                  std::memcpy(req->outputBlocks, src, BLOCK_READBACK_SIZE);
+                  totalCompleted.fetch_add(1, std::memory_order_relaxed);
+                }
+              }
+              readbackIdx++;
+            }
+          }
+          m_sectionExecutor->unmapBlockStagingBuffer(readFrame);
+        }
+
+        // Biome data memcpy
+        {
+          std::vector<SectionHeader *> biomeTargets;
+          for (auto &grp : allBatches[readBatchIdx].columns)
+          {
+            int64_t gkey = chunkKey(grp.chunkX, grp.chunkZ);
+            auto it = chunkMap.find(gkey);
+            uint32_t readyMask = grp.getReadySectionMask();
+            for (int s = 0; s < 24; ++s)
+            {
+              if (readyMask & (1u << s))
+              {
+                SectionHeader *hdr = nullptr;
+                if (it != chunkMap.end())
+                {
+                  auto req = it->second.sectionRequests[s];
+                  if (req && req->outputHeader)
+                    hdr = req->outputHeader;
+                }
+                biomeTargets.push_back(hdr);
+              }
+            }
+          }
+          if (!biomeTargets.empty())
+          {
+            size_t sc = biomeTargets.size();
+            std::vector<uint16_t> palettes(sc * BIOME_PALETTE_MAX_SIZE);
+            std::vector<uint8_t> indices(sc * BIOME_SAMPLE_COUNT);
+            std::vector<uint16_t> paletteSizes(sc);
+            GpuResult br = m_sectionExecutor->readbackBiomeResultsForFrame(
+                readFrame, sc, palettes.data(), indices.data(), paletteSizes.data());
+            if (br == GpuResult::Success)
+            {
+              for (size_t s = 0; s < sc; ++s)
+              {
+                SectionHeader *hdr = biomeTargets[s];
+                if (!hdr)
+                  continue;
+                std::memcpy(hdr->biome_indices, indices.data() + s * BIOME_SAMPLE_COUNT,
+                            BIOME_SAMPLE_COUNT);
+                std::memcpy(hdr->biome_palette, palettes.data() + s * BIOME_PALETTE_MAX_SIZE,
+                            BIOME_PALETTE_MAX_SIZE * sizeof(uint16_t));
+                hdr->biome_palette_size = paletteSizes[s];
+                hdr->dominant_biome_id = palettes[s * BIOME_PALETTE_MAX_SIZE];
+              }
+            }
+          }
+        }
+      };
 
       for (size_t bi = 0; bi < allBatches.size(); bi++)
       {
@@ -1131,94 +1242,22 @@ namespace crust
         // 如果在途幀數達到上限,讀回最舊的一幀
         if (pendingFrames.size() >= frameCount)
         {
+          // 確保之前的異步 readback 完成 (避免 staging buffer 衝突)
+          waitAllReadbacks();
+
           uint32_t readFrame = pendingFrames.front();
           size_t readBatchIdx = pendingBatchIndices.front();
           pendingFrames.erase(pendingFrames.begin());
           pendingBatchIndices.erase(pendingBatchIndices.begin());
 
+          // GPU 等待同步執行 (確保 staging buffer 數據就緒)
           GpuResult rr = m_sectionExecutor->waitAndReadback(
               readFrame, nullptr, 0);
           if (rr == GpuResult::Success)
           {
-            // 直接從 staging buffer 讀取 block 數據 (避免中間 copy)
-            const uint16_t *gpuBlocks = m_sectionExecutor->mapBlockStagingBuffer(readFrame);
-            if (gpuBlocks)
-            {
-              auto &rb = allBatches[readBatchIdx];
-              size_t readbackIdx = 0;
-              for (auto &grp : rb.columns)
-              {
-                int64_t gkey = chunkKey(grp.chunkX, grp.chunkZ);
-                auto it = chunkMap.find(gkey);
-                uint32_t readyMask = grp.getReadySectionMask();
-                for (int s = 0; s < 24; s++)
-                {
-                  if (!(readyMask & (1u << s)))
-                    continue;
-                  if (it != chunkMap.end())
-                  {
-                    auto req = it->second.sectionRequests[s];
-                    if (req && req->outputBlocks)
-                    {
-                      const uint16_t *src = gpuBlocks + readbackIdx * 4096;
-                      std::memcpy(req->outputBlocks, src, BLOCK_READBACK_SIZE);
-                      totalCompleted++;
-                    }
-                  }
-                  readbackIdx++;
-                }
-              }
-              m_sectionExecutor->unmapBlockStagingBuffer(readFrame);
-            }
-
-            // Biome readback for this frame
-            {
-              std::vector<SectionHeader *> biomeTargets;
-              for (auto &grp : allBatches[readBatchIdx].columns)
-              {
-                int64_t gkey = chunkKey(grp.chunkX, grp.chunkZ);
-                auto it = chunkMap.find(gkey);
-                uint32_t readyMask = grp.getReadySectionMask();
-                for (int s = 0; s < 24; ++s)
-                {
-                  if (readyMask & (1u << s))
-                  {
-                    SectionHeader *hdr = nullptr;
-                    if (it != chunkMap.end())
-                    {
-                      auto req = it->second.sectionRequests[s];
-                      if (req && req->outputHeader)
-                        hdr = req->outputHeader;
-                    }
-                    biomeTargets.push_back(hdr);
-                  }
-                }
-              }
-              if (!biomeTargets.empty())
-              {
-                size_t sc = biomeTargets.size();
-                std::vector<uint16_t> palettes(sc * BIOME_PALETTE_MAX_SIZE);
-                std::vector<uint8_t> indices(sc * BIOME_SAMPLE_COUNT);
-                std::vector<uint16_t> paletteSizes(sc);
-                GpuResult br = m_sectionExecutor->readbackBiomeResultsForFrame(
-                    readFrame, sc, palettes.data(), indices.data(), paletteSizes.data());
-                if (br == GpuResult::Success)
-                {
-                  for (size_t s = 0; s < sc; ++s)
-                  {
-                    SectionHeader *hdr = biomeTargets[s];
-                    if (!hdr)
-                      continue;
-                    std::memcpy(hdr->biome_indices, indices.data() + s * BIOME_SAMPLE_COUNT,
-                                BIOME_SAMPLE_COUNT);
-                    std::memcpy(hdr->biome_palette, palettes.data() + s * BIOME_PALETTE_MAX_SIZE,
-                                BIOME_PALETTE_MAX_SIZE * sizeof(uint16_t));
-                    hdr->biome_palette_size = paletteSizes[s];
-                    hdr->dominant_biome_id = palettes[s * BIOME_PALETTE_MAX_SIZE];
-                  }
-                }
-              }
-            }
+            // 異步 memcpy: 與下一幀的 GPU 提交重疊
+            readbackFutures[readFrame] = std::async(std::launch::async,
+                                                    doReadbackMemcpy, readFrame, readBatchIdx);
           }
         }
       } // end for (bi)
@@ -1235,90 +1274,18 @@ namespace crust
             readFrame, nullptr, 0);
         if (rr == GpuResult::Success)
         {
-          const uint16_t *gpuBlocks = m_sectionExecutor->mapBlockStagingBuffer(readFrame);
-          if (gpuBlocks)
-          {
-            auto &rb = allBatches[readBatchIdx];
-            size_t readbackIdx = 0;
-            for (auto &grp : rb.columns)
-            {
-              int64_t gkey = chunkKey(grp.chunkX, grp.chunkZ);
-              auto it = chunkMap.find(gkey);
-              uint32_t readyMask = grp.getReadySectionMask();
-              for (int s = 0; s < 24; s++)
-              {
-                if (!(readyMask & (1u << s)))
-                  continue;
-                if (it != chunkMap.end())
-                {
-                  auto req = it->second.sectionRequests[s];
-                  if (req && req->outputBlocks)
-                  {
-                    const uint16_t *src = gpuBlocks + readbackIdx * 4096;
-                    std::memcpy(req->outputBlocks, src, BLOCK_READBACK_SIZE);
-                    totalCompleted++;
-                  }
-                }
-                readbackIdx++;
-              }
-            }
-            m_sectionExecutor->unmapBlockStagingBuffer(readFrame);
-          }
-
-          // Biome readback for drain frame
-          {
-            auto &drainBatch = allBatches[readBatchIdx];
-            std::vector<SectionHeader *> biomeTargets;
-            for (auto &grp : drainBatch.columns)
-            {
-              int64_t gkey = chunkKey(grp.chunkX, grp.chunkZ);
-              auto it2 = chunkMap.find(gkey);
-              uint32_t readyMask = grp.getReadySectionMask();
-              for (int s = 0; s < 24; ++s)
-              {
-                if (readyMask & (1u << s))
-                {
-                  SectionHeader *hdr = nullptr;
-                  if (it2 != chunkMap.end())
-                  {
-                    auto req = it2->second.sectionRequests[s];
-                    if (req && req->outputHeader)
-                      hdr = req->outputHeader;
-                  }
-                  biomeTargets.push_back(hdr);
-                }
-              }
-            }
-            if (!biomeTargets.empty())
-            {
-              size_t sc = biomeTargets.size();
-              std::vector<uint16_t> palettes(sc * BIOME_PALETTE_MAX_SIZE);
-              std::vector<uint8_t> indices(sc * BIOME_SAMPLE_COUNT);
-              std::vector<uint16_t> paletteSizes(sc);
-              GpuResult br = m_sectionExecutor->readbackBiomeResultsForFrame(
-                  readFrame, sc, palettes.data(), indices.data(), paletteSizes.data());
-              if (br == GpuResult::Success)
-              {
-                for (size_t s = 0; s < sc; ++s)
-                {
-                  SectionHeader *hdr = biomeTargets[s];
-                  if (!hdr)
-                    continue;
-                  std::memcpy(hdr->biome_indices, indices.data() + s * BIOME_SAMPLE_COUNT,
-                              BIOME_SAMPLE_COUNT);
-                  std::memcpy(hdr->biome_palette, palettes.data() + s * BIOME_PALETTE_MAX_SIZE,
-                              BIOME_PALETTE_MAX_SIZE * sizeof(uint16_t));
-                  hdr->biome_palette_size = paletteSizes[s];
-                  hdr->dominant_biome_id = palettes[s * BIOME_PALETTE_MAX_SIZE];
-                }
-              }
-            }
-          }
+          // Drain 階段也使用異步 memcpy (重用 doReadbackMemcpy lambda)
+          readbackFutures[readFrame] = std::async(std::launch::async,
+                                                  doReadbackMemcpy, readFrame, readBatchIdx);
         }
       }
 
-      LOG_DEBUG(LOG_CAT, "executeSectionsPipelined: %zu sections completed", totalCompleted);
-      return totalCompleted;
+      // 等待所有異步 readback 完成
+      waitAllReadbacks();
+
+      LOG_DEBUG(LOG_CAT, "executeSectionsPipelined: %zu sections completed",
+                totalCompleted.load(std::memory_order_relaxed));
+      return totalCompleted.load(std::memory_order_relaxed);
     }
 
   } // namespace gpu

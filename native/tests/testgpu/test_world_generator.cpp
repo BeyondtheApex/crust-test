@@ -602,10 +602,10 @@ namespace crust
         cfg.enableOreVein = extra.hasOreVein();
         cfg.enableBiomeOutput = !biomeTree.entries.empty();
         cfg.enableBlockGeneration = true;
-        cfg.maxChunksPerCall = 64;                       // 每次 executeSections 最多處理的 chunk 數
+        cfg.chunkBatchSize = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
+        cfg.maxChunksPerCall = cfg.chunkBatchSize;
         cfg.regionPoolCapacity = cfg.chunkBatchSize * 6; // 最壞情況: 每 chunk 依賴 6 個 region
         cfg.veBatchSize = 16;
-        cfg.chunkBatchSize = 64;
 
         // Aquifer/Ore seeds
         if (useBenchmark && benchCfg.aquiferSeeds.loaded)
@@ -1008,7 +1008,7 @@ namespace crust
                        int32_t sectionsPerCol)
             : gen_(gen), ring_(std::move(ring)), sectionPtrs_(std::move(sectionDataPtrs)), sectionsPerCol_(sectionsPerCol), minSY_(gen->getConfig().minY / 16)
         {
-          reqBuf_.resize(64); // 與 chunkBatchSize 對齊
+          reqBuf_.resize(SectionBatchLimits::MAX_COLUMNS_PER_BATCH);
         }
 
         const char *name() const override { return "TestGen"; }
@@ -1129,10 +1129,10 @@ namespace crust
         cfg.enableOreVein = extra.hasOreVein();
         cfg.enableBiomeOutput = !biomeTree.entries.empty();
         cfg.enableBlockGeneration = true;
-        cfg.maxChunksPerCall = 64;                       // pipeline batch 大小
+        cfg.chunkBatchSize = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
+        cfg.maxChunksPerCall = cfg.chunkBatchSize;
         cfg.regionPoolCapacity = cfg.chunkBatchSize * 6; // 最壞情況: 每 chunk 依賴 6 個 region
         cfg.veBatchSize = 16;
-        cfg.chunkBatchSize = 64;
 
         if (useBenchmark && benchCfg.aquiferSeeds.loaded)
           cfg.aquiferSeeds = {benchCfg.aquiferSeeds.seedLoX, benchCfg.aquiferSeeds.seedLoY,
@@ -1249,6 +1249,7 @@ namespace crust
         {
           log->logf("[Step 5] Pass %d: %s", pass + 1,
                     pass == 0 ? "Output + Statistics" : "Pure Performance");
+          log->flush();
 
           // 建立 Ring + PipelineExecutor (每 pass 新建)
           auto ring = std::make_unique<GpuGenRequestRing>(
@@ -1266,6 +1267,8 @@ namespace crust
 
           uint64_t nonAir = 0;
           size_t totalProcessedExpected = 0;
+          size_t totalBatchCount = (allChunks.size() + batchChunks - 1) / batchChunks;
+          auto passStart = std::chrono::high_resolution_clock::now();
 
           // 流式批次迴圈
           for (size_t bStart = 0; bStart < allChunks.size(); bStart += batchChunks)
@@ -1307,16 +1310,29 @@ namespace crust
 
             totalProcessedExpected += bCount;
 
+            // 進度日誌 (每 10 批或首批)
+            size_t batchIdx = bStart / batchChunks;
+            if (batchIdx == 0 || batchIdx % 10 == 0)
+            {
+              auto now = std::chrono::high_resolution_clock::now();
+              double elapsedSec = std::chrono::duration<double>(now - passStart).count();
+              log->logf("  [batch %zu/%zu] submitted %zu chunks, elapsed %.1fs",
+                        batchIdx + 1, totalBatchCount, totalProcessedExpected, elapsedSec);
+              log->flush();
+            }
+
             // 等待本批次完成 (pipeline executor 推進 totalProcessed)
-            auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
             while (executor.getTotalProcessed() < totalProcessedExpected)
             {
               if (std::chrono::steady_clock::now() > deadline)
               {
-                log->logf("TIMEOUT batch %zu: %llu/%zu",
+                log->logf("TIMEOUT batch %zu: %llu/%zu (totalSections=%llu)",
                           bStart / batchChunks,
                           (unsigned long long)executor.getTotalProcessed(),
-                          totalProcessedExpected);
+                          totalProcessedExpected,
+                          (unsigned long long)executor.getTotalSections());
+                log->flush();
                 break;
               }
               std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -1394,6 +1410,8 @@ namespace crust
           } // end batch loop
 
           auto t1 = std::chrono::high_resolution_clock::now();
+          log->logf("  Pass %d batch loop done, stopping executor...", pass + 1);
+          log->flush();
           executor.stop();
 
           stats[pass].totalTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();

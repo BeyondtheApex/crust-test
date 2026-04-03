@@ -719,14 +719,15 @@ namespace crust
       GPU_LOG_INFO("[SectionGpuExecutor] VkEvent created for Phase parallel control (3 events)");
 #endif
 
-      // 创建 Descriptor Pool
+      // 创建 Descriptor Pool (容量随 MAX_COLUMNS_PER_BATCH 自动缩放)
+      const uint32_t dpScale = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
       VkDescriptorPoolSize poolSizes[] = {
-          {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64},
-          {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 256}};
+          {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, dpScale},
+          {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, dpScale * 4}};
 
       VkDescriptorPoolCreateInfo dpInfo = {};
       dpInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-      dpInfo.maxSets = 64;
+      dpInfo.maxSets = dpScale;
       dpInfo.poolSizeCount = 2;
       dpInfo.pPoolSizes = poolSizes;
 
@@ -3852,6 +3853,15 @@ namespace crust
 
       m_frameCount = frameCount;
 
+      // 能力检测: 决定优化路径
+      const auto &caps = core.getDeviceCapabilities();
+      m_useTransferQueue = core.hasTransferQueue() && caps.hasDedicatedTransferQueue;
+      m_useTimelineSemaphore = caps.supportsTimelineSemaphores;
+
+      GPU_LOG_INFO("[TripleBuffer] Optimization: TransferQueue=%s, TimelineSem=%s",
+                   m_useTransferQueue ? "ON" : "OFF",
+                   m_useTimelineSemaphore ? "ON" : "OFF");
+
       for (uint32_t i = 0; i < frameCount; i++)
       {
         auto &frame = m_frames[i];
@@ -3894,6 +3904,47 @@ namespace crust
         if (vkCreateEvent(device, &eventInfo, nullptr, &frame.veCompleteEvent) != VK_SUCCESS)
           return GpuResult::ErrorFenceSignalFailed;
 #endif
+
+        // --- Transfer Queue 資源 (P1 優化) ---
+        if (m_useTransferQueue)
+        {
+          VkCommandPoolCreateInfo transferPoolInfo = {};
+          transferPoolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+          transferPoolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+          transferPoolInfo.queueFamilyIndex = core.getQueueFamilyIndices().transferFamily.value();
+          if (vkCreateCommandPool(device, &transferPoolInfo, nullptr, &frame.transferCommandPool) != VK_SUCCESS)
+          {
+            GPU_LOG_WARN("[TripleBuffer] Transfer command pool creation failed, falling back");
+            m_useTransferQueue = false;
+          }
+          else
+          {
+            VkCommandBufferAllocateInfo transferAllocInfo = {};
+            transferAllocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+            transferAllocInfo.commandPool = frame.transferCommandPool;
+            transferAllocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            transferAllocInfo.commandBufferCount = 1;
+            if (vkAllocateCommandBuffers(device, &transferAllocInfo, &frame.transferCommandBuffer) != VK_SUCCESS)
+            {
+              GPU_LOG_WARN("[TripleBuffer] Transfer command buffer allocation failed, falling back");
+              vkDestroyCommandPool(device, frame.transferCommandPool, nullptr);
+              frame.transferCommandPool = VK_NULL_HANDLE;
+              m_useTransferQueue = false;
+            }
+          }
+        }
+
+        // --- Timeline Semaphore (P1 優化) ---
+        if (m_useTimelineSemaphore)
+        {
+          GpuResult tsr = core.createTimelineSemaphore(0, &frame.timelineSemaphore);
+          if (tsr != GpuResult::Success)
+          {
+            GPU_LOG_WARN("[TripleBuffer] Timeline semaphore creation failed, falling back to fence");
+            m_useTimelineSemaphore = false;
+          }
+          frame.timelineValue = 0;
+        }
 
         // --- VE per-frame 資源 ---
         if (m_veExecutor && m_veExecutor->isInitialized())
@@ -3984,15 +4035,14 @@ namespace crust
         // --- Phase 3 Block Output (DEVICE_LOCAL + Staging) ---
         if (m_res->blockOutputSSBO.isValid())
         {
-          // GPU 端: DEVICE_LOCAL (高速計算)
+          // GPU 端 DEVICE_LOCAL + CPU 端持久映射 Staging
           r = resources.createBuffer(m_res->blockOutputSSBO.size,
                                      BufferUsage::StorageBuffer | BufferUsage::TransferSrc | BufferUsage::DeviceLocal,
                                      &frame.res.blockOutputSSBO);
           if (r != GpuResult::Success)
             return r;
 
-          // CPU 端: HOST_VISIBLE + CACHED (讀回 Staging)
-          r = resources.createReadbackBuffer(m_res->blockOutputSSBO.size, &frame.blockStagingBuffer);
+          r = resources.createReadbackBufferPersistent(m_res->blockOutputSSBO.size, &frame.blockStagingBuffer);
           if (r != GpuResult::Success)
             return r;
 
@@ -4040,14 +4090,13 @@ namespace crust
           const auto &biomeOut = m_biomeGpuExecutor->getBiomeOutputSSBO();
           if (biomeOut.isValid())
           {
-            // GPU 端: DEVICE_LOCAL
+            // DeviceLocal SSBO + 持久映射 Staging
             r = resources.createBuffer(biomeOut.size,
                                        BufferUsage::StorageBuffer | BufferUsage::TransferSrc | BufferUsage::DeviceLocal,
                                        &frame.biomeOutputSSBO);
             if (r != GpuResult::Success)
               return r;
-            // CPU 端: Staging
-            r = resources.createReadbackBuffer(biomeOut.size, &frame.biomeStagingBuffer);
+            r = resources.createReadbackBufferPersistent(biomeOut.size, &frame.biomeStagingBuffer);
             if (r != GpuResult::Success)
               return r;
           }
@@ -4422,12 +4471,21 @@ namespace crust
       // 如果此幀仍在途,等待它完成 (背壓控制)
       if (frame.submitted)
       {
-        vkWaitForFences(device, 1, &frame.res.fence, VK_TRUE, UINT64_MAX);
+        if (m_useTimelineSemaphore && frame.timelineSemaphore != VK_NULL_HANDLE)
+        {
+          core.waitSemaphoreValue(frame.timelineSemaphore, frame.timelineValue);
+        }
+        else
+        {
+          vkWaitForFences(device, 1, &frame.res.fence, VK_TRUE, UINT64_MAX);
+        }
         frame.submitted = false;
+        frame.transferSubmitted = false;
         if (m_framesInFlight > 0)
           m_framesInFlight--;
       }
-      vkResetFences(device, 1, &frame.res.fence);
+      if (!m_useTimelineSemaphore)
+        vkResetFences(device, 1, &frame.res.fence);
 
       // ================================================================
       // 填充 VE 每幀參數 (fence 已等待完畢, 可安全寫入)
@@ -4469,18 +4527,107 @@ namespace crust
         return UINT32_MAX;
       }
 
-      // 提交
-      VkSubmitInfo submitInfo = {};
-      submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-      submitInfo.commandBufferCount = 1;
-      submitInfo.pCommandBuffers = &frame.res.commandBuffer;
-
-      VkResult vr = vkQueueSubmit(core.getComputeQueue(), 1, &submitInfo, frame.res.fence);
-      if (vr != VK_SUCCESS)
+      // Transfer Queue 模式: 拷贝命令在独立 command buffer 上录制
+      if (m_useTransferQueue && frame.transferCommandPool != VK_NULL_HANDLE)
       {
-        GPU_LOG_ERROR("[TripleBuffer] vkQueueSubmit failed: %d", (int)vr);
-        m_deviceLost = (vr == VK_ERROR_DEVICE_LOST);
-        return UINT32_MAX;
+        result = recordTransferCommands(frameIdx);
+        if (result != GpuResult::Success)
+        {
+          GPU_LOG_WARN("[TripleBuffer] recordTransferCommands failed, copy already in compute CB");
+        }
+      }
+
+      // ================================================================
+      // 提交 Compute Queue
+      // ================================================================
+      if (m_useTimelineSemaphore && frame.timelineSemaphore != VK_NULL_HANDLE)
+      {
+        // Timeline Semaphore: Compute 完成后信号 value+1
+        // Transfer Queue (如果有) 等待 value+1, 完成后信号 value+2
+        uint64_t computeSignalValue = frame.timelineValue + 1;
+
+        VkTimelineSemaphoreSubmitInfo timelineInfo = {};
+        timelineInfo.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+        timelineInfo.signalSemaphoreValueCount = 1;
+        timelineInfo.pSignalSemaphoreValues = &computeSignalValue;
+
+        VkSubmitInfo submitInfo = {};
+        submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submitInfo.pNext = &timelineInfo;
+        submitInfo.commandBufferCount = 1;
+        submitInfo.pCommandBuffers = &frame.res.commandBuffer;
+        submitInfo.signalSemaphoreCount = 1;
+        submitInfo.pSignalSemaphores = &frame.timelineSemaphore;
+
+        VkResult vr = vkQueueSubmit(core.getComputeQueue(), 1, &submitInfo, VK_NULL_HANDLE);
+        if (vr != VK_SUCCESS)
+        {
+          GPU_LOG_ERROR("[TripleBuffer] vkQueueSubmit (timeline) failed: %d", (int)vr);
+          m_deviceLost = (vr == VK_ERROR_DEVICE_LOST);
+          return UINT32_MAX;
+        }
+
+        if (m_useTransferQueue && frame.transferCommandBuffer != VK_NULL_HANDLE &&
+            frame.transferCommandPool != VK_NULL_HANDLE)
+        {
+          // Transfer Queue: 等待 Compute 完成 (value+1), 然后执行 copy, 完成后信号 value+2
+          uint64_t transferWaitValue = computeSignalValue;
+          uint64_t transferSignalValue = computeSignalValue + 1;
+          VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+
+          VkTimelineSemaphoreSubmitInfo transferTimelineInfo = {};
+          transferTimelineInfo.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+          transferTimelineInfo.waitSemaphoreValueCount = 1;
+          transferTimelineInfo.pWaitSemaphoreValues = &transferWaitValue;
+          transferTimelineInfo.signalSemaphoreValueCount = 1;
+          transferTimelineInfo.pSignalSemaphoreValues = &transferSignalValue;
+
+          VkSubmitInfo transferSubmit = {};
+          transferSubmit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+          transferSubmit.pNext = &transferTimelineInfo;
+          transferSubmit.waitSemaphoreCount = 1;
+          transferSubmit.pWaitSemaphores = &frame.timelineSemaphore;
+          transferSubmit.pWaitDstStageMask = &waitStage;
+          transferSubmit.commandBufferCount = 1;
+          transferSubmit.pCommandBuffers = &frame.transferCommandBuffer;
+          transferSubmit.signalSemaphoreCount = 1;
+          transferSubmit.pSignalSemaphores = &frame.timelineSemaphore;
+
+          vr = vkQueueSubmit(core.getTransferQueue(), 1, &transferSubmit, VK_NULL_HANDLE);
+          if (vr != VK_SUCCESS)
+          {
+            GPU_LOG_ERROR("[TripleBuffer] Transfer queue submit failed: %d", (int)vr);
+            // Transfer 失敗: staging buffer 不會收到 copy, 標記此幀數據不可用
+            frame.timelineValue = computeSignalValue;
+            frame.transferFailed = true;
+          }
+          else
+          {
+            frame.timelineValue = transferSignalValue;
+            frame.transferSubmitted = true;
+          }
+        }
+        else
+        {
+          // 无 Transfer Queue: value+1 就是最终值 (copy 在 compute CB 尾部)
+          frame.timelineValue = computeSignalValue;
+        }
+      }
+      else
+      {
+        // Fallback: 传统 Fence 模式
+        VkSubmitInfo submitInfo = {};
+        submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submitInfo.commandBufferCount = 1;
+        submitInfo.pCommandBuffers = &frame.res.commandBuffer;
+
+        VkResult vr = vkQueueSubmit(core.getComputeQueue(), 1, &submitInfo, frame.res.fence);
+        if (vr != VK_SUCCESS)
+        {
+          GPU_LOG_ERROR("[TripleBuffer] vkQueueSubmit failed: %d", (int)vr);
+          m_deviceLost = (vr == VK_ERROR_DEVICE_LOST);
+          return UINT32_MAX;
+        }
       }
 
       frame.submitted = true;
@@ -4510,23 +4657,57 @@ namespace crust
       auto &core = VulkanCore::instance();
       VkDevice device = core.getDevice();
 
-      // 等待 GPU 完成
-      VkResult vr = vkWaitForFences(device, 1, &frame.res.fence, VK_TRUE, UINT64_MAX);
-      if (vr != VK_SUCCESS)
+      // 等待 GPU 完成 (Timeline Semaphore 或 Fence)
+      if (m_useTimelineSemaphore && frame.timelineSemaphore != VK_NULL_HANDLE)
       {
-        GPU_LOG_ERROR("[TripleBuffer] waitAndReadback fence failed: %d", (int)vr);
-        m_deviceLost = (vr == VK_ERROR_DEVICE_LOST);
-        return GpuResult::ErrorDeviceLost;
+        GpuResult wr = core.waitSemaphoreValue(frame.timelineSemaphore, frame.timelineValue);
+        if (wr != GpuResult::Success)
+        {
+          GPU_LOG_ERROR("[TripleBuffer] waitAndReadback timeline wait failed");
+          m_deviceLost = true;
+          return GpuResult::ErrorDeviceLost;
+        }
+      }
+      else
+      {
+        VkResult vr = vkWaitForFences(device, 1, &frame.res.fence, VK_TRUE, UINT64_MAX);
+        if (vr != VK_SUCCESS)
+        {
+          GPU_LOG_ERROR("[TripleBuffer] waitAndReadback fence failed: %d", (int)vr);
+          m_deviceLost = (vr == VK_ERROR_DEVICE_LOST);
+          return GpuResult::ErrorDeviceLost;
+        }
       }
 
-      // 從 Staging Buffer 讀回 Block 數據
+      // Transfer Queue 提交失敗: staging buffer 沒有收到 copy, 數據不可用
+      if (frame.transferFailed)
+      {
+        GPU_LOG_WARN("[TripleBuffer] Frame %u readback skipped (transfer submit failed)", frameIndex);
+        frame.submitted = false;
+        frame.transferFailed = false;
+        return GpuResult::ErrorCommandBufferFailed;
+      }
+
+      // 從 Staging Buffer 讀回 Block 數據 (持久映射優先)
       if (outputBuffer && frame.blockStagingBuffer.isValid())
       {
         VmaAllocator allocator = core.getVmaAllocator();
-        void *mappedBlocks = nullptr;
-        vmaMapMemory(allocator, frame.blockStagingBuffer.allocation, &mappedBlocks);
+        const uint16_t *gpuBlocks = nullptr;
+        bool needsUnmap = false;
 
-        const uint16_t *gpuBlocks = static_cast<const uint16_t *>(mappedBlocks);
+        if (frame.blockStagingBuffer.isMapped())
+        {
+          vmaInvalidateAllocation(allocator, frame.blockStagingBuffer.allocation, 0, VK_WHOLE_SIZE);
+          gpuBlocks = static_cast<const uint16_t *>(frame.blockStagingBuffer.mappedPtr);
+        }
+        else
+        {
+          void *mappedBlocks = nullptr;
+          vmaMapMemory(allocator, frame.blockStagingBuffer.allocation, &mappedBlocks);
+          gpuBlocks = static_cast<const uint16_t *>(mappedBlocks);
+          needsUnmap = true;
+        }
+
         uint8_t *outData = static_cast<uint8_t *>(outputBuffer) + outputOffset;
 
         constexpr size_t SECTION_DATA_SIZE = 12416;
@@ -4547,7 +4728,8 @@ namespace crust
             outputSectionIdx++;
           }
         }
-        vmaUnmapMemory(allocator, frame.blockStagingBuffer.allocation);
+        if (needsUnmap)
+          vmaUnmapMemory(allocator, frame.blockStagingBuffer.allocation);
         GPU_LOG_DEBUG("[TripleBuffer] Frame %u readback: %u sections", frameIndex, outputSectionIdx);
       }
 
@@ -4559,14 +4741,28 @@ namespace crust
 
     // ========================================================================
     // mapBlockStagingBuffer / unmapBlockStagingBuffer: 直接映射讀回
+    // 持久映射 staging buffer 优先, 回退到 vmaMapMemory
     // ========================================================================
     const uint16_t *SectionGpuExecutor::mapBlockStagingBuffer(uint32_t frameIndex)
     {
       if (frameIndex >= m_frameCount)
         return nullptr;
       auto &frame = m_frames[frameIndex];
+
+      // 從 staging buffer 讀取
       if (!frame.blockStagingBuffer.isValid())
         return nullptr;
+
+      // 持久映射: 直接使用预映射指针
+      if (frame.blockStagingBuffer.isMapped())
+      {
+        // 对于 non-coherent 内存, invalidate 确保 CPU 看到 GPU 写入
+        vmaInvalidateAllocation(VulkanCore::instance().getVmaAllocator(),
+                                frame.blockStagingBuffer.allocation, 0, VK_WHOLE_SIZE);
+        return static_cast<const uint16_t *>(frame.blockStagingBuffer.mappedPtr);
+      }
+
+      // 回退: 传统 map
       void *mapped = nullptr;
       vmaMapMemory(VulkanCore::instance().getVmaAllocator(),
                    frame.blockStagingBuffer.allocation, &mapped);
@@ -4578,8 +4774,15 @@ namespace crust
       if (frameIndex >= m_frameCount)
         return;
       auto &frame = m_frames[frameIndex];
+
       if (!frame.blockStagingBuffer.isValid())
         return;
+
+      // 持久映射: 不需要 unmap
+      if (frame.blockStagingBuffer.isMapped())
+        return;
+
+      // 回退: 传统 unmap
       vmaUnmapMemory(VulkanCore::instance().getVmaAllocator(),
                      frame.blockStagingBuffer.allocation);
     }
@@ -4595,16 +4798,32 @@ namespace crust
         return GpuResult::ErrorInvalidParameter;
 
       auto &frame = m_frames[frameIndex];
-      if (!frame.biomeStagingBuffer.isValid() || sectionCount == 0)
+      if (sectionCount == 0)
         return GpuResult::Success;
 
       auto &core = VulkanCore::instance();
       VmaAllocator allocator = core.getVmaAllocator();
 
-      // 從 Staging Buffer 讀回原始 Biome ID
-      void *mappedBiome = nullptr;
-      vmaMapMemory(allocator, frame.biomeStagingBuffer.allocation, &mappedBiome);
-      const uint32_t *rawBiomes = static_cast<const uint32_t *>(mappedBiome);
+      // 從 biomeStagingBuffer 讀取
+      const GpuBuffer &srcBuffer = frame.biomeStagingBuffer;
+      if (!srcBuffer.isValid())
+        return GpuResult::Success;
+
+      // 從源 Buffer 讀回原始 Biome ID (持久映射优先)
+      const uint32_t *rawBiomes = nullptr;
+      bool needsUnmap = false;
+      if (srcBuffer.isMapped())
+      {
+        vmaInvalidateAllocation(allocator, srcBuffer.allocation, 0, VK_WHOLE_SIZE);
+        rawBiomes = static_cast<const uint32_t *>(srcBuffer.mappedPtr);
+      }
+      else
+      {
+        void *mappedBiome = nullptr;
+        vmaMapMemory(allocator, srcBuffer.allocation, &mappedBiome);
+        rawBiomes = static_cast<const uint32_t *>(mappedBiome);
+        needsUnmap = true;
+      }
 
       // 轉換為 palette 格式 (與 readbackBiomeResults 相同邏輯)
       for (size_t s = 0; s < sectionCount; s++)
@@ -4638,7 +4857,8 @@ namespace crust
         outPaletteSizes[s] = paletteSize;
       }
 
-      vmaUnmapMemory(allocator, frame.biomeStagingBuffer.allocation);
+      if (needsUnmap)
+        vmaUnmapMemory(allocator, srcBuffer.allocation);
       return GpuResult::Success;
     }
 
@@ -4790,17 +5010,37 @@ namespace crust
       }
       if (frame.needsCrossFrameVESync)
       {
-        // 跨幀 VE 同步: 確保先前提交到同一 Queue 的 VE 寫入可見
-        // Pipeline barrier srcStage=COMPUTE 會等待同一 Queue 上所有先前的 Compute 工作
-        VkMemoryBarrier crossFrameBarrier = {};
-        crossFrameBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-        crossFrameBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        crossFrameBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(m_res->commandBuffer,
-                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             0, 1, &crossFrameBarrier, 0, nullptr, 0, nullptr);
-        GPU_LOG_DEBUG("[TripleBuffer] Cross-frame VE memory barrier inserted");
+        // 跨幀 VE 同步: 確保先前提交到同一 Queue 的 VE Region Pool 寫入可見
+        // 使用 Buffer Barrier 精確定位 Region Pool SSBO，避免全管線等待
+        if (m_regionCache2dPool && m_regionCache2dPool->isInitialized())
+        {
+          VkBufferMemoryBarrier regionPoolBarrier = {};
+          regionPoolBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+          regionPoolBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+          regionPoolBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+          regionPoolBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+          regionPoolBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+          regionPoolBarrier.buffer = m_regionCache2dPool->getBuffer();
+          regionPoolBarrier.offset = 0;
+          regionPoolBarrier.size = static_cast<VkDeviceSize>(m_regionCache2dPool->getBufferSize());
+          vkCmdPipelineBarrier(m_res->commandBuffer,
+                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                               0, 0, nullptr, 1, &regionPoolBarrier, 0, nullptr);
+        }
+        else
+        {
+          // Fallback: 全局 memory barrier
+          VkMemoryBarrier crossFrameBarrier = {};
+          crossFrameBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+          crossFrameBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+          crossFrameBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+          vkCmdPipelineBarrier(m_res->commandBuffer,
+                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                               0, 1, &crossFrameBarrier, 0, nullptr, 0, nullptr);
+        }
+        GPU_LOG_DEBUG("[TripleBuffer] Cross-frame VE barrier inserted (region pool targeted)");
       }
 #endif
 
@@ -4900,7 +5140,9 @@ namespace crust
       }
 
       // --- vkCmdCopyBuffer: Block Output → Staging ---
-      if (m_enableBlockGeneration && m_res->blockOutputSSBO.isValid() && frame.blockStagingBuffer.isValid())
+      // Transfer Queue 模式下跳过 (copy 在独立 transfer CB 中执行)
+      if (!m_useTransferQueue &&
+          m_enableBlockGeneration && m_res->blockOutputSSBO.isValid() && frame.blockStagingBuffer.isValid())
       {
         VkBufferMemoryBarrier copyBarrier = {};
         copyBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
@@ -4925,7 +5167,8 @@ namespace crust
       }
 
       // --- vkCmdCopyBuffer: Biome Output → Staging ---
-      if (m_biomeGpuExecutor && m_biomeGpuExecutor->isInitialized() &&
+      if (!m_useTransferQueue &&
+          m_biomeGpuExecutor && m_biomeGpuExecutor->isInitialized() &&
           m_biomeGpuExecutor->m_biomeOutputSSBO.isValid() && frame.biomeStagingBuffer.isValid())
       {
         VkBufferMemoryBarrier biomeBarrier = {};
@@ -4948,6 +5191,48 @@ namespace crust
         vkCmdCopyBuffer(m_res->commandBuffer,
                         m_biomeGpuExecutor->m_biomeOutputSSBO.buffer, frame.biomeStagingBuffer.buffer,
                         1, &biomeRegion);
+      }
+
+      // Transfer Queue 模式: 插入 queue ownership release barrier
+      if (m_useTransferQueue)
+      {
+        uint32_t computeFamily = core.getQueueFamilyIndices().computeFamily.value();
+        uint32_t transferFamily = core.getQueueFamilyIndices().transferFamily.value();
+
+        std::vector<VkBufferMemoryBarrier> releaseBarriers;
+        if (m_enableBlockGeneration && m_res->blockOutputSSBO.isValid())
+        {
+          VkBufferMemoryBarrier b = {};
+          b.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+          b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+          b.dstAccessMask = 0;
+          b.srcQueueFamilyIndex = computeFamily;
+          b.dstQueueFamilyIndex = transferFamily;
+          b.buffer = m_res->blockOutputSSBO.buffer;
+          b.offset = 0;
+          b.size = VK_WHOLE_SIZE;
+          releaseBarriers.push_back(b);
+        }
+        if (m_biomeGpuExecutor && m_biomeGpuExecutor->isInitialized() &&
+            m_biomeGpuExecutor->m_biomeOutputSSBO.isValid())
+        {
+          VkBufferMemoryBarrier b = {};
+          b.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+          b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+          b.dstAccessMask = 0;
+          b.srcQueueFamilyIndex = computeFamily;
+          b.dstQueueFamilyIndex = transferFamily;
+          b.buffer = m_biomeGpuExecutor->m_biomeOutputSSBO.buffer;
+          b.offset = 0;
+          b.size = VK_WHOLE_SIZE;
+          releaseBarriers.push_back(b);
+        }
+        if (!releaseBarriers.empty())
+        {
+          vkCmdPipelineBarrier(m_res->commandBuffer,
+                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                               0, 0, nullptr, (uint32_t)releaseBarriers.size(), releaseBarriers.data(), 0, nullptr);
+        }
       }
 
       vkEndCommandBuffer(m_res->commandBuffer);
@@ -4979,6 +5264,91 @@ namespace crust
         aq->m_descriptorSet = saved_aq_descriptorSet;
       }
 
+      return GpuResult::Success;
+    }
+
+    // ========================================================================
+    // recordTransferCommands: Transfer Queue 異步拷貝 (P1 優化)
+    // ========================================================================
+    GpuResult SectionGpuExecutor::recordTransferCommands(uint32_t frameIndex)
+    {
+      if (frameIndex >= m_frameCount)
+        return GpuResult::ErrorInvalidParameter;
+
+      auto &frame = m_frames[frameIndex];
+      auto &core = VulkanCore::instance();
+
+      if (frame.transferCommandBuffer == VK_NULL_HANDLE)
+        return GpuResult::ErrorCommandBufferFailed;
+
+      uint32_t computeFamily = core.getQueueFamilyIndices().computeFamily.value();
+      uint32_t transferFamily = core.getQueueFamilyIndices().transferFamily.value();
+
+      vkResetCommandBuffer(frame.transferCommandBuffer, 0);
+
+      VkCommandBufferBeginInfo beginInfo = {};
+      beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+      beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+      VkResult vr = vkBeginCommandBuffer(frame.transferCommandBuffer, &beginInfo);
+      if (vr != VK_SUCCESS)
+        return GpuResult::ErrorCommandBufferFailed;
+
+      // Queue ownership acquire barriers (Transfer Queue 接收 Compute Queue 释放的 buffer)
+      std::vector<VkBufferMemoryBarrier> acquireBarriers;
+      if (m_enableBlockGeneration && frame.res.blockOutputSSBO.isValid())
+      {
+        VkBufferMemoryBarrier b = {};
+        b.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        b.srcAccessMask = 0;
+        b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        b.srcQueueFamilyIndex = computeFamily;
+        b.dstQueueFamilyIndex = transferFamily;
+        b.buffer = frame.res.blockOutputSSBO.buffer;
+        b.offset = 0;
+        b.size = VK_WHOLE_SIZE;
+        acquireBarriers.push_back(b);
+      }
+      if (m_biomeGpuExecutor && m_biomeGpuExecutor->isInitialized() && frame.biomeOutputSSBO.isValid())
+      {
+        VkBufferMemoryBarrier b = {};
+        b.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        b.srcAccessMask = 0;
+        b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        b.srcQueueFamilyIndex = computeFamily;
+        b.dstQueueFamilyIndex = transferFamily;
+        b.buffer = frame.biomeOutputSSBO.buffer;
+        b.offset = 0;
+        b.size = VK_WHOLE_SIZE;
+        acquireBarriers.push_back(b);
+      }
+      if (!acquireBarriers.empty())
+      {
+        vkCmdPipelineBarrier(frame.transferCommandBuffer,
+                             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 0, nullptr, (uint32_t)acquireBarriers.size(), acquireBarriers.data(), 0, nullptr);
+      }
+
+      // Block Output → Staging
+      if (m_enableBlockGeneration && frame.res.blockOutputSSBO.isValid() && frame.blockStagingBuffer.isValid())
+      {
+        VkBufferCopy region = {};
+        region.size = frame.res.blockOutputSSBO.size;
+        vkCmdCopyBuffer(frame.transferCommandBuffer,
+                        frame.res.blockOutputSSBO.buffer, frame.blockStagingBuffer.buffer,
+                        1, &region);
+      }
+
+      // Biome Output → Staging
+      if (frame.biomeOutputSSBO.isValid() && frame.biomeStagingBuffer.isValid())
+      {
+        VkBufferCopy region = {};
+        region.size = frame.biomeOutputSSBO.size;
+        vkCmdCopyBuffer(frame.transferCommandBuffer,
+                        frame.biomeOutputSSBO.buffer, frame.biomeStagingBuffer.buffer,
+                        1, &region);
+      }
+
+      vkEndCommandBuffer(frame.transferCommandBuffer);
       return GpuResult::Success;
     }
 
@@ -5024,6 +5394,22 @@ namespace crust
         {
           vkDestroyCommandPool(device, f.commandPool, nullptr);
           f.commandPool = VK_NULL_HANDLE;
+        }
+
+        // Transfer Queue 資源清理 (P1)
+        if (f.transferCommandPool != VK_NULL_HANDLE)
+        {
+          vkDestroyCommandPool(device, f.transferCommandPool, nullptr);
+          f.transferCommandPool = VK_NULL_HANDLE;
+          f.transferCommandBuffer = VK_NULL_HANDLE;
+        }
+
+        // Timeline Semaphore 清理 (P1)
+        if (f.timelineSemaphore != VK_NULL_HANDLE)
+        {
+          core.destroySemaphore(f.timelineSemaphore);
+          f.timelineSemaphore = VK_NULL_HANDLE;
+          f.timelineValue = 0;
         }
 
         // Destroy all per-frame buffers

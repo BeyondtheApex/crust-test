@@ -184,6 +184,7 @@ namespace crust
     void GpuPipelineExecutor::readbackThreadFunc()
     {
       LOG_INFO(LOG_CAT, "ReadbackThread started");
+      fprintf(stderr, "[GpuPipeline] ReadbackThread started\n");
 
       // 使用 queue 的 pop 返回值作為退出條件，確保 shutdown 時排空所有在途幀
       while (true)
@@ -200,8 +201,11 @@ namespace crust
         if (item.frameIdx != UINT32_MAX)
         {
           // Step 0: 等待 GPU 完成此幀 (fence wait)
+          fprintf(stderr, "[GpuPipeline] ReadbackThread: waiting fence F%u\n", item.frameIdx);
           gpu::GpuResult fenceResult = sectionExec->waitAndReadback(
               item.frameIdx, nullptr, 0);
+          fprintf(stderr, "[GpuPipeline] ReadbackThread: fence F%u done (result=%d)\n",
+                  item.frameIdx, (int)fenceResult);
           if (fenceResult != gpu::GpuResult::Success)
           {
             LOG_ERROR(LOG_CAT, "ReadbackThread: waitAndReadback failed W%d F%u",
@@ -322,6 +326,7 @@ namespace crust
     void GpuPipelineExecutor::gpuThreadFunc()
     {
       LOG_INFO(LOG_CAT, "GpuThread started");
+      fprintf(stderr, "[GpuPipeline] GpuThread started\n");
 
       auto regionKey = [](int32_t rx, int32_t rz) -> int64_t
       {
@@ -576,7 +581,10 @@ namespace crust
           waitFrameRelease(job->worldId, wState.currentFrameIdx);
 
           // 提交到 GPU (底层需要支持 columns 为 nullptr 的纯 VE 提交)
+          fprintf(stderr, "[GpuPipeline] submitBatchAsync: frame=%u, cols=%zu, VE=%u\n",
+                  wState.currentFrameIdx, columnCount, veData.regionCount);
           uint32_t fi = sectionExec->submitBatchAsync(columns, columnCount, &veData);
+          fprintf(stderr, "[GpuPipeline] submitBatchAsync returned: fi=%u\n", fi);
           if (fi == UINT32_MAX)
           {
             LOG_ERROR(LOG_CAT, "GpuThread: submitBatchAsync failed W%d", job->worldId);
@@ -610,6 +618,7 @@ namespace crust
       } // end while
 
       LOG_INFO(LOG_CAT, "GpuThread stopped");
+      fprintf(stderr, "[GpuPipeline] GpuThread stopped\n");
     }
 
     // ============================================================================
@@ -619,6 +628,7 @@ namespace crust
     void GpuPipelineExecutor::prepThreadFunc()
     {
       LOG_INFO(LOG_CAT, "PrepThread started");
+      fprintf(stderr, "[GpuPipeline] PrepThread started\n");
 
       while (running_.load(std::memory_order_acquire))
       {

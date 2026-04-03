@@ -15,6 +15,7 @@
 
 #include "scheduler/IService.h"
 #include "scheduler/ThreadStats.h"
+#include "gpu/SectionBatchSSBO.h"
 
 #include <atomic>
 #include <cstdint>
@@ -244,7 +245,7 @@ namespace crust
     public:
       /// @param maxBatchSize 每個世界每次 tick 最大處理請求數 (chunk columns)
       /// @param usePipeline true = 使用三線程流水線, false = 原始串行模式
-      explicit GpuGenerationService(uint32_t maxBatchSize = 64, bool usePipeline = false);
+      explicit GpuGenerationService(uint32_t maxBatchSize = gpu::SectionBatchLimits::MAX_COLUMNS_PER_BATCH, bool usePipeline = false);
       ~GpuGenerationService() override;
 
       // ====== 世界管理 (在服務啟動前/後皆可呼叫) ======

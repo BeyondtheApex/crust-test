@@ -100,8 +100,8 @@ namespace crust
       /// 海平面高度 - 必須設置
       int32_t seaLevel;
 
-      /// 最大批处理 Column (Chunk) 数量
-      int32_t maxBatchSize = 64;
+      /// 最大批处理 Column (Chunk) 数量 (≤ SectionBatchLimits::MAX_COLUMNS_PER_BATCH)
+      int32_t maxBatchSize = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
 
       /// 密度采样 Cell 宽度 (1, 2, 4) - 必須設置
       int32_t densityCellWidth;
@@ -367,6 +367,16 @@ namespace crust
       VkEvent veCompleteEvent = VK_NULL_HANDLE;           ///< VE → Section 同步 Event
       size_t veRegionCount = 0;                           ///< 本幀 VE dispatch 的 Region 數量
       bool needsCrossFrameVESync = false;                 ///< 需要跨幀 VE 數據的記憶體屏障
+
+      // ====== Transfer Queue 異步拷貝 (P1 優化) ======
+      VkCommandPool transferCommandPool = VK_NULL_HANDLE;   ///< Transfer Queue 命令池
+      VkCommandBuffer transferCommandBuffer = VK_NULL_HANDLE; ///< Transfer Queue 命令緩衝
+      bool transferSubmitted = false;                        ///< Transfer 命令是否已提交
+      bool transferFailed = false;                           ///< Transfer 提交失敗 (staging 數據不可用)
+
+      // ====== Timeline Semaphore (P1 優化) ======
+      VkSemaphore timelineSemaphore = VK_NULL_HANDLE;  ///< 替代 Fence 的 Timeline Semaphore
+      uint64_t timelineValue = 0;                       ///< 當前期望的信號值
     };
 
     /**
@@ -1104,6 +1114,12 @@ namespace crust
       /// 多幀模式是否已初始化
       bool m_multiFrameInitialized = false;
 
+      /// Transfer Queue 優化是否啟用 (P1)
+      bool m_useTransferQueue = false;
+
+      /// Timeline Semaphore 優化是否啟用 (P1)
+      bool m_useTimelineSemaphore = false;
+
       /// 銷毀所有幀資源
       void destroyFrameContexts();
 
@@ -1114,6 +1130,9 @@ namespace crust
       GpuResult recordFrameCommands(uint32_t frameIndex,
                                     const ChunkColumnTaskGroup *columns,
                                     size_t columnCount);
+
+      /// 錄制 Transfer Queue 拷貝命令 (P1 優化, 與 compute 分離)
+      GpuResult recordTransferCommands(uint32_t frameIndex);
 #endif
     };
 

@@ -50,6 +50,13 @@ struct DeviceCapabilities {
     bool supportsDescriptorIndexing;    // 描述符索引支持
     bool supportsPushDescriptors;       // Push Descriptor 支持
     
+    // DMA / 传输优化能力
+    bool hasDedicatedTransferQueue;     // 是否有专用 Transfer Queue
+    bool supportsReBAR;                 // 是否支持 Resizable BAR (DEVICE_LOCAL + HOST_VISIBLE 大块内存)
+    VkDeviceSize rebarBudget;           // ReBAR 可用预算 (字节), 0 表示不支持
+
+    bool isUMA;                      // 是否统一内存架构 (如集显/Apple M 系列)
+    
     // Subgroup 信息 (用于优化)
     uint32_t subgroupSize;              // Subgroup 大小 (32 for NVIDIA, 64 for AMD)
     VkSubgroupFeatureFlags subgroupFeatures; // Subgroup 特性
@@ -145,6 +152,17 @@ public:
      * @brief 获取 Compute 队列
      */
     VkQueue getComputeQueue() const { return m_computeQueue; }
+    
+    /**
+     * @brief 获取 Transfer 队列 (可选, 用于异步 DMA 拷贝)
+     * @return Transfer Queue, 不支持时返回 VK_NULL_HANDLE
+     */
+    VkQueue getTransferQueue() const { return m_transferQueue; }
+    
+    /**
+     * @brief 是否有专用 Transfer Queue
+     */
+    bool hasTransferQueue() const { return m_transferQueue != VK_NULL_HANDLE; }
     
     /**
      * @brief 获取队列家族索引

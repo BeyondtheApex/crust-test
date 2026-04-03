@@ -315,8 +315,8 @@ namespace crust
 
     namespace SectionBatchLimits
     {
-      /// 单批次最大 Column (Chunk) 数量
-      constexpr uint32_t MAX_COLUMNS_PER_BATCH = 64;
+      /// 单批次最大 Column (Chunk) 数量 — 所有 batch size 的唯一源头
+      constexpr uint32_t MAX_COLUMNS_PER_BATCH = 256;
 
       /// 单批次最大 Section 数量 (= MAX_COLUMNS_PER_BATCH × 24 sections/column)
       constexpr uint32_t MAX_SECTIONS_PER_BATCH = MAX_COLUMNS_PER_BATCH * 24;

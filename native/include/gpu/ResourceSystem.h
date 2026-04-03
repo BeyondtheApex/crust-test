@@ -47,6 +47,7 @@ namespace crust
       DeviceLocal = 1 << 8, // 设备本地（高性能）
       HostVisible = 1 << 9, // CPU 可见（可映射）
       HostCached = 1 << 10, // CPU 缓存（回读优化）
+      PersistentMapped = 1 << 11, // 创建时持久映射 (省去每帧 map/unmap)
     };
 
     inline BufferUsage operator|(BufferUsage a, BufferUsage b)
@@ -268,6 +269,21 @@ namespace crust
       {
         return createBuffer(size,
                             BufferUsage::StorageBuffer | BufferUsage::TransferSrc | BufferUsage::TransferDst | BufferUsage::HostVisible | BufferUsage::HostCached,
+                            outBuffer);
+      }
+
+      /**
+       * @brief 创建持久映射的可读回 Storage Buffer
+       * 
+       * 与 createReadbackBuffer 相同，但创建时即映射内存。
+       * 省去每帧 vmaMapMemory/vmaUnmapMemory 调用。
+       * 通过 GpuBuffer::mappedPtr 直接访问。
+       */
+      GpuResult createReadbackBufferPersistent(VkDeviceSize size, GpuBuffer *outBuffer)
+      {
+        return createBuffer(size,
+                            BufferUsage::StorageBuffer | BufferUsage::TransferSrc | BufferUsage::TransferDst |
+                                BufferUsage::HostVisible | BufferUsage::HostCached | BufferUsage::PersistentMapped,
                             outBuffer);
       }
 

@@ -137,13 +137,14 @@ namespace crust
 
       /// 每次 executeSections() 調用的最大 chunk 數量
       /// 用於計算 regionPoolCapacity 的下限
-      uint32_t maxChunksPerCall = 64;
+      uint32_t maxChunksPerCall = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
 
       /// VE 批處理大小 (每批處理的 Region 數量)
       uint32_t veBatchSize = 16;
 
       /// 每批次最大 Chunk (Column) 數量 (以 chunk 為單位計數)
-      uint32_t chunkBatchSize = 64;
+      /// 所有 batch size 統一從 SectionBatchLimits::MAX_COLUMNS_PER_BATCH 派生
+      uint32_t chunkBatchSize = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
 
       // ========================================================================
       // 派生值計算

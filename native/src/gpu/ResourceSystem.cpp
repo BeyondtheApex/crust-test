@@ -356,7 +356,14 @@ namespace crust
       // VMA 分配选项
       VmaAllocationCreateInfo allocInfo{};
 
-      if (hasFlag(usage, BufferUsage::DeviceLocal))
+      if (hasFlag(usage, BufferUsage::DeviceLocal) && hasFlag(usage, BufferUsage::HostVisible))
+      {
+        // ReBAR / 统一内存: DEVICE_LOCAL + HOST_VISIBLE
+        allocInfo.usage = VMA_MEMORY_USAGE_UNKNOWN;
+        allocInfo.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+        allocInfo.preferredFlags = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+      }
+      else if (hasFlag(usage, BufferUsage::DeviceLocal))
       {
         allocInfo.usage = VMA_MEMORY_USAGE_GPU_ONLY;
       }
@@ -373,13 +380,20 @@ namespace crust
         allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
       }
 
+      // 持久映射: 创建时即映射, 省去每帧 map/unmap 调用
+      if (hasFlag(usage, BufferUsage::PersistentMapped))
+      {
+        allocInfo.flags |= VMA_ALLOCATION_CREATE_MAPPED_BIT;
+      }
+
+      VmaAllocationInfo vmaAllocInfo{};
       VkResult result = vmaCreateBuffer(
           core.getVmaAllocator(),
           &bufferInfo,
           &allocInfo,
           &outBuffer->buffer,
           &outBuffer->allocation,
-          nullptr);
+          &vmaAllocInfo);
 
       if (result != VK_SUCCESS)
       {
@@ -389,7 +403,7 @@ namespace crust
 
       outBuffer->size = size;
       outBuffer->usage = usage;
-      outBuffer->mappedPtr = nullptr;
+      outBuffer->mappedPtr = vmaAllocInfo.pMappedData; // 持久映射时非 null
 
       return GpuResult::Success;
     }

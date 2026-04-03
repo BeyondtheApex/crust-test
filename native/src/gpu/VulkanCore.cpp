@@ -729,6 +729,39 @@ namespace crust
 
       m_capabilities.subgroupSize = subgroupProps.subgroupSize;
       m_capabilities.subgroupFeatures = subgroupProps.supportedOperations;
+
+      // Transfer Queue 检测
+      m_capabilities.hasDedicatedTransferQueue = m_queueFamilyIndices.transferFamily.has_value();
+
+      // ReBAR 检测: 查找同时具有 DEVICE_LOCAL + HOST_VISIBLE 的大块内存堆
+      // 这在支持 Resizable BAR 的系统上可用 (如 NVIDIA RTX 30+/40+, AMD RX 6000+)
+      // 以及集显/统一内存架构 (如 Apple M 系列, 移动端) 上天然支持
+      m_capabilities.supportsReBAR = false;
+      m_capabilities.isUMA = (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU || 
+                              properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU); // Mac 通常识别为集成
+
+      for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i) {
+          VkMemoryPropertyFlags flags = memProps.memoryTypes[i].propertyFlags;
+          if ((flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) && 
+              (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
+              
+              uint32_t heapIdx = memProps.memoryTypes[i].heapIndex;
+              VkDeviceSize heapSize = memProps.memoryHeaps[heapIdx].size;
+
+              // 对独显：只要能直接访问的显存 > 256MB，就是 ReBAR
+              // 对 Mac/集显：天然支持全量访问
+              if (heapSize > 256ULL * 1024 * 1024 || m_capabilities.isUMA) {
+                  m_capabilities.supportsReBAR = true;
+                  m_capabilities.rebarBudget = std::max(m_capabilities.rebarBudget, heapSize);
+              }
+          }
+      }
+
+      GPU_LOG_INFO("[VulkanCore] Transfer Queue: %s",
+                   m_capabilities.hasDedicatedTransferQueue ? "专用" : "无 (复用 Compute)");
+      GPU_LOG_INFO("[VulkanCore] ReBAR: %s (budget: %.0f MB)",
+                   m_capabilities.supportsReBAR ? "支持" : "不支持",
+                   m_capabilities.rebarBudget / (1024.0 * 1024.0));
     }
 
     // ============================================================================

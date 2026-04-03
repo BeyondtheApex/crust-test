@@ -32,6 +32,13 @@ build-*
 .devenv*
 .devenv/
 
+
+biome_shader_phase15.glsl
+density_shader.glsl
+phase1_interp_shader.glsl
+phase3_block_gen_shader.glsl
+ve_classify_shader.glsl
+
 # macOS
 .DS_Store
 

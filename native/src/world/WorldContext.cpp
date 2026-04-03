@@ -423,9 +423,9 @@ namespace crust
       config.noiseSizeVertical = 2;
       config.biomeSampleStep = 4;
       config.maxChunksPerCall = 32;                          // GpuGenerationService 預設 maxBatchSize
-      config.regionPoolCapacity = config.chunkBatchSize * 6; // 最壞情況: 每 chunk 依賴 6 個 region
       config.veBatchSize = 16;
-      config.chunkBatchSize = 64;
+      // chunkBatchSize 使用默认值 (= SectionBatchLimits::MAX_COLUMNS_PER_BATCH)
+      config.regionPoolCapacity = config.chunkBatchSize * 6; // 最壞情況: 每 chunk 依賴 6 個 region
 
       // 种子配置 (从成员变量读取，通过 FFI 设置)
       config.worldSeed = worldSeed_;

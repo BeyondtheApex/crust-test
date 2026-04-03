@@ -1947,7 +1947,6 @@ namespace crust
         config.worldHeight = 384;
         config.seaLevel = 63;
         config.lavaLevel = -54; // Minecraft Overworld 默認岩漿層
-        config.maxBatchSize = 64;
         config.densityCellWidth = 4;
         config.densityCellHeight = 8;
         config.noiseSizeHorizontal = 1; // cellWidth = 4
@@ -2038,7 +2037,6 @@ namespace crust
         config.worldHeight = 384;
         config.seaLevel = 63;
         config.lavaLevel = -54; // Minecraft Overworld 默認岩漿層
-        config.maxBatchSize = 64;
         config.densityCellWidth = 4;
         config.densityCellHeight = 8;
         config.biomeSampleStep = 4;
@@ -2487,7 +2485,6 @@ namespace crust
         config.worldHeight = 384;
         config.seaLevel = 63;
         config.lavaLevel = -54; // Minecraft Overworld 默認岩漿層
-        config.maxBatchSize = 64;
         config.densityCellWidth = 4;
         config.densityCellHeight = 8;
         config.noiseSizeHorizontal = 1;
