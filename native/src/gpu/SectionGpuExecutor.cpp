@@ -210,6 +210,30 @@ namespace crust
 
       resources.destroyBuffer(m_res->densityOutputSSBO);
 
+      // 释放 Beardifier 变体资源
+      if (m_phase2BeardifierShaderModule != VK_NULL_HANDLE)
+      {
+        vkDestroyShaderModule(device, m_phase2BeardifierShaderModule, nullptr);
+        m_phase2BeardifierShaderModule = VK_NULL_HANDLE;
+      }
+      if (m_phase2BeardifierPipeline != VK_NULL_HANDLE)
+      {
+        vkDestroyPipeline(device, m_phase2BeardifierPipeline, nullptr);
+        m_phase2BeardifierPipeline = VK_NULL_HANDLE;
+      }
+      if (m_beardifierSetLayout != VK_NULL_HANDLE)
+      {
+        vkDestroyDescriptorSetLayout(device, m_beardifierSetLayout, nullptr);
+        m_beardifierSetLayout = VK_NULL_HANDLE;
+      }
+      if (m_phase2BeardifierPipelineLayout != VK_NULL_HANDLE)
+      {
+        vkDestroyPipelineLayout(device, m_phase2BeardifierPipelineLayout, nullptr);
+        m_phase2BeardifierPipelineLayout = VK_NULL_HANDLE;
+      }
+      resources.destroyBuffer(m_res->beardifierSSBO);
+      m_hasBeardifier = false;
+
       // 释放 3D 缓存资源 (Interpolated / CacheAllInCell)
       if (m_phase1InterpShaderModule != VK_NULL_HANDLE)
       {
@@ -1902,6 +1926,102 @@ namespace crust
         GPU_LOG_INFO("[SectionGpuExecutor] Phase 2 Pipeline created (bindings: {})", phase2Bindings.size());
 
         // ====================================================================
+        // Beardifier 变体 (Phase 2 + Set 2 结构数据)
+        // ====================================================================
+        m_hasBeardifier = compileResult.hasBeardifier;
+
+        if (m_hasBeardifier && !compileResult.phase2BeardifierCode.empty())
+        {
+          // 编译 Beardifier variant shader
+          ShaderCompiler beardShaderCompiler;
+          auto beardSpirv = beardShaderCompiler.compile(compileResult.phase2BeardifierCode, ShaderType::Compute);
+          if (!beardSpirv.success)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Beardifier shader compilation failed: {}",
+                          beardSpirv.errorMessage.c_str());
+            return GpuResult::ErrorShaderCompileFailed;
+          }
+
+          VkShaderModuleCreateInfo beardModuleInfo = {};
+          beardModuleInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+          beardModuleInfo.codeSize = beardSpirv.spirvCode.size() * sizeof(uint32_t);
+          beardModuleInfo.pCode = beardSpirv.spirvCode.data();
+
+          if (vkCreateShaderModule(device, &beardModuleInfo, nullptr, &m_phase2BeardifierShaderModule) != VK_SUCCESS)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Beardifier shader module");
+            return GpuResult::ErrorShaderCompileFailed;
+          }
+
+          // Set 2 Layout: binding 0 = Beardifier SSBO
+          VkDescriptorSetLayoutBinding beardBinding = {};
+          beardBinding.binding = 0;
+          beardBinding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+          beardBinding.descriptorCount = 1;
+          beardBinding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+          VkDescriptorSetLayoutCreateInfo beardLayoutInfo = {};
+          beardLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+          beardLayoutInfo.bindingCount = 1;
+          beardLayoutInfo.pBindings = &beardBinding;
+
+          if (vkCreateDescriptorSetLayout(device, &beardLayoutInfo, nullptr, &m_beardifierSetLayout) != VK_SUCCESS)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Beardifier set layout");
+            return GpuResult::ErrorPipelineCreateFailed;
+          }
+
+          // Beardifier Pipeline Layout: Set 0 (phase2) + Set 1 (noise) + Set 2 (beardifier)
+          VkDescriptorSetLayout beardPipelineLayouts[] = {m_phase2SetLayout, m_set1Layout, m_beardifierSetLayout};
+
+          VkPipelineLayoutCreateInfo beardPLInfo = {};
+          beardPLInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+          beardPLInfo.setLayoutCount = 3;
+          beardPLInfo.pSetLayouts = beardPipelineLayouts;
+
+          if (vkCreatePipelineLayout(device, &beardPLInfo, nullptr, &m_phase2BeardifierPipelineLayout) != VK_SUCCESS)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Beardifier pipeline layout");
+            return GpuResult::ErrorPipelineCreateFailed;
+          }
+
+          // Beardifier Pipeline
+          VkComputePipelineCreateInfo beardPipelineInfo = {};
+          beardPipelineInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+          beardPipelineInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+          beardPipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+          beardPipelineInfo.stage.module = m_phase2BeardifierShaderModule;
+          beardPipelineInfo.stage.pName = "main";
+          beardPipelineInfo.layout = m_phase2BeardifierPipelineLayout;
+
+          if (vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &beardPipelineInfo,
+                                       nullptr, &m_phase2BeardifierPipeline) != VK_SUCCESS)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Beardifier pipeline");
+            return GpuResult::ErrorPipelineCreateFailed;
+          }
+
+          // 分配 Beardifier SSBO (最大容量: header + MAX_RIGIDS * 32 + MAX_JUNCTIONS * 12)
+          constexpr size_t BEARD_HEADER_SIZE = 16; // 4 × uint32
+          constexpr size_t BEARD_SSBO_MAX_SIZE = BEARD_HEADER_SIZE
+              + SectionBatchLimits::MAX_RIGIDS_PER_BATCH * sizeof(BeardifierRigid)
+              + SectionBatchLimits::MAX_JUNCTIONS_PER_BATCH * sizeof(BeardifierJunction);
+
+          GpuResult bufResult = ResourceSystem::instance().createBuffer(
+              BEARD_SSBO_MAX_SIZE,
+              BufferUsage::StorageBuffer | BufferUsage::HostVisible,
+              &m_res->beardifierSSBO);
+          if (bufResult != GpuResult::Success)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Beardifier SSBO");
+            return GpuResult::ErrorBufferAllocationFailed;
+          }
+
+          GPU_LOG_INFO("[SectionGpuExecutor] Beardifier variant created ({} bytes SPIR-V, SSBO {} bytes)",
+                       beardSpirv.spirvCode.size() * 4, BEARD_SSBO_MAX_SIZE);
+        }
+
+        // ====================================================================
         // 创建 Phase 2 扁平化架构所需的 SSBO 和 UBO
         // ====================================================================
 
@@ -2288,7 +2408,8 @@ namespace crust
     }
 
     GpuResult SectionGpuExecutor::executeTwoPhaseDispatch(
-        const ChunkColumnTaskGroup *columns, size_t columnCount)
+        const ChunkColumnTaskGroup *columns, size_t columnCount,
+        bool isBeardifierBatch)
     {
 
       // NOTE: Phase 1 Cache2D 已移至 VE 阶段
@@ -2833,13 +2954,25 @@ namespace crust
         }
 
         // 绑定 Phase 2 Pipeline 和 Descriptor Sets
-        vkCmdBindPipeline(m_res->commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_phase2Pipeline);
+        // 选择常规管线或 Beardifier 变体
+        bool useBeardifier = isBeardifierBatch && m_hasBeardifier
+                             && m_phase2BeardifierPipeline != VK_NULL_HANDLE;
+        VkPipeline phase2Pipe = useBeardifier ? m_phase2BeardifierPipeline : m_phase2Pipeline;
+        VkPipelineLayout phase2Layout = useBeardifier ? m_phase2BeardifierPipelineLayout : m_phase2PipelineLayout;
+
+        vkCmdBindPipeline(m_res->commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, phase2Pipe);
         // Set 0: Phase 2 扁平化任务资源
         vkCmdBindDescriptorSets(m_res->commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                m_phase2PipelineLayout, 0, 1, &m_res->phase2Descriptor, 0, nullptr);
-        // Set 1: 噪声数据 (供 Aquifer/OreVein 噪声计算使用)
+                                phase2Layout, 0, 1, &m_res->phase2Descriptor, 0, nullptr);
+        // Set 1: 噪声数据
         vkCmdBindDescriptorSets(m_res->commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                m_phase2PipelineLayout, 1, 1, &m_set1Descriptor, 0, nullptr);
+                                phase2Layout, 1, 1, &m_set1Descriptor, 0, nullptr);
+        // Set 2: Beardifier 结构数据 (仅 Beardifier 变体)
+        if (useBeardifier && m_res->beardifierDescriptor != VK_NULL_HANDLE)
+        {
+          vkCmdBindDescriptorSets(m_res->commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                  phase2Layout, 2, 1, &m_res->beardifierDescriptor, 0, nullptr);
+        }
 
         // 使用 Indirect Dispatch - 所有 Section 一次性分派
         vkCmdDispatchIndirect(m_res->commandBuffer, m_res->phase2IndirectBuffer.buffer, 0);
@@ -4023,6 +4156,16 @@ namespace crust
             return r;
         }
 
+        // --- Beardifier SSBO (per-frame) ---
+        if (m_hasBeardifier && m_res->beardifierSSBO.isValid())
+        {
+          r = resources.createBuffer(m_res->beardifierSSBO.size,
+                                     BufferUsage::StorageBuffer | BufferUsage::HostVisible,
+                                     &frame.res.beardifierSSBO);
+          if (r != GpuResult::Success)
+            return r;
+        }
+
         GPU_LOG_INFO("[TripleBuffer] Frame %u: Command/Fence/Phase1/Phase2 resources created", i);
       }
 
@@ -4332,6 +4475,28 @@ namespace crust
           vkUpdateDescriptorSets(device, (uint32_t)writes.size(), writes.data(), 0, nullptr);
       }
 
+      // 分配 Beardifier (Set 2) Descriptor Set
+      if (m_hasBeardifier && m_beardifierSetLayout != VK_NULL_HANDLE && frame.res.beardifierSSBO.isValid())
+      {
+        VkDescriptorSetAllocateInfo allocInfo = {};
+        allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        allocInfo.descriptorPool = m_descriptorPool;
+        allocInfo.descriptorSetCount = 1;
+        allocInfo.pSetLayouts = &m_beardifierSetLayout;
+        if (vkAllocateDescriptorSets(device, &allocInfo, &frame.res.beardifierDescriptor) != VK_SUCCESS)
+          return GpuResult::ErrorDescriptorPoolExhausted;
+
+        VkDescriptorBufferInfo beardInfo = {frame.res.beardifierSSBO.buffer, 0, frame.res.beardifierSSBO.size};
+        VkWriteDescriptorSet beardWrite = {};
+        beardWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        beardWrite.dstSet = frame.res.beardifierDescriptor;
+        beardWrite.dstBinding = 0;
+        beardWrite.descriptorCount = 1;
+        beardWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        beardWrite.pBufferInfo = &beardInfo;
+        vkUpdateDescriptorSets(device, 1, &beardWrite, 0, nullptr);
+      }
+
       // 分配 Biome per-frame Descriptor Set
       if (m_biomeGpuExecutor && m_biomeGpuExecutor->isInitialized() &&
           m_biomeGpuExecutor->m_setLayout != VK_NULL_HANDLE && frame.biomeTaskSSBO.isValid())
@@ -4458,7 +4623,8 @@ namespace crust
     // ========================================================================
     uint32_t SectionGpuExecutor::submitBatchAsync(
         const ChunkColumnTaskGroup *columns, size_t columnCount,
-        const VEBatchData *veData)
+        const VEBatchData *veData,
+        bool isBeardifierBatch)
     {
       if (!m_multiFrameInitialized || m_deviceLost)
         return UINT32_MAX;
@@ -4520,7 +4686,7 @@ namespace crust
         frame.totalSections += columns[i].countReadySections();
 
       // 錄制命令
-      GpuResult result = recordFrameCommands(frameIdx, columns, columnCount);
+      GpuResult result = recordFrameCommands(frameIdx, columns, columnCount, isBeardifierBatch);
       if (result != GpuResult::Success)
       {
         GPU_LOG_ERROR("[TripleBuffer] recordFrameCommands failed for frame %u", frameIdx);
@@ -4894,7 +5060,8 @@ namespace crust
     // ========================================================================
     GpuResult SectionGpuExecutor::recordFrameCommands(
         uint32_t frameIndex,
-        const ChunkColumnTaskGroup *columns, size_t columnCount)
+        const ChunkColumnTaskGroup *columns, size_t columnCount,
+        bool isBeardifierBatch)
     {
       auto &core = VulkanCore::instance();
       auto &frame = m_frames[frameIndex];
@@ -5044,7 +5211,7 @@ namespace crust
       }
 #endif
 
-      auto phaseResult = executeTwoPhaseDispatch(columns, columnCount);
+      auto phaseResult = executeTwoPhaseDispatch(columns, columnCount, isBeardifierBatch);
 
       // 錄制 Phase 3 (復用舊邏輯中的 Phase 3 部分)
       if (phaseResult == GpuResult::Success && m_enableBlockGeneration &&
@@ -5436,6 +5603,7 @@ namespace crust
         resources.destroyBuffer(f.res.phase2PrefixSumSSBO);
         resources.destroyBuffer(f.res.phase2IndirectBuffer);
         resources.destroyBuffer(f.res.phase2GlobalConfigUBO);
+        resources.destroyBuffer(f.res.beardifierSSBO);
         resources.destroyBuffer(f.res.blockOutputSSBO);
         resources.destroyBuffer(f.blockStagingBuffer);
         resources.destroyBuffer(f.res.phase3TaskSSBO);
@@ -5459,6 +5627,58 @@ namespace crust
 
       m_multiFrameInitialized = false;
       GPU_LOG_INFO("[TripleBuffer] Frame contexts destroyed");
+    }
+
+    // ========================================================================
+    // Beardifier 数据上传
+    // ========================================================================
+
+    bool SectionGpuExecutor::uploadBeardifierData(
+        uint32_t frameIndex,
+        const void *rigids, uint32_t rigidCount,
+        const void *junctions, uint32_t junctionCount)
+    {
+      if (!m_hasBeardifier || frameIndex >= MAX_FRAMES_IN_FLIGHT)
+        return false;
+
+      auto &frame = m_frames[frameIndex];
+      if (!frame.res.beardifierSSBO.isValid())
+        return false;
+
+      // SSBO 布局: Header(16B) + BeardifierRigid[rigidCount] + BeardifierJunction[junctionCount]
+      constexpr size_t HEADER_SIZE = 16;
+      size_t rigidBytes = rigidCount * sizeof(BeardifierRigid);
+      size_t junctionBytes = junctionCount * sizeof(BeardifierJunction);
+      size_t totalSize = HEADER_SIZE + rigidBytes + junctionBytes;
+
+      if (totalSize > frame.res.beardifierSSBO.size)
+      {
+        GPU_LOG_ERROR("[Beardifier] Data exceeds SSBO capacity: {} > {}", totalSize, frame.res.beardifierSSBO.size);
+        return false;
+      }
+
+      // Map & write
+      auto *mapped = static_cast<uint8_t *>(ResourceSystem::instance().mapBuffer(frame.res.beardifierSSBO));
+      if (!mapped)
+        return false;
+
+      // Header: [pieceCount, junctionCount, _pad0, _pad1]
+      auto *header = reinterpret_cast<uint32_t *>(mapped);
+      header[0] = rigidCount;
+      header[1] = junctionCount;
+      header[2] = 0;
+      header[3] = 0;
+
+      // Rigids
+      if (rigidCount > 0 && rigids)
+        memcpy(mapped + HEADER_SIZE, rigids, rigidBytes);
+
+      // Junctions
+      if (junctionCount > 0 && junctions)
+        memcpy(mapped + HEADER_SIZE + rigidBytes, junctions, junctionBytes);
+
+      ResourceSystem::instance().unmapBuffer(frame.res.beardifierSSBO);
+      return true;
     }
 
 #endif // CRUST_USE_VULKAN

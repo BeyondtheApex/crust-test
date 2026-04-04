@@ -25,6 +25,7 @@
 #include "gpu/VerticalExistenceGpuExecutor.h"
 #include "memory/SectionData.h"
 #include "scheduler/GpuGenerationService.h"
+#include "scheduler/BeardifierSubmitRing.h"
 
 #include <array>
 #include <atomic>
@@ -143,6 +144,19 @@ namespace crust
       std::vector<PreprocessedChunk> chunks;
       std::vector<GpuGenRequest *> requests;
       size_t requestCount;
+
+      /// 是否為 Beardifier 重算 Job
+      bool isBeardifierJob = false;
+
+      /// Beardifier 數據 (僅 isBeardifierJob=true 時有效)
+      /// key = chunk 在 chunks[] 中的索引
+      struct BeardifierPayload
+      {
+        uint32_t rigidCount = 0;
+        uint32_t junctionCount = 0;
+        std::vector<uint8_t> data; ///< Rigid[] + Junction[] 序列化
+      };
+      std::vector<BeardifierPayload> beardifierPayloads;
     };
 
     /// GpuThread → ReadbackThread 的讀回單元
@@ -155,6 +169,7 @@ namespace crust
       GpuGenRequestRing *ring;              ///< 用於 advanceRead
       std::vector<SectionReadbackTarget> targets;
       size_t sectionCount;
+      bool isBeardifierBatch = false; ///< 此 batch 是 Beardifier 重計算
     };
 
     /// Job 完成追蹤 (ReadbackThread 使用)
@@ -165,6 +180,53 @@ namespace crust
       size_t requestCount;
       size_t totalBatches;
       std::atomic<size_t> completedBatches{0};
+      bool isBeardifierJob = false; ///< Beardifier Job 不需要推進 ring
+    };
+
+    // ============================================================================
+    // Beardifier 異步調度數據類型
+    // ============================================================================
+
+    /// 延遲 Beardifier 追蹤條目
+    /// 當 chunk 的 beardifierMask != 0 時，第一階段完成後插入延遲表。
+    /// 等待 Java 提交結構數據後，生成 beardifier job 重算受影響的 section。
+    struct PendingBeardifier
+    {
+      int32_t chunkX;
+      int32_t chunkZ;
+      uint32_t requestId;
+      uint32_t beardifierMask; ///< 需要重算的 section 掩碼
+      int32_t worldId;
+      GpuGenRequest *originalRequest;
+      GpuGenRequestRing *ring;
+      std::array<SectionReadbackTarget, 24> sectionTargets;
+    };
+
+    /// Beardifier 重算 Job (PrepThread → GpuThread)
+    struct BeardifierJob
+    {
+      uint64_t jobId;
+      int32_t worldId;
+      gpu::WorldGenerator *generator;
+      GpuGenRequestRing *ring;
+
+      /// 要重算的 chunk
+      struct BeardifierChunk
+      {
+        int32_t chunkX;
+        int32_t chunkZ;
+        uint32_t sectionMask; ///< 只含受 Beardifier 影響的 section
+        std::array<SectionReadbackTarget, 24> sectionTargets;
+
+        /// Beardifier 結構數據 (從 ring slot 複製)
+        uint32_t rigidCount;
+        uint32_t junctionCount;
+        std::vector<uint8_t> beardifierData; ///< Rigid[] + Junction[] 序列化數據
+      };
+
+      std::vector<BeardifierChunk> chunks;
+      std::vector<GpuGenRequest *> requests;
+      size_t requestCount;
     };
 
     // ============================================================================
@@ -181,8 +243,10 @@ namespace crust
       GpuPipelineExecutor &operator=(const GpuPipelineExecutor &) = delete;
 
       /// 註冊世界 (線程安全)
+      /// @param beardifierRing 可為 nullptr (表示此世界不啟用 Beardifier 異步)
       void addWorld(int32_t worldId, gpu::WorldGenerator *generator,
-                    GpuGenRequestRing *ring);
+                    GpuGenRequestRing *ring,
+                    BeardifierSubmitRing *beardifierRing = nullptr);
 
       /// 移除世界 (線程安全)
       void removeWorld(int32_t worldId);
@@ -199,6 +263,8 @@ namespace crust
       /// 統計
       uint64_t getTotalProcessed() const { return totalProcessed_.load(std::memory_order_relaxed); }
       uint64_t getTotalSections() const { return totalSections_.load(std::memory_order_relaxed); }
+      uint64_t getBeardifierChunks() const { return beardifierChunks_.load(std::memory_order_relaxed); }
+      uint64_t getBeardifierSections() const { return beardifierSections_.load(std::memory_order_relaxed); }
 
     private:
       /// 已註冊的世界上下文
@@ -207,6 +273,7 @@ namespace crust
         int32_t worldId;
         gpu::WorldGenerator *generator;
         GpuGenRequestRing *ring;
+        BeardifierSubmitRing *beardifierRing = nullptr;
       };
 
       // === 線程函數 ===
@@ -250,6 +317,8 @@ namespace crust
       // === 統計 ===
       std::atomic<uint64_t> totalProcessed_{0};
       std::atomic<uint64_t> totalSections_{0};
+      std::atomic<uint64_t> beardifierChunks_{0};   ///< 含 Beardifier 的 chunk 數量
+      std::atomic<uint64_t> beardifierSections_{0}; ///< Beardifier 重計算的 section 數量
       std::atomic<uint64_t> nextJobId_{0};
 
       // === PrepThread 臨時緩衝 ===
@@ -257,6 +326,20 @@ namespace crust
 
       // === PrepThread round-robin ===
       size_t prepRoundRobin_ = 0;
+
+      // === Beardifier 異步追蹤 ===
+      /// 延遲 Beardifier 表 (key = requestId)
+      /// PrepThread 第一階段完成後，若 chunk 有 beardifierMask，插入此表。
+      /// PrepThread 輪詢 BeardifierSubmitRing 時，與此表匹配後創建 BeardifierJob。
+      std::mutex pendingBeardifierMutex_;
+      std::unordered_map<uint32_t, PendingBeardifier> pendingBeardifiers_;
+
+      /// Beardifier Job 佇列 (PrepThread → GpuThread，與普通 Job 共享 preparedQueue_)
+      /// 使用 PreprocessedJob 的 isBeardifierJob 標誌區分。
+
+      /// BeardifierRing 輪詢臨時緩衝
+      std::vector<BeardifierSlotHeader *> beardifierSlotPtrs_;
+      std::vector<const uint8_t *> beardifierDataPtrs_;
     };
 
   } // namespace scheduler

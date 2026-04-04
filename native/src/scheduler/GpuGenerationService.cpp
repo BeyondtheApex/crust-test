@@ -216,7 +216,8 @@ namespace crust
     bool GpuGenerationService::addWorld(
         int32_t worldId,
         gpu::WorldGenerator *generator,
-        std::unique_ptr<GpuGenRequestRing> ring)
+        std::unique_ptr<GpuGenRequestRing> ring,
+        std::unique_ptr<BeardifierSubmitRing> beardifierRing)
     {
       if (!generator || !ring)
       {
@@ -234,16 +235,20 @@ namespace crust
       entry->worldId = worldId;
       entry->generator = generator;
       entry->ring = std::move(ring);
+      entry->beardifierRing = std::move(beardifierRing);
       worlds_[worldId] = std::move(entry);
 
       // 流水線模式: 註冊世界到全局 pipeline executor
       if (usePipeline_ && pipelineExecutor_)
       {
-        pipelineExecutor_->addWorld(worldId, generator, worlds_[worldId]->ring.get());
+        pipelineExecutor_->addWorld(worldId, generator,
+                                     worlds_[worldId]->ring.get(),
+                                     worlds_[worldId]->beardifierRing.get());
       }
 
-      LOG_INFO(LOG_CAT, "World {} added ({} worlds total, pipeline={})",
-               worldId, worlds_.size(), usePipeline_);
+      LOG_INFO(LOG_CAT, "World {} added ({} worlds total, pipeline={}, beardifier={})",
+               worldId, worlds_.size(), usePipeline_,
+               worlds_[worldId]->beardifierRing != nullptr);
       return true;
     }
 
@@ -271,6 +276,13 @@ namespace crust
       std::lock_guard<std::mutex> lock(worldsMutex_);
       auto it = worlds_.find(worldId);
       return (it != worlds_.end()) ? it->second->ring.get() : nullptr;
+    }
+
+    BeardifierSubmitRing *GpuGenerationService::getBeardifierRing(int32_t worldId)
+    {
+      std::lock_guard<std::mutex> lock(worldsMutex_);
+      auto it = worlds_.find(worldId);
+      return (it != worlds_.end()) ? it->second->beardifierRing.get() : nullptr;
     }
 
     void GpuGenerationService::onStart()
@@ -419,6 +431,16 @@ namespace crust
       {
         totalReq += pipelineExecutor_->getTotalProcessed();
         totalSec += pipelineExecutor_->getTotalSections();
+        uint64_t bChunks = pipelineExecutor_->getBeardifierChunks();
+        uint64_t bSections = pipelineExecutor_->getBeardifierSections();
+        if (bChunks > 0 || bSections > 0)
+        {
+          LOG_INFO(LOG_CAT, "  Beardifier: {} chunks ({:.1f}%), {} re-computed sections ({:.1f}%)",
+                   bChunks,
+                   totalReq > 0 ? 100.0 * bChunks / totalReq : 0.0,
+                   bSections,
+                   totalSec > 0 ? 100.0 * bSections / totalSec : 0.0);
+        }
       }
 
       LOG_INFO(LOG_CAT, "GPU Generation Service stopped. Total: {} requests, {} sections",

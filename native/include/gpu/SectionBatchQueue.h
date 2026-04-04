@@ -259,11 +259,10 @@ struct BeardifierRigid {
     int32_t minX, minY, minZ;       ///< [0x00] BoundingBox 最小坐标
     int32_t maxX, maxY, maxZ;       ///< [0x0C] BoundingBox 最大坐标
     int32_t groundLevelDelta;       ///< [0x18] 地面调整量
-    uint8_t terrainAdjustment;      ///< [0x1C] 调整类型
-    uint8_t padding[3];             ///< [0x1D] 对齐
+    uint32_t terrainAdjustment;     ///< [0x1C] 调整类型 (与 GLSL uint / Java int 一致)
     
     /// TerrainAdjustment 枚举值
-    enum TerrainAdjustmentType : uint8_t {
+    enum TerrainAdjustmentType : uint32_t {
         NONE = 0,
         BURY = 1,
         BEARD_THIN = 2,
@@ -273,9 +272,7 @@ struct BeardifierRigid {
     
     BeardifierRigid()
         : minX(0), minY(0), minZ(0), maxX(0), maxY(0), maxZ(0),
-          groundLevelDelta(0), terrainAdjustment(NONE) {
-        std::memset(padding, 0, sizeof(padding));
-    }
+          groundLevelDelta(0), terrainAdjustment(NONE) {}
 };
 
 static_assert(sizeof(BeardifierRigid) == 32, "BeardifierRigid must be 32 bytes");

@@ -236,6 +236,9 @@ public:
     }
     
     void cleanup() {
+        // 清除呼叫線程的 TLS 緩存，避免析構後 TLS 回調訪問已釋放的 pool
+        getThreadCache().clear();
+
         // 清理 Java 句柄
         clearJavaHandles();
         

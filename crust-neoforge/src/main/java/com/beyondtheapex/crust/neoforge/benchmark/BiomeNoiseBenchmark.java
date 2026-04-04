@@ -8,6 +8,7 @@ import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.biome.Climate;
@@ -19,6 +20,9 @@ import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
 import net.minecraft.world.level.levelgen.*;
 import net.minecraft.world.level.levelgen.blending.Blender;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.level.levelgen.structure.TerrainAdjustment;
+import net.minecraft.world.level.levelgen.structure.pools.JigsawJunction;
 import net.minecraft.util.RandomSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,10 +35,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
-import java.util.concurrent.Semaphore;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -99,6 +105,45 @@ public class BiomeNoiseBenchmark {
     }
     
     /**
+     * 單個 chunk 的 Beardifier 數據 (用於 GPU 測試的結構數據轉儲)
+     * 
+     * 二進制格式:
+     * [Header 24B]
+     *   int32 chunkX, chunkZ
+     *   uint32 affectedSectionMask
+     *   uint32 rigidCount
+     *   uint32 junctionCount
+     *   uint32 reserved (0)
+     * [Rigid[] rigidCount * 32B each]
+     *   int32 minX, minY, minZ, maxX, maxY, maxZ
+     *   int32 groundLevelDelta
+     *   uint32 terrainAdjustment (0=NONE,1=BURY,2=BEARD_THIN,3=BEARD_BOX,4=ENCAPSULATE)
+     * [Junction[] junctionCount * 12B each]
+     *   int32 sourceX, sourceGroundY, sourceZ
+     */
+    private static class BeardifierChunkInfo {
+        int chunkX;
+        int chunkZ;
+        int affectedSectionMask;
+        List<RigidInfo> rigids = new ArrayList<>();
+        List<JunctionInfo> junctions = new ArrayList<>();
+        
+        boolean hasBeardifier() {
+            return !rigids.isEmpty() || !junctions.isEmpty();
+        }
+    }
+    
+    private static class RigidInfo {
+        int minX, minY, minZ, maxX, maxY, maxZ;
+        int groundLevelDelta;
+        int terrainAdjustment; // 0=NONE,1=BURY,2=BEARD_THIN,3=BEARD_BOX,4=ENCAPSULATE
+    }
+    
+    private static class JunctionInfo {
+        int sourceX, sourceGroundY, sourceZ;
+    }
+    
+    /**
      * 運行基準測試 - 模擬真實的 chunk 生成流程
      */
     public BenchmarkResult run() {
@@ -148,17 +193,21 @@ public class BiomeNoiseBenchmark {
         exportIR(exportDir.resolve("ir"), randomState, noiseGen);
         LOGGER.info("IR export complete. Starting benchmark...");
         
+        StructureManager structureManager = level.structureManager();
+        
         // 短暫等待，讓系統穩定
         try { Thread.sleep(100); } catch (InterruptedException ignored) {}
         
         // === Step 2: 預熱 (1 次迭代) ===
         LOGGER.info("Warming up...");
-        runIteration(noiseGen, randomState, settings, biomeSource, noiseSettings, chunks, null);
+        runIteration(noiseGen, randomState, settings, biomeSource, noiseSettings, chunks, null,
+            structureManager);
         
         // === Step 3: 第一次迭代 - 收集並導出數據 (不計入統計) ===
         LOGGER.info("Iteration 1/{} (data collection, not counted in stats)", iterations);
         List<ChunkBenchmarkResult> firstIterResults = runIterationWithExport(
-            noiseGen, randomState, settings, biomeSource, noiseSettings, chunks, exportDir);
+            noiseGen, randomState, settings, biomeSource, noiseSettings, chunks, exportDir,
+            structureManager);
         
         // === Step 4: 後續迭代 - 純計時 ===
         long totalBiomeNanos = 0;
@@ -169,7 +218,8 @@ public class BiomeNoiseBenchmark {
             LOGGER.info("Iteration {}/{}", iter + 1, iterations);
             
             List<ChunkBenchmarkResult> iterResults = runIteration(
-                noiseGen, randomState, settings, biomeSource, noiseSettings, chunks, null);
+                noiseGen, randomState, settings, biomeSource, noiseSettings, chunks, null,
+                structureManager);
             
             for (var result : iterResults) {
                 totalBiomeNanos += result.biomeNanos;
@@ -422,7 +472,8 @@ public class BiomeNoiseBenchmark {
             BiomeSource biomeSource,
             NoiseSettings noiseSettings,
             List<ChunkPos> chunks,
-            Path exportDir) {
+            Path exportDir,
+            StructureManager structureManager) {
         
         List<ChunkBenchmarkResult> results = new ArrayList<>();
         Aquifer.FluidPicker fluidPicker = createFluidPicker(settings);
@@ -432,11 +483,12 @@ public class BiomeNoiseBenchmark {
             result.chunkX = pos.x;
             result.chunkZ = pos.z;
             
-            // ======== 創建 NoiseChunk (與遊戲相同) ========
+            // ======== 創建 NoiseChunk (使用真實 Beardifier) ========
+            Beardifier beardifier = Beardifier.forStructuresInChunk(structureManager, pos);
             NoiseChunk noiseChunk = NoiseChunk.forChunk(
                 createMockChunkAccess(pos, noiseSettings),
                 randomState,
-                DensityFunctions.BeardifierMarker.INSTANCE,
+                beardifier,
                 settings,
                 fluidPicker,
                 Blender.empty()
@@ -478,7 +530,8 @@ public class BiomeNoiseBenchmark {
             BiomeSource biomeSource,
             NoiseSettings noiseSettings,
             List<ChunkPos> chunks,
-            Path exportDir) {
+            Path exportDir,
+            StructureManager structureManager) {
         
         List<ChunkBenchmarkResult> results = new ArrayList<>();
         Aquifer.FluidPicker fluidPicker = createFluidPicker(settings);
@@ -493,11 +546,12 @@ public class BiomeNoiseBenchmark {
             result.chunkX = pos.x;
             result.chunkZ = pos.z;
             
-            // ======== 創建 NoiseChunk (與遊戲相同) ========
+            // ======== 創建 NoiseChunk (使用真實 Beardifier) ========
+            Beardifier beardifier = Beardifier.forStructuresInChunk(structureManager, pos);
             NoiseChunk noiseChunk = NoiseChunk.forChunk(
                 createMockChunkAccess(pos, noiseSettings),
                 randomState,
-                DensityFunctions.BeardifierMarker.INSTANCE,
+                beardifier,
                 settings,
                 fluidPicker,
                 Blender.empty()
@@ -1073,10 +1127,11 @@ public class BiomeNoiseBenchmark {
     private static final int DEFAULT_MAX_CHUNKS_IN_EXECUTION = 4;
     
     /**
-     * 運行並行基準測試 - 完全模擬遊戲的線程調度
+     * 運行並行基準測試 - 模擬遊戲的填充噪聲流程
      * 
-     * 使用 Util.backgroundExecutor() (ForkJoinPool, 線程數 = CPU核心數 - 1)
-     * 使用 Semaphore 模擬 ThrottlingChunkTaskDispatcher 的節流行為
+     * 使用 Executors.newFixedThreadPool(maxConcurrency) 專用線程池
+     * 主線程預創建 Beardifier 實例（模擬 WorldGenRegion 預加載的效果）
+     * 工作線程只做 NoiseChunk 計算，不訪問 StructureManager
      */
     public BenchmarkResult runParallel() {
         return runParallel(DEFAULT_MAX_CHUNKS_IN_EXECUTION);
@@ -1092,7 +1147,7 @@ public class BiomeNoiseBenchmark {
         LOGGER.info("Max concurrency: {} (game default: {})", maxConcurrency, DEFAULT_MAX_CHUNKS_IN_EXECUTION);
         
         int workerThreads = Util.maxAllowedExecutorThreads();
-        LOGGER.info("Worker threads: {} (Util.backgroundExecutor pool size)", workerThreads);
+        LOGGER.info("Worker threads: {} (game ForkJoinPool size), using {} (dedicated pool)", workerThreads, maxConcurrency);
         
         var chunkSource = level.getChunkSource();
         var generator = chunkSource.getGenerator();
@@ -1128,6 +1183,7 @@ public class BiomeNoiseBenchmark {
             Files.createDirectories(exportDir.resolve("block_results"));
             Files.createDirectories(exportDir.resolve("aquifer_results"));
             Files.createDirectories(exportDir.resolve("vein_noise_grid"));
+            Files.createDirectories(exportDir.resolve("beardifier_data"));
             Files.createDirectories(exportDir.resolve("ir"));
         } catch (IOException e) {
             throw new RuntimeException("Failed to create export directory", e);
@@ -1137,29 +1193,65 @@ public class BiomeNoiseBenchmark {
         exportIR(exportDir.resolve("ir"), randomState, noiseGen);
         LOGGER.info("IR export complete.");
         
-        // 短暫等待
+        // === Beardifier 數據收集 (主線程，需要 StructureManager) ===
+        StructureManager structureManager = level.structureManager();
+        int minY = noiseSettings.minY();
+        int maxY = minY + noiseSettings.height();
+        List<BeardifierChunkInfo> beardifierInfos = new ArrayList<>();
+        int beardifierChunkCount = 0;
+        
+        LOGGER.info("Collecting Beardifier data for {} chunks...", chunks.size());
+        Path beardifierDir = exportDir.resolve("beardifier_data");
+        for (ChunkPos pos : chunks) {
+            BeardifierChunkInfo bInfo = collectBeardifierData(structureManager, pos, minY, maxY);
+            beardifierInfos.add(bInfo);
+            if (bInfo.hasBeardifier()) {
+                beardifierChunkCount++;
+                try {
+                    exportBeardifierBinary(beardifierDir, bInfo);
+                } catch (IOException e) {
+                    LOGGER.error("Failed to export beardifier data for chunk {},{}: {}", 
+                        pos.x, pos.z, e.getMessage());
+                }
+            }
+        }
+        LOGGER.info("Beardifier: {} / {} chunks have structures", beardifierChunkCount, chunks.size());
+        
+        // === 主線程預創建所有 Beardifier 實例 ===
+        // 遊戲中 WorldGenRegion 會預加載鄰居區塊，Beardifier.forStructuresInChunk
+        // 通過 WorldGenRegion.getChunk() 查找（純內存）。
+        // Benchmark 無 WorldGenRegion，直接在主線程（服務器線程）上創建 Beardifier
+        // 避免工作線程訪問 ServerLevel.getChunk() 觸發區塊加載導致死鎖。
+        LOGGER.info("Pre-creating Beardifier instances on main thread...");
+        Map<ChunkPos, Beardifier> beardifierMap = new HashMap<>();
+        for (ChunkPos pos : chunks) {
+            beardifierMap.put(pos, Beardifier.forStructuresInChunk(structureManager, pos));
+        }
+        LOGGER.info("Beardifier instances ready.");
+        
+        // 短暫等待，讓系統穩定
         try { Thread.sleep(100); } catch (InterruptedException ignored) {}
         
-        // 使用與遊戲相同的 Executor
-        Executor executor = Util.backgroundExecutor().forName("benchmark_wgen");
-        
-        // 使用 Semaphore 模擬 ThrottlingChunkTaskDispatcher 的節流
-        Semaphore throttle = new Semaphore(maxConcurrency);
+        // 使用專用線程池（遊戲使用 backgroundExecutor("wgen_fill_noise")，即 ForkJoinPool）
+        // 線程數 = maxConcurrency，直接控制並發度，不需要 Semaphore
+        ExecutorService executor = Executors.newFixedThreadPool(maxConcurrency);
         
         // 創建共享的 FluidPicker (線程安全)
         Aquifer.FluidPicker fluidPicker = createFluidPicker(settings);
         Registry<Biome> biomeRegistry = level.registryAccess().lookupOrThrow(Registries.BIOME);
         
+        try {
         // === Step 2: 預熱 ===
         LOGGER.info("Warming up (parallel)...");
-        runParallelIteration(executor, throttle, noiseGen, randomState, settings, 
-            biomeSource, noiseSettings, fluidPicker, biomeRegistry, chunks, null);
+        runParallelIteration(executor, noiseGen, randomState, settings, 
+            biomeSource, noiseSettings, fluidPicker, biomeRegistry, chunks, beardifierMap);
         
         // === Step 3: 第一次迭代 - 收集並導出數據 (不計入統計) ===
         LOGGER.info("Iteration 1/{} (data collection, not counted in stats)", iterations);
         List<ChunkBenchmarkResult> firstIterResults = runParallelIterationWithExport(
-            executor, throttle, noiseGen, randomState, settings, 
-            biomeSource, noiseSettings, fluidPicker, biomeRegistry, chunks, exportDir);
+            executor, noiseGen, randomState, settings, 
+            biomeSource, noiseSettings, fluidPicker, biomeRegistry, chunks, exportDir,
+            beardifierMap);
         
         // === Step 4: 後續迭代 - 測量 wall time ===
         AtomicLong totalBiomeNanos = new AtomicLong(0);
@@ -1172,8 +1264,9 @@ public class BiomeNoiseBenchmark {
             
             long wallStart = System.nanoTime();
             List<ChunkBenchmarkResult> iterResults = runParallelIteration(
-                executor, throttle, noiseGen, randomState, settings, 
-                biomeSource, noiseSettings, fluidPicker, biomeRegistry, chunks, null);
+                executor, noiseGen, randomState, settings, 
+                biomeSource, noiseSettings, fluidPicker, biomeRegistry, chunks,
+                beardifierMap);
             long wallEnd = System.nanoTime();
             
             totalWallTimeNanos += (wallEnd - wallStart);
@@ -1204,7 +1297,7 @@ public class BiomeNoiseBenchmark {
         
         // === Step 5: 導出 metadata ===
         exportParallelMetadata(exportDir, seed, chunks.size(), firstIterResults, 
-            biomeMs, blockMs, avgWallTimeMs, maxConcurrency, workerThreads);
+            biomeMs, blockMs, avgWallTimeMs, maxConcurrency, workerThreads, beardifierInfos);
         
         // 構建結果
         BenchmarkResult result = new BenchmarkResult();
@@ -1222,14 +1315,18 @@ public class BiomeNoiseBenchmark {
         result.effectiveChunksPerSec = chunks.size() * 1000.0 / avgWallTimeMs;
         
         return result;
+        
+        } finally {
+            executor.shutdown();
+        }
     }
     
     /**
      * 並行執行迭代 - 純計時
+     * 使用預創建的 Beardifier 實例，模擬遊戲中 WorldGenRegion 預加載的效果
      */
     private List<ChunkBenchmarkResult> runParallelIteration(
-            Executor executor,
-            Semaphore throttle,
+            ExecutorService executor,
             NoiseBasedChunkGenerator noiseGen,
             RandomState randomState,
             NoiseGeneratorSettings settings,
@@ -1238,25 +1335,16 @@ public class BiomeNoiseBenchmark {
             Aquifer.FluidPicker fluidPicker,
             Registry<Biome> biomeRegistry,
             List<ChunkPos> chunks,
-            Path exportDir) {
+            Map<ChunkPos, Beardifier> beardifierMap) {
         
         List<CompletableFuture<ChunkBenchmarkResult>> futures = new ArrayList<>();
         
         for (ChunkPos pos : chunks) {
+            Beardifier beardifier = beardifierMap.get(pos);
             CompletableFuture<ChunkBenchmarkResult> future = CompletableFuture.supplyAsync(() -> {
-                try {
-                    // 獲取許可 (模擬 ThrottlingChunkTaskDispatcher)
-                    throttle.acquire();
-                    try {
-                        return processChunk(pos, noiseGen, randomState, settings, 
-                            biomeSource, noiseSettings, fluidPicker, biomeRegistry);
-                    } finally {
-                        throttle.release();
-                    }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new RuntimeException(e);
-                }
+                return processChunk(pos, noiseGen, randomState, settings, 
+                    biomeSource, noiseSettings, fluidPicker, biomeRegistry,
+                    beardifier);
             }, executor);
             futures.add(future);
         }
@@ -1274,10 +1362,10 @@ public class BiomeNoiseBenchmark {
     
     /**
      * 並行執行迭代並導出數據
+     * 使用預創建的 Beardifier 實例
      */
     private List<ChunkBenchmarkResult> runParallelIterationWithExport(
-            Executor executor,
-            Semaphore throttle,
+            ExecutorService executor,
             NoiseBasedChunkGenerator noiseGen,
             RandomState randomState,
             NoiseGeneratorSettings settings,
@@ -1286,7 +1374,8 @@ public class BiomeNoiseBenchmark {
             Aquifer.FluidPicker fluidPicker,
             Registry<Biome> biomeRegistry,
             List<ChunkPos> chunks,
-            Path exportDir) {
+            Path exportDir,
+            Map<ChunkPos, Beardifier> beardifierMap) {
         
         Path biomeDir = exportDir.resolve("biome_results");
         Path blockDir = exportDir.resolve("block_results");
@@ -1295,64 +1384,55 @@ public class BiomeNoiseBenchmark {
         List<CompletableFuture<ChunkBenchmarkResult>> futures = new ArrayList<>();
         
         for (ChunkPos pos : chunks) {
+            Beardifier beardifier = beardifierMap.get(pos);
             CompletableFuture<ChunkBenchmarkResult> future = CompletableFuture.supplyAsync(() -> {
+                ChunkBenchmarkResult result = new ChunkBenchmarkResult();
+                result.chunkX = pos.x;
+                result.chunkZ = pos.z;
+                
+                // 創建 NoiseChunk (使用預創建的 Beardifier)
+                NoiseChunk noiseChunk = NoiseChunk.forChunk(
+                    createMockChunkAccess(pos, noiseSettings),
+                    randomState,
+                    beardifier,
+                    settings,
+                    fluidPicker,
+                    Blender.empty()
+                );
+                
+                // Phase 1: Biome
+                long biomeStart = System.nanoTime();
+                Climate.Sampler climateSampler = noiseChunk.cachedClimateSampler(
+                    randomState.router(), settings.spawnTarget());
+                short[] biomeData = sampleBiomes(biomeRegistry, biomeSource, climateSampler, pos);
+                result.biomeNanos = System.nanoTime() - biomeStart;
+                
+                // Phase 2: Block
+                long noiseStart = System.nanoTime();
+                short[] blockData = generateBlocks(noiseChunk, noiseSettings, settings, pos);
+                result.noiseNanos = System.nanoTime() - noiseStart;
+                
+                // 立即導出 (同步寫入)
                 try {
-                    throttle.acquire();
-                    try {
-                        ChunkBenchmarkResult result = new ChunkBenchmarkResult();
-                        result.chunkX = pos.x;
-                        result.chunkZ = pos.z;
-                        
-                        // 創建 NoiseChunk (每個線程獨立創建，與遊戲相同)
-                        NoiseChunk noiseChunk = NoiseChunk.forChunk(
-                            createMockChunkAccess(pos, noiseSettings),
-                            randomState,
-                            DensityFunctions.BeardifierMarker.INSTANCE,
-                            settings,
-                            fluidPicker,
-                            Blender.empty()
-                        );
-                        
-                        // Phase 1: Biome
-                        long biomeStart = System.nanoTime();
-                        Climate.Sampler climateSampler = noiseChunk.cachedClimateSampler(
-                            randomState.router(), settings.spawnTarget());
-                        short[] biomeData = sampleBiomes(biomeRegistry, biomeSource, climateSampler, pos);
-                        result.biomeNanos = System.nanoTime() - biomeStart;
-                        
-                        // Phase 2: Block
-                        long noiseStart = System.nanoTime();
-                        short[] blockData = generateBlocks(noiseChunk, noiseSettings, settings, pos);
-                        result.noiseNanos = System.nanoTime() - noiseStart;
-                        
-                        // 立即導出 (同步寫入)
-                        try {
-                            exportShortArray(biomeDir.resolve(
-                                String.format("chunk_%d_%d.bin", pos.x, pos.z)), biomeData);
-                            exportShortArray(blockDir.resolve(
-                                String.format("chunk_%d_%d.bin", pos.x, pos.z)), blockData);
-                            
-                            // 導出 Aquifer Grid 數據 (用於偵錯)
-                            Path aquiferPath = aquiferDir.resolve(String.format("chunk_%d_%d.csv", pos.x, pos.z));
-                            exportAquiferGrid(noiseChunk, pos, aquiferPath, noiseSettings);
-                            
-                            // 導出 OreVein 噪聲網格 (用於 CPU vs GPU 比較)
-                            Path veinDir = exportDir.resolve("vein_noise_grid");
-                            Files.createDirectories(veinDir);
-                            Path veinPath = veinDir.resolve(String.format("chunk_%d_%d.txt", pos.x, pos.z));
-                            exportVeinNoiseGrid(randomState, pos, veinPath, noiseSettings);
-                        } catch (IOException e) {
-                            LOGGER.error("Failed to export chunk {},{}: {}", pos.x, pos.z, e.getMessage());
-                        }
-                        
-                        return result;
-                    } finally {
-                        throttle.release();
-                    }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new RuntimeException(e);
+                    exportShortArray(biomeDir.resolve(
+                        String.format("chunk_%d_%d.bin", pos.x, pos.z)), biomeData);
+                    exportShortArray(blockDir.resolve(
+                        String.format("chunk_%d_%d.bin", pos.x, pos.z)), blockData);
+                    
+                    // 導出 Aquifer Grid 數據 (用於偵錯)
+                    Path aquiferPath = aquiferDir.resolve(String.format("chunk_%d_%d.csv", pos.x, pos.z));
+                    exportAquiferGrid(noiseChunk, pos, aquiferPath, noiseSettings);
+                    
+                    // 導出 OreVein 噪聲網格 (用於 CPU vs GPU 比較)
+                    Path veinDir = exportDir.resolve("vein_noise_grid");
+                    Files.createDirectories(veinDir);
+                    Path veinPath = veinDir.resolve(String.format("chunk_%d_%d.txt", pos.x, pos.z));
+                    exportVeinNoiseGrid(randomState, pos, veinPath, noiseSettings);
+                } catch (IOException e) {
+                    LOGGER.error("Failed to export chunk {},{}: {}", pos.x, pos.z, e.getMessage());
                 }
+                
+                return result;
             }, executor);
             futures.add(future);
         }
@@ -1368,6 +1448,7 @@ public class BiomeNoiseBenchmark {
     
     /**
      * 處理單個 chunk (供並行調用)
+     * 接受預創建的 Beardifier，避免在工作線程上訪問 StructureManager
      */
     private ChunkBenchmarkResult processChunk(
             ChunkPos pos,
@@ -1377,17 +1458,18 @@ public class BiomeNoiseBenchmark {
             BiomeSource biomeSource,
             NoiseSettings noiseSettings,
             Aquifer.FluidPicker fluidPicker,
-            Registry<Biome> biomeRegistry) {
+            Registry<Biome> biomeRegistry,
+            Beardifier beardifier) {
         
         ChunkBenchmarkResult result = new ChunkBenchmarkResult();
         result.chunkX = pos.x;
         result.chunkZ = pos.z;
         
-        // 創建 NoiseChunk (每個線程獨立)
+        // 創建 NoiseChunk (使用預創建的 Beardifier)
         NoiseChunk noiseChunk = NoiseChunk.forChunk(
             createMockChunkAccess(pos, noiseSettings),
             randomState,
-            DensityFunctions.BeardifierMarker.INSTANCE,
+            beardifier,
             settings,
             fluidPicker,
             Blender.empty()
@@ -1408,13 +1490,157 @@ public class BiomeNoiseBenchmark {
         return result;
     }
     
+    // ========================================================================
+    // Beardifier 數據收集與導出
+    // ========================================================================
+    
+    /**
+     * 收集單個 chunk 的 Beardifier 數據
+     */
+    private BeardifierChunkInfo collectBeardifierData(StructureManager structureManager, 
+                                                       ChunkPos pos, int minY, int maxY) {
+        BeardifierChunkInfo info = new BeardifierChunkInfo();
+        info.chunkX = pos.x;
+        info.chunkZ = pos.z;
+        
+        Beardifier beardifier = Beardifier.forStructuresInChunk(structureManager, pos);
+        if (beardifier == Beardifier.EMPTY) {
+            info.affectedSectionMask = 0;
+            return info;
+        }
+        
+        // 通過 AT 訪問 protected 字段
+        for (Beardifier.Rigid rigid : beardifier.pieces) {
+            RigidInfo ri = new RigidInfo();
+            BoundingBox box = rigid.box();
+            ri.minX = box.minX();
+            ri.minY = box.minY();
+            ri.minZ = box.minZ();
+            ri.maxX = box.maxX();
+            ri.maxY = box.maxY();
+            ri.maxZ = box.maxZ();
+            ri.groundLevelDelta = rigid.groundLevelDelta();
+            ri.terrainAdjustment = terrainAdjustmentToInt(rigid.terrainAdjustment());
+            info.rigids.add(ri);
+        }
+        
+        for (JigsawJunction junction : beardifier.junctions) {
+            JunctionInfo ji = new JunctionInfo();
+            ji.sourceX = junction.getSourceX();
+            ji.sourceGroundY = junction.getSourceGroundY();
+            ji.sourceZ = junction.getSourceZ();
+            info.junctions.add(ji);
+        }
+        
+        // 計算 affectedSectionMask：哪些 section 受 Beardifier 影響
+        info.affectedSectionMask = computeAffectedSectionMask(info, minY, maxY);
+        
+        return info;
+    }
+    
+    /**
+     * TerrainAdjustment → int (與 C++ BeardifierRigid::TerrainAdjustmentType 對齊)
+     */
+    private static int terrainAdjustmentToInt(TerrainAdjustment ta) {
+        return switch (ta) {
+            case NONE -> 0;
+            case BURY -> 1;
+            case BEARD_THIN -> 2;
+            case BEARD_BOX -> 3;
+            case ENCAPSULATE -> 4;
+        };
+    }
+    
+    /**
+     * 計算受 Beardifier 影響的 section 位掩碼。
+     * Beardifier 影響範圍是結構 BoundingBox ± 12 blocks (BEARD_KERNEL_RADIUS)。
+     */
+    private static int computeAffectedSectionMask(BeardifierChunkInfo info, int minY, int maxY) {
+        int mask = 0;
+        int sectionsPerColumn = (maxY - minY) / 16;
+        int minSectionY = minY >> 4;
+        
+        for (RigidInfo rigid : info.rigids) {
+            // 影響範圍: [minY - 12, maxY + 12]
+            int affMinY = rigid.minY - 12;
+            int affMaxY = rigid.maxY + 12;
+            for (int s = 0; s < sectionsPerColumn && s < 24; s++) {
+                int secMinY = (minSectionY + s) * 16;
+                int secMaxY = secMinY + 15;
+                if (affMaxY >= secMinY && affMinY <= secMaxY) {
+                    mask |= (1 << s);
+                }
+            }
+        }
+        
+        for (JunctionInfo junction : info.junctions) {
+            // Junction 影響 Y 範圍約 ±12
+            int affMinY = junction.sourceGroundY - 12;
+            int affMaxY = junction.sourceGroundY + 12;
+            for (int s = 0; s < sectionsPerColumn && s < 24; s++) {
+                int secMinY = (minSectionY + s) * 16;
+                int secMaxY = secMinY + 15;
+                if (affMaxY >= secMinY && affMinY <= secMaxY) {
+                    mask |= (1 << s);
+                }
+            }
+        }
+        
+        return mask;
+    }
+    
+    /**
+     * 導出 Beardifier 數據為二進制文件
+     * 
+     * 格式: BeardifierChunkData header (24B) + Rigid[] (32B each) + Junction[] (12B each)
+     * 與 C++ BeardifierChunkData / BeardifierRigid / BeardifierJunction 完全對齊
+     */
+    private static void exportBeardifierBinary(Path dir, BeardifierChunkInfo info) throws IOException {
+        int rigidBytes = info.rigids.size() * 32;
+        int junctionBytes = info.junctions.size() * 12;
+        int totalBytes = 24 + rigidBytes + junctionBytes;
+        
+        ByteBuffer buf = ByteBuffer.allocate(totalBytes).order(ByteOrder.LITTLE_ENDIAN);
+        
+        // Header (24 bytes) — matches BeardifierChunkData struct
+        buf.putInt(info.chunkX);
+        buf.putInt(info.chunkZ);
+        buf.putInt(info.affectedSectionMask);
+        buf.putInt(info.rigids.size());
+        buf.putInt(info.junctions.size());
+        buf.putInt(0); // reserved
+        
+        // Rigid[] (32 bytes each) — matches BeardifierRigid struct
+        for (RigidInfo ri : info.rigids) {
+            buf.putInt(ri.minX);
+            buf.putInt(ri.minY);
+            buf.putInt(ri.minZ);
+            buf.putInt(ri.maxX);
+            buf.putInt(ri.maxY);
+            buf.putInt(ri.maxZ);
+            buf.putInt(ri.groundLevelDelta);
+            buf.putInt(ri.terrainAdjustment);
+        }
+        
+        // Junction[] (12 bytes each) — matches BeardifierJunction struct
+        for (JunctionInfo ji : info.junctions) {
+            buf.putInt(ji.sourceX);
+            buf.putInt(ji.sourceGroundY);
+            buf.putInt(ji.sourceZ);
+        }
+        
+        Path filePath = dir.resolve(String.format("chunk_%d_%d.bin", info.chunkX, info.chunkZ));
+        Files.write(filePath, buf.array(), StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+    }
+    
     /**
      * 導出並行測試的 metadata
      */
     private void exportParallelMetadata(Path exportDir, long seed, int chunkCount, 
                                         List<ChunkBenchmarkResult> results,
                                         double biomeMs, double blockMs, double wallTimeMs,
-                                        int maxConcurrency, int workerThreads) {
+                                        int maxConcurrency, int workerThreads,
+                                        List<BeardifierChunkInfo> beardifierInfos) {
         try {
             StringBuilder json = new StringBuilder();
             json.append("{\n");
@@ -1429,7 +1655,7 @@ public class BiomeNoiseBenchmark {
             json.append("  \"parallelConfig\": {\n");
             json.append("    \"maxConcurrency\": ").append(maxConcurrency).append(",\n");
             json.append("    \"workerThreads\": ").append(workerThreads).append(",\n");
-            json.append("    \"executor\": \"Util.backgroundExecutor() (ForkJoinPool)\"\n");
+            json.append("    \"executor\": \"Executors.newFixedThreadPool(maxConcurrency)\"\n");
             json.append("  },\n");
             json.append("  \"sectionsPerChunk\": 24,\n");
             json.append("  \"blocksPerSection\": 4096,\n");
@@ -1442,15 +1668,34 @@ public class BiomeNoiseBenchmark {
             json.append("    \"singleThreadEquivalentBiomeChunksPerSec\": ").append(chunkCount * 1000.0 / biomeMs).append(",\n");
             json.append("    \"singleThreadEquivalentBlockChunksPerSec\": ").append(chunkCount * 1000.0 / blockMs).append("\n");
             json.append("  },\n");
+            
+            // Beardifier 統計
+            long beardifierCount = beardifierInfos.stream().filter(BeardifierChunkInfo::hasBeardifier).count();
+            int totalRigids = beardifierInfos.stream().mapToInt(b -> b.rigids.size()).sum();
+            int totalJunctions = beardifierInfos.stream().mapToInt(b -> b.junctions.size()).sum();
+            json.append("  \"beardifierStats\": {\n");
+            json.append("    \"chunksWithBeardifier\": ").append(beardifierCount).append(",\n");
+            json.append("    \"totalRigids\": ").append(totalRigids).append(",\n");
+            json.append("    \"totalJunctions\": ").append(totalJunctions).append("\n");
+            json.append("  },\n");
+            
             json.append("  \"firstIterationTiming\": [\n");
             
             for (int i = 0; i < results.size(); i++) {
                 var r = results.get(i);
+                // 查找對應的 beardifier info
+                BeardifierChunkInfo bInfo = beardifierInfos.get(i);
                 json.append("    {\"x\": ").append(r.chunkX)
                     .append(", \"z\": ").append(r.chunkZ)
                     .append(", \"biomeNanos\": ").append(r.biomeNanos)
-                    .append(", \"blockNanos\": ").append(r.noiseNanos)
-                    .append("}");
+                    .append(", \"blockNanos\": ").append(r.noiseNanos);
+                if (bInfo.hasBeardifier()) {
+                    json.append(", \"hasBeardifier\": true")
+                        .append(", \"beardifierMask\": ").append(bInfo.affectedSectionMask)
+                        .append(", \"rigidCount\": ").append(bInfo.rigids.size())
+                        .append(", \"junctionCount\": ").append(bInfo.junctions.size());
+                }
+                json.append("}");
                 if (i < results.size() - 1) json.append(",");
                 json.append("\n");
             }

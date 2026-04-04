@@ -40,6 +40,8 @@
 #include <unordered_set>
 #include <vector>
 
+
+
 namespace fs = std::filesystem;
 
 namespace crust
@@ -370,6 +372,67 @@ namespace crust
 
         cfg.valid = (cfg.seed != 0 || cfg.chunkCount > 0) && fs::exists(dir + "/ir");
         return cfg;
+      }
+
+      // ============================================================================
+      // Beardifier 數據載入 (從 benchmark 導出的 beardifier_data/)
+      // ============================================================================
+
+      /// Per-chunk Beardifier 二進制數據 (載入自 beardifier_data/chunk_X_Z.bin)
+      struct LoadedBeardifierChunk
+      {
+        int32_t chunkX, chunkZ;
+        uint32_t affectedSectionMask;
+        std::vector<BeardifierRigid> rigids;
+        std::vector<BeardifierJunction> junctions;
+      };
+
+      /// 從 beardifier_data/ 目錄載入所有 chunk 的 Beardifier 數據
+      static std::unordered_map<int64_t, LoadedBeardifierChunk>
+      loadBeardifierData(const std::string &benchDir)
+      {
+        auto chunkKey = [](int32_t cx, int32_t cz) -> int64_t
+        {
+          return (static_cast<int64_t>(cx) << 32) | static_cast<uint32_t>(cz);
+        };
+
+        std::unordered_map<int64_t, LoadedBeardifierChunk> result;
+        std::string dataDir = benchDir + "/beardifier_data";
+        if (!fs::exists(dataDir))
+          return result;
+
+        for (auto &entry : fs::directory_iterator(dataDir))
+        {
+          if (!entry.is_regular_file() || entry.path().extension() != ".bin")
+            continue;
+          auto data = loadBinaryFile(entry.path().string());
+          if (data.size() < sizeof(BeardifierChunkData))
+            continue;
+
+          const auto *hdr = reinterpret_cast<const BeardifierChunkData *>(data.data());
+          if (hdr->affectedSectionMask == 0 || (hdr->rigidCount == 0 && hdr->junctionCount == 0))
+            continue;
+
+          size_t expectedSize = hdr->getTotalSize();
+          if (data.size() < expectedSize)
+            continue;
+
+          LoadedBeardifierChunk lbc;
+          lbc.chunkX = hdr->chunkX;
+          lbc.chunkZ = hdr->chunkZ;
+          lbc.affectedSectionMask = hdr->affectedSectionMask;
+
+          const uint8_t *ptr = data.data() + sizeof(BeardifierChunkData);
+          lbc.rigids.resize(hdr->rigidCount);
+          std::memcpy(lbc.rigids.data(), ptr, hdr->rigidCount * sizeof(BeardifierRigid));
+          ptr += hdr->rigidCount * sizeof(BeardifierRigid);
+
+          lbc.junctions.resize(hdr->junctionCount);
+          std::memcpy(lbc.junctions.data(), ptr, hdr->junctionCount * sizeof(BeardifierJunction));
+
+          result[chunkKey(lbc.chunkX, lbc.chunkZ)] = std::move(lbc);
+        }
+        return result;
       }
 
       // ============================================================================
@@ -1216,6 +1279,24 @@ namespace crust
         const int32_t sectionsPerCol = cfg.sectionsPerColumn();
         const size_t totalSections = allChunks.size() * sectionsPerCol;
 
+        // chunkKey lambda (供 Beardifier 查找)
+        auto chunkKey = [](int32_t cx2, int32_t cz2) -> int64_t
+        {
+          return (static_cast<int64_t>(cx2) << 32) | static_cast<uint32_t>(cz2);
+        };
+
+        // 載入 Beardifier 數據 (benchmark 模式)
+        std::unordered_map<int64_t, LoadedBeardifierChunk> beardifierMap;
+        bool hasBeardifierData = false;
+        if (useBenchmark)
+        {
+          beardifierMap = loadBeardifierData(benchCfg.benchmarkDir);
+          hasBeardifierData = !beardifierMap.empty();
+          log->logf("  Beardifier data: %zu chunks with structures", beardifierMap.size());
+        }
+        // DEBUG: uncomment to test without beardifier
+        // hasBeardifierData = false; beardifierMap.clear();
+
         // ====== Step 4: World + Pipeline 設定 ======
         const size_t batchChunks = cfg.chunkBatchSize; // 64
         log->logf("[Step 4] Pipeline mode: %zu chunks in batches of %zu (ChunkColumn pool, 3-thread)",
@@ -1243,9 +1324,11 @@ namespace crust
           uint64_t nonAirBlocks = 0;
         };
         StageStats stats[2];
-        const uint32_t ringCap = 512;
+        // Ring 容量必須 >= chunk 總數，避免 slot 重用導致 BeardifierJob 的
+        // originalRequest 指標失效 (beardifier readback 寫入已被覆寫的 slot → crash)
+        const uint32_t ringCap = static_cast<uint32_t>(allChunks.size()) + 64;
 
-        for (int pass = 0; pass < 2; ++pass)
+        for (int pass = 0; pass < 2; ++pass) // DEBUG: 2 passes to reproduce crash
         {
           log->logf("[Step 5] Pass %d: %s", pass + 1,
                     pass == 0 ? "Output + Statistics" : "Pure Performance");
@@ -1256,8 +1339,19 @@ namespace crust
               0, ringCap, cfg.minY / 16, (cfg.maxY - 1) / 16);
           auto *ringPtr = ring.get();
 
+          // Beardifier 提交環 (benchmark + 有結構數據時啟用)
+          std::unique_ptr<BeardifierSubmitRing> beardRing;
+          BeardifierSubmitRing *beardRingPtr = nullptr;
+          if (hasBeardifierData)
+          {
+            beardRing = std::make_unique<BeardifierSubmitRing>(
+                0, static_cast<uint32_t>(beardifierMap.size()) + 64, 4096);
+            beardRingPtr = beardRing.get();
+            beardRingPtr->getHeader()->flags = BeardifierRingHeader::FLAG_ACTIVE;
+          }
+
           GpuPipelineExecutor executor(static_cast<uint32_t>(batchChunks));
-          executor.addWorld(0, &gen, ringPtr);
+          executor.addWorld(0, &gen, ringPtr, beardRingPtr);
           executor.start();
 
           auto t0 = std::chrono::high_resolution_clock::now();
@@ -1285,6 +1379,7 @@ namespace crust
             }
 
             // 寫入本批次到 ring buffer (columnAddr = 真正的 ChunkColumn*)
+            size_t beardifierCountInBatch = 0;
             for (size_t ci = 0; ci < bCount; ++ci)
             {
               for (;;)
@@ -1298,14 +1393,65 @@ namespace crust
               }
               uint32_t wi = hdr->writeIndex.load(std::memory_order_relaxed);
               auto &req = reqBase[wi % ringCap];
-              req.chunkX = allChunks[bStart + ci].x;
-              req.chunkZ = allChunks[bStart + ci].z;
+              int32_t cx2 = allChunks[bStart + ci].x;
+              int32_t cz2 = allChunks[bStart + ci].z;
+              req.chunkX = cx2;
+              req.chunkZ = cz2;
               req.sectionMask = 0x00FFFFFF;
-              req.beardifierMask = 0;
-              req.columnAddr = reinterpret_cast<uint64_t>(batchColumns[ci]);
               req.requestId = uint32_t(bStart + ci);
+              req.columnAddr = reinterpret_cast<uint64_t>(batchColumns[ci]);
               req.status = GPU_GEN_STATUS_PENDING;
+
+              // 設置 beardifierMask (若此 chunk 有結構數據)
+              auto bit = beardifierMap.find(chunkKey(cx2, cz2));
+              if (bit != beardifierMap.end())
+              {
+                req.beardifierMask = bit->second.affectedSectionMask;
+                beardifierCountInBatch++;
+              }
+              else
+              {
+                req.beardifierMask = 0;
+              }
               hdr->writeIndex.store((wi + 1) % ringCap, std::memory_order_release);
+            }
+
+            // 寫入 Beardifier 結構數據到 BeardifierSubmitRing
+            if (beardRingPtr && beardifierCountInBatch > 0)
+            {
+              auto *bhdr = beardRingPtr->getHeader();
+              for (size_t ci = 0; ci < bCount; ++ci)
+              {
+                int32_t cx2 = allChunks[bStart + ci].x;
+                int32_t cz2 = allChunks[bStart + ci].z;
+                auto bit = beardifierMap.find(chunkKey(cx2, cz2));
+                if (bit == beardifierMap.end())
+                  continue;
+                auto &lbc = bit->second;
+
+                uint32_t bwi = bhdr->writeIndex.load(std::memory_order_relaxed);
+                auto *slotHdr = beardRingPtr->getSlotHeader(bwi % bhdr->capacity);
+                slotHdr->chunkX = lbc.chunkX;
+                slotHdr->chunkZ = lbc.chunkZ;
+                slotHdr->requestId = uint32_t(bStart + ci);
+                slotHdr->affectedSectionMask = lbc.affectedSectionMask;
+                slotHdr->rigidCount = static_cast<uint32_t>(lbc.rigids.size());
+                slotHdr->junctionCount = static_cast<uint32_t>(lbc.junctions.size());
+                size_t rigidBytes = lbc.rigids.size() * sizeof(BeardifierRigid);
+                size_t junctionBytes = lbc.junctions.size() * sizeof(BeardifierJunction);
+                slotHdr->totalDataBytes = static_cast<uint32_t>(rigidBytes + junctionBytes);
+                slotHdr->status = BeardifierSlotHeader::SLOT_PENDING;
+
+                // 寫入 data 區: Rigid[] + Junction[]
+                uint8_t *dataPtr = const_cast<uint8_t *>(
+                    beardRingPtr->getSlotData(bwi % bhdr->capacity));
+                if (rigidBytes > 0)
+                  std::memcpy(dataPtr, lbc.rigids.data(), rigidBytes);
+                if (junctionBytes > 0)
+                  std::memcpy(dataPtr + rigidBytes, lbc.junctions.data(), junctionBytes);
+
+                bhdr->writeIndex.store((bwi + 1) % bhdr->capacity, std::memory_order_release);
+              }
             }
 
             totalProcessedExpected += bCount;
@@ -1322,8 +1468,10 @@ namespace crust
             }
 
             // 等待本批次完成 (pipeline executor 推進 totalProcessed)
+            // 注意: totalProcessed 會因 Beardifier Job 完成而雙重計數，
+            // 必須減去 beardifierChunks 才能得到真正的 chunk 完成數
             auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
-            while (executor.getTotalProcessed() < totalProcessedExpected)
+            while (executor.getTotalProcessed() - executor.getBeardifierChunks() < totalProcessedExpected)
             {
               if (std::chrono::steady_clock::now() > deadline)
               {
@@ -1336,6 +1484,43 @@ namespace crust
                 break;
               }
               std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+
+            // 等待 Beardifier 完成 (所有 request 的 status 必須為 COMPLETE)
+            // Beardifier 重算在 normal job 之後異步執行，需要額外等待
+            if (beardifierCountInBatch > 0)
+            {
+              auto bDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+              for (size_t ci = 0; ci < bCount; ++ci)
+              {
+                int32_t cx2 = allChunks[bStart + ci].x;
+                int32_t cz2 = allChunks[bStart + ci].z;
+                if (beardifierMap.count(chunkKey(cx2, cz2)) == 0)
+                  continue;
+                // 查找此 request 在 ring 中的 slot
+                // requestId == bStart + ci
+                uint32_t rid = uint32_t(bStart + ci);
+                // 掃描 ring 中最近寫入的 slot 查找 requestId
+                for (size_t k = 0; k < ringCap; ++k)
+                {
+                  if (reqBase[k].requestId == rid)
+                  {
+                    while (reqBase[k].status != GPU_GEN_STATUS_COMPLETE)
+                    {
+                      if (std::chrono::steady_clock::now() > bDeadline)
+                      {
+                        log->logf("BEARD TIMEOUT chunk(%d,%d) reqId=%u status=%d",
+                                  cx2, cz2, rid, reqBase[k].status);
+                        log->flush();
+                        goto beardifier_timeout;
+                      }
+                      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
+                    break;
+                  }
+                }
+              }
+            beardifier_timeout:;
             }
 
             // 統計非空氣方塊 (從 ChunkColumn 的 SectionData 讀取)
@@ -1410,18 +1595,41 @@ namespace crust
           } // end batch loop
 
           auto t1 = std::chrono::high_resolution_clock::now();
+          // 等待所有 readback 完成 (包括最後的 beardifier 重算)
+          // totalProcessed - beardifierChunks == allChunks.size() 表示所有普通 job 完成
+          // 但 beardifier job 可能还在 readback queue 中
+          {
+            auto drainDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            size_t expectedWithBeard = allChunks.size() + (hasBeardifierData ? beardifierMap.size() : 0);
+            while (executor.getTotalProcessed() < expectedWithBeard)
+            {
+              if (std::chrono::steady_clock::now() > drainDeadline)
+              {
+                log->logf("  Pass %d: drain timeout! processed=%llu expected=%zu",
+                          pass+1, (unsigned long long)executor.getTotalProcessed(), expectedWithBeard);
+                log->flush();
+                break;
+              }
+              std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+          }
           log->logf("  Pass %d batch loop done, stopping executor...", pass + 1);
           log->flush();
           executor.stop();
 
           stats[pass].totalTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
-          stats[pass].sectionsCompleted = executor.getTotalSections();
+          // getTotalSections() 包含 beardifier 重算的 section，需減去
+          stats[pass].sectionsCompleted = executor.getTotalSections() - executor.getBeardifierSections();
           stats[pass].nonAirBlocks = nonAir;
 
           log->logf("  Pipeline: %zu sections in %.1f ms (%.0f chunks/s, %.0f sec/s)",
                     stats[pass].sectionsCompleted, stats[pass].totalTimeMs,
                     allChunks.size() * 1000.0 / std::max(stats[pass].totalTimeMs, 0.001),
                     stats[pass].sectionsCompleted * 1000.0 / std::max(stats[pass].totalTimeMs, 0.001));
+          if (hasBeardifierData)
+            log->logf("  Beardifier: %llu chunks, %llu re-computed sections",
+                      (unsigned long long)executor.getBeardifierChunks(),
+                      (unsigned long long)executor.getBeardifierSections());
           if (pass == 0 && useBenchmark)
             log->logf("  Exported %zu chunks", allChunks.size());
         }
@@ -1491,6 +1699,7 @@ namespace crust
         EXPECT_EQ(stats[0].sectionsCompleted, totalSections) << "Not all sections completed";
 
         gen.shutdown();
+
         log->log("Scheduler integration test COMPLETED");
       }
 

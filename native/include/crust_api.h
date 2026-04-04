@@ -2920,6 +2920,29 @@ extern "C"
   /** 取得已生成的 section 數量 */
   CRUST_API uint64_t crust_gpuGenGetSectionsGenerated(int worldId);
 
+  // ============================================================================
+  // Beardifier 異步提交 Ring
+  // ============================================================================
+
+  /**
+   * 為指定世界創建 Beardifier 異步提交 Ring
+   *
+   * 必須在 crust_gpuGenServiceCreate 之後調用。
+   * Java 端準備好結構數據後寫入此 Ring，GPU 會異步重算受影響的 section。
+   *
+   * @param worldId    世界 ID
+   * @param capacity   slot 數量 (0 = 預設 256)
+   * @param slotSize   每個 slot 的數據區大小 bytes (0 = 預設 4096)
+   * @return 1=成功, 0=失敗
+   */
+  CRUST_API int crust_beardifierRingCreate(int worldId, uint32_t capacity, uint32_t slotSize);
+
+  /** 取得 Beardifier Ring 的共享記憶體地址 (供 Java FFM 使用) */
+  CRUST_API uint64_t crust_beardifierRingAddress(int worldId);
+
+  /** 取得 Beardifier Ring 的共享記憶體大小 (bytes) */
+  CRUST_API uint64_t crust_beardifierRingSize(int worldId);
+
 #ifdef __cplusplus
 }
 #endif

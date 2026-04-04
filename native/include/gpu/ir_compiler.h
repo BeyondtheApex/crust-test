@@ -565,6 +565,10 @@ namespace crust
       ClimateConfig climateConfig; // Climate 参数配置
       bool hasBiomeOutput = false; // 是否生成群系输出代码
 
+      // Beardifier (结构地形平滑)
+      bool hasBeardifier = false;                // IR 中是否包含 Beardifier 节点 (需要 Set 2 SSBO)
+      std::string phase2BeardifierCode; // Beardifier 变体 Phase 2 GLSL (含 set 2 SSBO + 完整算法)
+
       // 统计信息
       uint32_t nodeCount = 0;    // 处理的节点数量
       uint32_t tempVarCount = 0; // 生成的临时变量数量
@@ -892,7 +896,8 @@ namespace crust
       bool m_inBiomePhase = false;   // 当前是否在 Phase 1.5 Biome (群系计算阶段)
 
       // Beardifier 状态
-      bool m_hasBeardifier = false; // IR 中是否包含 Beardifier 节点
+      bool m_hasBeardifier = false;    // IR 中是否包含 Beardifier 节点
+      bool m_beardifierEnabled = false; // 当前编译是否启用 Beardifier 计算 (着色器变体)
 
       // === 噪声索引偏移 ===
       // 当编译多个 IR 到同一 shader 时，每个 IR 的噪声数据被追加到合并 buffer 中。

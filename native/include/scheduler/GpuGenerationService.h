@@ -15,6 +15,7 @@
 
 #include "scheduler/IService.h"
 #include "scheduler/ThreadStats.h"
+#include "scheduler/BeardifierSubmitRing.h"
 #include "gpu/SectionBatchSSBO.h"
 
 #include <atomic>
@@ -213,6 +214,7 @@ namespace crust
       int32_t worldId;
       gpu::WorldGenerator *generator = nullptr;
       std::unique_ptr<GpuGenRequestRing> ring;
+      std::unique_ptr<BeardifierSubmitRing> beardifierRing; ///< Beardifier 異步 ring (可選)
       std::atomic<uint64_t> totalProcessed{0};
       std::atomic<uint64_t> totalSections{0};
     };
@@ -251,16 +253,21 @@ namespace crust
       // ====== 世界管理 (在服務啟動前/後皆可呼叫) ======
 
       /// 新增世界。ring 所有權轉移。
+      /// @param beardifierRing 可選的 Beardifier 異步 ring (所有權轉移)
       /// @return true 成功, false worldId 已存在或參數空
       bool addWorld(int32_t worldId,
                     gpu::WorldGenerator *generator,
-                    std::unique_ptr<GpuGenRequestRing> ring);
+                    std::unique_ptr<GpuGenRequestRing> ring,
+                    std::unique_ptr<BeardifierSubmitRing> beardifierRing = nullptr);
 
       /// 移除世界 (ring 隨之銷毀)
       void removeWorld(int32_t worldId);
 
       /// 取得指定世界的 ring (用於 API 暴露地址給 Java)
       GpuGenRequestRing *getRing(int32_t worldId);
+
+      /// 取得指定世界的 Beardifier ring
+      BeardifierSubmitRing *getBeardifierRing(int32_t worldId);
 
       // ====== IService 介面 ======
 

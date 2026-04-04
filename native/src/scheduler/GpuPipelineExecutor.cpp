@@ -42,10 +42,11 @@ namespace crust
 
     void GpuPipelineExecutor::addWorld(int32_t worldId,
                                        gpu::WorldGenerator *generator,
-                                       GpuGenRequestRing *ring)
+                                       GpuGenRequestRing *ring,
+                                       BeardifierSubmitRing *beardifierRing)
     {
       std::lock_guard<std::mutex> lock(worldsMutex_);
-      worlds_.push_back({worldId, generator, ring});
+      worlds_.push_back({worldId, generator, ring, beardifierRing});
 
       // 初始化該世界的 frame 釋放狀態
       auto *sectionExec = generator->getSectionExecutor();
@@ -127,8 +128,12 @@ namespace crust
       if (readbackThread_.joinable())
         readbackThread_.join();
 
-      LOG_INFO(LOG_CAT, "Pipeline stopped. Total: %llu requests, %llu sections",
-               totalProcessed_.load(), totalSections_.load());
+      LOG_INFO(LOG_CAT, "Pipeline stopped. Total: %llu requests, %llu sections, Beardifier: %llu chunks (%.1f%%), %llu re-computed sections (%.1f%%)",
+               totalProcessed_.load(), totalSections_.load(),
+               beardifierChunks_.load(),
+               totalProcessed_.load() > 0 ? 100.0 * beardifierChunks_.load() / totalProcessed_.load() : 0.0,
+               beardifierSections_.load(),
+               totalSections_.load() > 0 ? 100.0 * beardifierSections_.load() / totalSections_.load() : 0.0);
     }
 
     bool GpuPipelineExecutor::hasWork() const
@@ -184,7 +189,6 @@ namespace crust
     void GpuPipelineExecutor::readbackThreadFunc()
     {
       LOG_INFO(LOG_CAT, "ReadbackThread started");
-      fprintf(stderr, "[GpuPipeline] ReadbackThread started\n");
 
       // 使用 queue 的 pop 返回值作為退出條件，確保 shutdown 時排空所有在途幀
       while (true)
@@ -267,6 +271,8 @@ namespace crust
             // Step 3: 釋放 frame
             signalFrameRelease(item.worldId, item.frameIdx);
             totalSections_.fetch_add(sectionsCompleted, std::memory_order_relaxed);
+            if (item.isBeardifierBatch)
+              beardifierSections_.fetch_add(sectionsCompleted, std::memory_order_relaxed);
           }
         }
         // else: frameIdx == UINT32_MAX (submit 失敗), 跳過所有 GPU 操作
@@ -287,7 +293,17 @@ namespace crust
               for (auto *req : comp->requests)
               {
                 if (req->status == GPU_GEN_STATUS_PROCESSING)
-                  req->status = GPU_GEN_STATUS_COMPLETE;
+                {
+                  // 如果此請求有等待中的 Beardifier，不標記 COMPLETE
+                  // （Beardifier Job 完成時才標記）
+                  bool hasPendingBeardifier = false;
+                  {
+                    std::lock_guard<std::mutex> plock(pendingBeardifierMutex_);
+                    hasPendingBeardifier = (pendingBeardifiers_.count(req->requestId) > 0);
+                  }
+                  if (!hasPendingBeardifier)
+                    req->status = GPU_GEN_STATUS_COMPLETE;
+                }
               }
               totalProcessed_.fetch_add(comp->requestCount,
                                         std::memory_order_relaxed);
@@ -306,7 +322,9 @@ namespace crust
                 auto &cj = cit->second;
                 if (cj->completedBatches.load(std::memory_order_relaxed) < cj->totalBatches)
                   break;
-                cj->ring->advanceRead(static_cast<uint32_t>(cj->requestCount));
+                // Beardifier Job 不推進 ring (原始 Job 已推進)
+                if (!cj->isBeardifierJob)
+                  cj->ring->advanceRead(static_cast<uint32_t>(cj->requestCount));
                 activeJobs_.erase(cit);
                 jobCompletionOrder_.erase(jobCompletionOrder_.begin());
                 nextCompletionJobId_++;
@@ -326,7 +344,6 @@ namespace crust
     void GpuPipelineExecutor::gpuThreadFunc()
     {
       LOG_INFO(LOG_CAT, "GpuThread started");
-      fprintf(stderr, "[GpuPipeline] GpuThread started\n");
 
       auto regionKey = [](int32_t rx, int32_t rz) -> int64_t
       {
@@ -420,12 +437,14 @@ namespace crust
         {
           std::vector<gpu::ChunkColumnTaskGroup> columns;
           std::vector<SectionReadbackTarget> targets;
+          std::vector<size_t> chunkIndices; // 原始 job->chunks 的索引 (beardifier payload 對應)
           size_t sectionCount = 0;
         };
         std::vector<BatchInfo> allBatches;
         {
           BatchInfo cur;
           size_t bsc = 0;
+          size_t chunkIdx = 0;
           for (const auto &chunk : job->chunks)
           {
             gpu::RegionPos rp = gpu::RegionPos::fromChunk(chunk.chunkX, chunk.chunkZ);
@@ -437,7 +456,10 @@ namespace crust
             else
               regionSlot = regionPool->getSlot(rp);
             if (regionSlot == gpu::REGION_INVALID_SLOT)
+            {
+              chunkIdx++;
               continue;
+            }
 
             gpu::ChunkColumnTaskGroup group;
             std::memset(&group, 0, sizeof(group));
@@ -450,13 +472,17 @@ namespace crust
             {
               if (chunk.sectionMask & (1u << s))
               {
-                group.sections[s].taskType = SectionTaskType::NORMAL;
+                // Beardifier Job 使用 NORMAL_WITH_STRUCT 變體
+                group.sections[s].taskType = job->isBeardifierJob
+                                                 ? SectionTaskType::NORMAL_WITH_STRUCT
+                                                 : SectionTaskType::NORMAL;
                 group.sections[s].outputOffset = static_cast<uint32_t>(bsc * SECTION_STRIDE);
                 bsc++;
                 cur.targets.push_back(chunk.sectionTargets[s]);
               }
             }
             cur.columns.push_back(group);
+            cur.chunkIndices.push_back(chunkIdx);
             if (cur.columns.size() >= maxChunksPerBatch)
             {
               cur.sectionCount = bsc;
@@ -464,6 +490,7 @@ namespace crust
               cur = {};
               bsc = 0;
             }
+            chunkIdx++;
           }
           if (!cur.columns.empty())
           {
@@ -501,6 +528,7 @@ namespace crust
             emptyCompletion->requestCount = job->requestCount;
             emptyCompletion->totalBatches = 0;
             emptyCompletion->completedBatches.store(0, std::memory_order_relaxed);
+            emptyCompletion->isBeardifierJob = job->isBeardifierJob;
             activeJobs_[job->jobId] = std::move(emptyCompletion);
             jobCompletionOrder_.push_back(job->jobId);
 
@@ -516,7 +544,8 @@ namespace crust
               if (cj->totalBatches > 0 &&
                   cj->completedBatches.load(std::memory_order_relaxed) < cj->totalBatches)
                 break;
-              cj->ring->advanceRead(static_cast<uint32_t>(cj->requestCount));
+              if (!cj->isBeardifierJob)
+                cj->ring->advanceRead(static_cast<uint32_t>(cj->requestCount));
               activeJobs_.erase(cit);
               jobCompletionOrder_.erase(jobCompletionOrder_.begin());
               nextCompletionJobId_++;
@@ -532,6 +561,7 @@ namespace crust
           completion->requests = job->requests;
           completion->requestCount = job->requestCount;
           completion->totalBatches = totalBatchCount;
+          completion->isBeardifierJob = job->isBeardifierJob;
           std::lock_guard<std::mutex> lock(jobCompletionMutex_);
           activeJobs_[job->jobId] = std::move(completion);
           jobCompletionOrder_.push_back(job->jobId);
@@ -580,10 +610,71 @@ namespace crust
           // 等待空闲帧
           waitFrameRelease(job->worldId, wState.currentFrameIdx);
 
+          // === Beardifier 數據上傳 (在 GPU 提交前) ===
+          // 一個 batch 可能包含多個 chunk，每個 chunk 有獨立的 rigid/junction 數據
+          // 需要將同一 batch 內所有 chunk 的數據拼接後一次上傳到 SSBO
+          bool isBeardifierBatch = job->isBeardifierJob;
+          if (isBeardifierBatch && sectionExec->hasBeardifierVariant() &&
+              bi > 0 && bi <= allBatches.size())
+          {
+            auto &batchInfo = allBatches[bi - 1]; // bi 已在上面递增
+            uint32_t totalRigids = 0;
+            uint32_t totalJunctions = 0;
+            size_t totalRigidBytes = 0;
+            size_t totalJunctionBytes = 0;
+
+            // 統計此 batch 所有 chunk 的 rigid/junction 總量
+            for (size_t ci : batchInfo.chunkIndices)
+            {
+              if (ci < job->beardifierPayloads.size())
+              {
+                totalRigids += job->beardifierPayloads[ci].rigidCount;
+                totalJunctions += job->beardifierPayloads[ci].junctionCount;
+              }
+            }
+            totalRigidBytes = totalRigids * sizeof(gpu::BeardifierRigid);
+            totalJunctionBytes = totalJunctions * sizeof(gpu::BeardifierJunction);
+
+            if (totalRigids > 0 || totalJunctions > 0)
+            {
+              // 拼接所有 rigid 和 junction 到連續緩衝區
+              std::vector<uint8_t> mergedRigids(totalRigidBytes);
+              std::vector<uint8_t> mergedJunctions(totalJunctionBytes);
+              size_t rigidOff = 0;
+              size_t junctionOff = 0;
+
+              for (size_t ci : batchInfo.chunkIndices)
+              {
+                if (ci >= job->beardifierPayloads.size())
+                  continue;
+                auto &payload = job->beardifierPayloads[ci];
+                const uint8_t *data = payload.data.data();
+                size_t rBytes = payload.rigidCount * sizeof(gpu::BeardifierRigid);
+                size_t jBytes = payload.junctionCount * sizeof(gpu::BeardifierJunction);
+
+                if (rBytes > 0)
+                {
+                  std::memcpy(mergedRigids.data() + rigidOff, data, rBytes);
+                  rigidOff += rBytes;
+                }
+                if (jBytes > 0)
+                {
+                  std::memcpy(mergedJunctions.data() + junctionOff, data + rBytes, jBytes);
+                  junctionOff += jBytes;
+                }
+              }
+
+              sectionExec->uploadBeardifierData(
+                  wState.currentFrameIdx,
+                  mergedRigids.data(), totalRigids,
+                  mergedJunctions.data(), totalJunctions);
+            }
+          }
+
           // 提交到 GPU (底层需要支持 columns 为 nullptr 的纯 VE 提交)
-          fprintf(stderr, "[GpuPipeline] submitBatchAsync: frame=%u, cols=%zu, VE=%u\n",
-                  wState.currentFrameIdx, columnCount, veData.regionCount);
-          uint32_t fi = sectionExec->submitBatchAsync(columns, columnCount, &veData);
+          fprintf(stderr, "[GpuPipeline] submitBatchAsync: frame=%u, cols=%zu, VE=%zu, beard=%d\n",
+                  wState.currentFrameIdx, (size_t)columnCount, veData.regionCount, (int)isBeardifierBatch);
+          uint32_t fi = sectionExec->submitBatchAsync(columns, columnCount, &veData, isBeardifierBatch);
           fprintf(stderr, "[GpuPipeline] submitBatchAsync returned: fi=%u\n", fi);
           if (fi == UINT32_MAX)
           {
@@ -598,6 +689,7 @@ namespace crust
             failItem.sectionExec = sectionExec;
             failItem.ring = job->ring;
             failItem.sectionCount = 0;
+            failItem.isBeardifierBatch = isBeardifierBatch;
             readbackQueue_.push(std::move(failItem));
             continue;
           }
@@ -611,6 +703,7 @@ namespace crust
           rItem.ring = job->ring; // 只要带有 jobId，空 Chunk 的提交也能作为完成计数
           rItem.targets = std::move(currentTargets);
           rItem.sectionCount = currentSectionCount;
+          rItem.isBeardifierBatch = isBeardifierBatch;
           readbackQueue_.push(std::move(rItem));
 
           wState.currentFrameIdx = (wState.currentFrameIdx + 1) % frameCount;
@@ -628,7 +721,6 @@ namespace crust
     void GpuPipelineExecutor::prepThreadFunc()
     {
       LOG_INFO(LOG_CAT, "PrepThread started");
-      fprintf(stderr, "[GpuPipeline] PrepThread started\n");
 
       while (running_.load(std::memory_order_acquire))
       {
@@ -714,7 +806,27 @@ namespace crust
             }
 
             if (chunk.sectionMask != 0)
+            {
               job->chunks.push_back(std::move(chunk));
+
+              // 如果此 chunk 有 Beardifier，記錄到延遲表
+              if (req->beardifierMask != 0)
+              {
+                PendingBeardifier pb;
+                pb.chunkX = req->chunkX;
+                pb.chunkZ = req->chunkZ;
+                pb.requestId = req->requestId;
+                pb.beardifierMask = req->beardifierMask;
+                pb.worldId = w.worldId;
+                pb.originalRequest = req;
+                pb.ring = w.ring;
+                // 複製受影響 section 的讀回目標
+                pb.sectionTargets = job->chunks.back().sectionTargets;
+
+                std::lock_guard<std::mutex> plock(pendingBeardifierMutex_);
+                pendingBeardifiers_[req->requestId] = std::move(pb);
+              }
+            }
           }
 
           if (!job->chunks.empty())
@@ -726,6 +838,105 @@ namespace crust
           else
           {
             w.ring->advanceRead(static_cast<uint32_t>(count));
+          }
+        }
+
+        // ==================================================================
+        // Beardifier Ring 輪詢：檢查每個世界的 BeardifierSubmitRing
+        // 當 Java 準備好結構數據後，與延遲表匹配，創建 Beardifier Job
+        // ==================================================================
+        for (size_t i = 0; i < n; ++i)
+        {
+          auto &w = snapshot[(start + i) % n];
+          if (!w.beardifierRing || !w.beardifierRing->isActive())
+            continue;
+          if (!w.generator || !w.generator->isInitialized())
+            continue;
+
+          // 認領 Beardifier slot
+          constexpr size_t MAX_BEARDIFIER_CLAIM = 64;
+          BeardifierSlotHeader *slotHeaders[MAX_BEARDIFIER_CLAIM];
+          const uint8_t *slotDataPtrs[MAX_BEARDIFIER_CLAIM];
+
+          size_t bCount = w.beardifierRing->claimBatch(
+              slotHeaders, slotDataPtrs, MAX_BEARDIFIER_CLAIM);
+          if (bCount == 0)
+            continue;
+
+          anyWork = true;
+
+          // 嘗試與延遲表匹配
+          auto bJob = std::make_shared<PreprocessedJob>();
+          bJob->jobId = nextJobId_.fetch_add(1, std::memory_order_relaxed);
+          bJob->worldId = w.worldId;
+          bJob->generator = w.generator;
+          bJob->ring = w.ring;
+          bJob->isBeardifierJob = true;
+          bJob->requestCount = 0;
+
+          size_t advanceCount = 0;
+
+          {
+            std::lock_guard<std::mutex> plock(pendingBeardifierMutex_);
+
+            for (size_t bi = 0; bi < bCount; ++bi)
+            {
+              auto *slot = slotHeaders[bi];
+              auto pit = pendingBeardifiers_.find(slot->requestId);
+              if (pit == pendingBeardifiers_.end())
+              {
+                LOG_WARN(LOG_CAT,
+                         "PrepThread: Beardifier slot reqId=%u not found in pending table, skipping",
+                         slot->requestId);
+                advanceCount++;
+                continue;
+              }
+
+              PendingBeardifier &pb = pit->second;
+
+              // 創建 PreprocessedChunk (只含受 Beardifier 影響的 section)
+              PreprocessedChunk chunk;
+              chunk.chunkX = pb.chunkX;
+              chunk.chunkZ = pb.chunkZ;
+              chunk.sectionMask = pb.beardifierMask;
+              chunk.sectionTargets = pb.sectionTargets;
+
+              bJob->chunks.push_back(std::move(chunk));
+              bJob->requests.push_back(pb.originalRequest);
+              bJob->requestCount++;
+
+              // 複製 Beardifier 數據 (Rigid[] + Junction[])
+              PreprocessedJob::BeardifierPayload payload;
+              payload.rigidCount = slot->rigidCount;
+              payload.junctionCount = slot->junctionCount;
+              if (slot->totalDataBytes > 0)
+              {
+                payload.data.resize(slot->totalDataBytes);
+                std::memcpy(payload.data.data(), slotDataPtrs[bi], slot->totalDataBytes);
+              }
+              bJob->beardifierPayloads.push_back(std::move(payload));
+
+              // 從延遲表移除
+              pendingBeardifiers_.erase(pit);
+              advanceCount++;
+
+              LOG_DEBUG(LOG_CAT,
+                        "PrepThread: W%d Beardifier matched reqId=%u chunk(%d,%d) mask=0x%06X, %u rigids, %u junctions",
+                        w.worldId, slot->requestId, pb.chunkX, pb.chunkZ,
+                        pb.beardifierMask, slot->rigidCount, slot->junctionCount);
+            }
+          }
+
+          // 推進 Beardifier Ring readIndex
+          if (advanceCount > 0)
+            w.beardifierRing->advanceRead(static_cast<uint32_t>(advanceCount));
+
+          if (!bJob->chunks.empty())
+          {
+            beardifierChunks_.fetch_add(bJob->chunks.size(), std::memory_order_relaxed);
+            LOG_DEBUG(LOG_CAT, "PrepThread: W%d BeardifierJob %llu — %zu chunks",
+                      w.worldId, bJob->jobId, bJob->chunks.size());
+            preparedQueue_.push(std::move(bJob));
           }
         }
 

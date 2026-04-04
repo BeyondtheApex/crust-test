@@ -122,6 +122,12 @@ CRUST_API int crust_gpuGenServiceCreate(
       ringCapacity > 0 ? ringCapacity : 512,
       minSY, maxSY);
 
+  // 創建 Beardifier 異步提交 Ring (默認啟用)
+  auto beardifierRing = std::make_unique<BeardifierSubmitRing>(
+      worldId,
+      BEARDIFIER_DEFAULT_RING_CAPACITY,
+      BEARDIFIER_DEFAULT_SLOT_DATA_SIZE);
+
   // 如果還沒有 GPU 服務，建立並註冊
   if (!g_gpuService)
   {
@@ -136,8 +142,8 @@ CRUST_API int crust_gpuGenServiceCreate(
     g_scheduler->registerDedicatedService(std::move(service), loopCfg);
   }
 
-  // 將世界加入服務
-  if (!g_gpuService->addWorld(worldId, gen, std::move(ring)))
+  // 將世界加入服務 (包含 Beardifier Ring)
+  if (!g_gpuService->addWorld(worldId, gen, std::move(ring), std::move(beardifierRing)))
   {
     LOG_ERROR("API", "Failed to add world {} to GPU service", worldId);
     return 0;
@@ -203,6 +209,59 @@ CRUST_API uint64_t crust_gpuGenGetSectionsGenerated(int worldId)
 {
   std::lock_guard<std::mutex> lock(g_schedulerMutex);
   return g_gpuService ? g_gpuService->getTotalSectionsGenerated(worldId) : 0;
+}
+
+// ============================================================================
+// Beardifier Ring API
+// ============================================================================
+
+CRUST_API int crust_beardifierRingCreate(int worldId, uint32_t capacity, uint32_t slotSize)
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+  if (!g_gpuService)
+  {
+    LOG_ERROR("API", "GPU service not created, call crust_gpuGenServiceCreate first");
+    return 0;
+  }
+
+  // 已存在 beardifier ring 的情況
+  if (g_gpuService->getBeardifierRing(worldId))
+  {
+    LOG_WARN("API", "Beardifier ring already exists for world {}", worldId);
+    return 0;
+  }
+
+  uint32_t cap = (capacity > 0) ? capacity : BEARDIFIER_DEFAULT_RING_CAPACITY;
+  uint32_t sz = (slotSize > 0) ? slotSize : BEARDIFIER_DEFAULT_SLOT_DATA_SIZE;
+
+  // 注意: 當前架構下 BeardifierSubmitRing 需要在 addWorld 時傳入。
+  // 這裡直接存儲到 GpuGenWorldEntry，並通知 pipeline executor。
+  // TODO: 更優雅的動態添加方式，目前 beardifier ring 必須在 addWorld 前創建。
+  LOG_ERROR("API", "crust_beardifierRingCreate: must be called before crust_gpuGenServiceCreate. "
+                   "Use the combined creation path instead.");
+  (void)cap;
+  (void)sz;
+  return 0;
+}
+
+CRUST_API uint64_t crust_beardifierRingAddress(int worldId)
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+  if (!g_gpuService)
+    return 0;
+
+  BeardifierSubmitRing *ring = g_gpuService->getBeardifierRing(worldId);
+  return ring ? reinterpret_cast<uint64_t>(ring->getSharedMemory()) : 0;
+}
+
+CRUST_API uint64_t crust_beardifierRingSize(int worldId)
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+  if (!g_gpuService)
+    return 0;
+
+  BeardifierSubmitRing *ring = g_gpuService->getBeardifierRing(worldId);
+  return ring ? static_cast<uint64_t>(ring->getSharedMemorySize()) : 0;
 }
 
 // ============================================================================

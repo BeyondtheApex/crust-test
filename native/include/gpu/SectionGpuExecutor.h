@@ -290,6 +290,10 @@ namespace crust
       GpuBuffer phase2GlobalConfigUBO;
       VkDescriptorSet phase2Descriptor = VK_NULL_HANDLE;
 
+      // ====== Beardifier (Phase 2 变体) 資源 ======
+      GpuBuffer beardifierSSBO;                              // set 2 binding 0 (per-chunk 结构数据)
+      VkDescriptorSet beardifierDescriptor = VK_NULL_HANDLE; // set 2 for Beardifier 变体
+
       // ====== Phase 3 Block Generation 資源 ======
       GpuBuffer blockOutputSSBO;
       GpuBuffer phase3TaskSSBO;
@@ -499,7 +503,8 @@ namespace crust
        * @return 提交的幀索引 (用於 waitAndReadback)
        */
       uint32_t submitBatchAsync(const ChunkColumnTaskGroup *columns, size_t columnCount,
-                                const VEBatchData *veData = nullptr);
+                                const VEBatchData *veData = nullptr,
+                                bool isBeardifierBatch = false);
 
       /**
        * @brief 等待指定幀完成並讀回結果
@@ -558,6 +563,24 @@ namespace crust
        * 检查设备是否丢失
        */
       bool isDeviceLost() const { return m_deviceLost; }
+
+      /**
+       * @brief 上传 Beardifier 结构数据到 per-frame SSBO (在 submitBatchAsync 前调用)
+       * @param frameIndex 目标帧索引
+       * @param rigids     BeardifierRigid 数组
+       * @param rigidCount 结构件数量
+       * @param junctions  BeardifierJunction 数组
+       * @param junctionCount 连接点数量
+       * @return true 上传成功
+       */
+      bool uploadBeardifierData(uint32_t frameIndex,
+                                const void *rigids, uint32_t rigidCount,
+                                const void *junctions, uint32_t junctionCount);
+
+      /**
+       * @brief 查询是否支持 Beardifier 变体
+       */
+      bool hasBeardifierVariant() const { return m_hasBeardifier; }
 
       /**
        * 释放所有资源
@@ -878,7 +901,8 @@ namespace crust
        * @param columnCount Column 数量
        * @return GpuResult
        */
-      GpuResult executeTwoPhaseDispatch(const ChunkColumnTaskGroup *columns, size_t columnCount);
+      GpuResult executeTwoPhaseDispatch(const ChunkColumnTaskGroup *columns, size_t columnCount,
+                                       bool isBeardifierBatch = false);
 
       // ========================================================================
       // Phase 3 Block Generation 辅助方法
@@ -984,6 +1008,23 @@ namespace crust
 
       /// Density 輸出 SSBO 的通道數 (1=只有 density, 3=density+veinToggle+veinRidged)
       uint32_t m_densityOutputChannelCount = 1;
+
+      // ========================================================================
+      // Beardifier 着色器变体资源 (仅当 IR 含 Beardifier 节点时创建)
+      // ========================================================================
+      bool m_hasBeardifier = false;
+
+      /// Beardifier 变体 Shader Module (Phase 2 + Beardifier set 2)
+      VkShaderModule m_phase2BeardifierShaderModule = VK_NULL_HANDLE;
+
+      /// Beardifier 变体 Pipeline
+      VkPipeline m_phase2BeardifierPipeline = VK_NULL_HANDLE;
+
+      /// Beardifier Set 2 Descriptor Set Layout (binding 0: Beardifier SSBO)
+      VkDescriptorSetLayout m_beardifierSetLayout = VK_NULL_HANDLE;
+
+      /// Beardifier 变体 Pipeline Layout (Set 0 + Set 1 + Set 2)
+      VkPipelineLayout m_phase2BeardifierPipelineLayout = VK_NULL_HANDLE;
 
       // ========================================================================
       // 3D 缓存资源 (Interpolated / CacheAllInCell) - 扁平化架构
@@ -1129,7 +1170,8 @@ namespace crust
       /// 錄制命令到指定幀 (Phase 1→1.5→2→2.5→3 + Copy to Staging)
       GpuResult recordFrameCommands(uint32_t frameIndex,
                                     const ChunkColumnTaskGroup *columns,
-                                    size_t columnCount);
+                                    size_t columnCount,
+                                    bool isBeardifierBatch = false);
 
       /// 錄制 Transfer Queue 拷貝命令 (P1 優化, 與 compute 分離)
       GpuResult recordTransferCommands(uint32_t frameIndex);

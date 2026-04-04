@@ -103,11 +103,12 @@ namespace crust
           result.phase1InterpGlslCode = m_phase1InterpCode;
         }
 
-        // Phase 2: 密度计算
+        // Phase 2: 密度计算 (常规变体 — Beardifier = 0)
         m_code.str("");
         m_code.clear();
         m_tempVarCounter = 0;
         m_nodeVarMap.clear();
+        m_beardifierEnabled = false;
 
         compilePhase2Shader();
         result.glslCode = m_code.str();
@@ -116,6 +117,24 @@ namespace crust
         result.success = true;
         result.nodeCount = static_cast<uint32_t>(ir.nodes.size());
         result.tempVarCount = m_tempVarCounter;
+        result.hasBeardifier = m_hasBeardifier;
+
+        // Phase 2 Beardifier 变体 (若 IR 含 Beardifier 节点)
+        if (m_hasBeardifier)
+        {
+          m_code.str("");
+          m_code.clear();
+          m_tempVarCounter = 0;
+          m_nodeVarMap.clear();
+          m_beardifierEnabled = true;
+
+          compilePhase2Shader();
+          result.phase2BeardifierCode = m_code.str();
+          m_beardifierEnabled = false;
+
+          GPU_LOG_INFO("[IRCompiler] Beardifier variant compiled ({} bytes GLSL)",
+                       result.phase2BeardifierCode.size());
+        }
 
         GPU_LOG_INFO("[IRCompiler] Compiled {} nodes: 2D custom={}, Interp={}, CacheAll={}",
                      result.nodeCount, customCache2dCount, interpNodeCount, cacheAllNodeCount);
@@ -430,36 +449,41 @@ namespace crust
         }
       }
 
-      if (hasBeardifier)
+      if (hasBeardifier && m_beardifierEnabled)
       {
         emitComment("--- Set 2, Binding 0: Beardifier 动态数据 (SSBO, per-chunk) ---");
         emitComment("地形调整类型: NONE=0, BURY=1, BEARD_THIN=2, BEARD_BOX=3, ENCAPSULATE=4");
+        emitComment("数据布局: Header(16B) + BeardifierPiece[pieceCount] + BeardifierJunction[junctionCount]");
+        emitComment("与 C++ SectionBatchQueue.h 的 BeardifierRigid / BeardifierJunction 一致");
         emit("");
         emit("struct BeardifierPiece {");
         emit("    int minX, minY, minZ;   // BoundingBox 最小坐标");
         emit("    int maxX, maxY, maxZ;   // BoundingBox 最大坐标");
         emit("    int groundLevelDelta;   // 地面高度偏移");
-        emit("    uint terrainAdjustment; // 调整类型枚举");
-        emit("};");
+        emit("    uint terrainAdjustment; // 调整类型枚举 (uint32, 与 C++ / Java 一致)");
+        emit("};  // 32 bytes, 与 C++ BeardifierRigid 一致 (8 × int32/uint32)");
         emit("");
-        emit("struct JigsawJunction {");
-        emit("    int sourceX, sourceY, sourceZ;");
-        emit("    int groundLevelDelta;");
-        emit("};");
+        emit("struct BeardifierJunction {");
+        emit("    int sourceX;");
+        emit("    int sourceGroundY;  // 直接使用地面 Y, 无需 delta 转换");
+        emit("    int sourceZ;");
+        emit("};  // 12 bytes, 与 C++ BeardifierJunction 一致");
         emit("");
-        emit("layout(set = 2, binding = 0) buffer BeardifierData {");
+        emit("layout(std430, set = 2, binding = 0) readonly buffer BeardifierData {");
         emit("    uint pieceCount;");
         emit("    uint junctionCount;");
-        emit("    uint pieceArrayOffset;");
-        emit("    uint junctionArrayOffset;");
-        emit("    int chunkMinBlockX;");
-        emit("    int chunkMinBlockZ;");
-        emit("    uint _pad[2];");
-        emit("    uint rawData[];");
+        emit("    uint _pad0;");
+        emit("    uint _pad1;");
+        emit("    uint rawData[];  // BeardifierPiece[pieceCount] + BeardifierJunction[junctionCount]");
         emit("} uBeardifier;");
         emit("");
 
         // 记录需要生成 Beardifier 函数
+        m_hasBeardifier = true;
+      }
+      else if (hasBeardifier)
+      {
+        // 非 Beardifier 变体: 仅记录标志，不生成 SSBO 声明
         m_hasBeardifier = true;
       }
     }
@@ -544,8 +568,8 @@ namespace crust
         emit("");
       }
 
-      // Beardifier 需要结构地形平滑算法
-      if (m_hasBeardifier)
+      // Beardifier 需要结构地形平滑算法 (仅 Beardifier 变体)
+      if (m_hasBeardifier && m_beardifierEnabled)
       {
         emit(getBeardifierLibraryGLSL());
         emit("");
@@ -908,6 +932,22 @@ namespace crust
 
     std::string DensityIRCompiler::visitBeardifier(const generator::IRNode &node)
     {
+      // Phase 1 Interp: Beardifier 不在 Interpolated 子树中 (vanilla)
+      // 但 data pack 理论上可以放入，此时返回 0.0 (优雅降级)
+      if (m_inPhase1Interp)
+      {
+        return "0.0";
+      }
+
+      // 着色器变体: 仅在 Beardifier 变体中生成真正的计算代码
+      if (!m_beardifierEnabled)
+      {
+        std::string resultVar = newTempVar();
+        emitComment("Beardifier: 常规变体 (= 0.0)");
+        emit("    float " + resultVar + " = 0.0;");
+        return resultVar;
+      }
+
       std::string resultVar = newTempVar();
       emitComment("Beardifier: 结构地形平滑");
       emit("    float " + resultVar + " = computeBeardifier(x, y, z);");
@@ -1001,172 +1041,135 @@ namespace crust
       return R"GLSL(
 // =============================================================================
 // Beardifier: 结构地形平滑算法
-// 基于 Minecraft 原版 Beardifier 实现
+// 严格对照 Minecraft Beardifier.java 实现
+// 数据结构与 C++ SectionBatchQueue.h 的 BeardifierRigid/BeardifierJunction 一致
 // =============================================================================
 
-// 地形调整类型常量
+// 地形调整类型常量 (与 TerrainAdjustment enum 一致)
 const uint TERRAIN_NONE = 0u;
 const uint TERRAIN_BURY = 1u;
 const uint TERRAIN_BEARD_THIN = 2u;
 const uint TERRAIN_BEARD_BOX = 3u;
 const uint TERRAIN_ENCAPSULATE = 4u;
 
-// 预计算的胡须核 (24x24x24 Gaussian 衰减)
-// BEARD_KERNEL[y][z][x] = exp(-(x^2 + y^2 + z^2) / 16.0)
-// 这里使用运行时计算，避免大量常量数据
+// 从 SSBO 获取结构件 (32 bytes = 8 uint32, 与 C++ BeardifierRigid 一致)
+BeardifierPiece getBeardifierPiece(uint idx) {
+    uint base = idx * 8u;
+    BeardifierPiece p;
+    p.minX = int(uBeardifier.rawData[base + 0u]);
+    p.minY = int(uBeardifier.rawData[base + 1u]);
+    p.minZ = int(uBeardifier.rawData[base + 2u]);
+    p.maxX = int(uBeardifier.rawData[base + 3u]);
+    p.maxY = int(uBeardifier.rawData[base + 4u]);
+    p.maxZ = int(uBeardifier.rawData[base + 5u]);
+    p.groundLevelDelta = int(uBeardifier.rawData[base + 6u]);
+    p.terrainAdjustment = uBeardifier.rawData[base + 7u];
+    return p;
+}
 
-float getBeardContribution(int relX, int relY, int relZ) {
-    // 超出 24x24x24 范围返回 0
-    if (relX < 0 || relX >= 24 || relZ < 0 || relZ >= 24) {
-        return 0.0;
-    }
-    // Y 范围 [-24, 24] 映射到 [0, 48]
-    int kernelY = relY + 24;
-    if (kernelY < 0 || kernelY >= 48) {
-        return 0.0;
-    }
-    
-    // 计算 Gaussian 衰减
-    float distSq = float(relX * relX + relY * relY + relZ * relZ);
+// 从 SSBO 获取 Jigsaw 连接点 (12 bytes = 3 uint32, 与 C++ BeardifierJunction 一致)
+BeardifierJunction getBeardifierJunction(uint idx) {
+    uint base = uBeardifier.pieceCount * 8u + idx * 3u;
+    BeardifierJunction j;
+    j.sourceX = int(uBeardifier.rawData[base + 0u]);
+    j.sourceGroundY = int(uBeardifier.rawData[base + 1u]);
+    j.sourceZ = int(uBeardifier.rawData[base + 2u]);
+    return j;
+}
+
+// BEARD_KERNEL: exp(-(x² + (y+0.5)² + z²) / 16.0)
+// 运行时计算，避免存储 13824 个常量
+float beardKernel(int x, int y, int z) {
+    float fy = float(y) + 0.5;
+    float distSq = float(x * x) + fy * fy + float(z * z);
     return exp(-distSq / 16.0);
 }
 
-// 从 SSBO 获取结构件
-BeardifierPiece getBeardifierPiece(uint idx) {
-    uint baseOffset = (uBeardifier.pieceArrayOffset / 4u);
-    uint pieceOffset = baseOffset + idx * 8u;  // 32 bytes = 8 uints
-    
-    BeardifierPiece piece;
-    piece.minX = int(uBeardifier.rawData[pieceOffset + 0u] & 0xFFFFu);
-    piece.minY = int((uBeardifier.rawData[pieceOffset + 0u] >> 16u) & 0xFFFFu);
-    piece.minZ = int(uBeardifier.rawData[pieceOffset + 1u] & 0xFFFFu);
-    piece.maxX = int((uBeardifier.rawData[pieceOffset + 1u] >> 16u) & 0xFFFFu);
-    piece.maxY = int(uBeardifier.rawData[pieceOffset + 2u] & 0xFFFFu);
-    piece.maxZ = int((uBeardifier.rawData[pieceOffset + 2u] >> 16u) & 0xFFFFu);
-    piece.groundLevelDelta = int(uBeardifier.rawData[pieceOffset + 3u] & 0xFFFFu);
-    piece.terrainAdjustment = (uBeardifier.rawData[pieceOffset + 3u] >> 16u) & 0xFFFFu;
-    
-    return piece;
-}
-
-// 从 SSBO 获取 Jigsaw 连接点
-JigsawJunction getJigsawJunction(uint idx) {
-    uint baseOffset = (uBeardifier.junctionArrayOffset / 4u);
-    uint juncOffset = baseOffset + idx * 4u;  // 16 bytes = 4 uints
-    
-    JigsawJunction junc;
-    junc.sourceX = int(uBeardifier.rawData[juncOffset + 0u]);
-    junc.sourceY = int(uBeardifier.rawData[juncOffset + 1u]);
-    junc.sourceZ = int(uBeardifier.rawData[juncOffset + 2u]);
-    junc.groundLevelDelta = int(uBeardifier.rawData[juncOffset + 3u]);
-    
-    return junc;
-}
-
-// 计算结构件对密度的贡献
-float computePieceContribution(BeardifierPiece piece, int blockX, int blockY, int blockZ) {
-    uint adjustment = piece.terrainAdjustment;
-    
-    // NONE: 无贡献
-    if (adjustment == TERRAIN_NONE) {
+// getBeardContribution: 梯度 × 核 (对照 Beardifier.java)
+// x, y, z: 相对坐标; height: blockY - groundY (l1)
+float getBeardContribution(int x, int y, int z, int height) {
+    int ki = x + 12;
+    int kj = y + 12;
+    int kk = z + 12;
+    if (ki < 0 || ki >= 24 || kj < 0 || kj >= 24 || kk < 0 || kk >= 24) {
         return 0.0;
     }
-    
-    int groundY = piece.maxY + piece.groundLevelDelta;
-    
-    // BURY: 掩埋 (在结构内部返回负密度)
-    if (adjustment == TERRAIN_BURY) {
-        // 简化的掩埋逻辑: 在 BoundingBox 内部返回负值
-        if (blockX >= piece.minX && blockX <= piece.maxX &&
-            blockY >= piece.minY && blockY <= piece.maxY &&
-            blockZ >= piece.minZ && blockZ <= piece.maxZ) {
-            return -1.0;
-        }
-        return 0.0;
-    }
-    
-    // ENCAPSULATE: 包裹 (类似 BURY 但有边界衰减)
-    if (adjustment == TERRAIN_ENCAPSULATE) {
-        if (blockX >= piece.minX && blockX <= piece.maxX &&
-            blockY >= piece.minY && blockY <= piece.maxY &&
-            blockZ >= piece.minZ && blockZ <= piece.maxZ) {
-            // 边界衰减
-            float dx = min(float(blockX - piece.minX), float(piece.maxX - blockX));
-            float dy = min(float(blockY - piece.minY), float(piece.maxY - blockY));
-            float dz = min(float(blockZ - piece.minZ), float(piece.maxZ - blockZ));
-            float minDist = min(dx, min(dy, dz));
-            return -clamp(minDist / 4.0, 0.0, 1.0);
-        }
-        return 0.0;
-    }
-    
-    // BEARD_THIN / BEARD_BOX: Gaussian 衰减
-    // 计算相对坐标
-    int relX = blockX - piece.minX;
-    int relY = blockY - groundY;
-    int relZ = blockZ - piece.minZ;
-    
-    // 边界检查
-    int width = piece.maxX - piece.minX;
-    int depth = piece.maxZ - piece.minZ;
-    
-    float contribution = 0.0;
-    
-    if (adjustment == TERRAIN_BEARD_THIN) {
-        // BEARD_THIN: 标准 Gaussian
-        contribution = getBeardContribution(relX, relY, relZ);
-        contribution += getBeardContribution(width - relX, relY, relZ);
-        contribution += getBeardContribution(relX, relY, depth - relZ);
-        contribution += getBeardContribution(width - relX, relY, depth - relZ);
-    } else if (adjustment == TERRAIN_BEARD_BOX) {
-        // BEARD_BOX: Box 内部直接返回
-        if (blockX >= piece.minX && blockX <= piece.maxX &&
-            blockZ >= piece.minZ && blockZ <= piece.maxZ &&
-            blockY <= groundY) {
-            contribution = 1.0;
-        }
-    }
-    
-    return contribution;
+    float d0 = float(height) + 0.5;
+    float d1 = float(x * x) + d0 * d0 + float(z * z);
+    float d2 = -d0 * inversesqrt(d1 * 0.5) * 0.5;
+    return d2 * beardKernel(x, y, z);
 }
 
-// 计算 Jigsaw 连接点对密度的贡献
-float computeJunctionContribution(JigsawJunction junc, int blockX, int blockY, int blockZ) {
-    int groundY = junc.sourceY + junc.groundLevelDelta;
-    
-    int relX = blockX - junc.sourceX;
-    int relY = blockY - groundY;
-    int relZ = blockZ - junc.sourceZ;
-    
-    return getBeardContribution(relX, relY, relZ);
+// getBuryContribution: 距离衰减 (对照 Beardifier.java)
+float getBuryContribution(float x, float y, float z) {
+    float dist = sqrt(x * x + y * y + z * z);
+    return clamp(1.0 - dist / 6.0, 0.0, 1.0);
+}
+
+// 计算结构件贡献 (严格对照 Beardifier.java compute() 方法)
+float computePieceContribution(BeardifierPiece p, int blockX, int blockY, int blockZ) {
+    uint adj = p.terrainAdjustment;
+    if (adj == TERRAIN_NONE) return 0.0;
+
+    int l = p.groundLevelDelta;
+    // i1 = max(0, max(minX - blockX, blockX - maxX))  — X 距离到 BBox
+    int i1 = max(0, max(p.minX - blockX, blockX - p.maxX));
+    // j1 = max(0, max(minZ - blockZ, blockZ - maxZ))  — Z 距离到 BBox
+    int j1 = max(0, max(p.minZ - blockZ, blockZ - p.maxZ));
+    // k1 = minY + groundLevelDelta (ground level)
+    int k1 = p.minY + l;
+    // l1 = blockY - k1 (高度差, 用于 BEARD 贡献)
+    int l1 = blockY - k1;
+
+    // i2: 依地形调整类型计算垂直距离
+    int i2;
+    if (adj == TERRAIN_BURY || adj == TERRAIN_BEARD_THIN) {
+        i2 = l1;
+    } else if (adj == TERRAIN_BEARD_BOX) {
+        i2 = max(0, max(k1 - blockY, blockY - p.maxY));
+    } else if (adj == TERRAIN_ENCAPSULATE) {
+        i2 = max(0, max(p.minY - blockY, blockY - p.maxY));
+    } else {
+        i2 = 0;
+    }
+
+    // 累加贡献
+    if (adj == TERRAIN_BURY) {
+        return getBuryContribution(float(i1), float(i2) / 2.0, float(j1));
+    } else if (adj == TERRAIN_BEARD_THIN || adj == TERRAIN_BEARD_BOX) {
+        return getBeardContribution(i1, i2, j1, l1) * 0.8;
+    } else if (adj == TERRAIN_ENCAPSULATE) {
+        return getBuryContribution(float(i1) / 2.0, float(i2) / 2.0, float(j1) / 2.0) * 0.8;
+    }
+    return 0.0;
+}
+
+// 计算 Jigsaw 连接点贡献 (对照 Beardifier.java)
+float computeJunctionContribution(BeardifierJunction junc, int blockX, int blockY, int blockZ) {
+    int j2 = blockX - junc.sourceX;
+    int k2 = blockY - junc.sourceGroundY;
+    int l2 = blockZ - junc.sourceZ;
+    return getBeardContribution(j2, k2, l2, k2) * 0.4;
 }
 
 // 主计算函数
 float computeBeardifier(float fx, float fy, float fz) {
-    // 无结构数据时返回 0
     if (uBeardifier.pieceCount == 0u && uBeardifier.junctionCount == 0u) {
         return 0.0;
     }
-    
+
     int blockX = int(floor(fx));
     int blockY = int(floor(fy));
     int blockZ = int(floor(fz));
-    
-    float totalContribution = 0.0;
-    
-    // 累加所有结构件的贡献
+
+    float total = 0.0;
     for (uint i = 0u; i < uBeardifier.pieceCount; i++) {
-        BeardifierPiece piece = getBeardifierPiece(i);
-        totalContribution += computePieceContribution(piece, blockX, blockY, blockZ);
+        total += computePieceContribution(getBeardifierPiece(i), blockX, blockY, blockZ);
     }
-    
-    // 累加所有 Jigsaw 连接点的贡献
     for (uint i = 0u; i < uBeardifier.junctionCount; i++) {
-        JigsawJunction junc = getJigsawJunction(i);
-        totalContribution += computeJunctionContribution(junc, blockX, blockY, blockZ);
+        total += computeJunctionContribution(getBeardifierJunction(i), blockX, blockY, blockZ);
     }
-    
-    return totalContribution;
+    return total;
 }
 )GLSL";
     }
