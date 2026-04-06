@@ -906,10 +906,20 @@ namespace crust
       emitComment("EndIsland - End dimension island density");
       emitComment("使用 absInt (整数部分) 计算精确的整数 block 坐标");
 
-      // 使用 absInt (ivec4) + localPos * cellWidth 计算精确的整数 block 坐标
-      // absInt.x/y/z 已经是精确的整数世界坐标 (来自 CPU 双精度)
-      emit("    int blockX_" + var + " = uCoord.absInt.x + int(localPos.x) * int(uDensityConfig.cellWidth);");
-      emit("    int blockZ_" + var + " = uCoord.absInt.z + int(localPos.z) * int(uDensityConfig.cellWidth);");
+      // 计算精确的整数 block 坐标
+      if (m_isStandaloneBody) {
+        // 独立函数体模式: localPos = uvec3(0), 无 uDensityConfig，直接使用 absInt
+        emit("    int blockX_" + var + " = uCoord.absInt.x;");
+        emit("    int blockZ_" + var + " = uCoord.absInt.z;");
+      } else if (m_inPhase1Interp) {
+        // Phase 1 Interp 模式: 使用 uGlobalConfig 而非 uDensityConfig
+        emit("    int blockX_" + var + " = uCoord.absInt.x + int(localPos.x) * int(uGlobalConfig.cellWidth);");
+        emit("    int blockZ_" + var + " = uCoord.absInt.z + int(localPos.z) * int(uGlobalConfig.cellWidth);");
+      } else {
+        // 完整着色器模式: 使用 absInt + localPos * cellWidth
+        emit("    int blockX_" + var + " = uCoord.absInt.x + int(localPos.x) * int(uDensityConfig.cellWidth);");
+        emit("    int blockZ_" + var + " = uCoord.absInt.z + int(localPos.z) * int(uDensityConfig.cellWidth);");
+      }
       emit("    float " + var + " = computeEndIsland(" + std::to_string(endIslandIdx) +
            "u, blockX_" + var + ", blockZ_" + var + ");");
 

@@ -187,18 +187,11 @@ public class SectionCore {
     public BlockState getBlockState(int x, int y, int z) {
         if (!isBound()) return null;
         
-        if (bulkMode) {
-            // 直接 FFM 裸指针读取，零 native downcall 开销
-            MemorySegment data = ensureData();
-            if (data == null) return null;
-            int index = (y << 8) | (z << 4) | x;
-            int blockStateId = Short.toUnsignedInt(
-                data.get(ValueLayout.JAVA_SHORT, CrustMemory.OFFSET_BLOCK_DATA + (long) index * 2));
-            return Block.stateById(blockStateId);
-        }
-        
-        // 使用 Column-based API 读取方块
-        int blockStateId = CrustChunk.getColumnBlock(columnPtr, sectionY, x, y, z);
+        MemorySegment data = ensureData();
+        if (data == null) return null;
+        int index = (y << 8) | (z << 4) | x;
+        int blockStateId = Short.toUnsignedInt(
+            data.get(ValueLayout.JAVA_SHORT, CrustMemory.OFFSET_BLOCK_DATA + (long) index * 2));
         return Block.stateById(blockStateId);
     }
     
@@ -208,18 +201,12 @@ public class SectionCore {
     public FluidState getFluidState(int x, int y, int z) {
         if (!isBound()) return null;
         
-        if (bulkMode) {
-            MemorySegment data = ensureData();
-            if (data == null) return null;
-            int index = (y << 8) | (z << 4) | x;
-            int blockStateId = Short.toUnsignedInt(
-                data.get(ValueLayout.JAVA_SHORT, CrustMemory.OFFSET_BLOCK_DATA + (long) index * 2));
-            return Block.stateById(blockStateId).getFluidState();
-        }
-        
-        int blockStateId = CrustChunk.getColumnBlock(columnPtr, sectionY, x, y, z);
-        BlockState state = Block.stateById(blockStateId);
-        return state.getFluidState();
+        MemorySegment data = ensureData();
+        if (data == null) return null;
+        int index = (y << 8) | (z << 4) | x;
+        int blockStateId = Short.toUnsignedInt(
+            data.get(ValueLayout.JAVA_SHORT, CrustMemory.OFFSET_BLOCK_DATA + (long) index * 2));
+        return Block.stateById(blockStateId).getFluidState();
     }
     
     // ========================================================================
@@ -258,8 +245,12 @@ public class SectionCore {
             return Block.stateById(oldBlockStateId);
         }
         
-        // 读取旧状态
-        int oldBlockStateId = CrustChunk.getColumnBlock(columnPtr, sectionY, x, y, z);
+        // 读取旧状态 (FFM 直读)
+        MemorySegment data = ensureData();
+        if (data == null) return null;
+        int index = (y << 8) | (z << 4) | x;
+        int oldBlockStateId = Short.toUnsignedInt(
+            data.get(ValueLayout.JAVA_SHORT, CrustMemory.OFFSET_BLOCK_DATA + (long) index * 2));
         BlockState oldState = Block.stateById(oldBlockStateId);
         
         if (oldBlockStateId == newBlockStateId) {
@@ -282,7 +273,7 @@ public class SectionCore {
         MemorySegment data = ensureData();
         if (data == null) return null;
         
-        short biomeId = CrustBiome.getSectionBiome(data, x, y, z);
+        int biomeId = CrustMemory.readBiomeIdFast(data, x, y, z);
         return biomeIdMap.byId(biomeId);
     }
     
@@ -368,6 +359,28 @@ public class SectionCore {
     }
     
     // ========================================================================
+    // Biome-only 序列化 (用于 ClientboundChunksBiomesPacket)
+    // ========================================================================
+    
+    /**
+     * 使用 native 编码器写入 biome 数据到 ByteBuf
+     * @return 写入字节数，失败返回 -1
+     */
+    public int writeBiomesNative(io.netty.buffer.ByteBuf buf) {
+        if (!isBound() || columnPtr == null) return -1;
+        return CrustNetworkCodec.encodeColumnSectionBiomesToNetty(columnPtr, sectionY, buf);
+    }
+    
+    /**
+     * 获取 native biome 编码后的大小
+     * @return 编码大小，失败返回 -1
+     */
+    public int getBiomesNativeSerializedSize() {
+        if (!isBound() || columnPtr == null) return -1;
+        return CrustNetworkCodec.calculateColumnSectionBiomesEncodedSize(columnPtr, sectionY);
+    }
+    
+    // ========================================================================
     // 计数器同步
     // ========================================================================
     
@@ -378,9 +391,9 @@ public class SectionCore {
     public short[] syncCountersFromCore() {
         if (!isBound()) return new short[]{0, 0, 0};
         
-        short nonEmpty = (short) CrustChunk.getNonEmptyCountDirect(sectionPtr);
-        short ticking = (short) CrustChunk.getTickingCountDirect(sectionPtr);
-        short fluid = (short) CrustChunk.getFluidCountDirect(sectionPtr);
+        short nonEmpty = sectionPtr.get(ValueLayout.JAVA_SHORT, CrustMemory.SECTION_OFFSET_NON_EMPTY_COUNT);
+        short ticking = sectionPtr.get(ValueLayout.JAVA_SHORT, CrustMemory.SECTION_OFFSET_TICKING_COUNT);
+        short fluid = sectionPtr.get(ValueLayout.JAVA_SHORT, CrustMemory.SECTION_OFFSET_FLUID_COUNT);
         return new short[]{nonEmpty, ticking, fluid};
     }
     

@@ -9,6 +9,7 @@
 #pragma once
 
 #include "GpuCommon.h"
+#include "crust_core.h"
 
 #ifdef CRUST_USE_VULKAN
 
@@ -30,18 +31,18 @@ namespace crust
        * @brief 初始化 GPU 系统（VulkanCore → ResourceSystem → PipelineSystem → ComputeEngine）
        * @return 0 成功，非 0 失败
        */
-      int32_t crust_gpu_initialize();
+      CRUST_API int32_t crust_gpu_initialize();
 
       /**
        * @brief 关闭 GPU 系统
        */
-      void crust_gpu_shutdown();
+      CRUST_API void crust_gpu_shutdown();
 
       /**
        * @brief 检查 GPU 是否可用
        * @return 1 可用，0 不可用
        */
-      int32_t crust_gpu_is_available();
+      CRUST_API int32_t crust_gpu_is_available();
 
       /**
        * @brief 获取 GPU 设备名称
@@ -49,7 +50,7 @@ namespace crust
        * @param bufferSize 缓冲区大小
        * @return 实际写入的字节数
        */
-      int32_t crust_gpu_get_device_name(char *buffer, int32_t bufferSize);
+      CRUST_API int32_t crust_gpu_get_device_name(char *buffer, int32_t bufferSize);
 
     } // extern "C"
 

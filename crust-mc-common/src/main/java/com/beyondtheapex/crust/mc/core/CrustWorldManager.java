@@ -4,6 +4,9 @@ import com.beyondtheapex.crust.bridge.native_bridge.CrustLightEngineBridge;
 import com.beyondtheapex.crust.bridge.native_bridge.CrustRegionManager;
 import com.beyondtheapex.crust.bridge.native_bridge.CrustWorld;
 import com.beyondtheapex.crust.bridge.native_bridge.NativeLoader;
+import com.beyondtheapex.crust.bridge.generated.CrustNative;
+import com.beyondtheapex.crust.mc.scheduler.SectionTaskExecutor;
+import com.beyondtheapex.crust.mc.scheduler.TheSectionSystem;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.lighting.LevelLightEngine;
@@ -38,6 +41,9 @@ public class CrustWorldManager {
     
     // worldId -> RegionManager 映射 (V4 存档)
     private static final Map<Integer, CrustRegionManager> worldRegionManagers = new ConcurrentHashMap<>();
+    
+    // worldId -> TheSectionSystem 映射
+    private static final Map<Integer, TheSectionSystem> worldSectionSystems = new ConcurrentHashMap<>();
     
     // worldId 生成器
     private static final AtomicInteger nextWorldId = new AtomicInteger(0);
@@ -142,12 +148,27 @@ public class CrustWorldManager {
         // 创建 RegionManager (仅服务端)
         if (level instanceof ServerLevel serverLevel) {
             createRegionManager(serverLevel, worldId);
+            createSectionSystem(serverLevel, worldId);
         }
         
         LOGGER.info("[Crust] Registered world: {} -> worldId={} (client={})", 
             level.dimension().identifier(), worldId, isClient);
         
         return worldId;
+    }
+    
+    /**
+     * 为服务端世界创建 TheSectionSystem (调度系统)
+     */
+    private static void createSectionSystem(ServerLevel level, int worldId) {
+        try {
+            TheSectionSystem system = new TheSectionSystem(level);
+            worldSectionSystems.put(worldId, system);
+            LOGGER.info("[Crust] Created TheSectionSystem for world {}", worldId);
+        } catch (Exception e) {
+            LOGGER.error("[Crust] Failed to create TheSectionSystem for world {}: {}",
+                worldId, e.getMessage(), e);
+        }
     }
     
     /**
@@ -234,6 +255,22 @@ public class CrustWorldManager {
                 }
             }
             
+            // 关闭 TheSectionSystem
+            TheSectionSystem system = worldSectionSystems.remove(worldId);
+            if (system != null) {
+                try {
+                    system.shutdown();
+                    LOGGER.info("[Crust] Shutdown TheSectionSystem for world {}", worldId);
+                } catch (Exception e) {
+                    LOGGER.error("[Crust] Failed to shutdown TheSectionSystem: {}", e.getMessage());
+                }
+            }
+            
+            // 清理 SectionTaskExecutor 缓存
+            if (level instanceof ServerLevel serverLevel) {
+                SectionTaskExecutor.cleanupWorld(serverLevel);
+            }
+            
             CrustWorld.destroyWorld(worldId);
             LOGGER.info("[Crust] Unregistered world: {} (worldId={})", 
                 level.dimension().identifier(), worldId);
@@ -279,6 +316,23 @@ public class CrustWorldManager {
     }
     
     /**
+     * 获取世界的 TheSectionSystem
+     * @return TheSectionSystem，如果不存在返回 null
+     */
+    public static TheSectionSystem getSectionSystem(Level level) {
+        Integer worldId = levelToWorldId.get(level);
+        if (worldId == null) return null;
+        return worldSectionSystems.get(worldId);
+    }
+    
+    /**
+     * 根据 worldId 获取 TheSectionSystem
+     */
+    public static TheSectionSystem getSectionSystemById(int worldId) {
+        return worldSectionSystems.get(worldId);
+    }
+    
+    /**
      * 获取已注册的世界数量
      */
     public static int getRegisteredWorldCount() {
@@ -299,9 +353,27 @@ public class CrustWorldManager {
         }
         worldRegionManagers.clear();
         
+        // 关闭所有 TheSectionSystem
+        for (TheSectionSystem system : worldSectionSystems.values()) {
+            try {
+                system.shutdown();
+            } catch (Exception e) {
+                LOGGER.error("[Crust] Failed to shutdown TheSectionSystem during cleanup: {}", e.getMessage());
+            }
+        }
+        worldSectionSystems.clear();
+        
         levelToWorldId.clear();
         worldIdToLevel.clear();
         currentThreadLevel.remove();
+        
+        // 停止 ServiceScheduler (全局单例)
+        try {
+            CrustNative.crust_schedulerStop.makeInvoker().apply();
+        } catch (Exception e) {
+            LOGGER.error("[Crust] Failed to stop scheduler during cleanup: {}", e.getMessage());
+        }
+        
         CrustWorld.destroyAllWorlds();
         nextWorldId.set(0);
         LOGGER.info("[Crust] World manager cleanup complete");

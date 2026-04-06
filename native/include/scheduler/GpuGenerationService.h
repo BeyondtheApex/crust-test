@@ -59,6 +59,9 @@ namespace crust
      * 指定一個 chunk 列和需要生成的 section 遮罩:
      * - sectionMask:     bit i = 1 表示 section (minSectionY + i) 需要生成
      * - beardifierMask:  bit i = 1 表示該 section 有 Beardifier 結構數據
+     * - priority:        排序用優先級 (0=URGENT, 1=HIGH, 2=NORMAL, 3=LOW)
+     * - playerDistance:  到最近玩家的 Chebyshev 距離
+     * - unlockValue:     已完成 NOISE 的鄰居數 (用於下游解鎖排序)
      */
     struct alignas(32) GpuGenRequest
     {
@@ -67,8 +70,11 @@ namespace crust
       uint32_t sectionMask;    // [0x08] 需生成的 section 位遮罩 (24 bits)
       uint32_t beardifierMask; // [0x0C] 有 Beardifier 的 section 位遮罩
       uint64_t columnAddr;     // [0x10] ChunkColumn* 句柄 (Java 通過 FFM 取得)
-      uint32_t requestId;      // [0x18] 請求 ID (Java 用來追蹤)
-      uint32_t status;         // [0x1C] 狀態: 0=空, 1=待處理, 2=處理中, 3=完成, 4=錯誤
+      uint16_t requestId;      // [0x18] 請求 ID (Java 用來追蹤)
+      uint8_t priority;        // [0x1A] 優先級: 0=URGENT, 1=HIGH, 2=NORMAL, 3=LOW
+      uint8_t status;          // [0x1B] 狀態: 0=空, 1=待處理, 2=處理中, 3=完成, 4=錯誤
+      uint16_t playerDistance; // [0x1C] 到最近玩家的 Chebyshev 距離
+      uint16_t unlockValue;    // [0x1E] 已完成 NOISE 的鄰居數 (下游解鎖排序)
 
       GpuGenRequest()
       {
@@ -79,22 +85,35 @@ namespace crust
     static_assert(sizeof(GpuGenRequest) == 32,
                   "GpuGenRequest must be 32 bytes");
 
-    // (flags 與 priority 已移除，不再需要 FLAG 常量)
+    // (flags 已移除，priority 現在是請求結構的一部分)
 
     // ============================================================================
-    // GpuGenRequest status 值 (寫在 GpuGenRequest.status 欄位)
+    // GpuGenRequest status 值 (寫在 GpuGenRequest.status 欄位, uint8_t)
     // ============================================================================
 
     /// 空閒/未使用
-    constexpr uint32_t GPU_GEN_STATUS_EMPTY = 0;
+    constexpr uint8_t GPU_GEN_STATUS_EMPTY = 0;
     /// 待處理 (Java 已寫入)
-    constexpr uint32_t GPU_GEN_STATUS_PENDING = 1;
+    constexpr uint8_t GPU_GEN_STATUS_PENDING = 1;
     /// 正在處理 (Native 已拾取)
-    constexpr uint32_t GPU_GEN_STATUS_PROCESSING = 2;
+    constexpr uint8_t GPU_GEN_STATUS_PROCESSING = 2;
     /// 完成
-    constexpr uint32_t GPU_GEN_STATUS_COMPLETE = 3;
+    constexpr uint8_t GPU_GEN_STATUS_COMPLETE = 3;
     /// 錯誤
-    constexpr uint32_t GPU_GEN_STATUS_ERROR = 4;
+    constexpr uint8_t GPU_GEN_STATUS_ERROR = 4;
+
+    // ============================================================================
+    // GpuGenRequest priority 值 (寫在 GpuGenRequest.priority 欄位)
+    // ============================================================================
+
+    /// 緊急: 下游嚴重飢餓
+    constexpr uint8_t GPU_GEN_PRIORITY_URGENT = 0;
+    /// 高: 玩家附近
+    constexpr uint8_t GPU_GEN_PRIORITY_HIGH = 1;
+    /// 正常
+    constexpr uint8_t GPU_GEN_PRIORITY_NORMAL = 2;
+    /// 低: 遠距預生成
+    constexpr uint8_t GPU_GEN_PRIORITY_LOW = 3;
 
     // ============================================================================
     // GpuGenRingBuffer — 環形請求緩衝區 (Java 寫 / Native 讀)
@@ -113,7 +132,12 @@ namespace crust
       int32_t minSectionY;              // [0x14] 世界最低 Section Y
       int32_t maxSectionY;              // [0x18] 世界最高 Section Y
       uint32_t padding;                 // [0x1C]
-      uint8_t reserved[32];             // [0x20-0x3F]
+
+      // === Java 直讀時序數據 (原 reserved 區域) ===
+      std::atomic<uint64_t> lastJobDurationUs; // [0x20] 上一批 batch 處理耗時 (μs)
+      std::atomic<uint32_t> inflightCount;     // [0x28] 已 claim 但未完成的 chunk 數
+      uint32_t reserved1;                      // [0x2C] 保留
+      uint8_t reserved2[16];                   // [0x30-0x3F] 保留
 
       GpuGenRingHeader()
       {
@@ -285,6 +309,15 @@ namespace crust
       /// 所有世界的合計
       uint64_t getTotalRequestsProcessed() const;
       uint64_t getTotalSectionsGenerated() const;
+
+      // ====== 幀時序查詢 (流水線模式, 供 Java AdaptiveBatchScheduler) ======
+
+      /// 最後 Job 處理耗時 (微秒)
+      uint64_t getLastJobDurationUs() const;
+      /// 自最後 Job 完成的空閒時間 (微秒)
+      uint64_t getIdleDurationUs() const;
+      /// 當前在飛行中的請求數
+      uint64_t getInflightCount() const;
 
     private:
       void processWorld(GpuGenWorldEntry &entry);

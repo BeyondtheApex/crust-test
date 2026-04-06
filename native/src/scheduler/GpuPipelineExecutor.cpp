@@ -153,6 +153,31 @@ namespace crust
       return false;
     }
 
+    uint64_t GpuPipelineExecutor::getIdleDurationUs() const
+    {
+      uint64_t lastCompletion = lastJobCompletionTimeUs_.load(std::memory_order_relaxed);
+      if (lastCompletion == 0)
+        return 0;
+      auto now = std::chrono::steady_clock::now();
+      uint64_t nowUs = static_cast<uint64_t>(
+          std::chrono::duration_cast<std::chrono::microseconds>(
+              now.time_since_epoch())
+              .count());
+      return (nowUs > lastCompletion) ? (nowUs - lastCompletion) : 0;
+    }
+
+    uint64_t GpuPipelineExecutor::getInflightCount() const
+    {
+      uint64_t total = 0;
+      std::lock_guard<std::mutex> lock(worldsMutex_);
+      for (auto &w : worlds_)
+      {
+        if (w.ring)
+          total += w.ring->getPendingCount();
+      }
+      return total;
+    }
+
     // ============================================================================
     // Frame 釋放同步 (per-world, per-frame)
     // ============================================================================
@@ -307,6 +332,30 @@ namespace crust
               }
               totalProcessed_.fetch_add(comp->requestCount,
                                         std::memory_order_relaxed);
+
+              // 記錄 Job 耗時到共享 header (Java 直讀, 消除 FFM 調用)
+              {
+                auto nowUs = static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count());
+                if (comp->startTimeUs > 0)
+                {
+                  uint64_t durationUs = nowUs - comp->startTimeUs;
+                  lastJobDurationUs_.store(durationUs, std::memory_order_relaxed);
+                  // 寫入共享 header
+                  if (comp->ring)
+                    comp->ring->getHeader()->lastJobDurationUs.store(
+                        durationUs, std::memory_order_relaxed);
+                }
+                lastJobCompletionTimeUs_.store(nowUs, std::memory_order_relaxed);
+
+                // 更新共享 header 的 inflightCount
+                if (comp->ring)
+                  comp->ring->getHeader()->inflightCount.fetch_sub(
+                      static_cast<uint32_t>(comp->requestCount),
+                      std::memory_order_relaxed);
+              }
 
               LOG_DEBUG(LOG_CAT, "ReadbackThread: W%d Job %llu done — %zu reqs",
                         item.worldId, item.jobId, comp->requestCount);
@@ -562,6 +611,10 @@ namespace crust
           completion->requestCount = job->requestCount;
           completion->totalBatches = totalBatchCount;
           completion->isBeardifierJob = job->isBeardifierJob;
+          completion->startTimeUs = static_cast<uint64_t>(
+              std::chrono::duration_cast<std::chrono::microseconds>(
+                  std::chrono::steady_clock::now().time_since_epoch())
+                  .count());
           std::lock_guard<std::mutex> lock(jobCompletionMutex_);
           activeJobs_[job->jobId] = std::move(completion);
           jobCompletionOrder_.push_back(job->jobId);
@@ -752,6 +805,25 @@ namespace crust
           size_t count = w.ring->claimBatch(requestPtrs_.data(), maxBatchSize_);
           if (count == 0)
             continue;
+
+          // 更新共享 header 的 inflightCount (Java 直讀)
+          w.ring->getHeader()->inflightCount.fetch_add(
+              static_cast<uint32_t>(count), std::memory_order_relaxed);
+
+          // 按優先級排序：priority ASC → unlockValue DESC → playerDistance ASC
+          // 確保高優先級、高解鎖價值的 chunk 先進入 GPU 批次
+          if (count > 1)
+          {
+            std::sort(requestPtrs_.data(), requestPtrs_.data() + count,
+                      [](const GpuGenRequest *a, const GpuGenRequest *b)
+                      {
+                        if (a->priority != b->priority)
+                          return a->priority < b->priority;
+                        if (a->unlockValue != b->unlockValue)
+                          return a->unlockValue > b->unlockValue;
+                        return a->playerDistance < b->playerDistance;
+                      });
+          }
 
           anyWork = true;
           auto job = std::make_shared<PreprocessedJob>();

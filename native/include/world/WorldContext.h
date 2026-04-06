@@ -232,6 +232,14 @@ namespace crust
     bool initDensityIR(const uint8_t *irData, size_t irSize);
 
     /**
+     * 初始化 Depth IR (含水层 Aquifer 需要)
+     * @param irData 序列化的 IR 二进制数据
+     * @param irSize 数据大小
+     * @return 是否成功
+     */
+    bool initDepthIR(const uint8_t *irData, size_t irSize);
+
+    /**
      * 检查 DensityIR 是否已初始化
      */
     bool isDensityIRInitialized() const { return densityIRInitialized_; }
@@ -241,6 +249,12 @@ namespace crust
      * @return IR 指针，未初始化时返回 nullptr
      */
     const generator::DensityIR *getDensityIR() const;
+
+    /**
+     * 获取 Depth IR
+     * @return IR 指针，未初始化时返回 nullptr
+     */
+    const generator::DensityIR *getDepthIR() const { return depthIR_.get(); }
 
     /**
      * 初始化 VE 阶段专用 DensityIR
@@ -400,6 +414,7 @@ namespace crust
     std::unique_ptr<gpu::SectionBatchQueue> sectionBatchQueue_; // 新设计
     std::unique_ptr<gpu::WorldGenerator> worldGenerator_;       // 统一世界生成器
     std::unique_ptr<generator::DensityIR> densityIR_;
+    std::unique_ptr<generator::DensityIR> depthIR_; // Depth IR (含水层需要)
     bool densityIRInitialized_ = false;
 
     // WorldGenerator 配置数据 (通过 FFI 设置)
@@ -440,11 +455,11 @@ namespace crust
     std::unique_ptr<generator::BiomeSearchTree> biomeSearchTree_;
 
     // VE 阶段专用 IR 存储
-    // 包含 16 个 DensityFunction IR:
-    // 0-7: 2D 噪声 (temperature, humidity, continentalness, erosion, ridges, shift_x, shift_z, offset)
-    // 8: initialDensity, 9: lavaNoise, 10: floodedness
-    // 11: barrierNoise, 12: fluidSpread, 13: veinToggle, 14: veinRidged, 15: veinGap
-    static constexpr size_t VE_IR_COUNT = 16;
+    // 包含 15 个 DensityFunction IR (0-14):
+    // 0-6: 2D 噪声 (temperature, humidity, continentalness, erosion, ridges, shift_x, shift_z)
+    // 7: preliminarySurfaceLevel, 8: lavaNoise, 9: floodedness
+    // 10: barrierNoise, 11: fluidSpread, 12: veinToggle, 13: veinRidged, 14: veinGap
+    static constexpr size_t VE_IR_COUNT = 15;
     std::unique_ptr<generator::DensityIR> veIRs_[VE_IR_COUNT];
     bool veIRInitialized_[VE_IR_COUNT] = {};
 

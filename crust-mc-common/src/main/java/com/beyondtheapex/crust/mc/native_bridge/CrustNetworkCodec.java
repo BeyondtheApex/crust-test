@@ -47,6 +47,9 @@ public class CrustNetworkCodec {
     private static final MethodHandle crust_decodeColumnSection;
     private static final MethodHandle crust_calculateColumnSectionEncodedSize;
     private static final MethodHandle crust_setCodecProfile;
+    // Biome-only 编码 (用于 ClientboundChunksBiomesPacket)
+    private static final MethodHandle crust_encodeColumnSectionBiomesOnly;
+    private static final MethodHandle crust_calculateColumnSectionBiomesEncodedSize;
     
     static {
         Linker linker = Linker.nativeLinker();
@@ -58,58 +61,49 @@ public class CrustNetworkCodec {
         MethodHandle decodeHandle = null;
         MethodHandle calcSizeHandle = null;
         MethodHandle setProfileHandle = null;
+        MethodHandle encodeBiomesHandle = null;
+        MethodHandle calcBiomesSizeHandle = null;
+        
+        // 4 参数签名: (void*, int, uint8_t*, int32_t) → int32_t
+        FunctionDescriptor fourArgDesc = FunctionDescriptor.of(
+            ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+            ValueLayout.ADDRESS, ValueLayout.JAVA_INT);
+        // 2 参数签名: (void*, int) → int32_t
+        FunctionDescriptor twoArgDesc = FunctionDescriptor.of(
+            ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT);
         
         try {
-            // int32_t crust_encodeColumnSection(void* columnPtr, int sectionY, uint8_t* outputBuffer, int32_t bufferSize)
             var encodeAddr = lookup.find("crust_encodeColumnSection");
             if (encodeAddr.isPresent()) {
-                encodeHandle = linker.downcallHandle(
-                    encodeAddr.get(),
-                    FunctionDescriptor.of(
-                        ValueLayout.JAVA_INT,      // return
-                        ValueLayout.ADDRESS,       // columnPtr
-                        ValueLayout.JAVA_INT,      // sectionY
-                        ValueLayout.ADDRESS,       // outputBuffer
-                        ValueLayout.JAVA_INT       // bufferSize
-                    )
-                );
+                encodeHandle = linker.downcallHandle(encodeAddr.get(), fourArgDesc);
             }
             
-            // int32_t crust_decodeColumnSection(void* columnPtr, int sectionY, const uint8_t* inputBuffer, int32_t bufferSize)
             var decodeAddr = lookup.find("crust_decodeColumnSection");
             if (decodeAddr.isPresent()) {
-                decodeHandle = linker.downcallHandle(
-                    decodeAddr.get(),
-                    FunctionDescriptor.of(
-                        ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS,
-                        ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS,
-                        ValueLayout.JAVA_INT
-                    )
-                );
+                decodeHandle = linker.downcallHandle(decodeAddr.get(), fourArgDesc);
             }
             
-            // int32_t crust_calculateColumnSectionEncodedSize(void* columnPtr, int sectionY)
             var calcSizeAddr = lookup.find("crust_calculateColumnSectionEncodedSize");
             if (calcSizeAddr.isPresent()) {
-                calcSizeHandle = linker.downcallHandle(
-                    calcSizeAddr.get(),
-                    FunctionDescriptor.of(
-                        ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS,
-                        ValueLayout.JAVA_INT
-                    )
-                );
+                calcSizeHandle = linker.downcallHandle(calcSizeAddr.get(), twoArgDesc);
             }
             
-            // void crust_setCodecProfile(int writeDataArrayLength)
             var setProfileAddr = lookup.find("crust_setCodecProfile");
             if (setProfileAddr.isPresent()) {
                 setProfileHandle = linker.downcallHandle(
                     setProfileAddr.get(),
-                    FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT)
-                );
+                    FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT));
+            }
+            
+            // Biome-only 编码
+            var encodeBiomesAddr = lookup.find("crust_encodeColumnSectionBiomesOnly");
+            if (encodeBiomesAddr.isPresent()) {
+                encodeBiomesHandle = linker.downcallHandle(encodeBiomesAddr.get(), fourArgDesc);
+            }
+            
+            var calcBiomesSizeAddr = lookup.find("crust_calculateColumnSectionBiomesEncodedSize");
+            if (calcBiomesSizeAddr.isPresent()) {
+                calcBiomesSizeHandle = linker.downcallHandle(calcBiomesSizeAddr.get(), twoArgDesc);
             }
         } catch (Throwable t) {
             LOGGER.warn("[Crust] Failed to bind column codec APIs: {}", t.getMessage());
@@ -119,6 +113,8 @@ public class CrustNetworkCodec {
         crust_decodeColumnSection = decodeHandle;
         crust_calculateColumnSectionEncodedSize = calcSizeHandle;
         crust_setCodecProfile = setProfileHandle;
+        crust_encodeColumnSectionBiomesOnly = encodeBiomesHandle;
+        crust_calculateColumnSectionBiomesEncodedSize = calcBiomesSizeHandle;
     }
     
     // ========================================================================
@@ -295,6 +291,88 @@ public class CrustNetworkCodec {
         } catch (Throwable t) {
             LOGGER.error("[Crust] calculateColumnSectionEncodedSize exception: {}", t.getMessage(), t);
             return -200;
+        }
+    }
+    
+    // ========================================================================
+    // Biome-only 编码 (用于 ClientboundChunksBiomesPacket)
+    // ========================================================================
+    
+    /**
+     * 只编码 Section 的 biome 数据 (不含 blocks/nonEmptyBlockCount)
+     */
+    public static int encodeColumnSectionBiomesOnly(MemorySegment columnPtr, int sectionY, MemorySegment outputBuffer) {
+        if (NativeLoader.isNotInitialized()) return -100;
+        if (columnPtr == null || columnPtr.equals(MemorySegment.NULL)) return -1;
+        if (crust_encodeColumnSectionBiomesOnly == null) return -101;
+        
+        try {
+            return (int) crust_encodeColumnSectionBiomesOnly.invokeExact(
+                columnPtr, sectionY, outputBuffer, (int) outputBuffer.byteSize());
+        } catch (Throwable t) {
+            LOGGER.error("[Crust] encodeColumnSectionBiomesOnly exception: {}", t.getMessage(), t);
+            return -200;
+        }
+    }
+    
+    /**
+     * 计算 Section biome 编码后的大小
+     */
+    public static int calculateColumnSectionBiomesEncodedSize(MemorySegment columnPtr, int sectionY) {
+        if (NativeLoader.isNotInitialized()) return -100;
+        if (columnPtr == null || columnPtr.equals(MemorySegment.NULL)) return -1;
+        if (crust_calculateColumnSectionBiomesEncodedSize == null) return -101;
+        
+        try {
+            return (int) crust_calculateColumnSectionBiomesEncodedSize.invokeExact(columnPtr, sectionY);
+        } catch (Throwable t) {
+            LOGGER.error("[Crust] calculateColumnSectionBiomesEncodedSize exception: {}", t.getMessage(), t);
+            return -200;
+        }
+    }
+    
+    /**
+     * 编码 Section biome 数据到 Netty ByteBuf
+     * 
+     * @return 写入的字节数，失败返回 -1
+     */
+    public static int encodeColumnSectionBiomesToNetty(MemorySegment columnPtr, int sectionY, io.netty.buffer.ByteBuf buf) {
+        if (NativeLoader.isNotInitialized()) return -100;
+        if (columnPtr == null || columnPtr.equals(MemorySegment.NULL)) return -1;
+        
+        int encodedSize = calculateColumnSectionBiomesEncodedSize(columnPtr, sectionY);
+        if (encodedSize <= 0) return -1;
+        
+        buf.ensureWritable(encodedSize);
+        int writerIndex = buf.writerIndex();
+        
+        if (buf.hasMemoryAddress()) {
+            long address = buf.memoryAddress() + writerIndex;
+            MemorySegment segment = MemorySegment.ofAddress(address).reinterpret(encodedSize);
+            int bytesWritten = encodeColumnSectionBiomesOnly(columnPtr, sectionY, segment);
+            if (bytesWritten > 0) buf.writerIndex(writerIndex + bytesWritten);
+            return bytesWritten;
+        }
+        
+        if (buf.nioBufferCount() > 0) {
+            java.nio.ByteBuffer nioBuffer = buf.internalNioBuffer(writerIndex, encodedSize);
+            if (nioBuffer.isDirect()) {
+                MemorySegment segment = MemorySegment.ofBuffer(nioBuffer);
+                int bytesWritten = encodeColumnSectionBiomesOnly(columnPtr, sectionY, segment);
+                if (bytesWritten > 0) buf.writerIndex(writerIndex + bytesWritten);
+                return bytesWritten;
+            }
+        }
+        
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment tempBuffer = arena.allocate(encodedSize);
+            int bytesWritten = encodeColumnSectionBiomesOnly(columnPtr, sectionY, tempBuffer);
+            if (bytesWritten > 0) {
+                for (int i = 0; i < bytesWritten; i++) {
+                    buf.writeByte(tempBuffer.get(ValueLayout.JAVA_BYTE, i));
+                }
+            }
+            return bytesWritten;
         }
     }
     

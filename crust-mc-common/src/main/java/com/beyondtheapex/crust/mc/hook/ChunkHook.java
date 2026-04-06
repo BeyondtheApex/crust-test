@@ -8,6 +8,7 @@ import com.beyondtheapex.crust.mc.core.ChunkSectionBinder;
 import com.beyondtheapex.crust.mc.core.CrustWorldManager;
 import com.beyondtheapex.crust.mc.core.GlobalDirtyFlag;
 import com.beyondtheapex.crust.mc.core.LevelChunkCore;
+import com.beyondtheapex.crust.mc.scheduler.TheSectionSystem;
 import com.beyondtheapex.crust.bridge.native_bridge.CrustSection;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Registry;
@@ -169,6 +170,14 @@ public final class ChunkHook {
                 }
             }
         } else {
+            // 清理 FlowSched ticket
+            if (level instanceof ServerLevel serverLevel) {
+                TheSectionSystem system = CrustWorldManager.getSectionSystem(serverLevel);
+                if (system != null) {
+                    ChunkPos pos = self.getPos();
+                    system.onChunkUnload(pos.x, pos.z);
+                }
+            }
             if (self instanceof ICrustChunk chunk && chunk.ba_crust$isBound()) {
                 ChunkPos chunkPos = new ChunkPos(
                         chunk.ba_crust$getChunkX(), chunk.ba_crust$getChunkZ());

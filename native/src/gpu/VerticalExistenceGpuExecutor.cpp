@@ -1071,14 +1071,58 @@ namespace crust
       ss << "} uBlendedNoise;\n\n";
 
       // EndIsland SSBO
-      ss << "layout(set = 1, binding = 3) buffer EndIslandData {\n";
-      ss << "    uint dummy;\n";
-      ss << "} uEndIsland;\n\n";
+      if (!primaryIR->endIslandData.empty())
+      {
+        ss << "struct EndIslandNoiseData {\n";
+        ss << "    int perm[256];\n";
+        ss << "    float xo, yo, zo;\n";
+        ss << "    float _pad;\n";
+        ss << "};\n\n";
+        ss << "layout(set = 1, binding = 3) buffer EndIslandData {\n";
+        ss << "    uint endIslandCount;\n";
+        ss << "    uint dataOffset;\n";
+        ss << "    uint reserved[2];\n";
+        ss << "    EndIslandNoiseData islands[];\n";
+        ss << "} uEndIsland;\n\n";
+      }
+      else
+      {
+        ss << "layout(set = 1, binding = 3) buffer EndIslandData {\n";
+        ss << "    uint dummy;\n";
+        ss << "} uEndIsland;\n\n";
+      }
 
       // PerlinSimplex SSBO
-      ss << "layout(set = 1, binding = 4) buffer PerlinSimplexData {\n";
-      ss << "    uint dummy;\n";
-      ss << "} uPerlinSimplex;\n\n";
+      if (!primaryIR->perlinSimplexData.empty())
+      {
+        ss << "struct SimplexOctave {\n";
+        ss << "    int perm[256];\n";
+        ss << "    float xo, yo;\n";
+        ss << "    float _pad[2];\n";
+        ss << "};\n\n";
+        ss << "struct PerlinSimplexHeader {\n";
+        ss << "    float highestFreqInputFactor;\n";
+        ss << "    float highestFreqValueFactor;\n";
+        ss << "    uint octaveCount;\n";
+        ss << "    uint octaveValidMask;\n";
+        ss << "    uint octaveArrayOffset;\n";
+        ss << "    uint _pad[3];\n";
+        ss << "};\n\n";
+        ss << "layout(set = 1, binding = 4) buffer PerlinSimplexData {\n";
+        ss << "    uint instanceCount;\n";
+        ss << "    uint totalOctaveCount;\n";
+        ss << "    uint headerArrayOffset;\n";
+        ss << "    uint octaveArrayOffset;\n";
+        ss << "    uint _pad[4];\n";
+        ss << "    uint rawData[];\n";
+        ss << "} uPerlinSimplex;\n\n";
+      }
+      else
+      {
+        ss << "layout(set = 1, binding = 4) buffer PerlinSimplexData {\n";
+        ss << "    uint dummy;\n";
+        ss << "} uPerlinSimplex;\n\n";
+      }
 
       // 添加噪声数据访问函数 (getOctaveData, getOctavePerm, etc.)
       ss << getNoiseAccessFunctionsGLSL();
@@ -1092,6 +1136,20 @@ namespace crust
       if (!primaryIR->blendedNoiseData.empty())
       {
         ss << getBlendedNoiseLibraryGLSL();
+        ss << "\n";
+      }
+
+      // 如果有 EndIsland 数据 (末地维度)
+      if (!primaryIR->endIslandData.empty())
+      {
+        ss << getEndIslandLibraryGLSL();
+        ss << "\n";
+      }
+
+      // 如果有 PerlinSimplex 数据
+      if (!primaryIR->perlinSimplexData.empty())
+      {
+        ss << getPerlinSimplexNoiseLibraryGLSL();
         ss << "\n";
       }
 

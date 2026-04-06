@@ -17,4 +17,20 @@ tasks.withType(JavaCompile).configureEach {
 dependencies {
     // SLF4J 日志（不引入实现，由上层提供）
     compileOnly 'org.slf4j:slf4j-api:2.0.16'
+
+    // Test dependencies
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.0'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.0'
+    testRuntimeOnly 'org.slf4j:slf4j-simple:2.0.16'
+}
+
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+    jvmArgs '--enable-preview',
+             '--enable-native-access=ALL-UNNAMED',
+             '-Djava.library.path=' + rootProject.file('run/native').absolutePath
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        showStandardStreams = true
+    }
 }

@@ -23,8 +23,9 @@ import org.objectweb.asm.tree.*;
     optionalMethods = {
         "save;(Lnet/minecraft/world/level/chunk/ChunkAccess;)Z",
         "scheduleUnload;(JLnet/minecraft/server/level/ChunkHolder;)V",
+        "applyStep;(Lnet/minecraft/server/level/GenerationChunkHolder;Lnet/minecraft/world/level/chunk/status/ChunkStep;Lnet/minecraft/util/StaticCache2D;)Ljava/util/concurrent/CompletableFuture;",
     },
-    description = "ChunkMap IO 拦截 + 区块生命周期"
+    description = "ChunkMap IO 拦截 + 区块生命周期 + 生成调度替换"
 )
 public class ChunkMapTransform extends CrustClassTransformer {
 
@@ -35,6 +36,11 @@ public class ChunkMapTransform extends CrustClassTransformer {
     private static final String DESC_READ_CHUNK = "(Lnet/minecraft/world/level/ChunkPos;)Ljava/util/concurrent/CompletableFuture;";
     private static final String DESC_SAVE = "(Lnet/minecraft/world/level/chunk/ChunkAccess;)Z";
     private static final String DESC_SCHEDULE_UNLOAD = "(JLnet/minecraft/server/level/ChunkHolder;)V";
+    private static final String DESC_APPLY_STEP =
+            "(Lnet/minecraft/server/level/GenerationChunkHolder;"
+            + "Lnet/minecraft/world/level/chunk/status/ChunkStep;"
+            + "Lnet/minecraft/util/StaticCache2D;)"
+            + "Ljava/util/concurrent/CompletableFuture;";
 
     // ChunkMap 字段
     private static final String LEVEL_FIELD = "level";
@@ -49,6 +55,8 @@ public class ChunkMapTransform extends CrustClassTransformer {
                 overwriteSave(method);
             } else if (matches(method, "scheduleUnload", DESC_SCHEDULE_UNLOAD)) {
                 injectScheduleUnloadHook(method);
+            } else if (matches(method, "applyStep", DESC_APPLY_STEP)) {
+                injectApplyStepHook(method);
             }
         }
     }
@@ -157,6 +165,55 @@ public class ChunkMapTransform extends CrustClassTransformer {
         patch.add(new InsnNode(Opcodes.POP));
 
         patch.add(endLabel);
+
+        method.instructions.insert(patch);
+    }
+
+    // ========================================================================
+    // applyStep HEAD: 委托到 ChunkMapHook.applyStep
+    // ========================================================================
+
+    /**
+     * 在 applyStep(GenerationChunkHolder, ChunkStep, StaticCache2D) 头部注入:
+     *
+     * <pre>
+     * CompletableFuture result = ChunkMapHook.applyStep(this.level, holder, step, cache);
+     * if (result != null) return result;
+     * </pre>
+     *
+     * 参数槽位: this=0, holder=1, step=2, cache=3
+     */
+    private void injectApplyStepHook(MethodNode method) {
+        InsnList patch = new InsnList();
+
+        // 加载 this.level (ServerLevel)
+        patch.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        patch.add(new FieldInsnNode(Opcodes.GETFIELD, TARGET, LEVEL_FIELD, LEVEL_DESC));
+
+        // 加载 holder, step, cache
+        patch.add(new VarInsnNode(Opcodes.ALOAD, 1));
+        patch.add(new VarInsnNode(Opcodes.ALOAD, 2));
+        patch.add(new VarInsnNode(Opcodes.ALOAD, 3));
+
+        // 调用 ChunkMapHook.applyStep(ServerLevel, GenChunkHolder, ChunkStep, StaticCache2D)
+        patch.add(new MethodInsnNode(Opcodes.INVOKESTATIC, HOOK,
+                "applyStep",
+                "(" + LEVEL_DESC
+                        + "Lnet/minecraft/server/level/GenerationChunkHolder;"
+                        + "Lnet/minecraft/world/level/chunk/status/ChunkStep;"
+                        + "Lnet/minecraft/util/StaticCache2D;"
+                        + ")Ljava/util/concurrent/CompletableFuture;",
+                false));
+
+        // if (result != null) return result;
+        LabelNode skipLabel = new LabelNode();
+        patch.add(new InsnNode(Opcodes.DUP));
+        patch.add(new JumpInsnNode(Opcodes.IFNULL, skipLabel));
+        patch.add(new InsnNode(Opcodes.ARETURN));
+
+        // null 分支: POP null 并继续原版逻辑
+        patch.add(skipLabel);
+        patch.add(new InsnNode(Opcodes.POP));
 
         method.instructions.insert(patch);
     }

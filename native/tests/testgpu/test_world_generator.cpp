@@ -1386,7 +1386,7 @@ namespace crust
               {
                 uint32_t w = hdr->writeIndex.load(std::memory_order_relaxed);
                 uint32_t r = hdr->readIndex.load(std::memory_order_acquire);
-                uint32_t used = (w >= r) ? w - r : ringCap - r + w;
+                uint32_t used = w - r;  // 单调递增索引, 直接相减
                 if (used < ringCap - 1)
                   break;
                 std::this_thread::sleep_for(std::chrono::microseconds(100));
@@ -1398,9 +1398,12 @@ namespace crust
               req.chunkX = cx2;
               req.chunkZ = cz2;
               req.sectionMask = 0x00FFFFFF;
-              req.requestId = uint32_t(bStart + ci);
+              req.requestId = static_cast<uint16_t>(bStart + ci);
               req.columnAddr = reinterpret_cast<uint64_t>(batchColumns[ci]);
               req.status = GPU_GEN_STATUS_PENDING;
+              req.priority = GPU_GEN_PRIORITY_NORMAL;
+              req.playerDistance = 0;
+              req.unlockValue = 0;
 
               // 設置 beardifierMask (若此 chunk 有結構數據)
               auto bit = beardifierMap.find(chunkKey(cx2, cz2));
@@ -1413,7 +1416,7 @@ namespace crust
               {
                 req.beardifierMask = 0;
               }
-              hdr->writeIndex.store((wi + 1) % ringCap, std::memory_order_release);
+              hdr->writeIndex.store(wi + 1, std::memory_order_release);  // 单调递增, 不回绕
             }
 
             // 寫入 Beardifier 結構數據到 BeardifierSubmitRing
@@ -1450,7 +1453,7 @@ namespace crust
                 if (junctionBytes > 0)
                   std::memcpy(dataPtr + rigidBytes, lbc.junctions.data(), junctionBytes);
 
-                bhdr->writeIndex.store((bwi + 1) % bhdr->capacity, std::memory_order_release);
+                bhdr->writeIndex.store(bwi + 1, std::memory_order_release);  // 单调递增, 不回绕
               }
             }
 
@@ -1499,7 +1502,7 @@ namespace crust
                   continue;
                 // 查找此 request 在 ring 中的 slot
                 // requestId == bStart + ci
-                uint32_t rid = uint32_t(bStart + ci);
+                uint16_t rid = static_cast<uint16_t>(bStart + ci);
                 // 掃描 ring 中最近寫入的 slot 查找 requestId
                 for (size_t k = 0; k < ringCap; ++k)
                 {

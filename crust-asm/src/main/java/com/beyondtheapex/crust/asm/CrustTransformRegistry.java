@@ -52,6 +52,11 @@ public final class CrustTransformRegistry {
         register(new ChunkTransform());
         register(new ChunkMapTransform());
         register(new ChunkStatusTransform());
+        register(new ServerChunkCacheTransform());
+        register(new BiomePacketTransform());
+        register(new LightEngineTransform());
+        register(new ThreadedLightEngineTransform());
+        register(new HeightmapTransform());
     }
 
     /**

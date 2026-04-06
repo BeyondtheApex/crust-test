@@ -15,7 +15,7 @@ import java.util.List;
  * Section 生成状态
  * 
  * 实现 FlowSched 的 ItemStatus 接口，定义：
- * 1. 12 个生成状态（与原版 ChunkStatus 对应）
+ * 1. 11 个生成状态（BIOMES 已合并到 NOISE，与原版 ChunkStatus 对应）
  * 2. 每个状态的 3D 依赖规则（XZ + Y 方向）
  * 3. 状态升级/降级逻辑
  * 
@@ -30,7 +30,7 @@ public class SectionGenerationStatus implements ItemStatus<SectionPos, SectionSt
     public static final SectionGenerationStatus EMPTY;
     public static final SectionGenerationStatus STRUCTURE_STARTS;
     public static final SectionGenerationStatus STRUCTURE_REFERENCES;
-    public static final SectionGenerationStatus BIOMES;
+    // BIOMES 已合并到 NOISE — GPU 一次性处理 biomes + noise，无需单独阶段
     public static final SectionGenerationStatus NOISE;
     public static final SectionGenerationStatus SURFACE;
     public static final SectionGenerationStatus CARVERS;
@@ -41,11 +41,20 @@ public class SectionGenerationStatus implements ItemStatus<SectionPos, SectionSt
     public static final SectionGenerationStatus FULL;
     
     public static final SectionGenerationStatus[] ALL_STATUSES;
+
+    /**
+     * 预计算的 相对坐标 依赖模板。
+     * RELATIVE_DEPS[ordinal] 存储 SectionPos.of(dx, 0, dz) 形式的偏移 + 目标状态。
+     * getDependencies() 只做 center + 偏移翻译，避免每次重分配。
+     */
+    @SuppressWarnings("unchecked")
+    private static final KeyStatusPair<SectionPos, SectionState, SectionGenContext>[][] RELATIVE_DEPS =
+            new KeyStatusPair[11][];
     
     static {
         List<SectionGenerationStatus> statuses = new ArrayList<>();
         
-        // 按顺序创建所有状态
+        // 按顺序创建所有状态 (BIOMES 已合并到 NOISE)
         EMPTY = new SectionGenerationStatus(statuses.size(), "empty", ChunkStatus.EMPTY);
         statuses.add(EMPTY);
         
@@ -55,9 +64,7 @@ public class SectionGenerationStatus implements ItemStatus<SectionPos, SectionSt
         STRUCTURE_REFERENCES = new SectionGenerationStatus(statuses.size(), "structure_references", ChunkStatus.STRUCTURE_REFERENCES);
         statuses.add(STRUCTURE_REFERENCES);
         
-        BIOMES = new SectionGenerationStatus(statuses.size(), "biomes", ChunkStatus.BIOMES);
-        statuses.add(BIOMES);
-        
+        // NOISE 现在包含 biomes + noise (GPU 一起处理)
         NOISE = new SectionGenerationStatus(statuses.size(), "noise", ChunkStatus.NOISE);
         statuses.add(NOISE);
         
@@ -83,6 +90,23 @@ public class SectionGenerationStatus implements ItemStatus<SectionPos, SectionSt
         statuses.add(FULL);
         
         ALL_STATUSES = statuses.toArray(new SectionGenerationStatus[0]);
+
+        // === 预计算相对依赖模板 ===
+        // 使用 SectionPos.of(dx, 0, dz) 表示相对偏移
+        // BIOMES 已合并到 NOISE: GPU 内部处理 biomes，无需 r=1 BIOMES 依赖
+        for (int i = 0; i < ALL_STATUSES.length; i++) {
+            RELATIVE_DEPS[i] = switch (i) {
+                case 0, 1, 7, 10 -> EMPTY_DEPENDENCIES; // EMPTY, STRUCTURE_STARTS, INITIALIZE_LIGHT, FULL
+                case 2 -> createRelativeXZDeps(8, STRUCTURE_STARTS); // STRUCTURE_REFERENCES
+                case 3 -> createRelativeXZDeps(8, STRUCTURE_STARTS); // NOISE (GPU 处理 biomes+noise, 只需 struct starts)
+                case 4 -> mergeRelativeDeps(createRelativeXZDeps(1, NOISE), createRelativeXZDeps(8, STRUCTURE_STARTS)); // SURFACE
+                case 5 -> createRelativeXZDeps(8, STRUCTURE_STARTS); // CARVERS
+                case 6 -> mergeRelativeDeps(createRelativeXZDeps(8, STRUCTURE_STARTS), createRelativeXZDeps(1, CARVERS)); // FEATURES
+                case 8 -> createRelativeXZDeps(1, INITIALIZE_LIGHT); // LIGHT
+                case 9 -> createRelativeXZDeps(1, NOISE); // SPAWN (原 BIOMES 改为 NOISE)
+                default -> EMPTY_DEPENDENCIES;
+            };
+        }
     }
     
     // ========================================================================
@@ -119,76 +143,52 @@ public class SectionGenerationStatus implements ItemStatus<SectionPos, SectionSt
      * 
      * 这是 Section 粒度调度的核心：返回 3D 依赖（XZ + Y 方向）
      * 
-     * 依赖规则：
-     * - BIOMES: 无依赖（完全独立）
-     * - NOISE: XZ r=1 需要 BIOMES
-     * - SURFACE: 无依赖（使用 Phase A surfaceSectionY_）
-     * - CARVERS: XZ r=1 + Y±2 需要 NOISE
-     * - FEATURES: XZ r=1 + Y±1 需要 CARVERS
-     * - LIGHT: XZ r=1 + Y±1 需要 INITIALIZE_LIGHT
+     * 依赖规则 (BIOMES 已合并到 NOISE):
+     * - NOISE: XZ r=8 需要 STRUCTURE_STARTS (GPU 内部处理 biomes+noise)
+     * - SURFACE: XZ r=1 需要 NOISE + r=8 STRUCTURE_STARTS
+     * - CARVERS: XZ r=8 需要 STRUCTURE_STARTS
+     * - FEATURES: XZ r=8 STRUCTURE_STARTS + r=1 CARVERS
+     * - LIGHT: XZ r=1 需要 INITIALIZE_LIGHT
+     * - SPAWN: XZ r=1 需要 NOISE
      */
     @SuppressWarnings("unchecked")
     @Override
     public KeyStatusPair<SectionPos, SectionState, SectionGenContext>[] getDependencies(
             ItemHolder<SectionPos, SectionState, SectionGenContext, ?> holder) {
         
-        SectionPos pos = holder.getKey();
+        KeyStatusPair<SectionPos, SectionState, SectionGenContext>[] template = RELATIVE_DEPS[this.ordinal];
+        if (template.length == 0) return EMPTY_DEPENDENCIES;
         
-        return switch (this.ordinal) {
-            // EMPTY: 无依赖
-            case 0 -> EMPTY_DEPENDENCIES;
-            
-            // STRUCTURE_STARTS: 无依赖（第一个生成阶段）
-            case 1 -> EMPTY_DEPENDENCIES;
-            
-            // STRUCTURE_REFERENCES: r=8 STRUCTURE_STARTS
-            case 2 -> createXZDependencies(pos, 8, STRUCTURE_STARTS);
-            
-            // BIOMES: r=8 STRUCTURE_STARTS（无 Y 依赖）
-            case 3 -> createXZDependencies(pos, 8, STRUCTURE_STARTS);
-            
-            // NOISE: r=1 BIOMES + r=8 STRUCTURE_STARTS
-            case 4 -> mergeDependencies(
-                createXZDependencies(pos, 1, BIOMES),
-                createXZDependencies(pos, 8, STRUCTURE_STARTS)
-            );
-            
-            // SURFACE: r=1 BIOMES + r=8 STRUCTURE_STARTS (同 NOISE)
-            case 5 -> mergeDependencies(
-                createXZDependencies(pos, 1, BIOMES),
-                createXZDependencies(pos, 8, STRUCTURE_STARTS)
-            );
-            
-            // CARVERS: r=8 STRUCTURE_STARTS + Y±2 NOISE
-            case 6 -> mergeDependencies(
-                createXZDependencies(pos, 8, STRUCTURE_STARTS),
-                createYDependencies(pos, 2, NOISE)
-            );
-            
-            // FEATURES: r=8 STRUCTURE_STARTS + r=1 CARVERS + Y±1 CARVERS
-            case 7 -> mergeDependencies(
-                createXZDependencies(pos, 8, STRUCTURE_STARTS),
-                createXZDependencies(pos, 1, CARVERS),
-                createYDependencies(pos, 1, CARVERS)
-            );
-            
-            // INITIALIZE_LIGHT: 无依赖
-            case 8 -> EMPTY_DEPENDENCIES;
-            
-            // LIGHT: r=1 INITIALIZE_LIGHT + Y±1 INITIALIZE_LIGHT
-            case 9 -> mergeDependencies(
-                createXZDependencies(pos, 1, INITIALIZE_LIGHT),
-                createYDependencies(pos, 1, INITIALIZE_LIGHT)
-            );
-            
-            // SPAWN: r=1 BIOMES
-            case 10 -> createXZDependencies(pos, 1, BIOMES);
-            
-            // FULL: 无依赖
-            case 11 -> EMPTY_DEPENDENCIES;
-            
-            default -> EMPTY_DEPENDENCIES;
-        };
+        // 将相对偏移翻译为绝对坐标
+        SectionPos center = holder.getKey();
+        KeyStatusPair<SectionPos, SectionState, SectionGenContext>[] result = new KeyStatusPair[template.length];
+        for (int i = 0; i < template.length; i++) {
+            SectionPos rel = template[i].key();
+            result[i] = new KeyStatusPair<>(
+                    SectionPos.of(center.x() + rel.x(), center.y(), center.z() + rel.z()),
+                    template[i].status());
+        }
+        return result;
+    }
+
+    /**
+     * 依赖是纯位置确定的（不依赖运行时状态），toAdd 恒为空。
+     */
+    @SuppressWarnings("unchecked")
+    @Override
+    public KeyStatusPair<SectionPos, SectionState, SectionGenContext>[] getDependenciesToAdd(
+            ItemHolder<SectionPos, SectionState, SectionGenContext, ?> holder) {
+        return EMPTY_DEPENDENCIES;
+    }
+
+    /**
+     * 依赖是纯位置确定的（不依赖运行时状态），toRemove 恒为空。
+     */
+    @SuppressWarnings("unchecked")
+    @Override
+    public KeyStatusPair<SectionPos, SectionState, SectionGenContext>[] getDependenciesToRemove(
+            ItemHolder<SectionPos, SectionState, SectionGenContext, ?> holder) {
+        return EMPTY_DEPENDENCIES;
     }
     
     // ========================================================================
@@ -196,57 +196,37 @@ public class SectionGenerationStatus implements ItemStatus<SectionPos, SectionSt
     // ========================================================================
     
     /**
-     * 创建 XZ 方向依赖（不包含自身）
+     * 创建 XZ 方向的相对依赖模板（偏移坐标, 不含自身）
      */
     @SuppressWarnings("unchecked")
-    private static KeyStatusPair<SectionPos, SectionState, SectionGenContext>[] createXZDependencies(
-            SectionPos center, int radius, SectionGenerationStatus requiredStatus) {
+    private static KeyStatusPair<SectionPos, SectionState, SectionGenContext>[] createRelativeXZDeps(
+            int radius, SectionGenerationStatus requiredStatus) {
         
-        List<KeyStatusPair<SectionPos, SectionState, SectionGenContext>> deps = new ArrayList<>();
+        int side = 2 * radius + 1;
+        int count = side * side - 1; // 排除 (0,0)
+        KeyStatusPair<SectionPos, SectionState, SectionGenContext>[] deps = new KeyStatusPair[count];
+        int idx = 0;
         
         for (int dx = -radius; dx <= radius; dx++) {
             for (int dz = -radius; dz <= radius; dz++) {
-                if (dx == 0 && dz == 0) continue; // 跳过自身
-                
-                SectionPos neighbor = SectionPos.of(center.x() + dx, center.y(), center.z() + dz);
-                deps.add(new KeyStatusPair<>(neighbor, requiredStatus));
+                if (dx == 0 && dz == 0) continue;
+                deps[idx++] = new KeyStatusPair<>(SectionPos.of(dx, 0, dz), requiredStatus);
             }
         }
         
-        return deps.toArray(new KeyStatusPair[0]);
+        return deps;
     }
-    
+
     /**
-     * 创建 Y 方向依赖（不包含自身）
-     */
-    @SuppressWarnings("unchecked")
-    private static KeyStatusPair<SectionPos, SectionState, SectionGenContext>[] createYDependencies(
-            SectionPos center, int range, SectionGenerationStatus requiredStatus) {
-        
-        List<KeyStatusPair<SectionPos, SectionState, SectionGenContext>> deps = new ArrayList<>();
-        
-        for (int dy = -range; dy <= range; dy++) {
-            if (dy == 0) continue; // 跳过自身
-            
-            SectionPos neighbor = SectionPos.of(center.x(), center.y() + dy, center.z());
-            deps.add(new KeyStatusPair<>(neighbor, requiredStatus));
-        }
-        
-        return deps.toArray(new KeyStatusPair[0]);
-    }
-    
-    /**
-     * 合并多个依赖数组
+     * 合并多个相对依赖模板
      */
     @SafeVarargs
     @SuppressWarnings("unchecked")
-    private static KeyStatusPair<SectionPos, SectionState, SectionGenContext>[] mergeDependencies(
+    private static KeyStatusPair<SectionPos, SectionState, SectionGenContext>[] mergeRelativeDeps(
             KeyStatusPair<SectionPos, SectionState, SectionGenContext>[]... arrays) {
         
         int totalSize = 0;
-        for (var arr : arrays) {
-            totalSize += arr.length;
-        }
+        for (var arr : arrays) totalSize += arr.length;
         
         KeyStatusPair<SectionPos, SectionState, SectionGenContext>[] result = new KeyStatusPair[totalSize];
         int offset = 0;
@@ -368,14 +348,26 @@ public class SectionGenerationStatus implements ItemStatus<SectionPos, SectionSt
     
     /**
      * 从原版 ChunkStatus 获取对应状态
+     * 
+     * 注意: 原版 BIOMES(3) 和 NOISE(4) 都映射到我们的 NOISE（已合并）
      */
     public static SectionGenerationStatus fromVanillaStatus(ChunkStatus status) {
         if (status == null) return EMPTY;
         int index = status.getIndex();
-        if (index < 0 || index >= ALL_STATUSES.length) {
-            return EMPTY;
-        }
-        return ALL_STATUSES[index];
+        return switch (index) {
+            case 0 -> EMPTY;
+            case 1 -> STRUCTURE_STARTS;
+            case 2 -> STRUCTURE_REFERENCES;
+            case 3, 4 -> NOISE;           // vanilla BIOMES + NOISE → merged NOISE
+            case 5 -> SURFACE;
+            case 6 -> CARVERS;
+            case 7 -> FEATURES;
+            case 8 -> INITIALIZE_LIGHT;
+            case 9 -> LIGHT;
+            case 10 -> SPAWN;
+            case 11 -> FULL;
+            default -> EMPTY;
+        };
     }
     
     @Override

@@ -1160,6 +1160,28 @@ void main() {
       ss << getNoiseAccessFunctionsGLSL(); // 訪問函數 (getPerlinNoiseDef, etc.)
       ss << getNoiseLibraryGLSL();         // 採樣函數 (sampleNormalNoise, etc.)
 
+      // 條件性包含 IR 依賴的額外函數庫
+      // 編譯後的 IR 代碼可能引用 EndIsland / BlendedNoise / PerlinSimplex 函數
+      {
+        auto allIR = compiledLavaNoise + compiledFloodedness + compiledBarrierNoise
+                   + compiledFluidSpread + compiledErosion + compiledDepth;
+        if (allIR.find("computeEndIsland") != std::string::npos)
+        {
+          ss << getEndIslandLibraryGLSL();
+          ss << "\n";
+        }
+        if (allIR.find("sampleBlendedNoise") != std::string::npos)
+        {
+          ss << getBlendedNoiseLibraryGLSL();
+          ss << "\n";
+        }
+        if (allIR.find("samplePerlinSimplex") != std::string::npos)
+        {
+          ss << getPerlinSimplexNoiseLibraryGLSL();
+          ss << "\n";
+        }
+      }
+
       // 所有 Aquifer IR 評估函數
       ss << getAquiferGridIRFunctionsGLSL(
           config,

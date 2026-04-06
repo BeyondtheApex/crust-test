@@ -173,3 +173,44 @@ extern "C" int32_t crust_calculateColumnSectionEncodedSize(
     
     return SectionDirectCodec::calculateEncodedSize(section, pool);
 }
+
+// ============================================================================
+// Biome-only 编码 API (用于 ClientboundChunksBiomesPacket)
+// ============================================================================
+
+extern "C" int32_t crust_encodeColumnSectionBiomesOnly(
+    void* columnPtr,
+    int sectionY,
+    uint8_t* outputBuffer,
+    int32_t bufferSize
+) {
+    if (!columnPtr || !outputBuffer || bufferSize <= 0) return -1;
+    
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    Section* section = column->getSection(sectionY);
+    if (!section) return -1;
+    
+    World* world = column->getWorld();
+    if (!world) return -1;
+    SectionDataPool& pool = world->getContext().getSectionDataPool();
+    
+    ByteBuffer buffer(outputBuffer, bufferSize);
+    return SectionDirectCodec::encodeBiomesOnly(buffer, section, pool);
+}
+
+extern "C" int32_t crust_calculateColumnSectionBiomesEncodedSize(
+    void* columnPtr,
+    int sectionY
+) {
+    if (!columnPtr) return -1;
+    
+    ChunkColumn* column = static_cast<ChunkColumn*>(columnPtr);
+    Section* section = column->getSection(sectionY);
+    if (!section) return -1;
+    
+    World* world = column->getWorld();
+    if (!world) return -1;
+    SectionDataPool& pool = world->getContext().getSectionDataPool();
+    
+    return SectionDirectCodec::calculateBiomesEncodedSize(section, pool);
+}

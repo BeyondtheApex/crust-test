@@ -1,16 +1,21 @@
 package com.beyondtheapex.crust.mc.hook;
 
 import com.beyondtheapex.crust.mc.api.ICrustSection;
-import com.beyondtheapex.crust.mc.core.ChunkSectionBinder;
 import com.beyondtheapex.crust.mc.core.CrustWorldManager;
+import com.beyondtheapex.crust.mc.scheduler.*;
 import com.beyondtheapex.crust.bridge.native_bridge.CrustChunk;
 import com.beyondtheapex.crust.bridge.native_bridge.NativeLoader;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.level.GenerationChunkHolder;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.StaticCache2D;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.chunk.status.ChunkStep;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -70,6 +75,14 @@ public final class ChunkMapHook {
         if (!NativeLoader.isInitialized()) return;
         if (chunk instanceof LevelChunk) return; // 安全检查 — LevelChunk 由 setLoaded(false) 处理
 
+        ChunkPos pos = chunk.getPos();
+
+        // 清理 FlowSched ticket（无论是否绑定 C++）
+        TheSectionSystem system = CrustWorldManager.getSectionSystem(level);
+        if (system != null) {
+            system.onChunkUnload(pos.x, pos.z);
+        }
+
         // 检查 Sections 是否绑定到 C++
         LevelChunkSection[] sections = chunk.getSections();
         if (sections.length == 0) return;
@@ -86,7 +99,119 @@ public final class ChunkMapHook {
         int worldId = CrustWorldManager.getWorldId(level);
         if (worldId < 0) return;
 
-        ChunkPos pos = chunk.getPos();
         CrustChunk.unloadChunk(worldId, pos.x, pos.z);
+    }
+
+    // ========================================================================
+    // applyStep — 委托给 FlowSched 异步执行（C2ME 风格）
+    // ========================================================================
+
+    /**
+     * 替代 ChunkMap.applyStep() — 委托给 FlowSched 调度器异步执行。
+     *
+     * <p>由 ASM 在 applyStep HEAD 注入。返回 non-null 则短路原版逻辑;
+     * 返回 null 则走原版。</p>
+     *
+     * <h2>C2ME 风格集成</h2>
+     * <ol>
+     *   <li>将 vanilla 的 {@code StaticCache2D} 存入 {@link VanillaChunkCache}，
+     *       供 FlowSched 后台线程访问正在生成的 chunk</li>
+     *   <li>调用 {@link TheSectionSystem#requestChunkAdvanceWithFuture} 向 FlowSched 提交请求</li>
+     *   <li>返回异步 {@code CompletableFuture}（不阻塞！），vanilla 的 ChunkGenerationTask
+     *       天然支持异步 future</li>
+     *   <li>Future 完成时清理缓存并设置 chunk 的 persistedStatus</li>
+     * </ol>
+     *
+     * @return CompletableFuture，或 null 表示走原版
+     */
+    public static CompletableFuture<ChunkAccess> applyStep(
+            ServerLevel level,
+            GenerationChunkHolder holder,
+            ChunkStep step,
+            StaticCache2D<GenerationChunkHolder> cache) {
+
+        ChunkStatus targetStatus = step.targetStatus();
+
+        // EMPTY: 由原版 scheduleChunkLoad 创建 ProtoChunk → 走原版
+        if (targetStatus == ChunkStatus.EMPTY) {
+            return null;
+        }
+
+        // FULL: ProtoChunk → LevelChunk 转换 → 走原版
+        if (targetStatus == ChunkStatus.FULL) {
+            return null;
+        }
+
+        // 获取父状态的 chunk
+        ChunkAccess chunk = holder.getChunkIfPresentUnchecked(targetStatus.getParent());
+        if (chunk == null) {
+            return null; // 走原版
+        }
+
+        // 如果 chunk 已完成 FULL（ImposterProtoChunk），无需再生成
+        if (chunk instanceof net.minecraft.world.level.chunk.ImposterProtoChunk) {
+            return CompletableFuture.completedFuture(chunk);
+        }
+
+        ChunkPos pos = holder.getPos();
+
+        // 1. 存入 vanilla cache — FlowSched 后台线程需要
+        VanillaChunkCache.put(pos.x, pos.z, targetStatus, cache, chunk, step);
+
+        // 2. 设置线程局部世界上下文
+        CrustWorldManager.setCurrentThreadLevel(level);
+
+        // 3. 获取 FlowSched 调度系统
+        TheSectionSystem system = CrustWorldManager.getSectionSystem(level);
+        if (system == null) {
+            // FlowSched 未初始化，回退走原版
+            VanillaChunkCache.remove(pos.x, pos.z, targetStatus);
+            return null;
+        }
+
+        // 4. 映射 vanilla ChunkStatus → Section 生成状态
+        SectionGenerationStatus sectionStatus =
+                SectionGenerationStatus.fromVanillaStatus(targetStatus);
+        if (sectionStatus == null) {
+            VanillaChunkCache.remove(pos.x, pos.z, targetStatus);
+            return null;
+        }
+
+        // 5. 向 FlowSched 提交异步请求 (Chunk 粒度调度: 只用 y=0 holder)
+        int minY = level.getMinSectionY();
+        int maxY = minY + level.getSectionsCount() - 1;
+
+        CompletableFuture<Void> flowFuture;
+        try {
+            flowFuture = system.requestChunkAdvanceWithFuture(
+                    pos.x, pos.z, minY, maxY, sectionStatus);
+        } catch (Exception e) {
+            LOGGER.error("[Crust] FlowSched submit error for {} at {}: {}",
+                    targetStatus, pos, e.getMessage(), e);
+            VanillaChunkCache.remove(pos.x, pos.z, targetStatus);
+            return CompletableFuture.failedFuture(e);
+        }
+
+        // 6. 返回异步 future — 不阻塞！vanilla ChunkGenerationTask 天然支持
+        return flowFuture.thenApply(v -> {
+            // 清理缓存
+            VanillaChunkCache.remove(pos.x, pos.z, targetStatus);
+            // 设置 persisted status
+            if (chunk instanceof ProtoChunk proto) {
+                proto.setPersistedStatus(targetStatus);
+            }
+            return chunk;
+        }).exceptionally(ex -> {
+            LOGGER.error("[Crust] FlowSched execution error for {} at {}: {}",
+                    targetStatus, pos, ex.getMessage(), ex);
+            VanillaChunkCache.remove(pos.x, pos.z, targetStatus);
+            throw new RuntimeException(ex);
+        });
+    }
+
+    /** 清理世界相关缓存 */
+    public static void cleanupBridge(ServerLevel level) {
+        SectionTaskExecutor.cleanupWorld(level);
+        VanillaChunkCache.clear();
     }
 }

@@ -41,16 +41,16 @@ enum class GenerationStatus : uint8_t {
     EMPTY = 0,                    // 空区块
     STRUCTURE_STARTS = 1,         // 结构起点
     STRUCTURE_REFERENCES = 2,     // 结构引用
-    BIOMES = 3,                   // 群系生成
-    NOISE = 4,                    // 噪声填充
-    SURFACE = 5,                  // 表面装饰
-    CARVERS = 6,                  // 洞穴雕刻
-    FEATURES = 7,                 // 地物生成
-    INITIALIZE_LIGHT = 8,         // 初始化光照
-    LIGHT = 9,                    // 光照传播
-    SPAWN = 10,                   // 生物生成
-    FULL = 11,                    // 完成
-    COUNT = 12                    // 状态总数
+    // BIOMES 已合并到 NOISE — GPU 一次性处理 biomes + noise
+    NOISE = 3,                    // 噪声填充 (含群系)
+    SURFACE = 4,                  // 表面装饰
+    CARVERS = 5,                  // 洞穴雕刻
+    FEATURES = 6,                 // 地物生成
+    INITIALIZE_LIGHT = 7,         // 初始化光照
+    LIGHT = 8,                    // 光照传播
+    SPAWN = 9,                    // 生物生成
+    FULL = 10,                    // 完成
+    COUNT = 11                    // 状态总数
 };
 
 /**
@@ -61,7 +61,6 @@ inline const char* getGenerationStatusName(GenerationStatus status) {
         case GenerationStatus::EMPTY: return "EMPTY";
         case GenerationStatus::STRUCTURE_STARTS: return "STRUCTURE_STARTS";
         case GenerationStatus::STRUCTURE_REFERENCES: return "STRUCTURE_REFERENCES";
-        case GenerationStatus::BIOMES: return "BIOMES";
         case GenerationStatus::NOISE: return "NOISE";
         case GenerationStatus::SURFACE: return "SURFACE";
         case GenerationStatus::CARVERS: return "CARVERS";

@@ -190,6 +190,13 @@ public class SectionTransform extends CrustClassTransformer {
             "(Z)V",
             "setBulkMode", "(Z)V",
             new int[]{1}, new int[]{Opcodes.ILOAD});
+
+        // 13. ba_crust$writeBiomesNative(ByteBuf)I
+        generateWriteBiomesNativeDelegate(classNode);
+
+        // 14. ba_crust$getBiomesNativeSerializedSize()I
+        genDelegateReturn(classNode, "ba_crust$getBiomesNativeSerializedSize", "()I",
+            "getBiomesNativeSerializedSize", "()I", Opcodes.IRETURN);
     }
 
     // -- 生成 void 委托方法: this.core.xxxx(args) --
@@ -228,6 +235,31 @@ public class SectionTransform extends CrustClassTransformer {
         m.maxStack = 2;
         m.maxLocals = 1;
         cn.methods.add(m);
+    }
+
+    // -- 生成 writeBiomesNative 委托: return this.core.writeBiomesNative(buf) --
+    private void generateWriteBiomesNativeDelegate(ClassNode classNode) {
+        String BYTEBUF_DESC = "Lio/netty/buffer/ByteBuf;";
+        MethodNode m = new MethodNode(Opcodes.ACC_PUBLIC, "ba_crust$writeBiomesNative",
+            "(" + BYTEBUF_DESC + ")I", null, null);
+        // if (core == null) return -1;
+        m.instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        m.instructions.add(new FieldInsnNode(Opcodes.GETFIELD, TARGET, CORE_FIELD, CORE_DESC));
+        m.instructions.add(new InsnNode(Opcodes.DUP));
+        LabelNode skip = new LabelNode();
+        m.instructions.add(new JumpInsnNode(Opcodes.IFNONNULL, skip));
+        m.instructions.add(new InsnNode(Opcodes.POP));
+        m.instructions.add(new InsnNode(Opcodes.ICONST_M1));
+        m.instructions.add(new InsnNode(Opcodes.IRETURN));
+        m.instructions.add(skip);
+        // core.writeBiomesNative(buf)
+        m.instructions.add(new VarInsnNode(Opcodes.ALOAD, 1));
+        m.instructions.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, CORE_TYPE,
+            "writeBiomesNative", "(" + BYTEBUF_DESC + ")I", false));
+        m.instructions.add(new InsnNode(Opcodes.IRETURN));
+        m.maxStack = 3;
+        m.maxLocals = 2;
+        classNode.methods.add(m);
     }
 
     // -- syncCountersFromCore 特殊方法：调用 core 获取 short[] 并写回原版字段 --

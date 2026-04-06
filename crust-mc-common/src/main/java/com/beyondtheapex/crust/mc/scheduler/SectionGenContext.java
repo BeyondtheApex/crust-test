@@ -5,8 +5,11 @@ import com.beyondtheapex.crust.bridge.native_bridge.CrustChunk;
 import com.ishland.flowsched.scheduler.ItemHolder;
 import com.ishland.flowsched.scheduler.KeyStatusPair;
 import net.minecraft.core.SectionPos;
+import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 
 import java.lang.foreign.MemorySegment;
 
@@ -79,18 +82,43 @@ public class SectionGenContext {
     /**
      * 获取当前位置的 ChunkAccess
      * 
-     * @return ChunkAccess，可能是 ProtoChunk 或 LevelChunk
+     * 绕过 ServerChunkCache 直接从 ChunkMap 获取，避免从后台线程调用时
+     * 通过 supplyAsync 分发到主线程导致 managedBlock 递归 StackOverflow。
+     * 
+     * @return ChunkAccess，可能是 ProtoChunk 或 LevelChunk；不存在返回 null
      */
     public net.minecraft.world.level.chunk.ChunkAccess getChunk() {
         SectionPos pos = pos();
-        return level.getChunk(pos.x(), pos.z());
+        return getChunkDirect(pos.x(), pos.z());
     }
     
     /**
      * 获取邻居的 ChunkAccess
      */
     public net.minecraft.world.level.chunk.ChunkAccess getNeighborChunk(int chunkX, int chunkZ) {
-        return level.getChunk(chunkX, chunkZ);
+        return getChunkDirect(chunkX, chunkZ);
+    }
+    
+    /**
+     * 直接从 VanillaChunkCache 或 ChunkMap holder 获取 ChunkAccess，不经过 ServerChunkCache。
+     *
+     * <p>优先从 {@link VanillaChunkCache} 获取 — 正在生成的 chunk 可能还不在
+     * {@code visibleChunkMap} 中，但 {@code VanillaChunkCache} 持有 vanilla
+     * applyStep 传入的 {@code StaticCache2D}。</p>
+     */
+    private net.minecraft.world.level.chunk.ChunkAccess getChunkDirect(int chunkX, int chunkZ) {
+        // 1. 先从 VanillaChunkCache 查找（覆盖正在生成的 chunk）
+        net.minecraft.world.level.chunk.ChunkAccess cached = VanillaChunkCache.findBestChunk(chunkX, chunkZ);
+        if (cached != null) return cached;
+
+        // 2. 尝试从 visibleChunkMap 获取
+        ChunkHolder holder = level.getChunkSource().chunkMap
+                .getVisibleChunkIfPresent(ChunkPos.asLong(chunkX, chunkZ));
+        if (holder != null) {
+            var chunk = holder.getChunkIfPresentUnchecked(ChunkStatus.EMPTY);
+            if (chunk != null) return chunk;
+        }
+        return null;
     }
     
     // ========================================================================

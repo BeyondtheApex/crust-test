@@ -79,6 +79,20 @@ public:
      */
     static int calculateEncodedSizeData(const SectionData* data);
 
+    // ========================================================================
+    // Biome-only 编码 (用于 ClientboundChunksBiomesPacket)
+    // ========================================================================
+
+    /**
+     * 仅编码 biome 数据到网络格式 (不含 blocks/nonEmptyBlockCount)
+     */
+    static int encodeBiomesOnly(ByteBuffer& buffer, Section* section, SectionDataPool& pool);
+
+    /**
+     * 计算 biome 编码后的大小
+     */
+    static int calculateBiomesEncodedSize(Section* section, SectionDataPool& pool);
+
 private:
     /**
      * 编码 biome 数据（从本地调色板格式到网络 PalettedContainer）

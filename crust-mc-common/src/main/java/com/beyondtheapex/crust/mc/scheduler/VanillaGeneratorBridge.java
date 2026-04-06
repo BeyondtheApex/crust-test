@@ -89,11 +89,11 @@ public class VanillaGeneratorBridge {
      * 这个可以按 Section 执行，但原版 API 仍是 Chunk 粒度。
      * 我们在 Section 级别调用，但实际上是填充整个 Chunk 的群系。
      */
-    public CompletableFuture<ChunkAccess> createBiomes(ChunkAccess chunk, Blender blender) {
+    public CompletableFuture<ChunkAccess> createBiomes(ChunkAccess chunk, WorldGenRegion region) {
         return generator.createBiomes(
             randomState,
-            blender,
-            level.structureManager().forWorldGenRegion(null),
+            Blender.of(region),
+            level.structureManager().forWorldGenRegion(region),
             chunk
         );
     }
@@ -108,11 +108,11 @@ public class VanillaGeneratorBridge {
      * 原版 API 是 Chunk 级别，但内部按 Cell 处理。
      * 未来可以改造为 Section 粒度。
      */
-    public CompletableFuture<ChunkAccess> fillFromNoise(ChunkAccess chunk, Blender blender) {
+    public CompletableFuture<ChunkAccess> fillFromNoise(ChunkAccess chunk, WorldGenRegion region) {
         return generator.fillFromNoise(
-            blender,
+            Blender.of(region),
             randomState,
-            level.structureManager(),
+            level.structureManager().forWorldGenRegion(region),
             chunk
         );
     }

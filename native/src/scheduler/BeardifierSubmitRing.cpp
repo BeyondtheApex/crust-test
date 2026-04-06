@@ -93,8 +93,8 @@ namespace crust
         return 0;
       uint32_t w = header_->writeIndex.load(std::memory_order_acquire);
       uint32_t c = claimIndex_.load(std::memory_order_relaxed);
-      uint32_t cap = header_->capacity;
-      return w >= c ? w - c : cap - c + w;
+      // 单调递增索引，直接相减
+      return w - c;
     }
 
     size_t BeardifierSubmitRing::claimBatch(
@@ -112,7 +112,7 @@ namespace crust
         return 0;
 
       uint32_t cap = header_->capacity;
-      uint32_t available = w >= c ? w - c : cap - c + w;
+      uint32_t available = w - c;  // 单调递增索引
       size_t count = std::min(static_cast<size_t>(available), maxCount);
       uint32_t slotSize = header_->slotSize;
 
@@ -124,7 +124,8 @@ namespace crust
         outDataPtrs[i] = slotPtr + sizeof(BeardifierSlotHeader);
       }
 
-      claimIndex_.store((c + static_cast<uint32_t>(count)) % cap,
+      // 推进 claimIndex (单调递增，不回绕)
+      claimIndex_.store(c + static_cast<uint32_t>(count),
                         std::memory_order_release);
       return count;
     }
@@ -134,9 +135,8 @@ namespace crust
       if (!header_)
         return;
       uint32_t r = header_->readIndex.load(std::memory_order_relaxed);
-      header_->readIndex.store(
-          (r + count) % header_->capacity,
-          std::memory_order_release);
+      // 单调递增，不回绕
+      header_->readIndex.store(r + count, std::memory_order_release);
     }
 
     void BeardifierSubmitRing::resetClaim()

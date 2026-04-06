@@ -25,204 +25,113 @@ public class CrustWorld {
         CrustNative.crust_getWorldCount.makeInvoker();
     
     // ========================================================================
-    // VE Queue API (deprecated — native interfaces removed)
+    // DensityIR 统一 API
     // ========================================================================
-    
-    /*
-    public static long getVEQueueAddress(int worldId) {
-        if (NativeLoader.isNotInitialized()) return 0;
-        try {
-            return CrustNative.crust_getVEQueueAddress(worldId);
-        } catch (Throwable e) {
-            LOGGER.error("[CrustWorld] getVEQueueAddress failed: {}", e.getMessage());
-            return 0;
-        }
-    }
-    
-    public static long getVEQueueSize(int worldId) {
-        if (NativeLoader.isNotInitialized()) return 0;
-        try {
-            return CrustNative.crust_getVEQueueSize(worldId);
-        } catch (Throwable e) {
-            LOGGER.error("[CrustWorld] getVEQueueSize failed: {}", e.getMessage());
-            return 0;
-        }
-    }
-    
-    public static boolean startVEProcessing(int worldId) {
-        if (NativeLoader.isNotInitialized()) return false;
-        try {
-            return CrustNative.crust_startVEProcessing(worldId) != 0;
-        } catch (Throwable e) {
-            LOGGER.error("[CrustWorld] startVEProcessing failed: {}", e.getMessage());
-            return false;
-        }
-    }
-    
-    public static boolean stopVEProcessing(int worldId) {
-        if (NativeLoader.isNotInitialized()) return false;
-        try {
-            return CrustNative.crust_stopVEProcessing(worldId) != 0;
-        } catch (Throwable e) {
-            LOGGER.error("[CrustWorld] stopVEProcessing failed: {}", e.getMessage());
-            return false;
-        }
-    }
-    */
-    
-    // ========================================================================
-    // Section Queue API
-    // ========================================================================
-    
+
     /**
-     * 获取 Section 队列共享内存地址
-     * @param worldId 世界 ID
-     * @return 队列地址，失败返回 0
-     */
-    public static long getSectionQueueAddress(int worldId) {
-        if (NativeLoader.isNotInitialized()) return 0;
-        // TODO: 实现 crust_getSectionQueueAddress
-        LOGGER.warn("[CrustWorld] getSectionQueueAddress not implemented yet");
-        return 0;
-    }
-    
-    /**
-     * 获取 Section 队列共享内存大小
-     * @param worldId 世界 ID
-     * @return 队列大小（字节），失败返回 0
-     */
-    public static long getSectionQueueSize(int worldId) {
-        if (NativeLoader.isNotInitialized()) return 0;
-        // TODO: 实现 crust_getSectionQueueSize
-        LOGGER.warn("[CrustWorld] getSectionQueueSize not implemented yet");
-        return 0;
-    }
-    
-    // ========================================================================
-    // DensityIR 初始化 API
-    // ========================================================================
-    
-    /**
-     * 初始化 GPU 密度函数 IR
-     * 
-     * 在世界注册时调用，传入 finalDensity 的序列化 IR 数据。
-     * IR 数据将被解析并编译为 GPU Shader，常驻显存。
-     * 
-     * @param worldId 世界 ID
-     * @param irData 序列化的 DensityIR 二进制数据
-     * @return 是否成功
-     */
-    public static boolean initDensityIR(int worldId, byte[] irData) {
-        if (NativeLoader.isNotInitialized()) return false;
-        if (irData == null || irData.length == 0) {
-            LOGGER.error("[CrustWorld] initDensityIR: invalid IR data");
-            return false;
-        }
-        
-        try (Arena arena = Arena.ofConfined()) {
-            // 分配本地内存并复制数据
-            MemorySegment nativeData = arena.allocate(irData.length);
-            nativeData.copyFrom(MemorySegment.ofArray(irData));
-            
-            int result = CrustNative.crust_initDensityIR(worldId, nativeData, irData.length);
-            if (result != 0) {
-                LOGGER.info("[CrustWorld] DensityIR initialized for world {} ({} bytes)", 
-                    worldId, irData.length);
-            }
-            return result != 0;
-        } catch (Throwable e) {
-            LOGGER.error("[CrustWorld] initDensityIR failed: {}", e.getMessage());
-            return false;
-        }
-    }
-    
-    /**
-     * 检查 GPU 密度函数 IR 是否已初始化
-     * @param worldId 世界 ID
-     * @return 是否已初始化
-     */
-    public static boolean isDensityIRInitialized(int worldId) {
-        if (NativeLoader.isNotInitialized()) return false;
-        try {
-            return CrustNative.crust_isDensityIRInitialized(worldId) != 0;
-        } catch (Throwable e) {
-            LOGGER.error("[CrustWorld] isDensityIRInitialized failed: {}", e.getMessage());
-            return false;
-        }
-    }
-    
-    /**
-     * VE IR 类型枚举 - 与 C++ 端 CrustVEIRType 对应
-     * 
-     * 7 个 2D 噪声用于 Cache2DGrid:
+     * IR 类型枚举 - 与 C++ 端 CrustIRType 对应
+     *
+     * 2D 噪声 (0-6):
      * - TEMPERATURE(0) ~ SHIFT_Z(6)
-     * 
-     * 3 个其他 IR:
-     * - INITIAL_DENSITY(7), LAVA_NOISE(8), FLOODEDNESS(9)
+     *
+     * 表面高度 (7):
+     * - PRELIMINARY_SURFACE_LEVEL(7)
+     *
+     * Aquifer 核心 (8-9):
+     * - LAVA_NOISE(8), FLOODEDNESS(9)
+     *
+     * Aquifer 扩展 (10-11):
+     * - BARRIER_NOISE(10), FLUID_SPREAD(11)
+     *
+     * OreVein (12-14):
+     * - VEIN_TOGGLE(12), VEIN_RIDGED(13), VEIN_GAP(14)
+     *
+     * 主密度函数 (15):
+     * - FINAL_DENSITY(15)
+     *
+     * 3D Climate (16):
+     * - DEPTH(16)
      */
-    public enum VEIRType {
-        // 2D 噪声 (0-6, 与 Cache2DGrid::NoiseIndex 对应)
+    public enum IRType {
         TEMPERATURE(0),
-        HUMIDITY(1),           // = vegetation
+        HUMIDITY(1),
         CONTINENTALNESS(2),
         EROSION(3),
         RIDGES(4),
         SHIFT_X(5),
         SHIFT_Z(6),
-        // 其他 IR (7+)
-        INITIAL_DENSITY(7),
+        PRELIMINARY_SURFACE_LEVEL(7),
         LAVA_NOISE(8),
-        FLOODEDNESS(9);
-        
+        FLOODEDNESS(9),
+        BARRIER_NOISE(10),
+        FLUID_SPREAD(11),
+        VEIN_TOGGLE(12),
+        VEIN_RIDGED(13),
+        VEIN_GAP(14),
+        FINAL_DENSITY(15),
+        DEPTH(16);
+
         public final int value;
-        VEIRType(int value) { this.value = value; }
-        
-        public static final int COUNT = 10;
+        IRType(int value) { this.value = value; }
+
+        public static final int COUNT = 17;
         public static final int COUNT_2D = 7;
+        public static final int COUNT_CORE = 10; // 0-9, isAllCoreIRInitialized 检查范围
     }
-    
+
     /**
-     * 初始化 VE 阶段专用 DensityFunction IR
-     * 
+     * 初始化指定类型的 DensityFunction IR
+     *
      * @param worldId 世界 ID
      * @param irType IR 类型
      * @param irData 序列化的 DensityIR 二进制数据
      * @return 是否成功
      */
-    public static boolean initVEDensityIR(int worldId, VEIRType irType, byte[] irData) {
+    public static boolean initIR(int worldId, IRType irType, byte[] irData) {
         if (NativeLoader.isNotInitialized()) return false;
         if (irData == null || irData.length == 0) {
-            LOGGER.error("[CrustWorld] initVEDensityIR: invalid IR data for type {}", irType);
+            LOGGER.error("[CrustWorld] initIR: invalid IR data for type {}", irType);
             return false;
         }
-        
+
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment nativeData = arena.allocate(irData.length);
             nativeData.copyFrom(MemorySegment.ofArray(irData));
-            
-            int result = CrustNative.crust_initVEDensityIR(worldId, irType.value, nativeData, irData.length);
+
+            int result = CrustNative.crust_initIR(worldId, irType.value, nativeData, irData.length);
             if (result != 0) {
-                LOGGER.info("[CrustWorld] VE IR [{}] initialized for world {} ({} bytes)", 
+                LOGGER.info("[CrustWorld] IR [{}] initialized for world {} ({} bytes)",
                     irType, worldId, irData.length);
             }
             return result != 0;
         } catch (Throwable e) {
-            LOGGER.error("[CrustWorld] initVEDensityIR failed: {}", e.getMessage());
+            LOGGER.error("[CrustWorld] initIR failed: {}", e.getMessage());
             return false;
         }
     }
-    
+
     /**
-     * 检查所有 VE IR 是否已初始化
-     * @param worldId 世界 ID
-     * @return 是否所有已初始化
+     * 检查指定 IR 是否已初始化
      */
-    public static boolean isVEDensityIRInitialized(int worldId) {
+    public static boolean isIRInitialized(int worldId, IRType irType) {
         if (NativeLoader.isNotInitialized()) return false;
         try {
-            return CrustNative.crust_isVEDensityIRInitialized(worldId) != 0;
+            return CrustNative.crust_isIRInitialized(worldId, irType.value) != 0;
         } catch (Throwable e) {
-            LOGGER.error("[CrustWorld] isVEDensityIRInitialized failed: {}", e.getMessage());
+            LOGGER.error("[CrustWorld] isIRInitialized failed: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * 检查所有核心 IR (0-9) 是否已初始化
+     */
+    public static boolean isAllCoreIRInitialized(int worldId) {
+        if (NativeLoader.isNotInitialized()) return false;
+        try {
+            return CrustNative.crust_isAllCoreIRInitialized(worldId) != 0;
+        } catch (Throwable e) {
+            LOGGER.error("[CrustWorld] isAllCoreIRInitialized failed: {}", e.getMessage());
             return false;
         }
     }

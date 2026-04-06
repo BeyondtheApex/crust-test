@@ -4180,7 +4180,7 @@ namespace crust
         {
           // GPU 端 DEVICE_LOCAL + CPU 端持久映射 Staging
           r = resources.createBuffer(m_res->blockOutputSSBO.size,
-                                     BufferUsage::StorageBuffer | BufferUsage::TransferSrc | BufferUsage::DeviceLocal,
+                                     BufferUsage::StorageBuffer | BufferUsage::TransferSrc | BufferUsage::TransferDst | BufferUsage::DeviceLocal,
                                      &frame.res.blockOutputSSBO);
           if (r != GpuResult::Success)
             return r;
@@ -4350,6 +4350,8 @@ namespace crust
           }
         }
         addBinding(4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame.res.phase1GlobalConfigUBO);
+        // binding 5: ColumnInfoBuffer SSBO (用于访问 regionParams)
+        addBinding(5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
 
         if (!writes.empty())
           vkUpdateDescriptorSets(device, (uint32_t)writes.size(), writes.data(), 0, nullptr);

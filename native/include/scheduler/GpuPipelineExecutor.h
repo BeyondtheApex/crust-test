@@ -181,6 +181,7 @@ namespace crust
       size_t totalBatches;
       std::atomic<size_t> completedBatches{0};
       bool isBeardifierJob = false; ///< Beardifier Job 不需要推進 ring
+      uint64_t startTimeUs = 0;    ///< Job 創建時間 (微秒, steady_clock)
     };
 
     // ============================================================================
@@ -266,6 +267,14 @@ namespace crust
       uint64_t getBeardifierChunks() const { return beardifierChunks_.load(std::memory_order_relaxed); }
       uint64_t getBeardifierSections() const { return beardifierSections_.load(std::memory_order_relaxed); }
 
+      /// 幀時序查詢 (供 Java AdaptiveBatchScheduler 使用)
+      /// 最後一個 Job 的處理耗時 (微秒)，用於 EMA 估算
+      uint64_t getLastJobDurationUs() const { return lastJobDurationUs_.load(std::memory_order_relaxed); }
+      /// 自最後一個 Job 完成至今的空閒時間 (微秒)
+      uint64_t getIdleDurationUs() const;
+      /// 當前在飛行中的請求數 (已認領但未完成)
+      uint64_t getInflightCount() const;
+
     private:
       /// 已註冊的世界上下文
       struct WorldContext
@@ -320,6 +329,10 @@ namespace crust
       std::atomic<uint64_t> beardifierChunks_{0};   ///< 含 Beardifier 的 chunk 數量
       std::atomic<uint64_t> beardifierSections_{0}; ///< Beardifier 重計算的 section 數量
       std::atomic<uint64_t> nextJobId_{0};
+
+      // === 幀時序 (供 Java AdaptiveBatchScheduler) ===
+      std::atomic<uint64_t> lastJobDurationUs_{0};      ///< 最後完成 Job 的耗時 (微秒)
+      std::atomic<uint64_t> lastJobCompletionTimeUs_{0}; ///< 最後 Job 完成的時間戳 (微秒, steady_clock)
 
       // === PrepThread 臨時緩衝 ===
       std::vector<GpuGenRequest *> requestPtrs_;

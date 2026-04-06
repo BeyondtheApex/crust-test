@@ -162,52 +162,74 @@ CRUST_API int crust_isIpcServiceRunning()
 // ============================================================================
 
 /**
- * 初始化 GPU 密度函数 IR
+ * 统一 IR 初始化接口
  */
-CRUST_API int crust_initDensityIR(int worldId, const uint8_t *irData, size_t irSize)
+CRUST_API int crust_initIR(int worldId, CrustIRType irType,
+                           const uint8_t *irData, size_t irSize)
 {
   World *world = WorldManager::getInstance().getWorld(worldId);
   if (!world)
     return 0;
 
-  return world->getContext().initDensityIR(irData, irSize) ? 1 : 0;
+  int type = static_cast<int>(irType);
+
+  if (type >= 0 && type <= 14)
+  {
+    // VE IR (0-14): 委托给 initVEDensityIR
+    return world->getContext().initVEDensityIR(type, irData, irSize) ? 1 : 0;
+  }
+  else if (type == 15)
+  {
+    // FinalDensity: 委托给 initDensityIR
+    return world->getContext().initDensityIR(irData, irSize) ? 1 : 0;
+  }
+  else if (type == 16)
+  {
+    // Depth: 委托给 initDepthIR
+    return world->getContext().initDepthIR(irData, irSize) ? 1 : 0;
+  }
+
+  return 0; // 未知类型
 }
 
-/**
- * 检查 GPU 密度函数 IR 是否已初始化
- */
-CRUST_API int crust_isDensityIRInitialized(int worldId)
+// --- 统一查询接口 ---
+
+CRUST_API int crust_isIRInitialized(int worldId, CrustIRType irType)
 {
   World *world = WorldManager::getInstance().getWorld(worldId);
   if (!world)
     return 0;
 
-  return world->getContext().isDensityIRInitialized() ? 1 : 0;
+  int type = static_cast<int>(irType);
+  auto &ctx = world->getContext();
+
+  if (type >= 0 && type <= 14)
+  {
+    return ctx.getVEDensityIR(type) != nullptr ? 1 : 0;
+  }
+  else if (type == 15)
+  {
+    return ctx.isDensityIRInitialized() ? 1 : 0;
+  }
+  else if (type == 16)
+  {
+    return ctx.getDepthIR() != nullptr ? 1 : 0;
+  }
+
+  return 0;
 }
 
-/**
- * 初始化 VE 阶段专用 DensityIR
- */
-CRUST_API int crust_initVEDensityIR(int worldId, CrustVEIRType irType,
-                                    const uint8_t *irData, size_t irSize)
+CRUST_API int crust_isAllCoreIRInitialized(int worldId)
 {
   World *world = WorldManager::getInstance().getWorld(worldId);
   if (!world)
     return 0;
 
-  return world->getContext().initVEDensityIR(static_cast<int>(irType), irData, irSize) ? 1 : 0;
-}
-
-/**
- * 检查所有 VE IR 是否已初始化
- */
-CRUST_API int crust_isVEDensityIRInitialized(int worldId)
-{
-  World *world = WorldManager::getInstance().getWorld(worldId);
-  if (!world)
-    return 0;
-
-  return world->getContext().isVEDensityIRInitialized() ? 1 : 0;
+  auto &ctx = world->getContext();
+  // 检查所有 VE IR (0-14) + FinalDensity + Depth
+  return (ctx.isVEDensityIRInitialized() && 
+          ctx.isDensityIRInitialized() && 
+          ctx.getDepthIR() != nullptr) ? 1 : 0;
 }
 
 // ============================================================================

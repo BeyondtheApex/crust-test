@@ -113,12 +113,20 @@ namespace crust
         std::unique_ptr<IService> service,
         LoopConfig config)
     {
-      assert(!running_.load(std::memory_order_acquire) &&
-             "Cannot register services after start()");
-
       auto entry = std::make_unique<DedicatedEntry>();
       entry->service = std::move(service);
       entry->config = config;
+
+      bool isRunning = running_.load(std::memory_order_acquire);
+
+      // 如果調度器已在運行，立即啟動專用線程
+      if (isRunning)
+      {
+        entry->active.store(true, std::memory_order_release);
+        entry->thread = std::thread([this, raw = entry.get()]()
+                                    { dedicatedLoop(raw); });
+        LOG_INFO("Scheduler", "Hot-registered dedicated service '{}'", config.name);
+      }
 
       std::lock_guard<std::mutex> lock(services_mutex_);
       services_.push_back(std::move(entry));

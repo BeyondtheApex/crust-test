@@ -123,18 +123,18 @@ public class CrustWorldEvents {
     
     /**
      * 服务器停止事件处理
-     * 清理所有 native 资源，注销进程注册表
+     * 清理世界级状态，但保持 native 库初始化（同一 JVM 可能重新加载世界）
      */
     @SubscribeEvent
     public static void onServerStopped(ServerStoppedEvent event) {
-        LOGGER.info("[Crust] Server stopped, cleaning up native resources...");
+        LOGGER.info("[Crust] Server stopped, cleaning up...");
         
         // 停止 IPC 服务
         stopIpcService();
         
-        // 清理所有 native 资源（包括注销 ProcessRegistry）
-        NativeLoader.shutdown();
+        // 清理所有世界状态（保持 native 库和 BlockStateRegistry 不变）
+        CrustWorldManager.cleanup();
         
-        LOGGER.info("[Crust] Native cleanup complete");
+        LOGGER.info("[Crust] Server cleanup complete");
     }
 }

@@ -175,13 +175,13 @@ public class CrustMemory {
     public static final int HEIGHTMAP_POSITIONS = 256;
     
     // ========================================================================
-    // ChunkColumn 布局常量 (3840 bytes, 64-byte aligned)
+    // ChunkColumn 布局常量 (4544 bytes, 64-byte aligned)
     // 
     // 所有偏移量常量由 jextract 从 C++ 头文件生成，使用 CrustNative.CRUST_COLUMN_OFFSET_*
     // ========================================================================
     
     /** ChunkColumn 总大小 (包含 sectionHandles_ 和 sectionStatus_ 缓存) */
-    public static final int COLUMN_SIZE = 3840;
+    public static final int COLUMN_SIZE = CrustNative.CRUST_COLUMN_SIZE();
     
     /** ChunkColumn 内偏移量 (备注用，实际读取使用 CrustNative.CRUST_COLUMN_OFFSET_*) */
     // 注意: 第一个成员是 World* world_ 指针 (8 bytes)，FFM 不应访问
@@ -202,20 +202,20 @@ public class CrustMemory {
     
     // ========================================================================
     // Section 生成状态常量 (对应 C++ GenerationStatus 枚举)
+    // BIOMES 已合并到 NOISE — GPU 一次性处理 biomes + noise
     // ========================================================================
     
     public static final int GEN_STATUS_EMPTY = 0;
     public static final int GEN_STATUS_STRUCTURE_STARTS = 1;
     public static final int GEN_STATUS_STRUCTURE_REFERENCES = 2;
-    public static final int GEN_STATUS_BIOMES = 3;
-    public static final int GEN_STATUS_NOISE = 4;
-    public static final int GEN_STATUS_SURFACE = 5;
-    public static final int GEN_STATUS_CARVERS = 6;
-    public static final int GEN_STATUS_FEATURES = 7;
-    public static final int GEN_STATUS_INITIALIZE_LIGHT = 8;
-    public static final int GEN_STATUS_LIGHT = 9;
-    public static final int GEN_STATUS_SPAWN = 10;
-    public static final int GEN_STATUS_FULL = 11;
+    public static final int GEN_STATUS_NOISE = 3;
+    public static final int GEN_STATUS_SURFACE = 4;
+    public static final int GEN_STATUS_CARVERS = 5;
+    public static final int GEN_STATUS_FEATURES = 6;
+    public static final int GEN_STATUS_INITIALIZE_LIGHT = 7;
+    public static final int GEN_STATUS_LIGHT = 8;
+    public static final int GEN_STATUS_SPAWN = 9;
+    public static final int GEN_STATUS_FULL = 10;
 
     /**
      * 计算方块在 Section 内的索引

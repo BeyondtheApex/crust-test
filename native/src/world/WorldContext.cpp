@@ -19,6 +19,7 @@
 #include "entity/BlockEntityRegistry.h"
 #include "gpu/SectionBatchQueue.h"
 #include "gpu/WorldGenerator.h"
+#include "gpu/VulkanCore.h"
 #include "gpu/VerticalExistenceMap.h"
 #include "generator/density_ir.h"
 #include "Logger.h"
@@ -391,6 +392,49 @@ namespace crust
     }
   }
 
+  bool WorldContext::initDepthIR(const uint8_t *irData, size_t irSize)
+  {
+    if (depthIR_)
+    {
+      LOG_WARN(LOG_CAT, "Depth IR already initialized for world %d", worldId_);
+      return true;
+    }
+
+    if (!irData || irSize == 0)
+    {
+      LOG_ERROR(LOG_CAT, "Invalid Depth IR data for world %d", worldId_);
+      return false;
+    }
+
+    LOG_INFO(LOG_CAT, "Initializing Depth IR for world %d (%zu bytes)...", worldId_, irSize);
+
+    try
+    {
+      depthIR_ = generator::DensityIR::fromBinary(irData, irSize);
+      if (!depthIR_)
+      {
+        LOG_ERROR(LOG_CAT, "Failed to parse Depth IR for world %d", worldId_);
+        return false;
+      }
+
+      LOG_INFO(LOG_CAT, "Depth IR parsed: %zu nodes", depthIR_->nodes.size());
+
+      // 尝试初始化 WorldGenerator (如果其他条件也满足)
+      if (!initWorldGenerator())
+      {
+        LOG_DEBUG(LOG_CAT, "WorldGenerator not yet ready after Depth IR init");
+      }
+
+      return true;
+    }
+    catch (const std::exception &e)
+    {
+      LOG_ERROR(LOG_CAT, "Exception initializing Depth IR: %s", e.what());
+      depthIR_.reset();
+      return false;
+    }
+  }
+
   bool WorldContext::initWorldGenerator()
   {
     if (worldGenerator_ && worldGenerator_->isInitialized())
@@ -398,10 +442,31 @@ namespace crust
       return true;
     }
 
+    // 检查 Vulkan 是否就绪 (GPU 可能还未初始化)
+    if (!gpu::VulkanCore::instance().isInitialized())
+    {
+      LOG_WARN(LOG_CAT, "Cannot init WorldGenerator: VulkanCore not initialized yet");
+      return false;
+    }
+
     // 检查所有 VE IR 是否已初始化
     if (!isVEDensityIRInitialized())
     {
-      LOG_ERROR(LOG_CAT, "Cannot init WorldGenerator: Not all VE IRs available");
+      LOG_DEBUG(LOG_CAT, "Cannot init WorldGenerator yet: Not all VE IRs (0-14) available");
+      return false;
+    }
+
+    // 检查 FinalDensity IR 是否已初始化
+    if (!densityIR_)
+    {
+      LOG_DEBUG(LOG_CAT, "Cannot init WorldGenerator yet: FinalDensity IR not available");
+      return false;
+    }
+
+    // 检查 Depth IR 是否已初始化
+    if (!depthIR_)
+    {
+      LOG_DEBUG(LOG_CAT, "Cannot init WorldGenerator yet: Depth IR not available");
       return false;
     }
 
@@ -422,7 +487,7 @@ namespace crust
       config.noiseSizeHorizontal = 1;
       config.noiseSizeVertical = 2;
       config.biomeSampleStep = 4;
-      config.maxChunksPerCall = 32;                          // GpuGenerationService 預設 maxBatchSize
+      config.maxChunksPerCall = config.chunkBatchSize;       // 匹配測試配置: MAX_COLUMNS_PER_BATCH
       config.veBatchSize = 16;
       // chunkBatchSize 使用默认值 (= SectionBatchLimits::MAX_COLUMNS_PER_BATCH)
       config.regionPoolCapacity = config.chunkBatchSize * 6; // 最壞情況: 每 chunk 依賴 6 個 region
@@ -457,10 +522,13 @@ namespace crust
       worldGenerator_->setBlockIds(blockIds);
 
       // 2.6 设置群系搜索树 (如果已设置)
+      // 注意: 这里使用 copy 而非 move，因为初始化可能失败
+      // 所有权转移推迟到初始化成功之后
       if (biomeSearchTree_ && !biomeSearchTree_->entries.empty())
       {
-        worldGenerator_->setBiomeSearchTree(std::move(*biomeSearchTree_));
-        biomeSearchTree_.reset(); // 所有权已转移
+        generator::BiomeSearchTree treeCopy;
+        treeCopy.entries = biomeSearchTree_->entries; // copy
+        worldGenerator_->setBiomeSearchTree(std::move(treeCopy));
       }
 
       // 3. 设置 VE IRs (0-9)
@@ -472,28 +540,33 @@ namespace crust
       worldGenerator_->setVEIRs(veIRs);
 
       // 4. 设置其他 IRs (Aquifer, OreVein, FinalDensity)
-      // Aquifer IRs: LavaNoise=8, Floodedness=9, BarrierNoise=10, FluidSpread=11
-      // 注意：VE IR 索引与 WorldGeneratorIRType 需要正确映射
-      if (veIRs_[9]) // LavaNoise (VE index 9 -> IR type 8)
-        worldGenerator_->setIR(gpu::WorldGeneratorIRType::LavaNoise, veIRs_[9].get());
-      if (veIRs_[10]) // Floodedness (VE index 10 -> IR type 9)
-        worldGenerator_->setIR(gpu::WorldGeneratorIRType::Floodedness, veIRs_[10].get());
-      if (veIRs_[11]) // BarrierNoise (VE index 11 -> IR type 10)
-        worldGenerator_->setIR(gpu::WorldGeneratorIRType::BarrierNoise, veIRs_[11].get());
-      if (veIRs_[12]) // FluidSpread (VE index 12 -> IR type 11)
-        worldGenerator_->setIR(gpu::WorldGeneratorIRType::FluidSpread, veIRs_[12].get());
+      // 索引与 crust_api.h 中 CRUST_VE_IR_* 枚举一致:
+      //   LAVA_NOISE=8, FLOODEDNESS=9, BARRIER_NOISE=10, FLUID_SPREAD=11
+      //   VEIN_TOGGLE=12, VEIN_RIDGED=13, VEIN_GAP=14
+      if (veIRs_[8])
+        worldGenerator_->setIR(gpu::WorldGeneratorIRType::LavaNoise, veIRs_[8].get());
+      if (veIRs_[9])
+        worldGenerator_->setIR(gpu::WorldGeneratorIRType::Floodedness, veIRs_[9].get());
+      if (veIRs_[10])
+        worldGenerator_->setIR(gpu::WorldGeneratorIRType::BarrierNoise, veIRs_[10].get());
+      if (veIRs_[11])
+        worldGenerator_->setIR(gpu::WorldGeneratorIRType::FluidSpread, veIRs_[11].get());
 
-      // OreVein IRs: VeinToggle=12, VeinRidged=13, VeinGap=14
-      if (veIRs_[13]) // VeinToggle (VE index 13 -> IR type 12)
-        worldGenerator_->setIR(gpu::WorldGeneratorIRType::VeinToggle, veIRs_[13].get());
-      if (veIRs_[14]) // VeinRidged (VE index 14 -> IR type 13)
-        worldGenerator_->setIR(gpu::WorldGeneratorIRType::VeinRidged, veIRs_[14].get());
-      if (veIRs_[15]) // VeinGap (VE index 15 -> IR type 14)
-        worldGenerator_->setIR(gpu::WorldGeneratorIRType::VeinGap, veIRs_[15].get());
+      // OreVein IRs
+      if (veIRs_[12])
+        worldGenerator_->setIR(gpu::WorldGeneratorIRType::VeinToggle, veIRs_[12].get());
+      if (veIRs_[13])
+        worldGenerator_->setIR(gpu::WorldGeneratorIRType::VeinRidged, veIRs_[13].get());
+      if (veIRs_[14])
+        worldGenerator_->setIR(gpu::WorldGeneratorIRType::VeinGap, veIRs_[14].get());
 
       // FinalDensity
       if (densityIR_)
         worldGenerator_->setIR(gpu::WorldGeneratorIRType::FinalDensity, densityIR_.get());
+
+      // Depth IR (含水层需要)
+      if (depthIR_)
+        worldGenerator_->setIR(gpu::WorldGeneratorIRType::Depth, depthIR_.get());
 
       // 5. 初始化
       auto result = worldGenerator_->initialize();
@@ -502,6 +575,12 @@ namespace crust
         LOG_ERROR(LOG_CAT, "WorldGenerator initialization failed: %d", static_cast<int>(result));
         worldGenerator_.reset();
         return false;
+      }
+
+      // 初始化成功后，释放 biomeSearchTree_ 所有权 (数据已在上面 copy 给 WorldGenerator)
+      if (biomeSearchTree_)
+      {
+        biomeSearchTree_.reset();
       }
 
       // 6. 初始化三重緩衝 (流水線模式)
@@ -696,21 +775,20 @@ namespace crust
       }
       LOG_DEBUG(LOG_CAT, "VE IR progress: %d/%zu initialized", initializedCount, VE_IR_COUNT);
 
-      // 检查是否所有必要的 IR 都已初始化 (至少需要 0-10)
-      // Aquifer 和 OreVein IR 是可选的
-      bool coreIRsReady = true;
-      for (int i = 0; i <= 10; ++i)
+      // 检查是否所有 VE IR 都已初始化 (需要全部 0-14)
+      bool allVEIRsReady = true;
+      for (size_t i = 0; i < VE_IR_COUNT; ++i)
       {
         if (!veIRInitialized_[i])
         {
-          coreIRsReady = false;
+          allVEIRsReady = false;
           break;
         }
       }
 
-      if (coreIRsReady && (!worldGenerator_ || !worldGenerator_->isInitialized()))
+      if (allVEIRsReady && densityIR_ && depthIR_ && (!worldGenerator_ || !worldGenerator_->isInitialized()))
       {
-        LOG_INFO(LOG_CAT, "Core VE IRs (0-10) initialized, initializing WorldGenerator...");
+        LOG_INFO(LOG_CAT, "All IRs initialized, initializing WorldGenerator...");
         if (!initWorldGenerator())
         {
           LOG_WARN(LOG_CAT, "WorldGenerator initialization failed");
@@ -729,8 +807,8 @@ namespace crust
 
   bool WorldContext::isVEDensityIRInitialized() const
   {
-    // 只检查核心 IR (0-10)，Aquifer/OreVein IR (11-15) 是可选的
-    for (size_t i = 0; i <= 10; ++i)
+    // 检查所有 VE IR (0-14)
+    for (size_t i = 0; i < VE_IR_COUNT; ++i)
     {
       if (!veIRInitialized_[i])
         return false;
@@ -740,15 +818,15 @@ namespace crust
 
   bool WorldContext::isAquiferIRInitialized() const
   {
-    // Aquifer 需要 barrierNoise(11) 和 fluidSpread(12)
-    // lavaNoise(9) 和 floodedness(10) 已经在核心 IR 中
-    return veIRInitialized_[11] && veIRInitialized_[12];
+    // Aquifer 需要 barrierNoise(10) 和 fluidSpread(11)
+    // lavaNoise(8) 和 floodedness(9) 已经在核心 IR 中
+    return veIRInitialized_[10] && veIRInitialized_[11];
   }
 
   bool WorldContext::isOreVeinIRInitialized() const
   {
-    // OreVein 需要 veinToggle(13), veinRidged(14), veinGap(15)
-    return veIRInitialized_[13] && veIRInitialized_[14] && veIRInitialized_[15];
+    // OreVein 需要 veinToggle(12), veinRidged(13), veinGap(14)
+    return veIRInitialized_[12] && veIRInitialized_[13] && veIRInitialized_[14];
   }
 
   const generator::DensityIR *WorldContext::getVEDensityIR(int irType) const

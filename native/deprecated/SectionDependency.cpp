@@ -28,13 +28,10 @@ const std::array<SectionDependencyRule, SectionDependencyTable::STATUS_COUNT>
     // STRUCTURE_REFERENCES (2) - 引用周围结构，需要水平邻居的 STRUCTURE_STARTS
     { GenerationStatus::STRUCTURE_REFERENCES, GenerationStatus::STRUCTURE_STARTS, 1, 0, 0, false },
     
-    // BIOMES (3) - 生物群系分配，无邻居依赖
-    { GenerationStatus::BIOMES, GenerationStatus::STRUCTURE_STARTS, 0, 0, 0, true },
+    // NOISE (3) - 噪声地形 + 群系 (GPU 一起处理), 需要 STRUCTURE_STARTS
+    { GenerationStatus::NOISE, GenerationStatus::STRUCTURE_STARTS, 0, 0, 0, true },
     
-    // NOISE (4) - 噪声地形，需要 3D 邻居的 BIOMES
-    { GenerationStatus::NOISE, GenerationStatus::BIOMES, 1, 1, 1, false },
-    
-    // SURFACE (5) - 表面生成，使用 Phase A 元数据，无邻居依赖
+    // SURFACE (4) - 表面生成，使用 Phase A 元数据，无邻居依赖
     { GenerationStatus::SURFACE, GenerationStatus::NOISE, 0, 0, 0, true },
     
     // CARVERS (6) - 洞穴雕刻，需要较大的 Y 范围

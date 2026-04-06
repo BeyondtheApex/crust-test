@@ -870,8 +870,8 @@ public class CrustCommand {
     }
     
     /**
-     * /crust benchmark [radius] [iterations] - 基准测试 BIOMES + NOISE 阶段 (单线程)
-     * /crust benchmark_parallel [radius] [iterations] - 基准测试 BIOMES + NOISE 阶段 (并行，模拟游戏)
+     * /crust benchmark [radius] [iterations] - 基准测试 NOISE 阶段 (含 biomes, 单线程)
+     * /crust benchmark_parallel [radius] [iterations] - 基准测试 NOISE 阶段 (含 biomes, 并行，模拟游戏)
      * 
      * 测试当前世界的原版地形生成吞吐量
      * - radius: 区块半径 (1-128)，默认 4
@@ -894,7 +894,7 @@ public class CrustCommand {
         int totalChunks = (2 * radius + 1) * (2 * radius + 1);
         
         String modeStr = parallel ? "并行 (模拟游戏)" : "单线程";
-        source.sendSystemMessage(Component.literal("§e[Crust] 开始 BIOMES + NOISE 基准测试 (" + modeStr + ")..."));
+        source.sendSystemMessage(Component.literal("§e[Crust] 开始 NOISE 基准测试 (" + modeStr + ")..."));
         source.sendSystemMessage(Component.literal(String.format(
             "§7[Crust] 中心: (%d, %d), 半径: %d chunks, 共 %d chunks",
             centerChunkX, centerChunkZ, radius, totalChunks)));
@@ -912,7 +912,7 @@ public class CrustCommand {
             
             // 显示结果
             source.sendSystemMessage(Component.literal(""));
-            source.sendSystemMessage(Component.literal("§6===== BIOMES + NOISE 基准测试结果 (" + modeStr + ") ====="));
+            source.sendSystemMessage(Component.literal("§6===== NOISE 基准测试结果 (" + modeStr + ") ====="));
             source.sendSystemMessage(Component.literal(String.format(
                 "§7总区块数: %d, 迭代次数: %d", result.totalChunks, result.iterations)));
             

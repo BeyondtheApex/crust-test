@@ -39,6 +39,9 @@ dependencies {
 
     // RxJava - FlowSched 的依赖
     implementation "io.reactivex.rxjava3:rxjava:3.1.12"
+
+    // JCTools - 高性能无锁队列 (MPSC)
+    implementation "org.jctools:jctools-core:4.0.5"
 }
 
 tasks.withType(JavaCompile).configureEach {

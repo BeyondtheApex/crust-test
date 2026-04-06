@@ -41,6 +41,7 @@ namespace crust
       m_cacheAllLayout = CacheAllInCellLayout{};
       m_inPhase2 = false;
       m_hasBeardifier = false;
+      m_isStandaloneBody = false; // 完整着色器模式
       m_phase1InterpCode.clear();
       m_currentIR = &ir;
       m_mainIR = &ir;         // 保存主 IR 引用
@@ -394,13 +395,15 @@ namespace crust
       {
         emitComment("--- Set 1, Binding 3: EndIsland 数据 (SSBO) ---");
         emit("struct EndIslandNoiseData {");
-        emit("    int perm[512];");
-        emit("    double xo, yo, zo;");
+        emit("    int perm[256];");
+        emit("    float xo, yo, zo;");
+        emit("    float _pad;");
         emit("};");
         emit("");
         emit("layout(set = 1, binding = 3) buffer EndIslandData {");
         emit("    uint endIslandCount;");
-        emit("    uint pad[3];");
+        emit("    uint dataOffset;");
+        emit("    uint reserved[2];");
         emit("    EndIslandNoiseData islands[];");
         emit("} uEndIsland;");
         emit("");
@@ -1396,13 +1399,15 @@ float computeBeardifier(float fx, float fy, float fz) {
       {
         ss << "// --- Set 1, Binding 3: EndIsland 数据 ---\n";
         ss << "struct EndIslandNoiseData {\n";
-        ss << "    int perm[512];\n";
-        ss << "    double xo, yo, zo;\n";
+        ss << "    int perm[256];\n";
+        ss << "    float xo, yo, zo;\n";
+        ss << "    float _pad;\n";
         ss << "};\n\n";
 
         ss << "layout(set = 1, binding = 3) buffer EndIslandData {\n";
         ss << "    uint endIslandCount;\n";
-        ss << "    uint pad[3];\n";
+        ss << "    uint dataOffset;\n";
+        ss << "    uint reserved[2];\n";
         ss << "    EndIslandNoiseData islands[];\n";
         ss << "} uEndIsland;\n\n";
       }
@@ -1947,13 +1952,15 @@ float computeBeardifier(float fx, float fy, float fz) {
         {
           emitComment("--- Set 1, Binding 3: EndIsland 数据 (SSBO) ---");
           emit("struct EndIslandNoiseData {");
-          emit("    int perm[512];");
-          emit("    double xo, yo, zo;");
+          emit("    int perm[256];");
+          emit("    float xo, yo, zo;");
+          emit("    float _pad;");
           emit("};");
           emit("");
           emit("layout(set = 1, binding = 3) buffer EndIslandData {");
           emit("    uint endIslandCount;");
-          emit("    uint pad[3];");
+          emit("    uint dataOffset;");
+          emit("    uint reserved[2];");
           emit("    EndIslandNoiseData islands[];");
           emit("} uEndIsland;");
           emit("");
@@ -2379,6 +2386,7 @@ float computeBeardifier(float fx, float fy, float fz) {
       m_nodeVarMap.clear();
       m_inPhase2 = false;
       m_hasBeardifier = false;
+      m_isStandaloneBody = true; // 独立函数体模式，无 uDensityConfig UBO
       m_currentIR = &ir;
       m_noiseIndexOffset = noiseIndexOffset; // 设置噪声索引偏移
 
@@ -2466,6 +2474,7 @@ float computeBeardifier(float fx, float fy, float fz) {
       m_nodeVarMap.clear();
       m_inPhase2 = false;
       m_hasBeardifier = false;
+      m_isStandaloneBody = true; // 独立函数体模式
       m_currentIR = &ir;
       m_noiseIndexOffset = noiseIndexOffset;
 
@@ -2535,6 +2544,7 @@ float computeBeardifier(float fx, float fy, float fz) {
       m_inPhase1Interp = false;
       m_inBiomePhase = true; // 启用 Biome Phase 模式，允许从 Cache2D 读取
       m_hasBeardifier = false;
+      m_isStandaloneBody = true; // 独立函数体模式
       m_currentIR = &ir;
       m_noiseIndexOffset = noiseIndexOffset;
 

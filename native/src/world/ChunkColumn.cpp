@@ -259,6 +259,10 @@ namespace crust
     }
     auto &pool = world_->getContext().getSectionDataPool();
     section->setBlock(pool, x, y, z, blockId);
+
+    // 更新高度图: 将方块变更反映到所有 4 种高度图类型
+    int worldY = (sectionY << 4) + y;
+    updateHeight(x, z, worldY, blockId);
     return true;
   }
 

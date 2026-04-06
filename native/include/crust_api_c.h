@@ -55,15 +55,15 @@
 #define CRUST_GENERATION_STATUS_EMPTY           0
 #define CRUST_GENERATION_STATUS_STRUCTURE_STARTS 1
 #define CRUST_GENERATION_STATUS_STRUCTURE_REFS  2
-#define CRUST_GENERATION_STATUS_BIOMES          3
-#define CRUST_GENERATION_STATUS_NOISE           4
-#define CRUST_GENERATION_STATUS_SURFACE         5
-#define CRUST_GENERATION_STATUS_CARVERS         6
-#define CRUST_GENERATION_STATUS_FEATURES        7
-#define CRUST_GENERATION_STATUS_INITIALIZE_LIGHT 8
-#define CRUST_GENERATION_STATUS_LIGHT           9
-#define CRUST_GENERATION_STATUS_SPAWN           10
-#define CRUST_GENERATION_STATUS_FULL            11
+/* BIOMES merged into NOISE — GPU handles biomes + noise together */
+#define CRUST_GENERATION_STATUS_NOISE           3
+#define CRUST_GENERATION_STATUS_SURFACE         4
+#define CRUST_GENERATION_STATUS_CARVERS         5
+#define CRUST_GENERATION_STATUS_FEATURES        6
+#define CRUST_GENERATION_STATUS_INITIALIZE_LIGHT 7
+#define CRUST_GENERATION_STATUS_LIGHT           8
+#define CRUST_GENERATION_STATUS_SPAWN           9
+#define CRUST_GENERATION_STATUS_FULL            10
 
 /* Section 标志位 */
 #define CRUST_SECTION_FLAG_UNSAVED             0x01
@@ -280,84 +280,75 @@
   // DensityIR 初始化
   // ============================================================================
 
-  /**
-   * 初始化 GPU 密度函数 IR
-   *
-   * 在世界注册时调用，传入 finalDensity 的序列化 IR 数据。
-   * IR 数据将被解析并编译为 GPU Shader，常驻显存。
-   *
-   * @param worldId 世界 ID
-   * @param irData 序列化的 DensityIR 二进制数据
-   * @param irSize IR 数据大小（字节）
-   * @return 1 成功，0 失败
-   */
-  CRUST_API int crust_initDensityIR(int worldId, const uint8_t *irData, size_t irSize);
+  // ============================================================================
+  // DensityFunction IR 初始化 (统一接口)
+  // ============================================================================
 
   /**
-   * 检查 GPU 密度函数 IR 是否已初始化
+   * 所有 DensityFunction IR 类型
    *
-   * @param worldId 世界 ID
-   * @return 1 已初始化，0 未初始化
-   */
-  CRUST_API int crust_isDensityIRInitialized(int worldId);
-
-  /**
-   * VE 阶段所需的 DensityFunction IR 类型
-   *
-   * 7 个 2D 噪声用于 Cache2DGrid (与 NoiseTypeHint 对应):
-   * - temperature, humidity, continentalness, erosion, ridges, shift_x, shift_z
-   *
-   * 其他 IR:
-   * - preliminarySurfaceLevel: 精确表面高度计算 (2D, 包含 FindTopSurface)
-   * - lavaNoise, floodedness: Aquifer 系统
-   * - barrierNoise, fluidSpread: Aquifer 系统
-   * - veinToggle, veinRidged, veinGap: OreVeinifier 系统
+   * 与内部 WorldGeneratorIRType 一一对应:
+   * - 0-6:   2D 噪声 (VE 阶段 Cache2DGrid)
+   * - 7:     表面高度 (2D)
+   * - 8-9:   Aquifer 核心 (VE 阶段计算)
+   * - 10-11: Aquifer 扩展 (Phase 3 编译)
+   * - 12-14: OreVein (Phase 3 编译)
+   * - 15:    FinalDensity (Phase 2 主密度函数)
+   * - 16:    Depth (Aquifer 3D Climate)
    */
   typedef enum
   {
-    // 2D 噪声 (0-6, 与 Cache2DGrid::NoiseIndex 对应)
-    CRUST_VE_IR_TEMPERATURE = 0,               ///< 温度 (2D)
-    CRUST_VE_IR_HUMIDITY = 1,                  ///< 湿度/vegetation (2D)
-    CRUST_VE_IR_CONTINENTALNESS = 2,           ///< 大陆性 (2D)
-    CRUST_VE_IR_EROSION = 3,                   ///< 侵蚀 (2D)
-    CRUST_VE_IR_RIDGES = 4,                    ///< 山脊 (2D)
-    CRUST_VE_IR_SHIFT_X = 5,                   ///< 偏移 X (2D)
-    CRUST_VE_IR_SHIFT_Z = 6,                   ///< 偏移 Z (2D)
-                                               // 其他 IR (7-9)
-    CRUST_VE_IR_PRELIMINARY_SURFACE_LEVEL = 7, ///< 精确表面高度 (2D, 包含 FindTopSurface)
-    CRUST_VE_IR_LAVA_NOISE = 8,                ///< 熔岩噪声 (Aquifer)
-    CRUST_VE_IR_FLOODEDNESS = 9,               ///< 淹没度 (Aquifer)
-                                               // Aquifer 扩展 IR (10-11)
-    CRUST_VE_IR_BARRIER_NOISE = 10,            ///< Aquifer 边界噪声
-    CRUST_VE_IR_FLUID_SPREAD = 11,             ///< 水位扩散噪声
-                                               // OreVeinifier IR (12-14)
-    CRUST_VE_IR_VEIN_TOGGLE = 12,              ///< 矿脉开关 (决定铜/铁)
-    CRUST_VE_IR_VEIN_RIDGED = 13,              ///< 矿脉脊状噪声
-    CRUST_VE_IR_VEIN_GAP = 14,                 ///< 矿脉间隙噪声
-                                               // 常量
-    CRUST_VE_IR_COUNT = 15,                    ///< IR 总数
-    CRUST_VE_IR_2D_COUNT = 7                   ///< 2D 噪声数量
-  } CrustVEIRType;
+    CRUST_IR_TEMPERATURE = 0,                  ///< 温度 (2D)
+    CRUST_IR_HUMIDITY = 1,                     ///< 湿度/vegetation (2D)
+    CRUST_IR_CONTINENTALNESS = 2,              ///< 大陆性 (2D)
+    CRUST_IR_EROSION = 3,                      ///< 侵蚀 (2D)
+    CRUST_IR_RIDGES = 4,                       ///< 山脊 (2D)
+    CRUST_IR_SHIFT_X = 5,                      ///< 偏移 X (2D)
+    CRUST_IR_SHIFT_Z = 6,                      ///< 偏移 Z (2D)
+    CRUST_IR_PRELIMINARY_SURFACE_LEVEL = 7,    ///< 精确表面高度 (2D)
+    CRUST_IR_LAVA_NOISE = 8,                   ///< 熔岩噪声 (Aquifer)
+    CRUST_IR_FLOODEDNESS = 9,                  ///< 淹没度 (Aquifer)
+    CRUST_IR_BARRIER_NOISE = 10,               ///< Aquifer 边界噪声
+    CRUST_IR_FLUID_SPREAD = 11,                ///< 水位扩散噪声
+    CRUST_IR_VEIN_TOGGLE = 12,                 ///< 矿脉开关
+    CRUST_IR_VEIN_RIDGED = 13,                 ///< 矿脉脊状噪声
+    CRUST_IR_VEIN_GAP = 14,                    ///< 矿脉间隙噪声
+    CRUST_IR_FINAL_DENSITY = 15,               ///< 最终密度函数
+    CRUST_IR_DEPTH = 16,                       ///< Depth (Aquifer 3D)
+    CRUST_IR_COUNT = 17,                       ///< IR 总数
+    CRUST_IR_2D_COUNT = 7                      ///< 2D 噪声数量
+  } CrustIRType;
 
   /**
-   * 初始化 VE 阶段所需的 DensityFunction IR
+   * 初始化指定类型的 DensityFunction IR
+   *
+   * 当所有必要 IR (核心 0-9 + FinalDensity) 就绪时，自动初始化 WorldGenerator。
    *
    * @param worldId 世界 ID
-   * @param irType IR 类型 (CRUST_VE_IR_*)
+   * @param irType IR 类型 (CRUST_IR_*)
    * @param irData 序列化的 DensityIR 二进制数据
    * @param irSize IR 数据大小（字节）
    * @return 1 成功，0 失败
    */
-  CRUST_API int crust_initVEDensityIR(int worldId, CrustVEIRType irType,
-                                      const uint8_t *irData, size_t irSize);
+  CRUST_API int crust_initIR(int worldId, CrustIRType irType,
+                             const uint8_t *irData, size_t irSize);
 
   /**
-   * 检查所有 VE IR 是否已初始化
+   * 检查指定类型的 IR 是否已初始化
+   *
+   * @param worldId 世界 ID
+   * @param irType IR 类型 (CRUST_IR_*)
+   * @return 1 已初始化，0 未初始化
+   */
+  CRUST_API int crust_isIRInitialized(int worldId, CrustIRType irType);
+
+  /**
+   * 检查所有必要 IR 是否已初始化 (核心 VE 0-9)
    *
    * @param worldId 世界 ID
    * @return 1 所有已初始化，0 有未初始化的
    */
-  CRUST_API int crust_isVEDensityIRInitialized(int worldId);
+  CRUST_API int crust_isAllCoreIRInitialized(int worldId);
 
   // ============================================================================
   // WorldGenerator 配置 (种子、方块ID、群系树)
@@ -2532,6 +2523,20 @@
       int sectionY);
 
   // ----------------------------------------------------------------------------
+  // Biome-only 编解码 (用于 ClientboundChunksBiomesPacket)
+  // ----------------------------------------------------------------------------
+
+  CRUST_API int32_t crust_encodeColumnSectionBiomesOnly(
+      void *columnPtr,
+      int sectionY,
+      uint8_t *outputBuffer,
+      int32_t bufferSize);
+
+  CRUST_API int32_t crust_calculateColumnSectionBiomesEncodedSize(
+      void *columnPtr,
+      int sectionY);
+
+  // ----------------------------------------------------------------------------
   // 光照数据直接访问
   // ----------------------------------------------------------------------------
 
@@ -3081,5 +3086,49 @@
 
   /** 取得已生成的 section 數量 */
   CRUST_API uint64_t crust_gpuGenGetSectionsGenerated(int worldId);
+
+  // ============================================================================
+  // Beardifier 異步提交 Ring
+  // ============================================================================
+
+  /**
+   * 為指定世界創建 Beardifier 異步提交 Ring
+   *
+   * 必須在 crust_gpuGenServiceCreate 之後調用。
+   * Java 端準備好結構數據後寫入此 Ring，GPU 會異步重算受影響的 section。
+   *
+   * @param worldId    世界 ID
+   * @param capacity   slot 數量 (0 = 預設 256)
+   * @param slotSize   每個 slot 的數據區大小 bytes (0 = 預設 4096)
+   * @return 1=成功, 0=失敗
+   */
+  CRUST_API int crust_beardifierRingCreate(int worldId, uint32_t capacity, uint32_t slotSize);
+
+  /** 取得 Beardifier Ring 的共享記憶體地址 (供 Java FFM 使用) */
+  CRUST_API uint64_t crust_beardifierRingAddress(int worldId);
+
+  /** 取得 Beardifier Ring 的共享記憶體大小 (bytes) */
+  CRUST_API uint64_t crust_beardifierRingSize(int worldId);
+
+  // ============================================================================
+  // GPU 系統初始化 API
+  // ============================================================================
+
+  /**
+   * 初始化 GPU 系統 (VulkanCore → ResourceSystem → PipelineSystem → ComputeEngine)
+   * @return 0=成功, 非 0=失敗
+   */
+  CRUST_API int32_t crust_gpu_initialize();
+
+  /**
+   * 關閉 GPU 系統
+   */
+  CRUST_API void crust_gpu_shutdown();
+
+  /**
+   * 檢查 GPU 是否可用
+   * @return 1=可用, 0=不可用
+   */
+  CRUST_API int32_t crust_gpu_is_available();
 
 #endif /* CRUST_API_C_H */

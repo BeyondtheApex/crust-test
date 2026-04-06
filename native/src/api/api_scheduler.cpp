@@ -12,6 +12,7 @@
 #include "world/World.h"
 #include "world/WorldContext.h"
 #include "gpu/WorldGenerator.h"
+#include "gpu/SectionBatchSSBO.h"
 #include "Logger.h"
 
 #include <memory>
@@ -131,8 +132,10 @@ CRUST_API int crust_gpuGenServiceCreate(
   // 如果還沒有 GPU 服務，建立並註冊
   if (!g_gpuService)
   {
-    auto service = std::make_unique<GpuGenerationService>(
-        maxBatchSize > 0 ? maxBatchSize : 32);
+    // 使用三線程流水線模式 (Prep/GPU/Readback)，匹配測試配置
+    const uint32_t batchSz = maxBatchSize > 0 ? maxBatchSize
+                                               : gpu::SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
+    auto service = std::make_unique<GpuGenerationService>(batchSz, /*usePipeline=*/true);
     g_gpuService = service.get();
 
     LoopConfig loopCfg;
@@ -209,6 +212,28 @@ CRUST_API uint64_t crust_gpuGenGetSectionsGenerated(int worldId)
 {
   std::lock_guard<std::mutex> lock(g_schedulerMutex);
   return g_gpuService ? g_gpuService->getTotalSectionsGenerated(worldId) : 0;
+}
+
+// ============================================================================
+// GPU Pipeline 幀時序查詢 API
+// ============================================================================
+
+CRUST_API uint64_t crust_gpuGenGetLastJobDurationUs()
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+  return g_gpuService ? g_gpuService->getLastJobDurationUs() : 0;
+}
+
+CRUST_API uint64_t crust_gpuGenGetIdleDurationUs()
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+  return g_gpuService ? g_gpuService->getIdleDurationUs() : 0;
+}
+
+CRUST_API uint64_t crust_gpuGenGetInflightCount()
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+  return g_gpuService ? g_gpuService->getInflightCount() : 0;
 }
 
 // ============================================================================

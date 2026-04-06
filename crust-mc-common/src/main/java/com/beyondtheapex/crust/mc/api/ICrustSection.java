@@ -102,4 +102,19 @@ public interface ICrustSection {
      * false = 正常 native downcall 路径
      */
     void ba_crust$setBulkMode(boolean bulk);
+
+    /**
+     * 使用 native C++ 编码器写入 biome 数据到 ByteBuf
+     * (用于 ClientboundChunksBiomesPacket)
+     * @param buf Netty ByteBuf
+     * @return 写入字节数，失败返回 -1
+     */
+    int ba_crust$writeBiomesNative(io.netty.buffer.ByteBuf buf);
+
+    /**
+     * 获取 native biome 编码后的大小
+     * (用于 ClientboundChunksBiomesPacket)
+     * @return 编码大小，失败返回 -1
+     */
+    int ba_crust$getBiomesNativeSerializedSize();
 }

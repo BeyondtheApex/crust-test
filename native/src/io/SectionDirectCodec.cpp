@@ -164,6 +164,38 @@ int SectionDirectCodec::decodeBiomes(ByteBuffer& buffer, SectionHeader& header) 
     return static_cast<int>(buffer.getPosition() - startPos);
 }
 
+// ============================================================================
+// Biome-only 编码 (用于 ClientboundChunksBiomesPacket)
+// ============================================================================
+
+int SectionDirectCodec::encodeBiomesOnly(ByteBuffer& buffer, Section* section, SectionDataPool& pool) {
+    if (!section) return -1;
+    
+    SectionData* data = section->ensureInflated(pool);
+    if (!data) return -1;
+    
+    return encodeBiomes(buffer, data->header);
+}
+
+int SectionDirectCodec::calculateBiomesEncodedSize(Section* section, SectionDataPool& pool) {
+    if (!section) return -1;
+    
+    SectionData* data = section->ensureInflated(pool);
+    if (!data) return -1;
+    
+    std::vector<int32_t> networkBiomes(BIOME_SAMPLE_COUNT);
+    for (int i = 0; i < BIOME_SAMPLE_COUNT; ++i) {
+        uint8_t paletteIndex = data->header.biome_indices[i];
+        uint16_t localBiomeId = (paletteIndex < data->header.biome_palette_size)
+                              ? data->header.biome_palette[paletteIndex]
+                              : data->header.dominant_biome_id;
+        networkBiomes[i] = static_cast<int32_t>(localBiomeId);
+    }
+    
+    return PalettedContainerCodec::calculateEncodedSize(
+        networkBiomes.data(), ContainerStrategy::SECTION_BIOMES);
+}
+
 int SectionDirectCodec::calculateEncodedSize(Section* section, SectionDataPool& pool) {
     if (!section) return -1;
     

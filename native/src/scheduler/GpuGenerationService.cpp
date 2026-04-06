@@ -95,7 +95,8 @@ namespace crust
         return 0;
       uint32_t w = header_->writeIndex.load(std::memory_order_acquire);
       uint32_t r = header_->readIndex.load(std::memory_order_relaxed);
-      return w >= r ? w - r : header_->capacity - r + w;
+      // writeIndex 和 readIndex 都是单调递增的，直接相减即可
+      return w - r;
     }
 
     size_t GpuGenRequestRing::peekBatch(GpuGenRequest **outPtrs, size_t maxCount)
@@ -109,7 +110,8 @@ namespace crust
       if (w == r)
         return 0;
 
-      uint32_t available = w >= r ? w - r : header_->capacity - r + w;
+      // 单调递增索引，直接相减
+      uint32_t available = w - r;
       size_t count = std::min(static_cast<size_t>(available), maxCount);
       uint32_t cap = header_->capacity;
 
@@ -134,7 +136,8 @@ namespace crust
         return 0;
 
       uint32_t cap = header_->capacity;
-      uint32_t available = w >= c ? w - c : cap - c + w;
+      // 单调递增索引，直接相减
+      uint32_t available = w - c;
       size_t count = std::min(static_cast<size_t>(available), maxCount);
 
       for (size_t i = 0; i < count; ++i)
@@ -143,8 +146,8 @@ namespace crust
         outPtrs[i] = &requests_[idx];
       }
 
-      // 推進 claimIndex — 這些條目現在已被認領，不會被再次讀取
-      claimIndex_.store((c + static_cast<uint32_t>(count)) % cap,
+      // 推進 claimIndex (单调递增，不回绕)
+      claimIndex_.store(c + static_cast<uint32_t>(count),
                         std::memory_order_release);
       return count;
     }
@@ -154,9 +157,8 @@ namespace crust
       if (!header_)
         return;
       uint32_t r = header_->readIndex.load(std::memory_order_relaxed);
-      header_->readIndex.store(
-          (r + count) % header_->capacity,
-          std::memory_order_release);
+      // 单调递增，不回绕 (与 writeIndex 保持一致)
+      header_->readIndex.store(r + count, std::memory_order_release);
     }
 
     void GpuGenRequestRing::resetClaim()
@@ -494,6 +496,21 @@ namespace crust
       for (auto &[wid, entry] : worlds_)
         total += entry->totalSections.load(std::memory_order_relaxed);
       return total;
+    }
+
+    uint64_t GpuGenerationService::getLastJobDurationUs() const
+    {
+      return pipelineExecutor_ ? pipelineExecutor_->getLastJobDurationUs() : 0;
+    }
+
+    uint64_t GpuGenerationService::getIdleDurationUs() const
+    {
+      return pipelineExecutor_ ? pipelineExecutor_->getIdleDurationUs() : 0;
+    }
+
+    uint64_t GpuGenerationService::getInflightCount() const
+    {
+      return pipelineExecutor_ ? pipelineExecutor_->getInflightCount() : 0;
     }
 
   } // namespace scheduler

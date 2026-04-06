@@ -22,7 +22,7 @@ namespace crust
     // C API 实现
     // ============================================================================
 
-    int32_t crust_gpu_initialize()
+    CRUST_API int32_t crust_gpu_initialize()
     {
       // 初始化 VulkanCore
       GpuResult result = VulkanCore::instance().initialize();
@@ -61,7 +61,7 @@ namespace crust
       return 0;
     }
 
-    void crust_gpu_shutdown()
+    CRUST_API void crust_gpu_shutdown()
     {
       ComputeEngine::instance().shutdown();
       PipelineSystem::instance().shutdown();
@@ -69,12 +69,12 @@ namespace crust
       VulkanCore::instance().shutdown();
     }
 
-    int32_t crust_gpu_is_available()
+    CRUST_API int32_t crust_gpu_is_available()
     {
       return VulkanCore::instance().isInitialized() ? 1 : 0;
     }
 
-    int32_t crust_gpu_get_device_name(char *buffer, int32_t bufferSize)
+    CRUST_API int32_t crust_gpu_get_device_name(char *buffer, int32_t bufferSize)
     {
       if (!VulkanCore::instance().isInitialized())
       {
@@ -97,5 +97,15 @@ namespace crust
 
   } // namespace gpu
 } // namespace crust
+
+#else // !CRUST_USE_VULKAN
+
+// Stub implementations when Vulkan is not available
+extern "C" {
+  CRUST_API int32_t crust_gpu_initialize() { return -1; }
+  CRUST_API void crust_gpu_shutdown() {}
+  CRUST_API int32_t crust_gpu_is_available() { return 0; }
+  CRUST_API int32_t crust_gpu_get_device_name(char *, int32_t) { return 0; }
+}
 
 #endif // CRUST_USE_VULKAN

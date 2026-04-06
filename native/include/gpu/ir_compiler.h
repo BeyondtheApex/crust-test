@@ -894,6 +894,7 @@ namespace crust
       bool m_inPhase2 = false;       // 当前是否在 Phase 2 (密度计算阶段)
       bool m_inPhase1Interp = false; // 当前是否在 Phase 1 Interp (3D 角点预计算阶段)
       bool m_inBiomePhase = false;   // 当前是否在 Phase 1.5 Biome (群系计算阶段)
+      bool m_isStandaloneBody = false; // 独立函数体模式 (无 uDensityConfig UBO)
 
       // Beardifier 状态
       bool m_hasBeardifier = false;    // IR 中是否包含 Beardifier 节点

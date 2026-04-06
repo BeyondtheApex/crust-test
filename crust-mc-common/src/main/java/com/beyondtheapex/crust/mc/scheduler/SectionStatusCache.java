@@ -19,7 +19,7 @@ import java.lang.invoke.VarHandle;
  * - SIMD 友好（批量检查）
  * 
  * 内存布局（来自 crust_api_c.h）：
- * - CRUST_COLUMN_OFFSET_SECTION_STATUS = 3584
+ * - CRUST_COLUMN_OFFSET_SECTION_STATUS = 4288
  * - uint8_t sectionStatus_[256]
  * - sectionY 范围 [-128, 127]，索引 = sectionY + 128
  */

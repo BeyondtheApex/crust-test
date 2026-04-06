@@ -437,7 +437,8 @@ set(CRUST_SOURCES
     src/api/api_entity.cpp
     src/api/api_structure.cpp
     src/api/api_container.cpp
-    src/api/api_density_ir.cpp    src/api/api_scheduler.cpp    
+    src/api/api_density_ir.cpp
+    src/api/api_scheduler.cpp    
     # IO 模块
     src/io/CrustRegionManager.cpp
 )

@@ -57,6 +57,13 @@ public class NativeLoader {
             // 设置日志回调
             CrustLogging.setupNativeLogging();
             
+            // 初始化 GPU 系统 (VulkanCore → ResourceSystem → PipelineSystem → ComputeEngine)
+            if (CrustGpu.initialize()) {
+                LOGGER.info("[Crust] GPU system ready");
+            } else {
+                LOGGER.warn("[Crust] GPU system not available, GPU-accelerated generation disabled");
+            }
+            
             // 获取版本信息
             String versionStr = CrustStats.getVersionString();
             LOGGER.info("[Crust] Native library v{} loaded successfully!", versionStr);
@@ -89,6 +96,7 @@ public class NativeLoader {
      */
     public static void shutdown() {
         if (initialized) {
+            CrustGpu.shutdown();
             CrustWorld.destroyAllWorlds();
             initialized = false;
             LOGGER.info("[Crust] Native library unloaded");
