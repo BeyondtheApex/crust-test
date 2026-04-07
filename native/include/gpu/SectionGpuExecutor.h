@@ -372,6 +372,9 @@ namespace crust
       size_t veRegionCount = 0;                           ///< 本幀 VE dispatch 的 Region 數量
       bool needsCrossFrameVESync = false;                 ///< 需要跨幀 VE 數據的記憶體屏障
 
+      // ====== In-flight Region Pool slot 保護 ======
+      std::vector<uint32_t> pinnedRegionSlots;            ///< 本幀 pin 的 Region Pool slot (fence 後 unpin)
+
       // ====== Transfer Queue 異步拷貝 (P1 優化) ======
       VkCommandPool transferCommandPool = VK_NULL_HANDLE;   ///< Transfer Queue 命令池
       VkCommandBuffer transferCommandBuffer = VK_NULL_HANDLE; ///< Transfer Queue 命令緩衝

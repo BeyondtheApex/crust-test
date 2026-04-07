@@ -21,7 +21,7 @@
 // ChunkColumn 内存布局常量
 // ============================================================================
 //
-// ChunkColumn 对象总大小: 4544 bytes (64字节对齐)
+// ChunkColumn 对象总大小: 4608 bytes (64字节对齐)
 //
 // 注意: 第一个成员是 World* world_ 指针 (8 bytes)
 // alignas(64) 的 heightmapData_ 使其从固定偏移量 1152 开始
@@ -57,13 +57,18 @@
 // │ Offset 4240: gpuCacheSlot_              4 bytes (int32_t)       │
 // │ Offset 4244: [padding]                 44 bytes (对齐到 4288)   │
 // ├─────────────────────────────────────────────────────────────────┤
-// │ Offset 4288: sectionStatus_[256]       256 bytes (调度器缓存)   │
-// │              每字节 = GenerationStatus，索引 = sectionY + 128   │
-// │              Java 调度器通过 FFM 直接读取，连续内存高效扫描     │
+// │ Offset 4288: sectionStatus_[256]       256 bytes (調度器緩存)   │
+// │              每字節 = GenerationStatus，索引 = sectionY + 128   │
+// │              Java 調度器通過 FFM 直接讀取，連續內存高效掃描     │
+// ├─────────────────────────────────────────────────────────────────┤
+// │ Offset 4544: gpuInflightCount_          4 bytes (atomic_uint32) │
+// │ Offset 4548: poolHandle_                4 bytes (uint32_t)      │
+// │ Offset 4552: deferredRelease_           1 byte  (atomic_bool)   │
+// │ Offset 4553: [padding]                 55 bytes (對齊到 4608)   │
 // └─────────────────────────────────────────────────────────────────┘
 
 // ChunkColumn 总大小
-#define CRUST_COLUMN_SIZE 4544
+#define CRUST_COLUMN_SIZE 4608
 
 // World 指针 (FFM 不应访问)
 #define CRUST_COLUMN_OFFSET_WORLD 0 // World* (8 bytes, FFM skip)
@@ -122,6 +127,11 @@
 // gpuCacheSlot_(4240) + 4 = 4244，alignas(64) 对齐到 4288
 #define CRUST_COLUMN_OFFSET_SECTION_STATUS 4288 // uint8_t[256], 256 bytes
 #define CRUST_COLUMN_SECTION_STATUS_COUNT 256   // 每个 Section 一个字节
+
+// GPU 延遲釋放機制
+// sectionStatus_(4288) + 256 = 4544
+#define CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT 4544 // atomic<uint32_t> (4 bytes)
+#define CRUST_COLUMN_OFFSET_POOL_HANDLE 4548        // uint32_t (4 bytes)
 
 // ============================================================================
 // Section 内存布局常量

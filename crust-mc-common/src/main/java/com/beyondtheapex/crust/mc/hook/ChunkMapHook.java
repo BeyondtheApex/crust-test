@@ -78,11 +78,20 @@ public final class ChunkMapHook {
         ChunkPos pos = chunk.getPos();
 
         // 清理 FlowSched ticket（无论是否绑定 C++）
+        // Column 的释放由 TheSectionSystem.onItemRemoval 负责：
+        //   - 如果 FlowSched 还有 DEPENDENCY ticket（邻居依赖），holder 不会被移除，
+        //     column 保留供后续阶段使用
+        //   - 当所有 ticket（包括 DEPENDENCY）都清除后，onItemRemoval 负责释放 column
         TheSectionSystem system = CrustWorldManager.getSectionSystem(level);
         if (system != null) {
-            system.onChunkUnload(pos.x, pos.z);
+            boolean holderStillActive = system.onChunkUnload(pos.x, pos.z);
+            if (holderStillActive) {
+                // FlowSched 仍有 DEPENDENCY ticket → 延迟释放 column 到 onItemRemoval
+                return;
+            }
         }
 
+        // FlowSched 无活跃 holder → 立即释放 column
         // 检查 Sections 是否绑定到 C++
         LevelChunkSection[] sections = chunk.getSections();
         if (sections.length == 0) return;

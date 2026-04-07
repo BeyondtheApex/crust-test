@@ -76,7 +76,8 @@ namespace crust
         {
           result.success = false;
           result.errorMessage = module.GetErrorMessage();
-          GPU_LOG_ERROR("[ShaderCompiler] 编译失败: %s", result.errorMessage.c_str());
+          // 使用 {} 风格避免 errorMessage 中的 % 字符导致 printf 格式化失败
+          GPU_LOG_ERROR("[ShaderCompiler] 编译失败: {}", result.errorMessage);
           return result;
         }
 

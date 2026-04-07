@@ -145,8 +145,12 @@ CORE_CONSTANTS = """
 #define CRUST_COLUMN_OFFSET_SECTION_STATUS    4288   /* uint8_t[256], 256 bytes */
 #define CRUST_COLUMN_SECTION_STATUS_COUNT      256   /* 每个 Section 一个字节 */
 
-/* ChunkColumn 总大小 (包含 cache2dGrid_ 和 sectionStatus_) */
-#define CRUST_COLUMN_SIZE                     4544
+/* GPU 延遲釋放機制 */
+#define CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT 4544  /* atomic<uint32_t> (4 bytes) */
+#define CRUST_COLUMN_OFFSET_POOL_HANDLE       4548   /* uint32_t (4 bytes) */
+
+/* ChunkColumn 总大小 */
+#define CRUST_COLUMN_SIZE                     4608
 
 /* Bitmask 操作辅助常量 */
 #define CRUST_BITMASK_LONGS                      4

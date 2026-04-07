@@ -37,7 +37,7 @@ public class GpuSchedulerIntegrationTest {
     static final long WORLD_SEED = -8694908790437976172L;
     static final int CENTER_X = -9;
     static final int CENTER_Z = -22;
-    static final int RADIUS = 8; // 与 C++ SchedulerIntegration 测试一致
+    static final int RADIUS = 128; // 大批量测试 (原 8)
 
     // Block IDs (来自 blockStateRegistry.json)
     static final short BLK_AIR = 0, BLK_STONE = 1, BLK_DEEPSLATE = 27722;
@@ -225,6 +225,20 @@ public class GpuSchedulerIntegrationTest {
         System.out.println("  Ring bound: addr=0x" + Long.toHexString(ringAddr)
             + " capacity=" + capacity);
 
+        // 绑定 CompletionRing (Native → Java)
+        long crAddr = CrustNative.crust_gpuCompletionRingAddress(WORLD_ID);
+        long crSize = CrustNative.crust_gpuCompletionRingSize(WORLD_ID);
+        assertTrue(crAddr != 0, "CompletionRing address is null");
+        assertTrue(crSize > 0, "CompletionRing size is 0");
+        MemorySegment compRing = MemorySegment.ofAddress(crAddr).reinterpret(crSize);
+        int crCapacity = compRing.get(ValueLayout.JAVA_INT_UNALIGNED, 0x08);
+        System.out.println("  CompletionRing bound: addr=0x" + Long.toHexString(crAddr)
+            + " capacity=" + crCapacity);
+
+        // GPU 延迟释放: gpuInflightCount 偏移
+        long GPU_INFLIGHT_OFFSET = CrustNative.CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT();
+        VarHandle VH_INT = ValueLayout.JAVA_INT_UNALIGNED.varHandle();
+
         // ====== Step 9: 写入请求 + 轮询 ======
         int side = 2 * RADIUS + 1;
         int totalChunks = side * side;
@@ -253,6 +267,13 @@ public class GpuSchedulerIntegrationTest {
         // 批量写入所有请求数据到 ring slots，最后一次性更新 writeIndex
         int wi = ring.get(ValueLayout.JAVA_INT_UNALIGNED, 0x00);
         for (int i = 0; i < totalChunks; i++) {
+            // gpuAcquire: 原子递增 ChunkColumn.gpuInflightCount
+            MemorySegment inflightSlice = MemorySegment.ofAddress(
+                columnAddrs[i] + GPU_INFLIGHT_OFFSET).reinterpret(4);
+            int prev = (int) VH_INT.getAndAdd(inflightSlice, 1);
+            assertTrue(prev >= 0, "gpuInflightCount negative at (" 
+                + chunkCoords[i][0] + "," + chunkCoords[i][1] + ")");
+
             int slot = (wi + i) % capacity;
             long base = HEADER_SIZE + (long) slot * REQUEST_SIZE;
             ring.set(ValueLayout.JAVA_INT_UNALIGNED, base + 0x00, chunkCoords[i][0]);
@@ -269,27 +290,38 @@ public class GpuSchedulerIntegrationTest {
         // 一次性 release writeIndex，让 PrepThread 批量拾取
         VarHandle.storeStoreFence();
         ring.set(ValueLayout.JAVA_INT_UNALIGNED, 0x00, wi + totalChunks);
-        System.out.println("  All " + totalChunks + " requests submitted");
+        System.out.println("  All " + totalChunks + " requests submitted (with gpuAcquire)");
 
-        // 轮询完成
-        System.out.println("[Step 10] Polling for completion...");
+        // 通过 CompletionRing 等待完成
+        System.out.println("[Step 10] Draining CompletionRing for completion...");
         int completed = 0;
         int errors = 0;
         long deadline = System.currentTimeMillis() + 120_000; // 120s timeout
-        for (int i = 0; i < totalChunks; i++) {
-            int slot = i % capacity;
-            long base = HEADER_SIZE + (long) slot * REQUEST_SIZE;
-            while (true) {
-                int status = Byte.toUnsignedInt(
-                    ring.get(ValueLayout.JAVA_BYTE, base + 0x1B));
-                if (status == STATUS_COMPLETE) { completed++; break; }
-                if (status == STATUS_ERROR) { errors++; break; }
-                if (System.currentTimeMillis() > deadline) {
-                    System.err.println("TIMEOUT at request " + i + " status=" + status);
-                    fail("Timeout waiting for request " + i);
+
+        while (completed + errors < totalChunks) {
+            int crWriteIdx = compRing.get(ValueLayout.JAVA_INT_UNALIGNED, 0x00);
+            int crReadIdx = compRing.get(ValueLayout.JAVA_INT_UNALIGNED, 0x04);
+            int avail = crWriteIdx - crReadIdx;
+
+            if (avail > 0) {
+                for (int i = 0; i < avail; i++) {
+                    int slot = (crReadIdx + i) % crCapacity;
+                    long evtBase = 64 + (long) slot * 16; // header=64, event=16
+                    int evtStatus = Byte.toUnsignedInt(
+                        compRing.get(ValueLayout.JAVA_BYTE, evtBase + 0x08));
+                    if (evtStatus == STATUS_COMPLETE) completed++;
+                    else if (evtStatus == STATUS_ERROR) errors++;
                 }
-                Thread.sleep(1);
+                // 推进 readIndex
+                compRing.set(ValueLayout.JAVA_INT_UNALIGNED, 0x04, crWriteIdx);
             }
+
+            if (completed + errors >= totalChunks) break;
+            if (System.currentTimeMillis() > deadline) {
+                fail("Timeout: " + completed + " completed, " + errors
+                    + " errors out of " + totalChunks);
+            }
+            Thread.sleep(1);
         }
         long elapsed = (System.nanoTime() - t0) / 1_000_000;
 
@@ -305,6 +337,22 @@ public class GpuSchedulerIntegrationTest {
 
         assertEquals(0, errors, "Some requests had errors");
         assertEquals(totalChunks, completed, "Not all requests completed");
+
+        // 验证 gpuInflightCount 归零 (无泄漏)
+        System.out.println("[Step 11] Verifying gpuInflightCount == 0 (leak check)...");
+        int leaks = 0;
+        for (int i = 0; i < totalChunks; i++) {
+            MemorySegment inflightSlice = MemorySegment.ofAddress(
+                columnAddrs[i] + GPU_INFLIGHT_OFFSET).reinterpret(4);
+            int inflight = (int) VH_INT.getVolatile(inflightSlice);
+            if (inflight != 0) {
+                System.err.println("  LEAK at (" + chunkCoords[i][0] + ","
+                    + chunkCoords[i][1] + "): gpuInflightCount=" + inflight);
+                leaks++;
+            }
+        }
+        assertEquals(0, leaks, leaks + " ChunkColumns have non-zero gpuInflightCount");
+        System.out.println("  All gpuInflightCount == 0, no leaks");
 
         // 释放 ChunkColumns
         for (int i = 0; i < totalChunks; i++) {

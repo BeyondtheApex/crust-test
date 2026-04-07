@@ -141,6 +141,7 @@ namespace crust
       int32_t worldId;
       gpu::WorldGenerator *generator; ///< 此世界的 generator
       GpuGenRequestRing *ring;        ///< 此世界的 ring (用於 advanceRead)
+      GpuCompletionRing *completionRing = nullptr; ///< 完成通知環
       std::vector<PreprocessedChunk> chunks;
       std::vector<GpuGenRequest *> requests;
       size_t requestCount;
@@ -167,6 +168,7 @@ namespace crust
       int32_t worldId;
       gpu::SectionGpuExecutor *sectionExec; ///< 用於 map/unmap/biome
       GpuGenRequestRing *ring;              ///< 用於 advanceRead
+      GpuCompletionRing *completionRing;    ///< 用於推送完成事件
       std::vector<SectionReadbackTarget> targets;
       size_t sectionCount;
       bool isBeardifierBatch = false; ///< 此 batch 是 Beardifier 重計算
@@ -176,6 +178,7 @@ namespace crust
     struct JobCompletion
     {
       GpuGenRequestRing *ring;
+      GpuCompletionRing *completionRing;
       std::vector<GpuGenRequest *> requests;
       size_t requestCount;
       size_t totalBatches;
@@ -244,9 +247,11 @@ namespace crust
       GpuPipelineExecutor &operator=(const GpuPipelineExecutor &) = delete;
 
       /// 註冊世界 (線程安全)
+      /// @param completionRing 完成通知環 (不可為 nullptr)
       /// @param beardifierRing 可為 nullptr (表示此世界不啟用 Beardifier 異步)
       void addWorld(int32_t worldId, gpu::WorldGenerator *generator,
                     GpuGenRequestRing *ring,
+                    GpuCompletionRing *completionRing,
                     BeardifierSubmitRing *beardifierRing = nullptr);
 
       /// 移除世界 (線程安全)
@@ -282,6 +287,7 @@ namespace crust
         int32_t worldId;
         gpu::WorldGenerator *generator;
         GpuGenRequestRing *ring;
+        GpuCompletionRing *completionRing = nullptr;
         BeardifierSubmitRing *beardifierRing = nullptr;
       };
 

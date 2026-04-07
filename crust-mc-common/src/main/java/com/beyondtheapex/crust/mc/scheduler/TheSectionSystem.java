@@ -39,13 +39,9 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Consumer;
-
-import io.reactivex.rxjava3.core.Observable;
-import io.reactivex.rxjava3.disposables.Disposable;
 
 /**
  * Section 调度系统
@@ -79,22 +75,8 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
     private final LightBatchScheduler lightScheduler;
     private final LockManager lockManager = new LockManager();
 
-    // === GPU 集中轮询器 (1 poller 替代 N 个 per-request poller) ===
-    private static final long GPU_POLL_INTERVAL_MS = 1; // 1ms (原 500µs per-request)
-    private final ConcurrentHashMap<Long, GpuPendingEntry> gpuPendingEntries = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, Integer> gpuWriteIndices = new ConcurrentHashMap<>();
-    private volatile Disposable gpuPollerDisposable;
-
-    /**
-     * GPU 待完成条目: 注册后由集中轮询器扫描 ring buffer,
-     * COMPLETE 时调用 onComplete, ERROR 时调用 onError。
-     */
-    public record GpuPendingEntry(
-        int cx, int cz,
-        com.ishland.flowsched.scheduler.Cancellable cancellable,
-        Runnable onComplete,
-        Consumer<Throwable> onError
-    ) {}
+    // === GPU 完成服務 (CompletionRing + 專用 Reader Thread) ===
+    private final GpuCompletionService gpuCompletionService;
     
     public TheSectionSystem(ServerLevel level) {
         super(SpeedyObjectFactory.INSTANCE);
@@ -103,8 +85,7 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
         
         // 初始化调度器组件
         this.batchScheduler = new AdaptiveBatchScheduler(gpuQueue, ringWriter, downstreamWaiting);
-        this.batchScheduler.setWriteCallback((entry, writeIdx) ->
-                gpuWriteIndices.put(ChunkPos.asLong(entry.chunkX(), entry.chunkZ()), writeIdx));
+        this.gpuCompletionService = new GpuCompletionService(batchScheduler);
         this.lightScheduler = new LightBatchScheduler(worldId);
         
         // 设置世界种子 + Aquifer/OreVein 种子
@@ -124,6 +105,9 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
         
         // 启动 GPU 生成管线: Scheduler → GpuGenService → RingBuffer
         initGpuPipeline();
+        
+        // 启动 GPU CompletionService (Reader Thread + CompletionRing 绑定)
+        gpuCompletionService.start(worldId);
         
         LOGGER.info("[Crust] TheSectionSystem created for world {} (id={})", 
             level.dimension().identifier(), worldId);
@@ -603,6 +587,16 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
         super.onItemRemoval(holder);
         
         SectionPos pos = holder.getKey();
+        
+        // Holder 被完全移除（所有 ticket 包括 DEPENDENCY 都已清除）
+        // 此时释放 C++ Column（如果存在）
+        MemorySegment columnPtr = getColumnPointer(pos.x(), pos.z());
+        if (columnPtr != null) {
+            CrustChunk.unloadChunk(worldId, pos.x(), pos.z());
+        }
+        
+        // 清理锁
+        lockManager.evictLocks(pos.x(), pos.z());
     }
     
     @Override
@@ -757,22 +751,31 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
      * @param chunkX Chunk X 坐标
      * @param chunkZ Chunk Z 坐标
      */
-    public void onChunkUnload(int chunkX, int chunkZ) {
+    public boolean onChunkUnload(int chunkX, int chunkZ) {
         // Chunk 粒度调度：只有 y=0 的 holder
         SectionPos pos = SectionPos.of(chunkX, 0, chunkZ);
         ItemHolder<SectionPos, SectionState, SectionGenContext, SectionHolder> holder = getHolder(pos);
-        if (holder == null) return;
+        if (holder == null) return false;
 
+        // 移除外部 ticket（GENERATION + LOAD）
         for (SectionGenerationStatus status : SectionGenerationStatus.ALL_STATUSES) {
             try {
                 removeTicket(pos, TicketTypes.GENERATION, pos, status);
             } catch (Exception ignored) {
                 // ticket 不存在或 holder 已清理
             }
+            try {
+                removeTicket(pos, TicketTypes.LOAD, pos, status);
+            } catch (Exception ignored) {
+            }
         }
         
         // 清理锁 (防止 LockManager 锁表无限增长)
         lockManager.evictLocks(chunkX, chunkZ);
+        
+        // 检查 holder 是否仍有 ticket（DEPENDENCY ticket 来自邻居依赖，不能在这里移除）
+        // 如果仍有 ticket，返回 true → 调用者不应立即释放 column
+        return getHolder(pos) != null;
     }
     
     // ========================================================================
@@ -786,108 +789,60 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
      * 调用时机: StatusAdvancingScheduler 推进 STRUCTURE_REFERENCES → NOISE, 依赖满足后
      * 在 WorkStealingPool 工作线程上执行。
      */
-    public void queueForGpuNoise(int chunkX, int chunkZ, long columnAddr,
-                                   int sectionMask, int beardifierMask,
-                                   int playerDistance, int unlockValue) {
-        gpuQueue.push(new BucketPriorityQueue.Entry(
-                SectionPos.of(chunkX, 0, chunkZ),
-                chunkX, chunkZ, unlockValue, playerDistance,
-                columnAddr, sectionMask, beardifierMask
-        ));
-        // 事件驱动: 入队后立即尝试提交 batch
-        batchScheduler.tick();
-    }
-
-    /**
-     * 当 chunk 完成 NOISE 阶段时调用。
-     * 减少下游饥饿计数。
-     */
     public void onNoiseComplete(int chunkX, int chunkZ) {
         downstreamWaiting.decrementAndGet();
     }
 
     // ========================================================================
-    // GPU 集中轮询器
+    // GPU 提交 API (CompletableFuture)
     // ========================================================================
 
     /**
-     * 注册 GPU 待完成条目, 由集中轮询器统一扫描。
-     * 替代 per-request {@code Observable.interval(500µs)} 轮询。
+     * 提交 GPU Noise 請求, 返回 CompletableFuture。
      *
-     * @param cx chunk X
-     * @param cz chunk Z
-     * @param cancellable 取消信号
-     * @param onComplete COMPLETE 时的回调 (更新状态 + 通知 FlowSched)
-     * @param onError ERROR 时的回调
+     * <p>此方法:
+     * <ol>
+     *   <li>gpuAcquire (原子遞增 ChunkColumn.gpuInflightCount)</li>
+     *   <li>入隊 BucketPriorityQueue</li>
+     *   <li>在 GpuCompletionService 註冊 Future</li>
+     *   <li>觸發 batch 調度器</li>
+     * </ol>
+     *
+     * @return Future, GPU 完成時 complete(null), 錯誤時 completeExceptionally
      */
-    public void registerGpuPending(int cx, int cz,
-                                    com.ishland.flowsched.scheduler.Cancellable cancellable,
-                                    Runnable onComplete,
-                                    Consumer<Throwable> onError) {
-        long key = ChunkPos.asLong(cx, cz);
-        gpuPendingEntries.put(key, new GpuPendingEntry(cx, cz, cancellable, onComplete, onError));
-        ensureGpuPollerRunning();
-    }
+    public CompletableFuture<Void> submitGpuNoise(int chunkX, int chunkZ, long columnAddr,
+                                                    int sectionMask, int beardifierMask,
+                                                    int playerDistance, int unlockValue) {
+        // 1. gpuAcquire + 注册 Future
+        CompletableFuture<Void> future = gpuCompletionService.submit(chunkX, chunkZ, columnAddr);
 
-    /**
-     * 确保集中轮询器在运行。惰性启动, 无待处理条目时自动停止。
-     */
-    private synchronized void ensureGpuPollerRunning() {
-        if (gpuPollerDisposable != null && !gpuPollerDisposable.isDisposed()) return;
-        gpuPollerDisposable = Observable.interval(
-                GPU_POLL_INTERVAL_MS, java.util.concurrent.TimeUnit.MILLISECONDS,
-                BACKGROUND_SCHEDULER
-        ).subscribe(tick -> pollGpuCompletions());
-    }
+        // 2. 入队
+        gpuQueue.push(new BucketPriorityQueue.Entry(
+                SectionPos.of(chunkX, 0, chunkZ),
+                chunkX, chunkZ, unlockValue, playerDistance,
+                columnAddr, sectionMask, beardifierMask
+        ));
 
-    /**
-     * 集中轮询 GPU 完成状态 — 单次扫描处理所有待完成条目。
-     * 替代 N 个独立 Observable.interval(500µs): 1ms × 1 次 vs 0.5ms × N 次。
-     */
-    private void pollGpuCompletions() {
-        // 驱动 batch 提交
+        // 3. 事件驱动: 入队后立即尝试提交 batch
         batchScheduler.tick();
 
-        if (gpuPendingEntries.isEmpty()) {
-            // 无待处理, 停止轮询
-            Disposable d = gpuPollerDisposable;
-            if (d != null) d.dispose();
-            gpuPollerDisposable = null;
-            return;
-        }
+        return future;
+    }
 
-        // 一次扫描处理所有条目
-        for (var entry : gpuPendingEntries.entrySet()) {
-            GpuPendingEntry pending = entry.getValue();
+    /**
+     * 取消指定 chunk 的 GPU 等待 (Java 侧, 不等待 Native)。
+     *
+     * @return 對應的 CompletableFuture (已從 service 移除), 或 null
+     */
+    public CompletableFuture<Void> cancelGpuNoise(int chunkX, int chunkZ) {
+        return gpuCompletionService.cancel(chunkX, chunkZ);
+    }
 
-            if (pending.cancellable().isCancelled()) {
-                gpuPendingEntries.remove(entry.getKey());
-                gpuWriteIndices.remove(entry.getKey());
-                pending.onComplete().run();
-                continue;
-            }
-
-            int status;
-            Integer writeIndex = gpuWriteIndices.get(entry.getKey());
-            if (writeIndex != null) {
-                // O(1) 直接读 slot 状态
-                status = ringWriter.readRequestStatus(writeIndex);
-            } else {
-                // 尚未写入 ring (batch 未提交), 继续等待
-                continue;
-            }
-            if (status == GpuRingWriter.STATUS_COMPLETE) {
-                gpuPendingEntries.remove(entry.getKey());
-                gpuWriteIndices.remove(entry.getKey());
-                pending.onComplete().run();
-            } else if (status == GpuRingWriter.STATUS_ERROR) {
-                gpuPendingEntries.remove(entry.getKey());
-                gpuWriteIndices.remove(entry.getKey());
-                pending.onError().accept(new RuntimeException(
-                        "GPU noise error at (" + pending.cx() + "," + pending.cz() + ")"));
-            }
-            // PENDING / PROCESSING: 继续等待
-        }
+    /**
+     * 获取 GpuCompletionService (供外部查询状态)。
+     */
+    public GpuCompletionService getGpuCompletionService() {
+        return gpuCompletionService;
     }
 
     /**
@@ -992,12 +947,8 @@ public class TheSectionSystem extends StatusAdvancingScheduler<SectionPos, Secti
         LOGGER.info("[Crust] TheSectionSystem shutting down for world {}", 
             level.dimension().identifier());
         
-        // 停止 GPU 集中轮询器
-        Disposable d = gpuPollerDisposable;
-        if (d != null) d.dispose();
-        gpuPollerDisposable = null;
-        gpuPendingEntries.clear();
-        gpuWriteIndices.clear();
+        // 停止 GPU CompletionService (Reader Thread + 取消所有 Future)
+        gpuCompletionService.shutdown();
         
         gpuQueue.clear();
         lightScheduler.clear();

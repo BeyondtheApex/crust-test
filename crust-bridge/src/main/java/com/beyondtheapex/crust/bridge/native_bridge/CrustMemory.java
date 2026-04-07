@@ -175,7 +175,7 @@ public class CrustMemory {
     public static final int HEIGHTMAP_POSITIONS = 256;
     
     // ========================================================================
-    // ChunkColumn 布局常量 (4544 bytes, 64-byte aligned)
+    // ChunkColumn 布局常量 (4608 bytes, 64-byte aligned)
     // 
     // 所有偏移量常量由 jextract 从 C++ 头文件生成，使用 CrustNative.CRUST_COLUMN_OFFSET_*
     // ========================================================================
@@ -199,6 +199,17 @@ public class CrustMemory {
     // phaseAComputed_        : 偏移 3520, 1 byte
     // veComputed_            : 偏移 3521, 1 byte
     // sectionStatus_[256]    : 偏移 3584, 256 bytes (alignas(64))
+    // --- GPU 延遲釋放字段 (偏移 4544, 64 bytes aligned padding) ---
+    // gpuInflightCount_      : 偏移 4544, 4 bytes (atomic<uint32_t>)
+    // poolHandle_            : 偏移 4548, 4 bytes (uint32_t)
+    // deferredRelease_       : 偏移 4552, 1 byte  (atomic<bool>)
+
+    /** GPU 延遲釋放: gpuInflightCount 偏移量 */
+    public static final long COLUMN_OFFSET_GPU_INFLIGHT_COUNT =
+            CrustNative.CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT();
+    /** GPU 延遲釋放: poolHandle 偏移量 */
+    public static final long COLUMN_OFFSET_POOL_HANDLE =
+            CrustNative.CRUST_COLUMN_OFFSET_POOL_HANDLE();
     
     // ========================================================================
     // Section 生成状态常量 (对应 C++ GenerationStatus 枚举)

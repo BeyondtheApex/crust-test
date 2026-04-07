@@ -59,9 +59,14 @@ namespace crust
      * 指定一個 chunk 列和需要生成的 section 遮罩:
      * - sectionMask:     bit i = 1 表示 section (minSectionY + i) 需要生成
      * - beardifierMask:  bit i = 1 表示該 section 有 Beardifier 結構數據
+     * - columnAddr:      ChunkColumn* 裸指針 (Java 通過 FFM 取得)
      * - priority:        排序用優先級 (0=URGENT, 1=HIGH, 2=NORMAL, 3=LOW)
      * - playerDistance:  到最近玩家的 Chebyshev 距離
      * - unlockValue:     已完成 NOISE 的鄰居數 (用於下游解鎖排序)
+     *
+     * 生命週期安全: ChunkColumn 使用延遲釋放機制 — 當 GPU 正在處理
+     * 某個 column 時，即使 Java 側卸載了對應 chunk，該 column 的內存
+     * 也不會被歸還到池中，直到 GPU 完成所有引用該 column 的請求。
      */
     struct alignas(32) GpuGenRequest
     {
@@ -69,7 +74,7 @@ namespace crust
       int32_t chunkZ;          // [0x04] Chunk Z
       uint32_t sectionMask;    // [0x08] 需生成的 section 位遮罩 (24 bits)
       uint32_t beardifierMask; // [0x0C] 有 Beardifier 的 section 位遮罩
-      uint64_t columnAddr;     // [0x10] ChunkColumn* 句柄 (Java 通過 FFM 取得)
+      uint64_t columnAddr;     // [0x10] ChunkColumn* 裸指針 (延遲釋放保證有效)
       uint16_t requestId;      // [0x18] 請求 ID (Java 用來追蹤)
       uint8_t priority;        // [0x1A] 優先級: 0=URGENT, 1=HIGH, 2=NORMAL, 3=LOW
       uint8_t status;          // [0x1B] 狀態: 0=空, 1=待處理, 2=處理中, 3=完成, 4=錯誤
@@ -101,6 +106,8 @@ namespace crust
     constexpr uint8_t GPU_GEN_STATUS_COMPLETE = 3;
     /// 錯誤
     constexpr uint8_t GPU_GEN_STATUS_ERROR = 4;
+    /// 已取消 (Java 卸載 chunk 時設置)
+    constexpr uint8_t GPU_GEN_STATUS_CANCELLED = 5;
 
     // ============================================================================
     // GpuGenRequest priority 值 (寫在 GpuGenRequest.priority 欄位)
@@ -114,6 +121,66 @@ namespace crust
     constexpr uint8_t GPU_GEN_PRIORITY_NORMAL = 2;
     /// 低: 遠距預生成
     constexpr uint8_t GPU_GEN_PRIORITY_LOW = 3;
+
+    // ============================================================================
+    // GpuCompletionEvent — 完成通知事件 (16 bytes, Native → Java)
+    // ============================================================================
+
+    struct GpuCompletionEvent
+    {
+      int32_t chunkX;     // [0x00]
+      int32_t chunkZ;     // [0x04]
+      uint8_t status;     // [0x08] GPU_GEN_STATUS_COMPLETE or ERROR
+      uint8_t _pad[3];    // [0x09-0x0B]
+      uint32_t requestId; // [0x0C]
+    };
+    static_assert(sizeof(GpuCompletionEvent) == 16, "GpuCompletionEvent must be 16 bytes");
+
+    // ============================================================================
+    // GpuCompletionRingHeader — 完成環形緩衝區 header (64 bytes)
+    // ============================================================================
+
+    struct alignas(64) GpuCompletionRingHeader
+    {
+      std::atomic<uint32_t> writeIndex; // [0x00] Native 寫入位置
+      std::atomic<uint32_t> readIndex;  // [0x04] Java 讀取位置
+      uint32_t capacity;                // [0x08] 容量
+      uint32_t flags;                   // [0x0C] 狀態標誌
+      uint8_t reserved[48];             // [0x10-0x3F] 保留
+
+      GpuCompletionRingHeader() { std::memset(this, 0, sizeof(*this)); }
+    };
+    static_assert(sizeof(GpuCompletionRingHeader) == 64, "Header must be 64 bytes");
+
+    // ============================================================================
+    // GpuCompletionRing — SPSC 完成環 (Native 寫 / Java 讀)
+    // ============================================================================
+
+    class GpuCompletionRing
+    {
+    public:
+      GpuCompletionRing(uint32_t capacity);
+      ~GpuCompletionRing();
+
+      GpuCompletionRing(const GpuCompletionRing &) = delete;
+      GpuCompletionRing &operator=(const GpuCompletionRing &) = delete;
+
+      /// 推送完成事件 (Native 端調用, 線程安全: 單生產者)
+      bool push(const GpuCompletionEvent &event);
+
+      /// 批量推送
+      size_t pushBatch(const GpuCompletionEvent *events, size_t count);
+
+      /// 共享記憶體地址 (暴露給 Java FFM)
+      void *getSharedMemory() { return memory_; }
+      size_t getSharedMemorySize() const { return memorySize_; }
+
+    private:
+      void *memory_ = nullptr;
+      size_t memorySize_ = 0;
+      GpuCompletionRingHeader *header_ = nullptr;
+      GpuCompletionEvent *events_ = nullptr;
+    };
 
     // ============================================================================
     // GpuGenRingBuffer — 環形請求緩衝區 (Java 寫 / Native 讀)
@@ -238,6 +305,7 @@ namespace crust
       int32_t worldId;
       gpu::WorldGenerator *generator = nullptr;
       std::unique_ptr<GpuGenRequestRing> ring;
+      std::unique_ptr<GpuCompletionRing> completionRing; ///< 完成通知環 (Native → Java)
       std::unique_ptr<BeardifierSubmitRing> beardifierRing; ///< Beardifier 異步 ring (可選)
       std::atomic<uint64_t> totalProcessed{0};
       std::atomic<uint64_t> totalSections{0};
@@ -276,12 +344,13 @@ namespace crust
 
       // ====== 世界管理 (在服務啟動前/後皆可呼叫) ======
 
-      /// 新增世界。ring 所有權轉移。
+      /// 新增世界。ring + completionRing 所有權轉移。
       /// @param beardifierRing 可選的 Beardifier 異步 ring (所有權轉移)
       /// @return true 成功, false worldId 已存在或參數空
       bool addWorld(int32_t worldId,
                     gpu::WorldGenerator *generator,
                     std::unique_ptr<GpuGenRequestRing> ring,
+                    std::unique_ptr<GpuCompletionRing> completionRing,
                     std::unique_ptr<BeardifierSubmitRing> beardifierRing = nullptr);
 
       /// 移除世界 (ring 隨之銷毀)
@@ -289,6 +358,9 @@ namespace crust
 
       /// 取得指定世界的 ring (用於 API 暴露地址給 Java)
       GpuGenRequestRing *getRing(int32_t worldId);
+
+      /// 取得指定世界的完成環 (用於 API 暴露地址給 Java)
+      GpuCompletionRing *getCompletionRing(int32_t worldId);
 
       /// 取得指定世界的 Beardifier ring
       BeardifierSubmitRing *getBeardifierRing(int32_t worldId);

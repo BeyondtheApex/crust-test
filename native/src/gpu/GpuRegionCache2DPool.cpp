@@ -46,6 +46,9 @@ namespace crust
         m_freeSlots.push_back(i - 1);
       }
 
+      // 初始化 pin 引用计数 (全部为 0)
+      m_pinCount.resize(capacity, 0);
+
       // 创建 GPU Buffer
       VkDeviceSize bufferSize = static_cast<VkDeviceSize>(capacity) * m_slotSize;
 
@@ -131,6 +134,7 @@ namespace crust
       m_slots.clear();
       m_lruQueue.clear();
       m_freeSlots.clear();
+      m_pinCount.clear();
 
       m_initialized = false;
       GPU_LOG_INFO("[RegionCache2DPool] Shutdown complete");
@@ -309,24 +313,59 @@ namespace crust
         return REGION_INVALID_SLOT;
       }
 
-      uint32_t slot = m_lruQueue.back();
-      m_lruQueue.pop_back();
-
-      SlotInfo &info = m_slots[slot];
-
-      // 从映射中移除
-      m_slotMap.erase(info.pos);
-
-      // 触发回调
-      if (m_evictionCallback)
+      // 从 LRU 尾部 (最久未使用) 开始遍历, 跳过 pinned slot
+      for (auto it = m_lruQueue.rbegin(); it != m_lruQueue.rend(); ++it)
       {
-        m_evictionCallback(info.pos);
+        uint32_t slot = *it;
+        if (!m_pinCount.empty() && m_pinCount[slot] > 0)
+          continue; // 被 in-flight 帧使用, 跳过
+
+        // 找到可驱逐的 slot
+        auto fwdIt = std::prev(it.base()); // reverse_iterator → forward iterator
+        m_lruQueue.erase(fwdIt);
+
+        SlotInfo &info = m_slots[slot];
+        m_slotMap.erase(info.pos);
+
+        if (m_evictionCallback)
+          m_evictionCallback(info.pos);
+
+        GPU_LOG_DEBUG("[RegionCache2DPool] Evicted slot %u (region %d, %d)",
+                      slot, info.pos.x, info.pos.z);
+        return slot;
       }
 
-      GPU_LOG_DEBUG("[RegionCache2DPool] Evicted slot %u (region %d, %d)",
-                    slot, info.pos.x, info.pos.z);
+      GPU_LOG_ERROR("[RegionCache2DPool] Cannot evict: all %zu slots are pinned",
+                    m_lruQueue.size());
+      return REGION_INVALID_SLOT;
+    }
 
-      return slot;
+    // ============================================================================
+    // In-flight slot 保护
+    // ============================================================================
+
+    void GpuRegionCache2DPool::pinSlot(uint32_t slot)
+    {
+      if (slot < m_capacity && !m_pinCount.empty())
+        m_pinCount[slot]++;
+    }
+
+    void GpuRegionCache2DPool::unpinSlot(uint32_t slot)
+    {
+      if (slot < m_capacity && !m_pinCount.empty() && m_pinCount[slot] > 0)
+        m_pinCount[slot]--;
+    }
+
+    void GpuRegionCache2DPool::pinSlots(const uint32_t *slots, size_t count)
+    {
+      for (size_t i = 0; i < count; i++)
+        pinSlot(slots[i]);
+    }
+
+    void GpuRegionCache2DPool::unpinSlots(const uint32_t *slots, size_t count)
+    {
+      for (size_t i = 0; i < count; i++)
+        unpinSlot(slots[i]);
     }
 
     // ============================================================================

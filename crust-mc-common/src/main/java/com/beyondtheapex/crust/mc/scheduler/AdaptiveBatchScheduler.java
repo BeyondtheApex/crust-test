@@ -5,7 +5,6 @@ import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BiConsumer;
 
 /**
  * GPU 自适应 Batch 调度器。
@@ -46,12 +45,6 @@ public final class AdaptiveBatchScheduler {
     private final GpuRingWriter ringWriter;
     private final AtomicInteger downstreamWaiting;
 
-    /**
-     * 写入成功后的回调: (entry, writeIndex) → 用于 O(1) 完成轮询。
-     * 由 TheSectionSystem 设置, 记录 chunkPos → writeIndex 映射。
-     */
-    private volatile BiConsumer<BucketPriorityQueue.Entry, Integer> writeCallback;
-
     public AdaptiveBatchScheduler(BucketPriorityQueue queue, GpuRingWriter ringWriter,
                                    AtomicInteger downstreamWaiting) {
         this.queue = queue;
@@ -59,16 +52,15 @@ public final class AdaptiveBatchScheduler {
         this.downstreamWaiting = downstreamWaiting;
     }
 
-    public void setWriteCallback(BiConsumer<BucketPriorityQueue.Entry, Integer> callback) {
-        this.writeCallback = callback;
-    }
-
     /**
      * 如果决定提交, 自动从 queue 取出并写入 ring buffer。
+     * 
+     * <p>此方法可被多线程调用 (submitGpuNoise 线程 + CompletionService reader 线程),
+     * 使用 synchronized 保证 queue pop + ring write 的原子性。
      *
      * @return 实际写入 ring buffer 的 chunk 数
      */
-    public int tick() {
+    public synchronized int tick() {
         if (!ringWriter.isBound() || queue.isEmpty()) return 0;
 
         updateFrameTimeEstimate();
@@ -112,13 +104,11 @@ public final class AdaptiveBatchScheduler {
 
         // 按桶序写入, priority 已由 BucketPriorityQueue 隐含
         int written = 0;
-        BiConsumer<BucketPriorityQueue.Entry, Integer> cb = this.writeCallback;
         for (var entry : batch) {
             byte priority = derivePriority(entry);
             int writeIdx = ringWriter.write(entry, priority);
             if (writeIdx < 0) break;
             written++;
-            if (cb != null) cb.accept(entry, writeIdx);
         }
 
         if (written > 0) {

@@ -40,6 +40,11 @@ public final class GpuRingWriter {
     public static final int STATUS_PROCESSING = 2;
     public static final int STATUS_COMPLETE = 3;
     public static final int STATUS_ERROR = 4;
+    public static final int STATUS_CANCELLED = 5;
+
+    // ChunkColumn.gpuInflightCount_ 偏移量 (供 GpuCompletionService 使用)
+    static final long COLUMN_GPU_INFLIGHT_OFFSET =
+            CrustNative.CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT();
 
     private static final long OFFSET_WRITE_INDEX = 0x00;
     private static final long OFFSET_READ_INDEX = 0x04;
@@ -81,7 +86,9 @@ public final class GpuRingWriter {
 
     /**
      * 写入一个生成请求到 ring buffer。
-     * 返回写入的 writeIndex (可用于 readRequestStatus 轮询), 如果 ring 已满返回 -1。
+     * 返回写入的 writeIndex, 如果 ring 已满返回 -1。
+     *
+     * <p>注意: gpuAcquire 由 GpuCompletionService.submit() 负责, 此方法只写入 ring。
      */
     public int write(BucketPriorityQueue.Entry entry, byte priority) {
         if (ring == null) return -1;
@@ -146,13 +153,6 @@ public final class GpuRingWriter {
      * @param writeIndex write() 返回的 writeIndex
      * @return 状态码 (STATUS_PENDING/PROCESSING/COMPLETE/ERROR)
      */
-    public int readRequestStatus(int writeIndex) {
-        if (ring == null) return STATUS_ERROR;
-        int slot = writeIndex % capacity;
-        long base = HEADER_SIZE + (long) slot * REQUEST_SIZE;
-        return Byte.toUnsignedInt(ring.get(ValueLayout.JAVA_BYTE, base + REQ_STATUS));
-    }
-
     /**
      * 读取指定请求的 beardifierMask。
      * 用于判断是否需要 Beardifier 二阶段。

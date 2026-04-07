@@ -110,6 +110,9 @@ namespace crust
     // 对齐边界
     constexpr size_t ALIGNMENT = 64;
 
+    // GPU 延遲釋放機制 (9 bytes raw → 佔用一整條 cache line 因為 struct alignas(64))
+    constexpr size_t GPU_DEFERRED_TOTAL_SIZE = ALIGNMENT; // 4 + 4 + 1 + 55 padding = 64
+
     // 头部大小 (对齐前): world_ + bitmasks + sectionHandles + coords + stats
     constexpr size_t HEADER_SIZE_RAW = WORLD_PTR_SIZE + EXIST_MASK_SIZE + NONEMPTY_MASK_SIZE +
                                        SECTION_HANDLES_SIZE +
@@ -118,12 +121,11 @@ namespace crust
     // 头部对齐到 64B (heightmapData_ 需要 alignas(64))
     constexpr size_t HEADER_SIZE_ALIGNED = ((HEADER_SIZE_RAW + ALIGNMENT - 1) / ALIGNMENT) * ALIGNMENT; // 1152
 
-    // 总大小 (包含 Phase A 元数据 + Section 状态缓存)
-    // 1152 + 2048 + 1472 + 256 = 4928
-    constexpr size_t TOTAL_SIZE = HEADER_SIZE_ALIGNED + HEIGHTMAP_SIZE + PHASE_A_TOTAL_SIZE + SECTION_STATUS_SIZE;
+    // 总大小 (包含 Phase A 元数据 + Section 状态缓存 + GPU 延遲釋放)
+    constexpr size_t TOTAL_SIZE = HEADER_SIZE_ALIGNED + HEIGHTMAP_SIZE + PHASE_A_TOTAL_SIZE + SECTION_STATUS_SIZE + GPU_DEFERRED_TOTAL_SIZE;
 
     // 最终槽大小 (64B 对齐)
-    constexpr size_t SLOT_SIZE = ((TOTAL_SIZE + ALIGNMENT - 1) / ALIGNMENT) * ALIGNMENT; // 4928
+    constexpr size_t SLOT_SIZE = ((TOTAL_SIZE + ALIGNMENT - 1) / ALIGNMENT) * ALIGNMENT;
   }
 
   // ============================================================================
@@ -135,7 +137,7 @@ namespace crust
    *
    * 模板参数:
    * - T = ChunkColumn (前向声明)
-   * - SlotSize = 5056 bytes (编译时计算)
+   * - SlotSize = 编译时计算 (ChunkColumnLayout::SLOT_SIZE)
    * - ArenaSize = 8MB (~1619 slots per arena)
    * - TLSCacheSize = 64 (每线程缓存 64 个句柄)
    * - AutoConstruct = false (ChunkColumn 有自定义构造函数)

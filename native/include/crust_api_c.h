@@ -152,8 +152,12 @@
 #define CRUST_COLUMN_OFFSET_SECTION_STATUS    4288   /* uint8_t[256], 256 bytes */
 #define CRUST_COLUMN_SECTION_STATUS_COUNT      256   /* 每个 Section 一个字节 */
 
-/* ChunkColumn 总大小 (包含 cache2dGrid_ 和 sectionStatus_) */
-#define CRUST_COLUMN_SIZE                     4544
+/* GPU 延遲釋放機制 */
+#define CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT 4544  /* atomic<uint32_t> (4 bytes) */
+#define CRUST_COLUMN_OFFSET_POOL_HANDLE       4548   /* uint32_t (4 bytes) */
+
+/* ChunkColumn 总大小 */
+#define CRUST_COLUMN_SIZE                     4608
 
 /* Bitmask 操作辅助常量 */
 #define CRUST_BITMASK_LONGS                      4
@@ -343,7 +347,7 @@
   CRUST_API int crust_isIRInitialized(int worldId, CrustIRType irType);
 
   /**
-   * 检查所有必要 IR 是否已初始化 (核心 VE 0-9)
+   * 检查所有 IR 是否已初始化 (VE 0-14 + FinalDensity + Depth)
    *
    * @param worldId 世界 ID
    * @return 1 所有已初始化，0 有未初始化的
@@ -3109,6 +3113,29 @@
 
   /** 取得 Beardifier Ring 的共享記憶體大小 (bytes) */
   CRUST_API uint64_t crust_beardifierRingSize(int worldId);
+
+  // ============================================================================
+  // CompletionRing API (Java 讀取 GPU 完成事件)
+  // ============================================================================
+
+  /** 取得 GPU 完成環形緩衝區的記憶體地址 (供 Java FFM 使用) */
+  CRUST_API uint64_t crust_gpuCompletionRingAddress(int worldId);
+
+  /** 取得 GPU 完成環形緩衝區的總大小 (bytes) */
+  CRUST_API uint64_t crust_gpuCompletionRingSize(int worldId);
+
+  // ============================================================================
+  // GPU 延遲釋放 API
+  // ============================================================================
+
+  /**
+   * 標記 ChunkColumn 進入 GPU 飛行狀態 (增加引用計數)
+   * Java 必須在將請求寫入 Ring 前呼叫此函數。
+   * GPU 完成後 Native 端自動釋放引用。
+   *
+   * @param columnAddr ChunkColumn* 裸指針地址
+   */
+  CRUST_API void crust_columnGpuAcquire(uint64_t columnAddr);
 
   // ============================================================================
   // GPU 系統初始化 API

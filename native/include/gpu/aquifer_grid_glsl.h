@@ -100,6 +100,7 @@ namespace crust
       uint32_t regionPoolBinding = 3;
       uint32_t noiseDataBinding = 4;  // Set 0 binding 4 (同一 set 中)
       uint32_t columnInfoBinding = 5; // Set 0 binding 5 (ColumnInfo SSBO)
+      uint32_t endIslandBinding = 6;  // Set 0 binding 6 (EndIsland SSBO, optional)
 
       // 工作組大小
       uint32_t localSize = 64;
@@ -1167,6 +1168,22 @@ void main() {
                    + compiledFluidSpread + compiledErosion + compiledDepth;
         if (allIR.find("computeEndIsland") != std::string::npos)
         {
+          // EndIsland SSBO 結構體與佈局聲明
+          ss << "// ============================================================================\n";
+          ss << "// EndIsland SSBO (Set 0, Binding " << config.endIslandBinding << ")\n";
+          ss << "// ============================================================================\n\n";
+          ss << "struct EndIslandNoiseData {\n";
+          ss << "    int perm[256];\n";
+          ss << "    float xo, yo, zo;\n";
+          ss << "    float _pad;\n";
+          ss << "};\n\n";
+          ss << "layout(std430, set = 0, binding = " << config.endIslandBinding << ") buffer EndIslandData {\n";
+          ss << "    uint endIslandCount;\n";
+          ss << "    uint dataOffset;\n";
+          ss << "    uint reserved[2];\n";
+          ss << "    EndIslandNoiseData islands[];\n";
+          ss << "} uEndIsland;\n\n";
+
           ss << getEndIslandLibraryGLSL();
           ss << "\n";
         }

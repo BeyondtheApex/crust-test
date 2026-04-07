@@ -280,6 +280,22 @@ namespace crust
       void setEvictionCallback(EvictionCallback cb) { m_evictionCallback = std::move(cb); }
 
       // ========================================================================
+      // In-flight slot 保护 (防止 LRU 驱逐 GPU 正在读取的 slot)
+      // ========================================================================
+
+      /// Pin slot (增加引用计数,防止 LRU 驱逐)
+      void pinSlot(uint32_t slot);
+
+      /// Unpin slot (减少引用计数)
+      void unpinSlot(uint32_t slot);
+
+      /// 批量 pin
+      void pinSlots(const uint32_t *slots, size_t count);
+
+      /// 批量 unpin
+      void unpinSlots(const uint32_t *slots, size_t count);
+
+      // ========================================================================
       // 辅助：获取 Chunk 在 Slot 内的偏移
       // ========================================================================
 
@@ -362,6 +378,9 @@ namespace crust
 
       // 空闲槽位栈
       std::vector<uint32_t> m_freeSlots;
+
+      // Per-slot pin 引用计数 (>0 表示被 in-flight 帧使用,不可驱逐)
+      std::vector<uint8_t> m_pinCount;
 
       // 淘汰回调
       EvictionCallback m_evictionCallback;

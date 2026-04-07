@@ -373,14 +373,17 @@ namespace crust
 
       LOG_INFO(LOG_CAT, "DensityIR parsed: %zu nodes", densityIR_->nodes.size());
 
-      // 初始化统一世界生成器
-      if (!initWorldGenerator())
-      {
-        LOG_WARN(LOG_CAT, "WorldGenerator initialization failed, will use CPU fallback");
-        // 不返回 false，因为 CPU 回退仍然可用
-      }
-
       densityIRInitialized_ = true;
+
+      // 检查是否所有前置条件都已满足，如果是则初始化 WorldGenerator
+      if (isVEDensityIRInitialized() && densityIR_ && depthIR_ && (!worldGenerator_ || !worldGenerator_->isInitialized()))
+      {
+        LOG_INFO(LOG_CAT, "All IRs initialized (after DensityIR), initializing WorldGenerator...");
+        if (!initWorldGenerator())
+        {
+          LOG_WARN(LOG_CAT, "WorldGenerator initialization failed, will use CPU fallback");
+        }
+      }
       LOG_INFO(LOG_CAT, "DensityIR initialized successfully for world %d", worldId_);
       return true;
     }
@@ -419,10 +422,14 @@ namespace crust
 
       LOG_INFO(LOG_CAT, "Depth IR parsed: %zu nodes", depthIR_->nodes.size());
 
-      // 尝试初始化 WorldGenerator (如果其他条件也满足)
-      if (!initWorldGenerator())
+      // 检查是否所有前置条件都已满足，如果是则初始化 WorldGenerator
+      if (isVEDensityIRInitialized() && densityIR_ && depthIR_ && (!worldGenerator_ || !worldGenerator_->isInitialized()))
       {
-        LOG_DEBUG(LOG_CAT, "WorldGenerator not yet ready after Depth IR init");
+        LOG_INFO(LOG_CAT, "All IRs initialized (after DepthIR), initializing WorldGenerator...");
+        if (!initWorldGenerator())
+        {
+          LOG_WARN(LOG_CAT, "WorldGenerator initialization failed after DepthIR");
+        }
       }
 
       return true;

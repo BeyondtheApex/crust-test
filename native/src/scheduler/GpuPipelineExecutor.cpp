@@ -3,9 +3,12 @@
  * @brief CPU-GPU 三線程全流水線實現 (全局共用 3 線程，多世界)
  */
 
+#include "world/ChunkColumn.h"
+#include "world/World.h"
+#include "world/WorldContext.h"
+#include "memory/ChunkColumnPool.h"
 #include "scheduler/GpuPipelineExecutor.h"
 #include "gpu/WorldGenerator.h"
-#include "world/ChunkColumn.h"
 #include "Logger.h"
 
 #include <algorithm>
@@ -43,10 +46,11 @@ namespace crust
     void GpuPipelineExecutor::addWorld(int32_t worldId,
                                        gpu::WorldGenerator *generator,
                                        GpuGenRequestRing *ring,
+                                       GpuCompletionRing *completionRing,
                                        BeardifierSubmitRing *beardifierRing)
     {
       std::lock_guard<std::mutex> lock(worldsMutex_);
-      worlds_.push_back({worldId, generator, ring, beardifierRing});
+      worlds_.push_back({worldId, generator, ring, completionRing, beardifierRing});
 
       // 初始化該世界的 frame 釋放狀態
       auto *sectionExec = generator->getSectionExecutor();
@@ -315,23 +319,59 @@ namespace crust
 
             if (done >= comp->totalBatches)
             {
+              // 推送完成事件到 CompletionRing (取代直接寫 request.status)
               for (auto *req : comp->requests)
               {
                 if (req->status == GPU_GEN_STATUS_PROCESSING)
                 {
-                  // 如果此請求有等待中的 Beardifier，不標記 COMPLETE
-                  // （Beardifier Job 完成時才標記）
                   bool hasPendingBeardifier = false;
                   {
                     std::lock_guard<std::mutex> plock(pendingBeardifierMutex_);
                     hasPendingBeardifier = (pendingBeardifiers_.count(req->requestId) > 0);
                   }
-                  if (!hasPendingBeardifier)
-                    req->status = GPU_GEN_STATUS_COMPLETE;
+                  if (!hasPendingBeardifier && comp->completionRing)
+                  {
+                    GpuCompletionEvent evt;
+                    evt.chunkX = req->chunkX;
+                    evt.chunkZ = req->chunkZ;
+                    evt.status = GPU_GEN_STATUS_COMPLETE;
+                    evt.requestId = req->requestId;
+                    std::memset(evt._pad, 0, sizeof(evt._pad));
+                    comp->completionRing->push(evt);
+                  }
+                }
+                else if (req->status == GPU_GEN_STATUS_ERROR && comp->completionRing)
+                {
+                  GpuCompletionEvent evt;
+                  evt.chunkX = req->chunkX;
+                  evt.chunkZ = req->chunkZ;
+                  evt.status = GPU_GEN_STATUS_ERROR;
+                  evt.requestId = req->requestId;
+                  std::memset(evt._pad, 0, sizeof(evt._pad));
+                  comp->completionRing->push(evt);
                 }
               }
               totalProcessed_.fetch_add(comp->requestCount,
                                         std::memory_order_relaxed);
+
+              // GPU 延遲釋放: 減少每個 column 的 gpuInflightCount
+              // 如果 column 被標記為延遲釋放且此為最後引用，立即歸還內存
+              {
+                World *world = WorldManager::getInstance().getWorld(item.worldId);
+                ChunkColumnPool *pool = world ? &world->getContext().getChunkColumnPool() : nullptr;
+                for (auto *req : comp->requests)
+                {
+                  ChunkColumn *col = reinterpret_cast<ChunkColumn *>(req->columnAddr);
+                  if (col && col->gpuRelease())
+                  {
+                    // 最後一個 GPU 引用 + 已標記延遲釋放 → 執行歸還
+                    uint32_t handle = col->getPoolHandle();
+                    col->~ChunkColumn();
+                    if (pool)
+                      pool->deallocateHandle(handle);
+                  }
+                }
+              }
 
               // 記錄 Job 耗時到共享 header (Java 直讀, 消除 FFM 調用)
               {
@@ -561,18 +601,45 @@ namespace crust
           LOG_WARN(LOG_CAT, "GpuThread: W%d Job %llu has 0 batches, completing directly",
                    job->worldId, job->jobId);
 
+          // 推送完成事件到 CompletionRing
           for (auto *req : job->requests)
           {
-            if (req->status == GPU_GEN_STATUS_PROCESSING)
-              req->status = GPU_GEN_STATUS_COMPLETE;
+            if (req->status == GPU_GEN_STATUS_PROCESSING && job->completionRing)
+            {
+              GpuCompletionEvent evt;
+              evt.chunkX = req->chunkX;
+              evt.chunkZ = req->chunkZ;
+              evt.status = GPU_GEN_STATUS_COMPLETE;
+              evt.requestId = req->requestId;
+              std::memset(evt._pad, 0, sizeof(evt._pad));
+              job->completionRing->push(evt);
+            }
           }
           totalProcessed_.fetch_add(job->requestCount, std::memory_order_relaxed);
+
+          // GPU 延遲釋放: 0-batch 路徑也需要釋放 column 引用
+          {
+            World *world = WorldManager::getInstance().getWorld(job->worldId);
+            ChunkColumnPool *pool = world ? &world->getContext().getChunkColumnPool() : nullptr;
+            for (auto *req : job->requests)
+            {
+              ChunkColumn *col = reinterpret_cast<ChunkColumn *>(req->columnAddr);
+              if (col && col->gpuRelease())
+              {
+                uint32_t handle = col->getPoolHandle();
+                col->~ChunkColumn();
+                if (pool)
+                  pool->deallocateHandle(handle);
+              }
+            }
+          }
 
           {
             std::lock_guard<std::mutex> lock(jobCompletionMutex_);
             // 推入一個完成的空 job 到追蹤系統
             auto emptyCompletion = std::make_shared<JobCompletion>();
             emptyCompletion->ring = job->ring;
+            emptyCompletion->completionRing = job->completionRing;
             emptyCompletion->requests = job->requests;
             emptyCompletion->requestCount = job->requestCount;
             emptyCompletion->totalBatches = 0;
@@ -607,6 +674,7 @@ namespace crust
         {
           auto completion = std::make_shared<JobCompletion>();
           completion->ring = job->ring;
+          completion->completionRing = job->completionRing;
           completion->requests = job->requests;
           completion->requestCount = job->requestCount;
           completion->totalBatches = totalBatchCount;
@@ -741,6 +809,7 @@ namespace crust
             failItem.worldId = job->worldId;
             failItem.sectionExec = sectionExec;
             failItem.ring = job->ring;
+            failItem.completionRing = job->completionRing;
             failItem.sectionCount = 0;
             failItem.isBeardifierBatch = isBeardifierBatch;
             readbackQueue_.push(std::move(failItem));
@@ -753,7 +822,8 @@ namespace crust
           rItem.jobId = job->jobId;
           rItem.worldId = job->worldId;
           rItem.sectionExec = sectionExec;
-          rItem.ring = job->ring; // 只要带有 jobId，空 Chunk 的提交也能作为完成计数
+          rItem.ring = job->ring;
+          rItem.completionRing = job->completionRing;
           rItem.targets = std::move(currentTargets);
           rItem.sectionCount = currentSectionCount;
           rItem.isBeardifierBatch = isBeardifierBatch;
@@ -831,14 +901,16 @@ namespace crust
           job->worldId = w.worldId;
           job->generator = w.generator;
           job->ring = w.ring;
+          job->completionRing = w.completionRing;
           job->requestCount = count;
 
-          // 收集原始請求
+          // 收集原始請求 (跳過已取消的)
           job->requests.resize(count);
           for (size_t r = 0; r < count; ++r)
           {
             job->requests[r] = requestPtrs_[r];
-            requestPtrs_[r]->status = GPU_GEN_STATUS_PROCESSING;
+            if (requestPtrs_[r]->status != GPU_GEN_STATUS_CANCELLED)
+              requestPtrs_[r]->status = GPU_GEN_STATUS_PROCESSING;
           }
 
           // 轉換為 PreprocessedChunk
@@ -849,12 +921,18 @@ namespace crust
           for (size_t r = 0; r < count; ++r)
           {
             GpuGenRequest *req = requestPtrs_[r];
-            ChunkColumn *column = req->columnAddr
-                                      ? reinterpret_cast<ChunkColumn *>(req->columnAddr)
-                                      : nullptr;
+
+            // 跳過已取消的請求
+            if (req->status == GPU_GEN_STATUS_CANCELLED)
+              continue;
+
+            // 從裸指針恢復 ChunkColumn* (延遲釋放機制保證有效)
+            ChunkColumn *column = reinterpret_cast<ChunkColumn *>(req->columnAddr);
             if (!column)
             {
               req->status = GPU_GEN_STATUS_ERROR;
+              LOG_WARN(LOG_CAT, "PrepThread: W%d null columnAddr for chunk (%d,%d)",
+                       w.worldId, req->chunkX, req->chunkZ);
               continue;
             }
 

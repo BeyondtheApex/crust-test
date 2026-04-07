@@ -41,6 +41,7 @@
 #include "gpu/PipelineSystem.h"
 #include "generator/density_ir.h"
 #include <cstring>
+#include <fstream>
 
 #ifdef CRUST_USE_VULKAN
 
@@ -130,6 +131,7 @@ namespace crust
         const IRCacheAnalyzer &analyzer,
         const GpuBuffer &noiseDataSSBO,
         const GpuBuffer &columnInfoSSBO,
+        const GpuBuffer &endIslandSSBO,
         GpuRegionCache2DPool *regionPool)
     {
       if (m_initialized)
@@ -202,12 +204,24 @@ namespace crust
         return GpuResult::ErrorInvalidParameter;
       }
 
+      // 檢測編譯後的 IR 是否引用 EndIsland (End 維度的 Depth 函數)
+      {
+        auto allIR = m_compiledLavaNoise + m_compiledFloodedness + m_compiledBarrierNoise
+                   + m_compiledFluidSpread + m_compiledErosion + m_compiledDepth;
+        m_needsEndIsland = (allIR.find("computeEndIsland") != std::string::npos);
+        if (m_needsEndIsland)
+        {
+          GPU_LOG_INFO("[AquiferGridGpuExecutor] EndIsland SSBO required (End dimension detected)");
+          m_endIslandSSBORef = endIslandSSBO;
+        }
+      }
+
       // 創建 Vulkan 資源
       GpuResult result = createSSBOs();
       if (result != GpuResult::Success)
         return result;
 
-      result = createDescriptors(noiseDataSSBO, columnInfoSSBO);
+      result = createDescriptors(noiseDataSSBO, columnInfoSSBO, endIslandSSBO);
       if (result != GpuResult::Success)
         return result;
 
@@ -639,8 +653,17 @@ namespace crust
       ShaderCompileResult compileResult = compiler.compile(glslCode, ShaderType::Compute, "main");
       if (!compileResult.success)
       {
-        GPU_LOG_ERROR("[AquiferGridGpuExecutor] Shader compilation failed: %s",
-                      compileResult.errorMessage.c_str());
+        GPU_LOG_ERROR("[AquiferGridGpuExecutor] Shader compilation failed: {}", compileResult.errorMessage);
+        // Dump shader for debugging
+        {
+          std::string dumpPath = "aquifer_grid_shader_failed.glsl";
+          std::ofstream dump(dumpPath);
+          if (dump.is_open()) {
+            dump << glslCode;
+            dump.close();
+            GPU_LOG_ERROR("[AquiferGridGpuExecutor] Failed shader dumped to: {}", dumpPath);
+          }
+        }
         return GpuResult::ErrorUnknown;
       }
 
@@ -703,7 +726,7 @@ namespace crust
       return GpuResult::Success;
     }
 
-    GpuResult AquiferGridGpuExecutor::createDescriptors(const GpuBuffer &noiseDataSSBO, const GpuBuffer &columnInfoSSBO)
+    GpuResult AquiferGridGpuExecutor::createDescriptors(const GpuBuffer &noiseDataSSBO, const GpuBuffer &columnInfoSSBO, const GpuBuffer &endIslandSSBO)
     {
       auto &core = VulkanCore::instance();
       VkDevice device = core.getDevice();
@@ -717,9 +740,10 @@ namespace crust
       //   3: RegionPoolSSBO (storage, coherent for atomic ops)
       //   4: NoiseDataSSBO (readonly storage)
       //   5: ColumnInfoSSBO (readonly storage) - shared RegionSlotParams
+      //   6: EndIslandSSBO (readonly storage) - optional, only for End dimension
       // ========================================================================
-      constexpr uint32_t NUM_BINDINGS = 6;
-      VkDescriptorSetLayoutBinding bindings[NUM_BINDINGS] = {};
+      const uint32_t NUM_BINDINGS = m_needsEndIsland ? 7u : 6u;
+      VkDescriptorSetLayoutBinding bindings[7] = {};
 
       // Binding 0: Task SSBO
       bindings[0].binding = 0;
@@ -756,6 +780,15 @@ namespace crust
       bindings[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       bindings[5].descriptorCount = 1;
       bindings[5].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+      // Binding 6: EndIsland SSBO (optional, only for End dimension)
+      if (m_needsEndIsland)
+      {
+        bindings[6].binding = 6;
+        bindings[6].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[6].descriptorCount = 1;
+        bindings[6].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+      }
 
       VkDescriptorSetLayoutCreateInfo layoutInfo = {};
       layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -832,7 +865,14 @@ namespace crust
       // ColumnInfo SSBO
       VkDescriptorBufferInfo columnInfo = {columnInfoSSBO.buffer, 0, columnInfoSSBO.size};
 
-      VkWriteDescriptorSet writes[NUM_BINDINGS] = {};
+      // EndIsland SSBO (optional)
+      VkDescriptorBufferInfo endIslandInfo = {};
+      if (m_needsEndIsland && endIslandSSBO.isValid())
+      {
+        endIslandInfo = {endIslandSSBO.buffer, 0, endIslandSSBO.size};
+      }
+
+      VkWriteDescriptorSet writes[7] = {};
 
       writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
       writes[0].dstSet = m_descriptorSet;
@@ -875,6 +915,16 @@ namespace crust
       writes[5].descriptorCount = 1;
       writes[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       writes[5].pBufferInfo = &columnInfo;
+
+      if (m_needsEndIsland)
+      {
+        writes[6].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[6].dstSet = m_descriptorSet;
+        writes[6].dstBinding = 6;
+        writes[6].descriptorCount = 1;
+        writes[6].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[6].pBufferInfo = &endIslandInfo;
+      }
 
       vkUpdateDescriptorSets(device, NUM_BINDINGS, writes, 0, nullptr);
 

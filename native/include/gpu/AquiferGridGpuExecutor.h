@@ -141,6 +141,7 @@ namespace crust
           const IRCacheAnalyzer &analyzer,
           const GpuBuffer &noiseDataSSBO,
           const GpuBuffer &columnInfoSSBO,
+          const GpuBuffer &endIslandSSBO,
           GpuRegionCache2DPool *regionPool);
 
       /**
@@ -218,6 +219,7 @@ namespace crust
       std::string m_compiledErosion;      ///< IRType::Erosion
       std::string m_compiledDepth;        ///< IRType::Depth
 
+      bool m_needsEndIsland = false;  ///< 編譯後的 IR 是否引用 EndIsland
       bool m_initialized = false;
 
 #ifdef CRUST_USE_VULKAN
@@ -234,12 +236,13 @@ namespace crust
       GpuBuffer m_prefixSumSSBO; ///< PrefixSum
       GpuBuffer m_outputSSBO;    ///< AquiferGridPoint[]
       GpuBuffer m_indirectSSBO;  ///< IndirectDispatchCommand
+      GpuBuffer m_endIslandSSBORef; ///< EndIsland 數據 (引用外部 buffer)
 #endif
 
       // 私有方法
       GpuResult createShader();
       GpuResult createPipeline();
-      GpuResult createDescriptors(const GpuBuffer &noiseDataSSBO, const GpuBuffer &columnInfoSSBO);
+      GpuResult createDescriptors(const GpuBuffer &noiseDataSSBO, const GpuBuffer &columnInfoSSBO, const GpuBuffer &endIslandSSBO);
       GpuResult createSSBOs();
 
       /**

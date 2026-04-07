@@ -11,6 +11,7 @@
 #include "scheduler/GpuGenerationService.h"
 #include "world/World.h"
 #include "world/WorldContext.h"
+#include "world/ChunkColumn.h"
 #include "gpu/WorldGenerator.h"
 #include "gpu/SectionBatchSSBO.h"
 #include "Logger.h"
@@ -123,6 +124,10 @@ CRUST_API int crust_gpuGenServiceCreate(
       ringCapacity > 0 ? ringCapacity : 512,
       minSY, maxSY);
 
+  // 創建完成通知環 (Native → Java, 容量與 ring 相同)
+  uint32_t actualCapacity = ringCapacity > 0 ? ringCapacity : 512;
+  auto completionRing = std::make_unique<GpuCompletionRing>(actualCapacity);
+
   // 創建 Beardifier 異步提交 Ring (默認啟用)
   auto beardifierRing = std::make_unique<BeardifierSubmitRing>(
       worldId,
@@ -145,8 +150,8 @@ CRUST_API int crust_gpuGenServiceCreate(
     g_scheduler->registerDedicatedService(std::move(service), loopCfg);
   }
 
-  // 將世界加入服務 (包含 Beardifier Ring)
-  if (!g_gpuService->addWorld(worldId, gen, std::move(ring), std::move(beardifierRing)))
+  // 將世界加入服務 (包含 CompletionRing + Beardifier Ring)
+  if (!g_gpuService->addWorld(worldId, gen, std::move(ring), std::move(completionRing), std::move(beardifierRing)))
   {
     LOG_ERROR("API", "Failed to add world {} to GPU service", worldId);
     return 0;
@@ -287,6 +292,42 @@ CRUST_API uint64_t crust_beardifierRingSize(int worldId)
 
   BeardifierSubmitRing *ring = g_gpuService->getBeardifierRing(worldId);
   return ring ? static_cast<uint64_t>(ring->getSharedMemorySize()) : 0;
+}
+
+// ============================================================================
+// CompletionRing API (Java 讀取 GPU 完成事件)
+// ============================================================================
+
+CRUST_API uint64_t crust_gpuCompletionRingAddress(int worldId)
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+  if (!g_gpuService)
+    return 0;
+
+  GpuCompletionRing *ring = g_gpuService->getCompletionRing(worldId);
+  return ring ? reinterpret_cast<uint64_t>(ring->getSharedMemory()) : 0;
+}
+
+CRUST_API uint64_t crust_gpuCompletionRingSize(int worldId)
+{
+  std::lock_guard<std::mutex> lock(g_schedulerMutex);
+  if (!g_gpuService)
+    return 0;
+
+  GpuCompletionRing *ring = g_gpuService->getCompletionRing(worldId);
+  return ring ? static_cast<uint64_t>(ring->getSharedMemorySize()) : 0;
+}
+
+// ============================================================================
+// GPU 延遲釋放 API (Java 在寫入 ring 前呼叫)
+// ============================================================================
+
+CRUST_API void crust_columnGpuAcquire(uint64_t columnAddr)
+{
+  if (columnAddr == 0)
+    return;
+  auto *column = reinterpret_cast<crust::ChunkColumn *>(columnAddr);
+  column->gpuAcquire();
 }
 
 // ============================================================================

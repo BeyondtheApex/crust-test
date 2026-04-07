@@ -31,6 +31,7 @@
 #include <sstream>
 #include <cstring>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <fstream>
 #include <chrono>
@@ -3498,7 +3499,7 @@ namespace crust
         aquiferConfig.factorySeedHiY = m_blockIds.factorySeedHiY;
 
         GpuResult phase25Result = m_aquiferGridExecutor->initialize(
-            aquiferConfig, *m_cacheAnalyzer, m_noiseDataSSBO, m_res->columnInfoSSBO, m_regionPool);
+            aquiferConfig, *m_cacheAnalyzer, m_noiseDataSSBO, m_res->columnInfoSSBO, m_endIslandSSBO, m_regionPool);
 
         if (phase25Result != GpuResult::Success)
         {
@@ -4652,6 +4653,14 @@ namespace crust
         if (m_framesInFlight > 0)
           m_framesInFlight--;
       }
+
+      // Unpin 上一次此 slot 使用的 region slots (fence 已完成, GPU 不再讀取)
+      if (m_regionCache2dPool && !frame.pinnedRegionSlots.empty())
+      {
+        m_regionCache2dPool->unpinSlots(frame.pinnedRegionSlots.data(),
+                                        frame.pinnedRegionSlots.size());
+        frame.pinnedRegionSlots.clear();
+      }
       if (!m_useTimelineSemaphore)
         vkResetFences(device, 1, &frame.res.fence);
 
@@ -4686,6 +4695,39 @@ namespace crust
       frame.totalSections = 0;
       for (size_t i = 0; i < columnCount; i++)
         frame.totalSections += columns[i].countReadySections();
+
+      // ================================================================
+      // Pin 本幀使用的 Region Pool slots (防止被後續幀的 allocateSlot 驅逐)
+      // ================================================================
+      if (m_regionCache2dPool)
+      {
+        std::unordered_set<uint32_t> usedSlots;
+        // VE 新分配的 slots
+        if (veData && veData->regionCount > 0)
+        {
+          for (size_t i = 0; i < veData->regionCount; i++)
+          {
+            if (veData->params[i].regionSlot >= 0)
+              usedSlots.insert(static_cast<uint32_t>(veData->params[i].regionSlot));
+          }
+        }
+        // 本幀 columns 引用的 region slots (Phase 1/2/3 會讀取)
+        for (size_t i = 0; i < columnCount; i++)
+        {
+          uint32_t slot = m_regionCache2dPool->getSlotFromChunk(
+              columns[i].chunkX, columns[i].chunkZ);
+          if (slot != REGION_INVALID_SLOT)
+            usedSlots.insert(slot);
+        }
+        if (!usedSlots.empty())
+        {
+          frame.pinnedRegionSlots.assign(usedSlots.begin(), usedSlots.end());
+          m_regionCache2dPool->pinSlots(frame.pinnedRegionSlots.data(),
+                                        frame.pinnedRegionSlots.size());
+          GPU_LOG_DEBUG("[TripleBuffer] Frame %u: pinned %zu region slots",
+                        frameIdx, frame.pinnedRegionSlots.size());
+        }
+      }
 
       // 錄制命令
       GpuResult result = recordFrameCommands(frameIdx, columns, columnCount, isBeardifierBatch);
@@ -5536,6 +5578,14 @@ namespace crust
           vkWaitForFences(device, 1, &f.res.fence, VK_TRUE, UINT64_MAX);
           vkDestroyFence(device, f.res.fence, nullptr);
           f.res.fence = VK_NULL_HANDLE;
+        }
+
+        // Unpin region slots (fence 已完成)
+        if (m_regionCache2dPool && !f.pinnedRegionSlots.empty())
+        {
+          m_regionCache2dPool->unpinSlots(f.pinnedRegionSlots.data(),
+                                          f.pinnedRegionSlots.size());
+          f.pinnedRegionSlots.clear();
         }
 #if !CRUST_GPU_DEBUG_READBACK
         if (f.res.phase1CompleteEvent)

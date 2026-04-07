@@ -193,6 +193,72 @@ namespace crust
     }
 
     // ============================================================================
+    // GpuCompletionRing — 完成環形緩衝區實現 (Native 寫 / Java 讀)
+    // ============================================================================
+
+    GpuCompletionRing::GpuCompletionRing(uint32_t capacity)
+    {
+      memorySize_ = sizeof(GpuCompletionRingHeader) + capacity * sizeof(GpuCompletionEvent);
+#ifdef _WIN32
+      memory_ = _aligned_malloc(memorySize_, 64);
+#else
+      if (posix_memalign(&memory_, 64, memorySize_) != 0)
+        memory_ = nullptr;
+#endif
+      if (!memory_)
+      {
+        LOG_ERROR(LOG_CAT, "Failed to allocate completion ring: {} bytes", memorySize_);
+        return;
+      }
+      std::memset(memory_, 0, memorySize_);
+      header_ = reinterpret_cast<GpuCompletionRingHeader *>(memory_);
+      events_ = reinterpret_cast<GpuCompletionEvent *>(
+          static_cast<uint8_t *>(memory_) + sizeof(GpuCompletionRingHeader));
+      header_->capacity = capacity;
+      header_->flags = GPU_GEN_RING_ACTIVE;
+      LOG_INFO(LOG_CAT, "Completion ring created: capacity={}, size={}", capacity, memorySize_);
+    }
+
+    GpuCompletionRing::~GpuCompletionRing()
+    {
+      if (memory_)
+      {
+#ifdef _WIN32
+        _aligned_free(memory_);
+#else
+        free(memory_);
+#endif
+        memory_ = nullptr;
+      }
+    }
+
+    bool GpuCompletionRing::push(const GpuCompletionEvent &event)
+    {
+      if (!header_ || !events_)
+        return false;
+      uint32_t w = header_->writeIndex.load(std::memory_order_relaxed);
+      uint32_t r = header_->readIndex.load(std::memory_order_acquire);
+      if (w - r >= header_->capacity)
+        return false; // full
+      uint32_t slot = w % header_->capacity;
+      events_[slot] = event;
+      header_->writeIndex.store(w + 1, std::memory_order_release);
+      return true;
+    }
+
+    size_t GpuCompletionRing::pushBatch(const GpuCompletionEvent *events, size_t count)
+    {
+      size_t pushed = 0;
+      for (size_t i = 0; i < count; ++i)
+      {
+        if (!push(events[i]))
+          break;
+        pushed++;
+      }
+      return pushed;
+    }
+
+    // ============================================================================
     // GpuGenerationService — 多世界 IService 實現
     // ============================================================================
 
@@ -219,11 +285,12 @@ namespace crust
         int32_t worldId,
         gpu::WorldGenerator *generator,
         std::unique_ptr<GpuGenRequestRing> ring,
+        std::unique_ptr<GpuCompletionRing> completionRing,
         std::unique_ptr<BeardifierSubmitRing> beardifierRing)
     {
-      if (!generator || !ring)
+      if (!generator || !ring || !completionRing)
       {
-        LOG_ERROR(LOG_CAT, "addWorld({}): null generator or ring", worldId);
+        LOG_ERROR(LOG_CAT, "addWorld({}): null generator, ring, or completionRing", worldId);
         return false;
       }
       std::lock_guard<std::mutex> lock(worldsMutex_);
@@ -237,6 +304,7 @@ namespace crust
       entry->worldId = worldId;
       entry->generator = generator;
       entry->ring = std::move(ring);
+      entry->completionRing = std::move(completionRing);
       entry->beardifierRing = std::move(beardifierRing);
       worlds_[worldId] = std::move(entry);
 
@@ -245,6 +313,7 @@ namespace crust
       {
         pipelineExecutor_->addWorld(worldId, generator,
                                      worlds_[worldId]->ring.get(),
+                                     worlds_[worldId]->completionRing.get(),
                                      worlds_[worldId]->beardifierRing.get());
       }
 
@@ -278,6 +347,13 @@ namespace crust
       std::lock_guard<std::mutex> lock(worldsMutex_);
       auto it = worlds_.find(worldId);
       return (it != worlds_.end()) ? it->second->ring.get() : nullptr;
+    }
+
+    GpuCompletionRing *GpuGenerationService::getCompletionRing(int32_t worldId)
+    {
+      std::lock_guard<std::mutex> lock(worldsMutex_);
+      auto it = worlds_.find(worldId);
+      return (it != worlds_.end()) ? it->second->completionRing.get() : nullptr;
     }
 
     BeardifierSubmitRing *GpuGenerationService::getBeardifierRing(int32_t worldId)
@@ -331,6 +407,7 @@ namespace crust
     {
       auto *gen = entry.generator;
       auto *ring = entry.ring.get();
+      auto *completionRing = entry.completionRing.get();
       if (!gen || !ring || !ring->isActive())
         return;
       if (!gen->isInitialized())
@@ -352,11 +429,15 @@ namespace crust
       for (size_t i = 0; i < count; ++i)
       {
         GpuGenRequest *req = requestPtrs_[i];
+
+        // 跳過已取消的請求
+        if (req->status == GPU_GEN_STATUS_CANCELLED)
+          continue;
+
         req->status = GPU_GEN_STATUS_PROCESSING;
 
-        ChunkColumn *column = req->columnAddr
-                                  ? reinterpret_cast<ChunkColumn *>(req->columnAddr)
-                                  : nullptr;
+        // 從裸指針恢復 ChunkColumn* (延遲釋放機制保證有效)
+        ChunkColumn *column = reinterpret_cast<ChunkColumn *>(req->columnAddr);
         if (!column)
         {
           req->status = GPU_GEN_STATUS_ERROR;
@@ -391,11 +472,23 @@ namespace crust
         generated = gen->executeSectionsPipelined(sectionRequests);
       }
 
-      // Step 4: 標記完成 + 推進 readIndex
+      // Step 4: 推送完成事件到 CompletionRing + 推進 readIndex
       for (size_t i = 0; i < count; ++i)
       {
-        if (requestPtrs_[i]->status == GPU_GEN_STATUS_PROCESSING)
-          requestPtrs_[i]->status = GPU_GEN_STATUS_COMPLETE;
+        GpuGenRequest *req = requestPtrs_[i];
+        uint8_t finalStatus = (req->status == GPU_GEN_STATUS_PROCESSING)
+                                  ? GPU_GEN_STATUS_COMPLETE
+                                  : req->status;
+        if (completionRing && finalStatus != GPU_GEN_STATUS_CANCELLED)
+        {
+          GpuCompletionEvent evt;
+          evt.chunkX = req->chunkX;
+          evt.chunkZ = req->chunkZ;
+          evt.status = finalStatus;
+          evt.requestId = req->requestId;
+          std::memset(evt._pad, 0, sizeof(evt._pad));
+          completionRing->push(evt);
+        }
       }
       ring->advanceRead(static_cast<uint32_t>(count));
 

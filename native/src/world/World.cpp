@@ -127,7 +127,14 @@ void World::unloadChunk(int cx, int cz) {
         auto& pool = context_->getChunkColumnPool();
         ChunkColumn* column = pool.handleToTyped(handle);
         if (column) {
-            // ChunkColumn 析构时会自动删除其所有 Section
+            if (column->isGpuInFlight()) {
+                // GPU 仍在使用此 column — 延遲釋放
+                // 只從 map 移除（已完成），不析構也不歸還內存
+                // ReadbackThread 完成後會負責釋放
+                column->markDeferredRelease();
+                return;
+            }
+            // 無 GPU 引用，立即釋放
             column->~ChunkColumn();
         }
         pool.deallocateHandle(handle);
@@ -374,6 +381,7 @@ ChunkColumn* World::getOrCreateColumn(int cx, int cz) {
     
     // 使用 ::new 绕过 ChunkColumn::operator new 重载，传入 this 指针
     ::new (static_cast<void*>(column)) ChunkColumn(this, cx, cz);
+    column->setPoolHandle(handle);
     
     shards_[shardIdx].columns[key] = handle;
     

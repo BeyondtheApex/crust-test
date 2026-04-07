@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <cstring>
 #include <array>
+#include <atomic>
 
 // Windows/MSVC intrinsics
 #ifdef _MSC_VER
@@ -658,6 +659,53 @@ namespace crust
     void invalidateHeightCache();
 
     // ========================================================================
+    // GPU 延遲釋放機制 (防止 use-after-free)
+    // ========================================================================
+    //
+    // 當 GPU 流水線正在處理某個 ChunkColumn 時，即使 Java 側卸載了
+    // 對應的 chunk，該 column 的內存也不會被歸還到池中。
+    //
+    // 時序：
+    //   Java writeRequest() → gpuAcquire()
+    //   PrepThread → GPU → ReadbackThread → gpuRelease()
+    //   如果期間 unloadChunk() 被呼叫 → markDeferredRelease()
+    //   gpuRelease() 返回 true → 呼叫者負責釋放
+    //
+
+    /**
+     * 標記此 column 有一個新的 GPU 請求進入飛行狀態。
+     * 必須在寫入 ring buffer 之前呼叫 (Java 側通過 C API)。
+     */
+    void gpuAcquire() { gpuInflightCount_.fetch_add(1, std::memory_order_acq_rel); }
+
+    /**
+     * GPU 請求完成，減少引用計數。
+     * @return true = 這是最後一個 GPU 引用且已標記延遲釋放，呼叫者應釋放此 column
+     */
+    bool gpuRelease();
+
+    /**
+     * 是否有 GPU 請求正在飛行中
+     */
+    bool isGpuInFlight() const { return gpuInflightCount_.load(std::memory_order_acquire) > 0; }
+
+    /**
+     * 標記此 column 為延遲釋放（unloadChunk 時 GPU 仍在使用）。
+     * @return true = 此時沒有 GPU 引用，可以立即釋放
+     */
+    bool markDeferredRelease();
+
+    /**
+     * 設置此 column 在池中的句柄 (創建時呼叫一次)
+     */
+    void setPoolHandle(uint32_t h) { poolHandle_ = h; }
+
+    /**
+     * 獲取此 column 在池中的句柄 (延遲釋放時需要)
+     */
+    uint32_t getPoolHandle() const { return poolHandle_; }
+
+    // ========================================================================
     // Section 网络编解码
     // ========================================================================
 
@@ -785,6 +833,18 @@ namespace crust
     // - 连续数组: L1 cache hit, CPU prefetcher 友好
     // - 指针追逐: 随机内存访问, cache miss 高
     alignas(64) uint8_t sectionStatus_[SECTION_COUNT]; // 256 bytes
+
+    // ========================================================================
+    // 9. GPU 延遲釋放機制
+    // ========================================================================
+    //
+    // gpuInflightCount_: GPU 流水線中引用此 column 的請求數量
+    // poolHandle_:       此 column 在 ChunkColumnPool 中的句柄 (延遲釋放時需要)
+    // deferredRelease_:  true = unloadChunk 已被呼叫但因 GPU 使用中而延遲
+    //
+    std::atomic<uint32_t> gpuInflightCount_{0}; // 4 bytes
+    uint32_t poolHandle_{0xFFFFFFFF};            // 4 bytes
+    std::atomic<bool> deferredRelease_{false};   // 1 byte + padding
 
     // 标志位定义
     static constexpr uint16_t FLAG_TOP_DIRTY = 0x01;    // 顶部缓存脏
@@ -926,11 +986,17 @@ namespace crust
     static_assert(offsetof(ChunkColumn, sectionStatus_) == CRUST_COLUMN_OFFSET_SECTION_STATUS,
                   "sectionStatus_ offset mismatch! Update crust_memory_layout.h");
 
+    static_assert(offsetof(ChunkColumn, gpuInflightCount_) == CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT,
+                  "gpuInflightCount_ offset mismatch! Update crust_memory_layout.h");
+
+    static_assert(offsetof(ChunkColumn, poolHandle_) == CRUST_COLUMN_OFFSET_POOL_HANDLE,
+                  "poolHandle_ offset mismatch! Update crust_memory_layout.h");
+
     // 验证 ChunkColumn 对齐和大小（ARM 架构兼容性）
     static_assert(alignof(ChunkColumn) == 64,
                   "ChunkColumn must be 64-byte aligned for cache-line optimization");
-    static_assert(sizeof(ChunkColumn) % 64 == 0,
-                  "ChunkColumn size must be a multiple of 64 bytes for cache-line alignment");
+    static_assert(sizeof(ChunkColumn) == CRUST_COLUMN_SIZE,
+                  "ChunkColumn size mismatch! Update crust_memory_layout.h");
   };
 
 } // namespace crust

@@ -96,6 +96,28 @@ namespace crust
   }
 
   // ============================================================================
+  // GPU 延遲釋放機制
+  // ============================================================================
+
+  bool ChunkColumn::gpuRelease()
+  {
+    uint32_t prev = gpuInflightCount_.fetch_sub(1, std::memory_order_acq_rel);
+    // prev == 1 表示這是最後一個 GPU 引用
+    if (prev == 1 && deferredRelease_.load(std::memory_order_acquire))
+    {
+      return true; // 呼叫者應執行延遲釋放
+    }
+    return false;
+  }
+
+  bool ChunkColumn::markDeferredRelease()
+  {
+    deferredRelease_.store(true, std::memory_order_release);
+    // 檢查是否此時已無 GPU 引用 (可以立即釋放)
+    return gpuInflightCount_.load(std::memory_order_acquire) == 0;
+  }
+
+  // ============================================================================
   // Section 访问
   // ============================================================================
 

@@ -2949,6 +2949,29 @@ extern "C"
   CRUST_API uint64_t crust_beardifierRingSize(int worldId);
 
   // ============================================================================
+  // CompletionRing API (Java 讀取 GPU 完成事件)
+  // ============================================================================
+
+  /** 取得 GPU 完成環形緩衝區的記憶體地址 (供 Java FFM 使用) */
+  CRUST_API uint64_t crust_gpuCompletionRingAddress(int worldId);
+
+  /** 取得 GPU 完成環形緩衝區的總大小 (bytes) */
+  CRUST_API uint64_t crust_gpuCompletionRingSize(int worldId);
+
+  // ============================================================================
+  // GPU 延遲釋放 API
+  // ============================================================================
+
+  /**
+   * 標記 ChunkColumn 進入 GPU 飛行狀態 (增加引用計數)
+   * Java 必須在將請求寫入 Ring 前呼叫此函數。
+   * GPU 完成後 Native 端自動釋放引用。
+   *
+   * @param columnAddr ChunkColumn* 裸指針地址
+   */
+  CRUST_API void crust_columnGpuAcquire(uint64_t columnAddr);
+
+  // ============================================================================
   // GPU 系統初始化 API
   // ============================================================================
 

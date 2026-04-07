@@ -920,10 +920,28 @@ public class CrustNative {
     public static int CRUST_COLUMN_SECTION_STATUS_COUNT() {
         return CRUST_COLUMN_SECTION_STATUS_COUNT;
     }
-    private static final int CRUST_COLUMN_SIZE = (int)4544L;
+    private static final int CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT = (int)4544L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_SIZE 4544
+     * #define CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT 4544
+     * }
+     */
+    public static int CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT() {
+        return CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT;
+    }
+    private static final int CRUST_COLUMN_OFFSET_POOL_HANDLE = (int)4548L;
+    /**
+     * {@snippet lang=c :
+     * #define CRUST_COLUMN_OFFSET_POOL_HANDLE 4548
+     * }
+     */
+    public static int CRUST_COLUMN_OFFSET_POOL_HANDLE() {
+        return CRUST_COLUMN_OFFSET_POOL_HANDLE;
+    }
+    private static final int CRUST_COLUMN_SIZE = (int)4608L;
+    /**
+     * {@snippet lang=c :
+     * #define CRUST_COLUMN_SIZE 4608
      * }
      */
     public static int CRUST_COLUMN_SIZE() {
@@ -20673,6 +20691,185 @@ public class CrustNative {
         }
     }
 
+    private static class crust_gpuCompletionRingAddress {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_LONG_LONG,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_gpuCompletionRingAddress");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * uint64_t crust_gpuCompletionRingAddress(int worldId)
+     * }
+     */
+    public static FunctionDescriptor crust_gpuCompletionRingAddress$descriptor() {
+        return crust_gpuCompletionRingAddress.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * uint64_t crust_gpuCompletionRingAddress(int worldId)
+     * }
+     */
+    public static MethodHandle crust_gpuCompletionRingAddress$handle() {
+        return crust_gpuCompletionRingAddress.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * uint64_t crust_gpuCompletionRingAddress(int worldId)
+     * }
+     */
+    public static MemorySegment crust_gpuCompletionRingAddress$address() {
+        return crust_gpuCompletionRingAddress.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * uint64_t crust_gpuCompletionRingAddress(int worldId)
+     * }
+     */
+    public static long crust_gpuCompletionRingAddress(int worldId) {
+        var mh$ = crust_gpuCompletionRingAddress.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_gpuCompletionRingAddress", worldId);
+            }
+            return (long)mh$.invokeExact(worldId);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_gpuCompletionRingSize {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            CrustNative.C_LONG_LONG,
+            CrustNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_gpuCompletionRingSize");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * uint64_t crust_gpuCompletionRingSize(int worldId)
+     * }
+     */
+    public static FunctionDescriptor crust_gpuCompletionRingSize$descriptor() {
+        return crust_gpuCompletionRingSize.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * uint64_t crust_gpuCompletionRingSize(int worldId)
+     * }
+     */
+    public static MethodHandle crust_gpuCompletionRingSize$handle() {
+        return crust_gpuCompletionRingSize.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * uint64_t crust_gpuCompletionRingSize(int worldId)
+     * }
+     */
+    public static MemorySegment crust_gpuCompletionRingSize$address() {
+        return crust_gpuCompletionRingSize.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * uint64_t crust_gpuCompletionRingSize(int worldId)
+     * }
+     */
+    public static long crust_gpuCompletionRingSize(int worldId) {
+        var mh$ = crust_gpuCompletionRingSize.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_gpuCompletionRingSize", worldId);
+            }
+            return (long)mh$.invokeExact(worldId);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class crust_columnGpuAcquire {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            CrustNative.C_LONG_LONG
+        );
+
+        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_columnGpuAcquire");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void crust_columnGpuAcquire(uint64_t columnAddr)
+     * }
+     */
+    public static FunctionDescriptor crust_columnGpuAcquire$descriptor() {
+        return crust_columnGpuAcquire.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void crust_columnGpuAcquire(uint64_t columnAddr)
+     * }
+     */
+    public static MethodHandle crust_columnGpuAcquire$handle() {
+        return crust_columnGpuAcquire.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void crust_columnGpuAcquire(uint64_t columnAddr)
+     * }
+     */
+    public static MemorySegment crust_columnGpuAcquire$address() {
+        return crust_columnGpuAcquire.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void crust_columnGpuAcquire(uint64_t columnAddr)
+     * }
+     */
+    public static void crust_columnGpuAcquire(long columnAddr) {
+        var mh$ = crust_columnGpuAcquire.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("crust_columnGpuAcquire", columnAddr);
+            }
+            mh$.invokeExact(columnAddr);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     /**
      * Variadic invoker class for:
      * {@snippet lang=c :
@@ -21365,7 +21562,7 @@ public class CrustNative {
             C_POINTER.withName("packedData"),
             C_INT.withName("packedDataLength"),
             MemoryLayout.paddingLayout(4)
-        ).withName("$anon$734:11");
+        ).withName("$anon$738:11");
     
         /**
          * The layout of this struct
@@ -21656,7 +21853,7 @@ public class CrustNative {
             C_INT.withName("padding"),
             C_LONG_LONG.withName("triggerTick"),
             C_LONG_LONG.withName("subTickOrder")
-        ).withName("$anon$1650:11");
+        ).withName("$anon$1654:11");
     
         /**
          * The layout of this struct
@@ -22163,7 +22360,7 @@ public class CrustNative {
             C_CHAR.withName("flags"),
             C_INT.withName("nbtSize"),
             C_POINTER.withName("nbtData")
-        ).withName("$anon$1590:11");
+        ).withName("$anon$1594:11");
     
         /**
          * The layout of this struct
@@ -22510,7 +22707,7 @@ public class CrustNative {
             C_SHORT.withName("reserved2"),
             C_INT.withName("nbtSize"),
             C_POINTER.withName("nbtData")
-        ).withName("$anon$1789:11");
+        ).withName("$anon$1793:11");
     
         /**
          * The layout of this struct

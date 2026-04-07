@@ -30,6 +30,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.EnumSet;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
@@ -200,10 +201,9 @@ public class SectionTaskExecutor {
      * 异步 GPU Noise 生成。
      *
      * 流程:
-     *   1. 入队 BucketPriorityQueue (通过 TheSectionSystem)
-     *   2. 立即触发 AdaptiveBatchScheduler.tick() (事件驱动)
-     *   3. 注册到集中轮询器 (1ms interval, 1 poller 扫描所有请求)
-     *   4. COMPLETE 时更新状态 → FlowSched 自动推进下一阶段
+     *   1. submitGpuNoise → gpuAcquire + 入队 + 注册 CompletableFuture
+     *   2. CompletionReaderThread 排空 CompletionRing → complete Future
+     *   3. Future.whenComplete 更新状态 → FlowSched 自动推进下一阶段
      */
     private static Completable executeNoiseAsync(SectionGenContext context, Cancellable cancellable) {
         SectionPos pos = context.pos();
@@ -215,10 +215,9 @@ public class SectionTaskExecutor {
             return executeNoiseFallbackAsync(context, cancellable);
         }
 
-        return Completable.create(emitter -> {
+        return Completable.defer(() -> {
             if (cancellable.isCancelled()) {
-                emitter.onComplete();
-                return;
+                return Completable.complete();
             }
 
             // --- 计算入队参数 ---
@@ -226,40 +225,46 @@ public class SectionTaskExecutor {
             MemorySegment colPtr = context.getColumnPointer();
             long columnAddr = (colPtr != null) ? colPtr.address() : 0;
             if (columnAddr == 0) {
-                emitter.onError(new IllegalStateException(
-                        "Column pointer null for NOISE at (" + cx + "," + cz + ")"));
-                return;
+                LOGGER.warn("[Crust] Column pointer null for NOISE at ({},{}), falling back to vanilla",
+                        cx, cz);
+                return executeNoiseFallbackAsync(context, cancellable);
             }
+
+            return Completable.create(emitter -> {
 
             int sectionMask = computeSectionMask(context);
             int beardifierMask = computeBeardifierMask(context);
             int playerDistance = computePlayerDistance(context);
             int unlockValue = computeUnlockValue(context);
 
-            // --- 入队 + 事件触发 ---
-            system.queueForGpuNoise(cx, cz, columnAddr,
+            // --- 提交 GPU 请求, 获取 CompletableFuture ---
+            CompletableFuture<Void> gpuFuture = system.submitGpuNoise(
+                    cx, cz, columnAddr,
                     sectionMask, beardifierMask, playerDistance, unlockValue);
-            system.getBatchScheduler().tick();
 
-            // --- 注册到集中轮询器 (替代 per-request Observable.interval) ---
-            system.registerGpuPending(cx, cz, cancellable,
-                    // onComplete: GPU 完成时更新状态
-                    () -> {
-                        updateStatusCache(context, SectionGenerationStatus.NOISE.ordinal());
-                        MemorySegment sectionPtr = context.getSectionPointer();
-                        if (sectionPtr != null) {
-                            sectionPtr.set(ValueLayout.JAVA_BYTE,
-                                    CrustMemory.SECTION_OFFSET_GENERATION_STATUS,
-                                    (byte) SectionGenerationStatus.NOISE.ordinal());
-                        }
-                        context.updateState(context.currentState()
-                                .withStatus(SectionGenerationStatus.NOISE));
-                        system.onNoiseComplete(cx, cz);
-                        emitter.onComplete();
-                    },
-                    // onError
-                    emitter::onError
-            );
+            // --- GPU 完成时更新状态 ---
+            gpuFuture.whenComplete((result, ex) -> {
+                if (cancellable.isCancelled()) {
+                    emitter.onComplete();
+                    return;
+                }
+                if (ex != null) {
+                    emitter.onError(ex);
+                    return;
+                }
+                updateStatusCache(context, SectionGenerationStatus.NOISE.ordinal());
+                MemorySegment sectionPtr = context.getSectionPointer();
+                if (sectionPtr != null) {
+                    sectionPtr.set(ValueLayout.JAVA_BYTE,
+                            CrustMemory.SECTION_OFFSET_GENERATION_STATUS,
+                            (byte) SectionGenerationStatus.NOISE.ordinal());
+                }
+                context.updateState(context.currentState()
+                        .withStatus(SectionGenerationStatus.NOISE));
+                system.onNoiseComplete(cx, cz);
+                emitter.onComplete();
+            });
+        });
         });
     }
 
