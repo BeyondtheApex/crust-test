@@ -1298,9 +1298,10 @@ namespace crust
         // hasBeardifierData = false; beardifierMap.clear();
 
         // ====== Step 4: World + Pipeline 設定 ======
-        const size_t batchChunks = cfg.chunkBatchSize; // 64
-        log->logf("[Step 4] Pipeline mode: %zu chunks in batches of %zu (ChunkColumn pool, 3-thread)",
-                  allChunks.size(), batchChunks);
+        const size_t batchChunks = cfg.chunkBatchSize;
+        const size_t pipelineBatch = batchChunks * 4;
+        log->logf("[Step 4] Pipeline mode: %zu chunks in batches of %zu (pipeline=%zu, pool)",
+                  allChunks.size(), batchChunks, pipelineBatch);
 
         // 建立 World — 提供 ChunkColumn 分頁池管理
         crust::World world(0, false, "PipelineTest");
@@ -1350,8 +1351,8 @@ namespace crust
             beardRingPtr->getHeader()->flags = BeardifierRingHeader::FLAG_ACTIVE;
           }
 
-          GpuPipelineExecutor executor(static_cast<uint32_t>(batchChunks));
-          executor.addWorld(0, &gen, ringPtr, beardRingPtr);
+          GpuPipelineExecutor executor(static_cast<uint32_t>(pipelineBatch));
+          executor.addWorld(0, &gen, ringPtr, nullptr);
           executor.start();
 
           auto t0 = std::chrono::high_resolution_clock::now();
@@ -1361,13 +1362,13 @@ namespace crust
 
           uint64_t nonAir = 0;
           size_t totalProcessedExpected = 0;
-          size_t totalBatchCount = (allChunks.size() + batchChunks - 1) / batchChunks;
+          size_t totalBatchCount = (allChunks.size() + pipelineBatch - 1) / pipelineBatch;
           auto passStart = std::chrono::high_resolution_clock::now();
 
-          // 流式批次迴圈
-          for (size_t bStart = 0; bStart < allChunks.size(); bStart += batchChunks)
+          // 流式批次迴圈 (以 pipelineBatch 為單位,讓 GPU 流水線充分重疊)
+          for (size_t bStart = 0; bStart < allChunks.size(); bStart += pipelineBatch)
           {
-            size_t bEnd = std::min(bStart + batchChunks, allChunks.size());
+            size_t bEnd = std::min(bStart + pipelineBatch, allChunks.size());
             size_t bCount = bEnd - bStart;
 
             // 分配 ChunkColumn (分頁池管理,重用已釋放的頁)
@@ -1459,8 +1460,8 @@ namespace crust
 
             totalProcessedExpected += bCount;
 
-            // 進度日誌 (每 10 批或首批)
-            size_t batchIdx = bStart / batchChunks;
+            // 進度日誌 (每 5 批或首批)
+            size_t batchIdx = bStart / pipelineBatch;
             if (batchIdx == 0 || batchIdx % 10 == 0)
             {
               auto now = std::chrono::high_resolution_clock::now();

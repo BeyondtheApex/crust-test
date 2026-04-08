@@ -268,7 +268,9 @@ namespace crust
       requestPtrs_.resize(maxBatchSize);
       if (usePipeline_)
       {
-        pipelineExecutor_ = std::make_unique<GpuPipelineExecutor>(maxBatchSize);
+
+        const uint32_t pipelineBatchSize = maxBatchSize * 4;
+        pipelineExecutor_ = std::make_unique<GpuPipelineExecutor>(pipelineBatchSize);
       }
     }
 

@@ -152,6 +152,25 @@ target_link_libraries(crust_plugins_shared_memory PUBLIC
 )
 
 # ============================================================================
+# Benchmark 后端库
+# ============================================================================
+add_library(crust_gui_benchmark_backend STATIC
+    src/backends/benchmark/BenchmarkBackend.cpp
+    src/backends/benchmark/GoxExporter.cpp
+    src/backends/benchmark/stb_impl.cpp
+)
+
+target_include_directories(crust_gui_benchmark_backend PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+)
+
+target_link_libraries(crust_gui_benchmark_backend PUBLIC
+    crust_gui_core
+)
+
+# ============================================================================
 # 主可执行文件
 # ============================================================================
 if(WIN32)
@@ -168,6 +187,7 @@ target_include_directories(crust_gui PRIVATE
 target_link_libraries(crust_gui PRIVATE
     crust_gui_core
     crust_gui_backend
+    crust_gui_benchmark_backend
     crust_plugins_common
     crust_plugins_shared_memory
     ${IMGUI_TARGET}
@@ -178,7 +198,7 @@ target_link_libraries(crust_gui PRIVATE
 
 # Windows 特定配置
 if(WIN32)
-    target_link_libraries(crust_gui PRIVATE dwmapi)
+    target_link_libraries(crust_gui PRIVATE dwmapi shell32 ole32)
     # 使用 main 作为入口点（而不是 WinMain）
     set_target_properties(crust_gui PROPERTIES
         LINK_FLAGS "/ENTRY:mainCRTStartup"

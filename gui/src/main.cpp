@@ -15,13 +15,10 @@
 #include <imgui_internal.h> // 需要引用 internal 来使用部分高级布局功能
 
 #include "core/PluginManager.h"
-#include "backends/shared_memory/SharedMemoryBackend.h"
-#include "plugins/shared_memory/AsyncIpcService.h"
-#include "plugins/shared_memory/MemoryStatsPlugin.h"
-#include "plugins/shared_memory/InstanceListPlugin.h"
-#include "plugins/shared_memory/IpcDiagnosticsPlugin.h"
-#include "plugins/common/MapPlugin.h"
-#include <crust/gui/map/SharedMemoryMarkProvider.h>
+#include "setup/SharedMemorySetup.h"
+#include "setup/BenchmarkSetup.h"
+#include "setup/SharedMemoryWelcome.h"
+#include "setup/BenchmarkWelcome.h"
 #include "embedded_font.h" // 嵌入的 Cubic_11 字体
 
 #include <iostream>
@@ -32,9 +29,7 @@ using namespace crust::gui;
 
 // 全局状态
 static PluginManager *g_pluginManager = nullptr;
-static std::unique_ptr<SharedMemoryBackend> g_backend;
-static std::unique_ptr<AsyncIpcService> g_asyncIpcService;
-static std::unique_ptr<SharedMemoryMarkProvider> g_markProvider;
+static std::unique_ptr<IBackendSetup> g_backendSetup;
 
 // GLFW 错误回调
 static void glfwErrorCallback(int error, const char *description)
@@ -295,14 +290,18 @@ static void renderMainMenuBar(GLFWwindow *window)
     // 把光标移到右边
     ImGui::SameLine(ImGui::GetWindowWidth() - rightAreaWidth);
 
-    // 共享内存状态
-    if (g_backend && g_backend->isConnected())
+    // 后端状态
+    if (g_backendSetup && g_backendSetup->isConnected())
     {
-      ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Game Active");
+      ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "%s", g_backendSetup->getStatusText());
+    }
+    else if (g_backendSetup)
+    {
+      ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "%s", g_backendSetup->getStatusText());
     }
     else
     {
-      ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "No Game");
+      ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "No Backend");
     }
 
     ImGui::SameLine();
@@ -484,31 +483,34 @@ int main(int argc, char **argv)
   ImGui_ImplGlfw_InitForOpenGL(window, true);
   ImGui_ImplOpenGL3_Init("#version 330");
 
-  // (初始化后端和插件逻辑保持不变...)
-  g_backend = std::make_unique<SharedMemoryBackend>();
-  g_asyncIpcService = std::make_unique<AsyncIpcService>(g_backend.get());
+  // (初始化后端和插件...)
+  // 命令行快捷启动: --benchmark [dir] 或 --shm
+  bool skipWelcome = false;
+  for (int i = 1; i < argc; i++) {
+    if (std::string(argv[i]) == "--benchmark") {
+      std::string dir;
+      if (i + 1 < argc && argv[i + 1][0] != '-') dir = argv[++i];
+      g_backendSetup = std::make_unique<BenchmarkSetup>(dir);
+      skipWelcome = true;
+    } else if (std::string(argv[i]) == "--shm") {
+      g_backendSetup = std::make_unique<SharedMemorySetup>();
+      skipWelcome = true;
+    }
+  }
+
   static PluginManager pluginManager;
   g_pluginManager = &pluginManager;
 
-  auto instancePlugin = new InstanceListPlugin(g_backend.get());
-  g_pluginManager->registerPlugin(instancePlugin);
-  auto memoryPlugin = new MemoryStatsPlugin(g_backend.get());
-  memoryPlugin->setAsyncIpcService(g_asyncIpcService.get());
-  g_pluginManager->registerPlugin(memoryPlugin);
-  auto mapPlugin = new MapPlugin(g_backend.get());
-  mapPlugin->setAsyncIpcService(g_asyncIpcService.get());
-  g_pluginManager->registerPlugin(mapPlugin);
-  auto ipcDiagPlugin = new IpcDiagnosticsPlugin(g_backend.get());
-  g_pluginManager->registerPlugin(ipcDiagPlugin);
-  g_pluginManager->initializeAll(g_backend.get());
-  g_backend->connect();
+  // 命令行跳过欢迎屏幕
+  if (skipWelcome && g_backendSetup) {
+    g_backendSetup->install(pluginManager);
+  }
 
-  // 创建并设置 MarkProvider (在 connect 之后，DirtyTracker 才被初始化)
-  g_markProvider = std::make_unique<SharedMemoryMarkProvider>();
-  g_markProvider->setTracker(&g_backend->getDirtyTracker());
-  mapPlugin->setMarkProvider(g_markProvider.get());
-
-  g_asyncIpcService->start();
+  // ---- 欢迎屏幕状态 ----
+  bool showWelcome = !skipWelcome;
+  std::vector<std::unique_ptr<IWelcomePanel>> welcomePanels;
+  welcomePanels.push_back(std::make_unique<SharedMemoryWelcome>());
+  welcomePanels.push_back(std::make_unique<BenchmarkWelcome>());
 
   auto lastTime = std::chrono::high_resolution_clock::now();
 
@@ -524,13 +526,84 @@ int main(int argc, char **argv)
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
 
-    // 传入 window 指针用于处理拖拽和关闭
-    setupDockSpace(window);
+    if (showWelcome) {
+      // ---- 欢迎屏幕 ----
+      handleWindowResize(window);
 
-    g_pluginManager->renderAll(deltaTime);
+      // 全屏背景
+      const ImGuiViewport* vp = ImGui::GetMainViewport();
+      ImGui::SetNextWindowPos(vp->WorkPos);
+      ImGui::SetNextWindowSize(vp->WorkSize);
+      ImGui::Begin("##welcome_bg", nullptr,
+        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNav);
 
-    // 处理无边框窗口的边缘缩放（在 ImGui 帧结束后）
-    handleWindowResize(window);
+      // 标题栏区域 (拖拽移动窗口)
+      float titleBarH = 30.0f;
+      ImVec2 titlePos = ImGui::GetCursorScreenPos();
+      float titleW = ImGui::GetContentRegionAvail().x;
+      ImGui::InvisibleButton("##titlebar_drag", ImVec2(titleW - 50, titleBarH));
+      bool titleHovered = ImGui::IsItemHovered();
+      bool titleActive = ImGui::IsItemActive();
+      // 绘制标题文字
+      ImGui::GetWindowDrawList()->AddText(
+        ImVec2(titlePos.x + 10, titlePos.y + 8),
+        IM_COL32(128, 128, 128, 255), "CRUST DEBUG");
+      // 拖拽逻辑
+      if (titleActive && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        ImVec2 delta = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
+        if (delta.x != 0 || delta.y != 0) {
+          int x, y; glfwGetWindowPos(window, &x, &y);
+          glfwSetWindowPos(window, x + (int)delta.x, y + (int)delta.y);
+          ImGui::ResetMouseDragDelta(ImGuiMouseButton_Left);
+        }
+      }
+      // 关闭按钮
+      ImGui::SameLine(ImGui::GetWindowWidth() - 50);
+      ImGui::SetCursorScreenPos(ImVec2(titlePos.x + titleW - 50, titlePos.y));
+      if (ImGui::Button("X", ImVec2(40, titleBarH)))
+        glfwSetWindowShouldClose(window, GLFW_TRUE);
+      ImGui::Separator();
+
+      // 居中卡片
+      float cardW = 600, cardH = 420;
+      ImVec2 center(vp->WorkPos.x + vp->WorkSize.x * 0.5f,
+                     vp->WorkPos.y + vp->WorkSize.y * 0.5f);
+      ImGui::SetCursorScreenPos(ImVec2(center.x - cardW * 0.5f, center.y - cardH * 0.5f));
+
+      ImGui::BeginChild("##card", ImVec2(cardW, cardH), true,
+                         ImGuiWindowFlags_NoScrollbar);
+
+      // 标题
+      float textW = ImGui::CalcTextSize("CRUST - Select Backend").x;
+      ImGui::SetCursorPosX((cardW - textW) * 0.5f);
+      ImGui::Text("CRUST - Select Backend");
+      ImGui::Spacing();
+      ImGui::Separator();
+      ImGui::Spacing();
+
+      // 各面板渲染
+      for (auto& panel : welcomePanels) {
+          auto setup = panel->render();
+          if (setup) {
+              g_backendSetup = std::move(setup);
+              g_backendSetup->install(pluginManager);
+              showWelcome = false;
+              break;
+          }
+          ImGui::Spacing();
+          ImGui::Separator();
+          ImGui::Spacing();
+      }
+
+      ImGui::EndChild();
+      ImGui::End();
+    } else {
+      // ---- 正常主界面 ----
+      setupDockSpace(window);
+      g_pluginManager->renderAll(deltaTime);
+      handleWindowResize(window);
+    }
 
     ImGui::Render();
 
@@ -555,12 +628,12 @@ int main(int argc, char **argv)
     glfwSwapBuffers(window);
   }
 
-  // (清理代码保持不变...)
+  // (清理代码...)
   g_pluginManager->shutdownAll();
-  g_markProvider.reset(); // 先清理 MarkProvider
-  g_asyncIpcService->stop();
-  g_asyncIpcService.reset();
-  g_backend.reset();
+  if (g_backendSetup) {
+    g_backendSetup->shutdown();
+    g_backendSetup.reset();
+  }
   ImGui_ImplOpenGL3_Shutdown();
   ImGui_ImplGlfw_Shutdown();
   ImGui::DestroyContext();

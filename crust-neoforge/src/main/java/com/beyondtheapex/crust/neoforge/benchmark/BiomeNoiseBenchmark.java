@@ -994,10 +994,11 @@ public class BiomeNoiseBenchmark {
                     }
                 }
             }
+            
+            noiseChunk.swapSlices();
         }
         
         noiseChunk.stopInterpolation();
-        noiseChunk.swapSlices();
         
         return blockIds;
     }
@@ -1049,10 +1050,11 @@ public class BiomeNoiseBenchmark {
                     }
                 }
             }
+            
+            noiseChunk.swapSlices();
         }
         
         noiseChunk.stopInterpolation();
-        noiseChunk.swapSlices();
     }
     
     /**

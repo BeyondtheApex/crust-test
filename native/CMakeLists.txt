@@ -480,6 +480,9 @@ if(USE_VULKAN AND Vulkan_FOUND)
 
         # Unified World Generator
         src/gpu/WorldGenerator.cpp
+
+        # GPU Runner API (benchmark directory generation)
+        src/api/api_gpu_runner.cpp
     )
     list(APPEND CRUST_SOURCES ${GPU_SOURCES})
     message(STATUS "GPU compute sources added to build")

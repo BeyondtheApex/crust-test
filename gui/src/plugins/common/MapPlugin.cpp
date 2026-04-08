@@ -166,6 +166,12 @@ void MapPlugin::render(float deltaTime) {
     
     // 渲染所有图层
     renderLayers(deltaTime);
+
+    // 渲染选择覆盖层
+    renderSelectionOverlay();
+
+    // 右键菜单
+    renderContextMenu();
     
     // 渲染鼠标位置信息
     if (isHovered) {
@@ -202,11 +208,52 @@ void MapPlugin::handleInput() {
         viewport_.zoomTo(viewport_.zoom * factor, mousePos.x, mousePos.y);
     }
     
-    // 鼠标拖拽平移
-    if (ImGui::IsMouseDragging(ImGuiMouseButton_Left) ||
-        ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
+    // 左键拖拽: 选择区域
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        ImVec2 mousePos = ImGui::GetMousePos();
+        viewport_.screenToWorld(mousePos.x, mousePos.y,
+                                dragStartWorldX_, dragStartWorldZ_);
+        isDraggingSelection_ = true;
+    }
+    if (isDraggingSelection_ && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        ImVec2 mousePos = ImGui::GetMousePos();
+        double endX, endZ;
+        viewport_.screenToWorld(mousePos.x, mousePos.y, endX, endZ);
+        
+        // 转为区块坐标
+        int cx1 = static_cast<int>(std::floor(dragStartWorldX_ / 16.0));
+        int cz1 = static_cast<int>(std::floor(dragStartWorldZ_ / 16.0));
+        int cx2 = static_cast<int>(std::floor(endX / 16.0));
+        int cz2 = static_cast<int>(std::floor(endZ / 16.0));
+        
+        selection_.minCx = (std::min)(cx1, cx2);
+        selection_.minCz = (std::min)(cz1, cz2);
+        selection_.maxCx = (std::max)(cx1, cx2);
+        selection_.maxCz = (std::max)(cz1, cz2);
+        selection_.active = true;
+    }
+    if (isDraggingSelection_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+        isDraggingSelection_ = false;
+        if (selection_.active && selectionHandler_) {
+            selectionHandler_->onSelectionChanged(selection_);
+        }
+    }
+    
+    // 右键拖拽: 平移视口
+    if (ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
         ImVec2 delta = io.MouseDelta;
-        viewport_.pan(delta.x, delta.y);
+        if (delta.x != 0 || delta.y != 0) {
+            viewport_.pan(delta.x, delta.y);
+            rightDragged_ = true;
+        }
+    }
+
+    // 右键点击 (非拖拽): 打开上下文菜单
+    if (ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+        if (!rightDragged_) {
+            ImGui::OpenPopup("map_context_menu");
+        }
+        rightDragged_ = false;
     }
 }
 
@@ -365,6 +412,66 @@ void MapPlugin::renderLayers(float deltaTime) {
     }
     
     drawList->PopClipRect();
+}
+
+// ============================================================================
+// 选择覆盖层
+// ============================================================================
+
+void MapPlugin::renderSelectionOverlay() {
+    if (!selection_.active) return;
+    
+    ImDrawList* drawList = ImGui::GetWindowDrawList();
+    
+    ImVec2 p1 = viewport_.worldToScreen(selection_.minCx * 16, selection_.minCz * 16);
+    ImVec2 p2 = viewport_.worldToScreen((selection_.maxCx + 1) * 16,
+                                         (selection_.maxCz + 1) * 16);
+    
+    // 半透明蓝色填充
+    drawList->AddRectFilled(p1, p2, IM_COL32(66, 150, 250, 40));
+    // 蓝色边框
+    drawList->AddRect(p1, p2, IM_COL32(66, 150, 250, 200), 0.0f, 0, 2.0f);
+}
+
+// ============================================================================
+// 右键菜单
+// ============================================================================
+
+void MapPlugin::renderContextMenu() {
+    if (!ImGui::BeginPopup("map_context_menu")) return;
+    
+    if (selectionHandler_ && selection_.active) {
+        auto items = selectionHandler_->getContextMenuItems(selection_);
+        for (auto& item : items) {
+            switch (item.type) {
+            case ContextMenuItem::Info:
+                ImGui::TextDisabled("%s", item.label.c_str());
+                break;
+            case ContextMenuItem::Button:
+                if (ImGui::MenuItem(item.label.c_str())) {
+                    if (item.action) item.action();
+                }
+                break;
+            case ContextMenuItem::Separator:
+                ImGui::Separator();
+                break;
+            }
+        }
+    } else {
+        ImGui::TextDisabled("No selection");
+    }
+    
+    // 清除选择按钮
+    if (selection_.active) {
+        ImGui::Separator();
+        if (ImGui::MenuItem("Clear Selection")) {
+            selection_.active = false;
+            if (selectionHandler_)
+                selectionHandler_->onSelectionChanged(selection_);
+        }
+    }
+    
+    ImGui::EndPopup();
 }
 
 // ============================================================================

@@ -17,6 +17,7 @@
 #include <crust/gui/map/MapViewport.h>
 #include <crust/gui/map/IMapLayer.h>
 #include <crust/gui/map/ISectionMarkProvider.h>
+#include <crust/gui/map/MapSelection.h>
 #include "../shared_memory/AsyncIpcService.h"
 #include <vector>
 #include <memory>
@@ -110,6 +111,18 @@ public:
     /** 获取 SectionMarkLayer (用于配置) */
     SectionMarkLayer* getSectionMarkLayer() { return sectionMarkLayer_; }
 
+    // ========================================================================
+    // 选择和右键菜单
+    // ========================================================================
+
+    /** 设置选择事件处理器 */
+    void setSelectionHandler(IMapSelectionHandler* handler) {
+        selectionHandler_ = handler;
+    }
+
+    /** 获取当前选择 */
+    const ChunkSelection& getSelection() const { return selection_; }
+
 private:
     IVoxelSource* source_ = nullptr;
     bool visible_ = true;
@@ -134,6 +147,13 @@ private:
     // 帧计数
     uint64_t frameNumber_ = 0;
     
+    // 选择状态
+    IMapSelectionHandler* selectionHandler_ = nullptr;
+    ChunkSelection selection_;
+    bool isDraggingSelection_ = false;
+    bool rightDragged_ = false;
+    double dragStartWorldX_ = 0, dragStartWorldZ_ = 0;
+
     // 私有方法
     void handleInput();
     void submitViewportRequest();  // 提交视口请求 (如果视口变化)
@@ -141,6 +161,8 @@ private:
     void renderLayers(float deltaTime);
     void renderToolbar();
     void renderLayerConfig();
+    void renderSelectionOverlay();
+    void renderContextMenu();
     void sortLayers();
     
     // 检查视口是否变化
