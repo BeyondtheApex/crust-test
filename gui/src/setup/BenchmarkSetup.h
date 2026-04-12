@@ -165,6 +165,7 @@ private:
                             p.minCx = sel.minCx; p.minCz = sel.minCz;
                             p.maxCx = sel.maxCx; p.maxCz = sel.maxCz;
                             p.outputPath = (voxDir / (std::string(name) + ".vox")).string();
+                            p.enableDebugLayer = true;
                             VoxExporter::exportVox(p);
                         };
                         doVox(VoxSource::Vanilla, "vanilla");
@@ -191,6 +192,7 @@ private:
                     gp.layerVanilla = true;
                     gp.layerGpu = true;
                     gp.layerDiff = (both > 0);
+                    gp.enableDebugLayer = true;
 
                     char outName[256];
                     snprintf(outName, sizeof(outName), "%s_%s.gox", regionTag, ts);

@@ -448,7 +448,6 @@ namespace crust
        * @param columns Column 任务组数组
        * @param columnCount Column 数量
        * @param chunkColumns ChunkColumn 指针数组 (用于 cache2d slot 恢复,可为 nullptr)
-       *                     当 veData.cache2dSlot == -1 时,从对应 ChunkColumn 读取 cache2dGrid_ 并重新上传
        * @param outputBuffer 输出 Ring Buffer (Host Visible)
        * @param outputOffset 输出偏移
        * @return 成功返回 Success

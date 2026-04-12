@@ -277,6 +277,7 @@ public:
     int getStatus() const { return status_.load(std::memory_order_relaxed); }
     const char* getError() const { return errorMsg_.c_str(); }
     void setMode(int mode) { mode_ = mode; }
+    void setRecordTasks(bool enable) { recordTasks_ = enable; }
 
     void getProgress(CrustRunnerProgress *out) const {
         out->status = status_.load(std::memory_order_relaxed);
@@ -324,10 +325,88 @@ private:
     std::atomic<double> pass2Throughput_{0.0};
     std::atomic<uint64_t> nonAirBlocks_{0};
     std::atomic<double> nonAirPercent_{0.0};
+    uint32_t nextBatchId_{1};
+    bool recordTasks_ = false;
+
+    // 任务记录: chunk → taskId 映射 (仅 Pass 0 期间填充)
+    struct ChunkTaskEntry {
+        int32_t chunkX, chunkZ;
+        uint32_t taskId;
+    };
+    std::vector<ChunkTaskEntry> taskIndex_;
 
     void setError(const std::string &msg) {
         errorMsg_ = msg;
         status_.store(CRUST_RUNNER_ERROR, std::memory_order_release);
+    }
+
+    /**
+     * 导出单个批次的任务信息到 bin 文件
+     * 直接序列化实际送入 GPU 的 SectionRequest 坐标数据
+     * 格式:
+     *   [0x00] uint32_t magic = 0x4B534443 ("CDSK")
+     *   [0x04] uint32_t version = 1
+     *   [0x08] uint32_t taskId
+     *   [0x0C] uint32_t sectionCount  (实际提交给 GPU 的 section 数)
+     *   [0x10] int64_t  timestamp (epoch ms)
+     *   [0x18] 每个 section: { int32_t chunkX, int32_t chunkZ, int32_t sectionY, int32_t reserved }
+     */
+    void dumpTaskBatch(uint32_t taskId,
+                       const std::vector<WorldGenerator::SectionRequest>& reqs) {
+        std::string dumpDir = benchDir_ + "/task_dumps";
+        fs::create_directories(dumpDir);
+
+        char fname[64];
+        snprintf(fname, sizeof(fname), "task_%06u.bin", taskId);
+        std::string path = dumpDir + "/" + fname;
+
+        std::ofstream f(path, std::ios::binary);
+        if (!f) return;
+
+        // Header
+        uint32_t magic = 0x4B534443u; // "CDSK"
+        uint32_t version = 1;
+        auto now = std::chrono::system_clock::now();
+        int64_t timestamp = std::chrono::duration_cast<std::chrono::milliseconds>(
+            now.time_since_epoch()).count();
+        uint32_t sc = static_cast<uint32_t>(reqs.size());
+
+        f.write(reinterpret_cast<const char*>(&magic), 4);
+        f.write(reinterpret_cast<const char*>(&version), 4);
+        f.write(reinterpret_cast<const char*>(&taskId), 4);
+        f.write(reinterpret_cast<const char*>(&sc), 4);
+        f.write(reinterpret_cast<const char*>(&timestamp), 8);
+
+        // Section entries (直接从 SectionRequest 序列化坐标)
+        for (auto& sr : reqs) {
+            int32_t cx = sr.chunkX, cz = sr.chunkZ, sy = sr.sectionY;
+            int32_t reserved = 0;
+            f.write(reinterpret_cast<const char*>(&cx), 4);
+            f.write(reinterpret_cast<const char*>(&cz), 4);
+            f.write(reinterpret_cast<const char*>(&sy), 4);
+            f.write(reinterpret_cast<const char*>(&reserved), 4);
+        }
+    }
+
+    /**
+     * 写出 task_index.csv — chunk 数据文件与任务文件的对应关系
+     * 格式: chunkX,chunkZ,taskId,data_bin,task_bin
+     */
+    void writeTaskIndex() {
+        std::string path = benchDir_ + "/task_dumps/task_index.csv";
+        std::ofstream f(path);
+        if (!f) return;
+
+        f << "chunkX,chunkZ,taskId,data_bin,task_bin\n";
+        for (auto& e : taskIndex_) {
+            char dataBin[128], taskBin[64];
+            snprintf(dataBin, sizeof(dataBin), "chunk_%d_%d.bin", e.chunkX, e.chunkZ);
+            snprintf(taskBin, sizeof(taskBin), "task_%06u.bin", e.taskId);
+            f << e.chunkX << "," << e.chunkZ << ","
+              << e.taskId << ","
+              << dataBin << ","
+              << taskBin << "\n";
+        }
     }
 
     void runGeneration() {
@@ -565,6 +644,26 @@ private:
                 size_t completed = gen.executeSectionsPipelined(batchReqs);
                 totalCompleted += completed;
 
+                // 标记 lastGpuTaskId: 数据已写入 section 内存
+                if (completed > 0) {
+                    uint32_t batchId = nextBatchId_++;
+                    for (size_t ci = 0; ci < bCount; ++ci) {
+                        if (batchColumns[ci])
+                            batchColumns[ci]->setLastGpuTaskId(batchId);
+                    }
+
+                    // 任务记录 (仅 pass 0: 生成+导出)
+                    if (recordTasks_ && pass == 0) {
+                        dumpTaskBatch(batchId, batchReqs);
+                        for (size_t ci = 0; ci < bCount; ++ci) {
+                            taskIndex_.push_back({
+                                allChunks[bStart + ci].x,
+                                allChunks[bStart + ci].z,
+                                batchId});
+                        }
+                    }
+                }
+
                 // Count non-air blocks（从 ChunkColumn 的 SectionData 读取）
                 for (size_t ci = 0; ci < bCount; ++ci) {
                     for (int32_t sy = 0; sy < sectionsPerCol; ++sy) {
@@ -694,6 +793,11 @@ private:
             }
         }
 
+        // 写出任务索引文件 (记录每个 chunk 的数据 bin 与任务 bin 的对应关系)
+        if (recordTasks_ && !taskIndex_.empty()) {
+            writeTaskIndex();
+        }
+
         // 清理（World 析构自动回收池内存）
         gen.shutdown();
         success = true;
@@ -734,6 +838,11 @@ CRUST_API void crust_runner_set_mode(void* runner, int mode) {
     static_cast<GpuWorldRunner*>(runner)->setMode(mode);
 }
 
+CRUST_API void crust_runner_set_record_tasks(void* runner, int enable) {
+    if (!runner) return;
+    static_cast<GpuWorldRunner*>(runner)->setRecordTasks(enable != 0);
+}
+
 CRUST_API int crust_runner_get_status(void* runner) {
     if (!runner) return CRUST_RUNNER_ERROR;
     return static_cast<GpuWorldRunner*>(runner)->getStatus();
@@ -758,6 +867,7 @@ CRUST_API void crust_runner_destroy(void*) {}
 CRUST_API int crust_runner_is_valid(void*) { return 0; }
 CRUST_API int crust_runner_start(void*) { return 0; }
 CRUST_API void crust_runner_set_mode(void*, int) {}
+CRUST_API void crust_runner_set_record_tasks(void*, int) {}
 CRUST_API int crust_runner_get_status(void*) { return CRUST_RUNNER_ERROR; }
 CRUST_API void crust_runner_get_progress(void*, CrustRunnerProgress*) {}
 CRUST_API const char* crust_runner_get_error(void*) { return "GPU not available"; }

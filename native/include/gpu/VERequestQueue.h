@@ -5,9 +5,7 @@
  * 1. Java 通过 FFM 直接写入请求队列 (无函数调用开销)
  * 2. Native 后台线程轮询队列，批量收集请求
  * 3. GPU 执行 VE 计算
- * 4. 结果直接写入 ChunkColumn.veResult_ (16 bytes LightweightVEResult)
- * 5. 设置 veResult_.flags |= VE_FLAG_VALID
- * 6. Java 读取 veResult_.flags & VE_FLAG_VALID 判断完成 (无 FFM 调用)
+ * 4. VE 结果用于 GPU 管线内部，不再回写 ChunkColumn
  *
  * 内存布局：见 crust_memory_layout.h 中的 VE Queue 常量
  */

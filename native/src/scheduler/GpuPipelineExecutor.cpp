@@ -264,6 +264,18 @@ namespace crust
 
       totalSections_.fetch_add(sectionsCompleted, std::memory_order_relaxed);
 
+      // 标记 lastGpuTaskId: 只要有数据写入就更新
+      uint32_t batchId = nextBatchId_++;
+      if (sectionsCompleted > 0)
+      {
+        for (auto *req : validRequests)
+        {
+          ChunkColumn *column = reinterpret_cast<ChunkColumn *>(req->columnAddr);
+          if (column)
+            column->setLastGpuTaskId(batchId);
+        }
+      }
+
       // 標記完成 + 推送完成事件到 CompletionRing
       for (auto *req : validRequests)
       {

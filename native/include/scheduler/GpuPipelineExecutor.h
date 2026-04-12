@@ -111,6 +111,9 @@ namespace crust
 
       // === Round-robin ===
       size_t roundRobin_ = 0;
+
+      // === Batch ID (用作 lastGpuTaskId) ===
+      uint32_t nextBatchId_{1};
     };
 
   } // namespace scheduler

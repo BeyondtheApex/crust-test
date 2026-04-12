@@ -125,32 +125,18 @@ CORE_CONSTANTS = """
 #define CRUST_COLUMN_OFFSET_NEEDS_GEN_MASK    3456   /* uint64_t[4], 32 bytes */
 #define CRUST_COLUMN_OFFSET_COMPLETED_MASK    3488   /* uint64_t[4], 32 bytes */
 
-/* VE 轻量化结果 (8 bytes, alignas(8)) */
-#define CRUST_COLUMN_OFFSET_VE_RESULT         3520   /* LightweightVEResult, 8 bytes */
-#define CRUST_COLUMN_VE_RESULT_SIZE              8   /* sizeof(LightweightVEResult) */
-
-/* VE 计算完成标志偏移 (在 veResult_ 内) - 注意: 结构已简化 */
-#define CRUST_COLUMN_OFFSET_VE_COMPUTED       3520   /* veResult_ flags byte (包含 computed bit) */
-#define CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED  3520   /* 别名, 已弃用 */
-
-/* Cache2DGrid (704 bytes, alignas(16), 11 种噪声 × 16 采样点 (4×4)) */
-#define CRUST_COLUMN_OFFSET_CACHE2D_GRID      3536   /* Cache2DGrid, 704 bytes */
-#define CRUST_COLUMN_CACHE2D_GRID_SIZE         704   /* sizeof(Cache2DGrid), 11×16×4 */
-
-/* GPU 缓存槽位索引 */
-#define CRUST_COLUMN_OFFSET_GPU_CACHE_SLOT    4240   /* int32_t */
-
 /* Section 状态缓存区域 (调度器专用) */
 /* Java 调度器可通过 FFM 直接读取此连续数组，避免指针追逐 */
-#define CRUST_COLUMN_OFFSET_SECTION_STATUS    4288   /* uint8_t[256], 256 bytes */
+#define CRUST_COLUMN_OFFSET_SECTION_STATUS    3520   /* uint8_t[256], 256 bytes */
 #define CRUST_COLUMN_SECTION_STATUS_COUNT      256   /* 每个 Section 一个字节 */
 
-/* GPU 延遲釋放機制 */
-#define CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT 4544  /* atomic<uint32_t> (4 bytes) */
-#define CRUST_COLUMN_OFFSET_POOL_HANDLE       4548   /* uint32_t (4 bytes) */
+/* GPU 管理字段 (位于 flags_ 后的对齐间隙) */
+#define CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT 1112  /* atomic<uint32_t> (4 bytes) */
+#define CRUST_COLUMN_OFFSET_POOL_HANDLE       1116   /* uint32_t (4 bytes) */
+#define CRUST_COLUMN_OFFSET_LAST_GPU_TASK_ID  1124   /* uint32_t (4 bytes, debug) */
 
 /* ChunkColumn 总大小 */
-#define CRUST_COLUMN_SIZE                     4608
+#define CRUST_COLUMN_SIZE                     3776
 
 /* Bitmask 操作辅助常量 */
 #define CRUST_BITMASK_LONGS                      4

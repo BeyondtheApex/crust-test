@@ -1085,16 +1085,6 @@ extern "C"
   // ============================================================================
 
   /**
-   * 检查 ChunkColumn 是否已完成 Phase A 预计算
-   *
-   * @param worldId 世界 ID
-   * @param cx Chunk X 坐标
-   * @param cz Chunk Z 坐标
-   * @return 1 = 已计算，0 = 未计算
-   */
-  CRUST_API int crust_isPhaseAComputed(int worldId, int cx, int cz);
-
-  /**
    * 设置指定列的表面 Section Y
    *
    * @param worldId 世界 ID
@@ -1149,15 +1139,6 @@ extern "C"
    * @return 1 = 全部完成，0 = 有未完成的
    */
   CRUST_API int crust_isColumnFullyGenerated(int worldId, int cx, int cz);
-
-  /**
-   * 标记 Phase A 元数据计算完成
-   *
-   * @param worldId 世界 ID
-   * @param cx Chunk X 坐标
-   * @param cz Chunk Z 坐标
-   */
-  CRUST_API void crust_setPhaseAComputed(int worldId, int cx, int cz);
 
   /**
    * 重置 ChunkColumn 的所有生成状态

@@ -175,7 +175,7 @@ public class CrustMemory {
     public static final int HEIGHTMAP_POSITIONS = 256;
     
     // ========================================================================
-    // ChunkColumn 布局常量 (4608 bytes, 64-byte aligned)
+    // ChunkColumn 布局常量 (3776 bytes, 64-byte aligned)
     // 
     // 所有偏移量常量由 jextract 从 C++ 头文件生成，使用 CrustNative.CRUST_COLUMN_OFFSET_*
     // ========================================================================
@@ -192,17 +192,16 @@ public class CrustMemory {
     // sectionHandles_[256]   : 偏移 104,  1024 bytes (uint32_t 内联句柄数组，支持跨进程共享)
     // chunkX_, chunkZ_       : 偏移 1128, 8 bytes
     // sectionCount_          : 偏移 1136, 2 bytes
+    // --- GPU 管理字段 (偏移 1112, flags_ 后的对齐间隙) ---
+    // gpuInflightCount_      : 偏移 1112, 4 bytes (atomic<uint32_t>)
+    // poolHandle_            : 偏移 1116, 4 bytes (uint32_t)
+    // deferredRelease_       : 偏移 1120, 1 byte  (atomic<bool>)
+    // lastGpuTaskId_         : 偏移 1124, 4 bytes (uint32_t, debug)
     // heightmapData_         : 偏移 1152, 2048 bytes (alignas(64))
     // surfaceSectionY_       : 偏移 3200, 256 bytes
     // needsGenerationMask_   : 偏移 3456, 32 bytes
     // completedMask_         : 偏移 3488, 32 bytes
-    // phaseAComputed_        : 偏移 3520, 1 byte
-    // veComputed_            : 偏移 3521, 1 byte
-    // sectionStatus_[256]    : 偏移 3584, 256 bytes (alignas(64))
-    // --- GPU 延遲釋放字段 (偏移 4544, 64 bytes aligned padding) ---
-    // gpuInflightCount_      : 偏移 4544, 4 bytes (atomic<uint32_t>)
-    // poolHandle_            : 偏移 4548, 4 bytes (uint32_t)
-    // deferredRelease_       : 偏移 4552, 1 byte  (atomic<bool>)
+    // sectionStatus_[256]    : 偏移 3520, 256 bytes
 
     /** GPU 延遲釋放: gpuInflightCount 偏移量 */
     public static final long COLUMN_OFFSET_GPU_INFLIGHT_COUNT =
@@ -860,14 +859,6 @@ public class CrustMemory {
     public static long getColumnCompletedMask(MemorySegment column, int maskIndex) {
         return column.get(ValueLayout.JAVA_LONG,
             CrustNative.CRUST_COLUMN_OFFSET_COMPLETED_MASK() + maskIndex * 8L);
-    }
-    
-    /**
-     * 检查 Phase A 是否已计算
-     */
-    public static boolean isColumnPhaseAComputed(MemorySegment column) {
-        return column.get(ValueLayout.JAVA_BYTE,
-            CrustNative.CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED()) != 0;
     }
     
     /**

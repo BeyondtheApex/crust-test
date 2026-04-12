@@ -40,7 +40,7 @@ namespace crust
   // ============================================================================
 
   ChunkColumn::ChunkColumn(World *world, int chunkX, int chunkZ)
-      : world_(world), chunkX_(chunkX), chunkZ_(chunkZ), sectionCount_(0), cachedTopY_(MIN_SECTION_Y - 1), cachedBottomY_(MAX_SECTION_Y + 1), flags_(FLAG_TOP_DIRTY | FLAG_BOTTOM_DIRTY), veResult_{}
+      : world_(world), chunkX_(chunkX), chunkZ_(chunkZ), sectionCount_(0), cachedTopY_(MIN_SECTION_Y - 1), cachedBottomY_(MAX_SECTION_Y + 1), flags_(FLAG_TOP_DIRTY | FLAG_BOTTOM_DIRTY)
   {
     // 初始化 Bitmask 为全 0 (必须清零，用于 hasSection/isSectionNonEmpty 判断)
     std::memset(existsMask_, 0, sizeof(existsMask_));
@@ -880,19 +880,8 @@ namespace crust
     return true;
   }
 
-  void ChunkColumn::setPhaseAComputed(int8_t minSurfaceY, int8_t maxSurfaceY)
-  {
-    // Phase A 计算完成状态通过 veResult_.isValid() 判断
-    // 设置 veResult_ 为有效状态 (如果尚未由 VE GPU 计算设置)
-    veResult_.setValid(true);
-    // minSurfaceY 和 maxSurfaceY 可以用于优化，暂时不存储
-    // 如需要可以添加成员变量
-  }
-
   void ChunkColumn::resetGenerationState()
   {
-    // 重置 VE 结果
-    veResult_ = gpu::LightweightVEResult{};
     std::memset(surfaceSectionY_, 0, sizeof(surfaceSectionY_));
     std::memset(needsGenerationMask_, 0, sizeof(needsGenerationMask_));
     std::memset(completedMask_, 0, sizeof(completedMask_));

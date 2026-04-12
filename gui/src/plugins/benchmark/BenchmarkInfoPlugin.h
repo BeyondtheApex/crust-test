@@ -88,6 +88,7 @@ private:
     bool visible_ = true;
     char pathBuf_[512] = {};
     GpuGenerationRunner gpuRunner_;
+    bool recordTasks_ = true;  // 默认启用任务记录
     std::function<void()> refreshCallback_; // 生成完成后刷新地图
 
     void renderFolderPicker() {
@@ -221,6 +222,7 @@ private:
                 }
             }
             ImGui::Spacing();
+            ImGui::Checkbox("Record Tasks##regen", &recordTasks_);
             if (ImGui::Button("Regenerate Data", ImVec2(-1, 0))) {
                 gpuRunner_.destroy();
                 gpuGenRefreshed_ = false;
@@ -285,6 +287,7 @@ private:
                 if (refreshCallback_) refreshCallback_();
             }
             ImGui::Spacing();
+            ImGui::Checkbox("Record Tasks##complete", &recordTasks_);
             if (ImGui::Button("Regenerate Data", ImVec2(-1, 0))) {
                 gpuRunner_.destroy();
                 startGpuGeneration(GpuRunMode::Pass1Only);
@@ -306,6 +309,8 @@ private:
         } else {
             backend_->gpuOverlay().active = false;
             // Idle — 显示生成按钮
+            ImGui::Checkbox("Record Tasks", &recordTasks_);
+            ImGui::SetItemTooltip("Export task bin files to task_dumps/ for debugging");
             if (ImGui::Button("Generate GPU Data", ImVec2(-1, 30))) {
                 startGpuGeneration(GpuRunMode::BothPasses);
             }
@@ -347,6 +352,7 @@ private:
             return;
         }
         gpuRunner_.setMode(mode);
+        gpuRunner_.setRecordTasks(recordTasks_);
         if (!gpuRunner_.start()) {
             gpuStartError_ = gpuRunner_.getError();
             return;

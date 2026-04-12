@@ -157,16 +157,6 @@ CRUST_API void crust_markChunkUnsaved(int worldId, int cx, int cz) {
 // Phase A 元数据管理
 // ============================================================================
 
-CRUST_API int crust_isPhaseAComputed(int worldId, int cx, int cz) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return 0;
-    
-    ChunkColumn* column = world->getColumn(cx, cz);
-    if (!column) return 0;
-    
-    return column->isPhaseAComputed() ? 1 : 0;
-}
-
 CRUST_API void crust_setSurfaceSectionY(int worldId, int cx, int cz, 
                                          int localX, int localZ, int8_t sectionY) {
     World* world = WorldManager::getInstance().getWorld(worldId);
@@ -197,16 +187,6 @@ CRUST_API int8_t* crust_getSurfaceSectionYArray(int worldId, int cx, int cz) {
     if (!column) return nullptr;
     
     return column->getSurfaceSectionYArray();
-}
-
-CRUST_API void crust_setPhaseAComputed(int worldId, int cx, int cz) {
-    World* world = WorldManager::getInstance().getWorld(worldId);
-    if (!world) return;
-    
-    ChunkColumn* column = world->getColumn(cx, cz);
-    if (!column) return;
-    
-    column->setPhaseAComputed(0, 0);
 }
 
 CRUST_API void crust_resetGenerationState(int worldId, int cx, int cz) {

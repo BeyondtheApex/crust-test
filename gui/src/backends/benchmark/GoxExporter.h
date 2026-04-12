@@ -38,6 +38,7 @@ public:
         bool layerVanilla = true;
         bool layerGpu = true;
         bool layerDiff = true;
+        bool enableDebugLayer = false;   // 在 Y=-66 添加 Data Matrix 调试层
     };
 
     struct ExportResult {

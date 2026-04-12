@@ -3,6 +3,7 @@
  */
 
 #include "GoxExporter.h"
+#include "DataMatrixDebugLayer.h"
 #include "../../../third_party/stb_image_write.h"
 #include <fstream>
 #include <cstring>
@@ -269,6 +270,60 @@ GoxExporter::ExportResult GoxExporter::exportGox(const ExportParams& params) {
         }
     }
 
+    // Data Matrix 调试层
+    Layer dmLayer{"DataMatrix", {}};
+    if (params.enableDebugLayer) {
+        // Y=-66 相对于 secMin 的 tile Z 偏移
+        // 每个 tile 覆盖 16 blocks, secMin 对应 yMin 的 section
+        // DM_DEBUG_LAYER_Y=-66, GOX_MC_MIN_Y=-64
+        // 实际 section index: (DM_DEBUG_LAYER_Y - GOX_MC_MIN_Y) / 16 向下取整
+        // = (-66 - (-64)) / 16 = -2/16 = -1 (向下取整)
+        int dmTz = -1 - secMin;  // section -1 相对于 secMin 的偏移
+
+        for (int cz = params.minCz; cz <= params.maxCz; ++cz) {
+            for (int cx = params.minCx; cx <= params.maxCx; ++cx) {
+                int tx = cx - params.minCx;
+                int ty = cz - params.minCz;
+
+                // 生成 Data Matrix 图案
+                bool dmGrid[16][16];
+                bool ok = generateChunkDataMatrix(cx, cz, dmGrid);
+
+                // 创建一个 16³ tile, 只在 localY=14 处放置 (Y=-66 在 section[-80..-64] 中是 localY=14)
+                // section -1 覆盖 Y=-80..-64
+                // Y=-66 → localY = -66 - (-80) = 14
+                int localY = DM_DEBUG_LAYER_Y - (-80);  // = 14
+
+                BlockData block;
+                memset(block.rgba, 0, sizeof(block.rgba));
+
+                for (int lz = 0; lz < 16; ++lz) {
+                    for (int lx = 0; lx < 16; ++lx) {
+                        // goxel block index: (localY << 8) | (lz << 4) | lx
+                        int pi = ((localY << 8) | (lz << 4) | lx) * 4;
+
+                        if (ok && dmGrid[lz][lx]) {
+                            // 黑色模块
+                            block.rgba[pi + 0] = 20;
+                            block.rgba[pi + 1] = 20;
+                            block.rgba[pi + 2] = 20;
+                            block.rgba[pi + 3] = 255;
+                        } else {
+                            // 白色背景
+                            block.rgba[pi + 0] = 255;
+                            block.rgba[pi + 1] = 255;
+                            block.rgba[pi + 2] = 255;
+                            block.rgba[pi + 3] = 255;
+                        }
+                    }
+                }
+
+                int idx = registerBlock(block);
+                dmLayer.tiles.push_back({idx, tx, ty, dmTz});
+            }
+        }
+    }
+
     result.blockCount = static_cast<int>(bl16PngData.size());
 
     // ========================================================================
@@ -319,6 +374,7 @@ GoxExporter::ExportResult GoxExporter::exportGox(const ExportParams& params) {
     writeLayer(vanLayer);
     writeLayer(gpuLayer);
     writeLayer(diffLayer);
+    writeLayer(dmLayer);
 
     // 写入文件
     std::ofstream f(params.outputPath, std::ios::binary);

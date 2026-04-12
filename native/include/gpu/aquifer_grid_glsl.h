@@ -424,7 +424,11 @@ uvec2 aquifer_signExtend64(int x) {
 }
 
 uvec2 aquifer_mthGetSeed(int x, int y, int z) {
-    uvec2 term_x = aquifer_mul64_const(aquifer_signExtend64(x), 3129871u);
+    // term_x: (long)(x * 3129871) - int 乘法後符號擴展
+    // Java 中 x * 3129871 沒有 L 後綴，是 32 位 int 乘法，溢出後符號擴展到 long
+    int temp_x = x * 3129871;  // 32 位 int 乘法
+    uvec2 term_x = aquifer_signExtend64(temp_x);
+    // term_z: (long)z * 116129781L - long 乘法 (有 L 後綴)
     uvec2 term_z = aquifer_mul64_const(aquifer_signExtend64(z), 116129781u);
     uvec2 term_y = aquifer_signExtend64(y);
     uvec2 i = aquifer_xor64(aquifer_xor64(term_x, term_z), term_y);
@@ -1059,19 +1063,17 @@ void main() {
     ivec3 center = getAquiferCenter(gridX, gridY, gridZ);
     
     // ========================================================================
-    // skipSamplingAboveY 優化 (懶計算)
-    // 當 center.y 高於閾值時，跳過完整計算，直接使用全局狀態
+    // 計算 skipSamplingAboveY 並寫入 Region Pool (供 Phase 3 per-block 使用)
+    // 注意: 不在此處使用 skipY 跳過 computeFluid()。
+    // 原版 Java Aquifer.java 中，skipSamplingAboveY 僅在 computeSubstance()
+    // (per-block 級別) 使用，而 getAquiferStatus() → computeFluid()
+    // (per-grid-point 級別) 始終執行完整計算 (見 Aquifer.java L412-414)。
+    // 之前的 GPU 實現錯誤地在 grid-point 級別跳過了 computeFluid()，
+    // 導致相鄰 chunk 的重疊 grid point 因使用不同的 skipY 閾值
+    // 而產生不同的 FluidStatus，造成區塊邊界水量不一致。
     // ========================================================================
-    int skipY = getOrComputeSkipSamplingAboveY(currentChunkX, currentChunkZ, regionParams);
-    
-    FluidStatus status;
-    if (center.y > skipY) {
-        // 高於地表，使用全局流體狀態
-        status = getGlobalFluidStatus(center.x, center.y, center.z);
-    } else {
-        // 正常計算 - 傳遞已獲取的 regionParams，避免重複讀取
-        status = computeFluid(center.x, center.y, center.z, regionParams);
-    }
+    getOrComputeSkipSamplingAboveY(currentChunkX, currentChunkZ, regionParams);
+    FluidStatus status = computeFluid(center.x, center.y, center.z, regionParams);
     
     // 寫入輸出
     uint outputIdx = task.gridOutputOffset + localIdx;

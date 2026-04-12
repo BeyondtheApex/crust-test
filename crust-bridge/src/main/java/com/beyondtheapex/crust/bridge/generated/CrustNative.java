@@ -839,73 +839,10 @@ public class CrustNative {
     public static int CRUST_COLUMN_OFFSET_COMPLETED_MASK() {
         return CRUST_COLUMN_OFFSET_COMPLETED_MASK;
     }
-    private static final int CRUST_COLUMN_OFFSET_VE_RESULT = (int)3520L;
+    private static final int CRUST_COLUMN_OFFSET_SECTION_STATUS = (int)3520L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_VE_RESULT 3520
-     * }
-     */
-    public static int CRUST_COLUMN_OFFSET_VE_RESULT() {
-        return CRUST_COLUMN_OFFSET_VE_RESULT;
-    }
-    private static final int CRUST_COLUMN_VE_RESULT_SIZE = (int)8L;
-    /**
-     * {@snippet lang=c :
-     * #define CRUST_COLUMN_VE_RESULT_SIZE 8
-     * }
-     */
-    public static int CRUST_COLUMN_VE_RESULT_SIZE() {
-        return CRUST_COLUMN_VE_RESULT_SIZE;
-    }
-    private static final int CRUST_COLUMN_OFFSET_VE_COMPUTED = (int)3520L;
-    /**
-     * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_VE_COMPUTED 3520
-     * }
-     */
-    public static int CRUST_COLUMN_OFFSET_VE_COMPUTED() {
-        return CRUST_COLUMN_OFFSET_VE_COMPUTED;
-    }
-    private static final int CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED = (int)3520L;
-    /**
-     * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED 3520
-     * }
-     */
-    public static int CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED() {
-        return CRUST_COLUMN_OFFSET_PHASE_A_COMPUTED;
-    }
-    private static final int CRUST_COLUMN_OFFSET_CACHE2D_GRID = (int)3536L;
-    /**
-     * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_CACHE2D_GRID 3536
-     * }
-     */
-    public static int CRUST_COLUMN_OFFSET_CACHE2D_GRID() {
-        return CRUST_COLUMN_OFFSET_CACHE2D_GRID;
-    }
-    private static final int CRUST_COLUMN_CACHE2D_GRID_SIZE = (int)704L;
-    /**
-     * {@snippet lang=c :
-     * #define CRUST_COLUMN_CACHE2D_GRID_SIZE 704
-     * }
-     */
-    public static int CRUST_COLUMN_CACHE2D_GRID_SIZE() {
-        return CRUST_COLUMN_CACHE2D_GRID_SIZE;
-    }
-    private static final int CRUST_COLUMN_OFFSET_GPU_CACHE_SLOT = (int)4240L;
-    /**
-     * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_GPU_CACHE_SLOT 4240
-     * }
-     */
-    public static int CRUST_COLUMN_OFFSET_GPU_CACHE_SLOT() {
-        return CRUST_COLUMN_OFFSET_GPU_CACHE_SLOT;
-    }
-    private static final int CRUST_COLUMN_OFFSET_SECTION_STATUS = (int)4288L;
-    /**
-     * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_SECTION_STATUS 4288
+     * #define CRUST_COLUMN_OFFSET_SECTION_STATUS 3520
      * }
      */
     public static int CRUST_COLUMN_OFFSET_SECTION_STATUS() {
@@ -920,28 +857,37 @@ public class CrustNative {
     public static int CRUST_COLUMN_SECTION_STATUS_COUNT() {
         return CRUST_COLUMN_SECTION_STATUS_COUNT;
     }
-    private static final int CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT = (int)4544L;
+    private static final int CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT = (int)1112L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT 4544
+     * #define CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT 1112
      * }
      */
     public static int CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT() {
         return CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT;
     }
-    private static final int CRUST_COLUMN_OFFSET_POOL_HANDLE = (int)4548L;
+    private static final int CRUST_COLUMN_OFFSET_POOL_HANDLE = (int)1116L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_OFFSET_POOL_HANDLE 4548
+     * #define CRUST_COLUMN_OFFSET_POOL_HANDLE 1116
      * }
      */
     public static int CRUST_COLUMN_OFFSET_POOL_HANDLE() {
         return CRUST_COLUMN_OFFSET_POOL_HANDLE;
     }
-    private static final int CRUST_COLUMN_SIZE = (int)4608L;
+    private static final int CRUST_COLUMN_OFFSET_LAST_GPU_TASK_ID = (int)1124L;
     /**
      * {@snippet lang=c :
-     * #define CRUST_COLUMN_SIZE 4608
+     * #define CRUST_COLUMN_OFFSET_LAST_GPU_TASK_ID 1124
+     * }
+     */
+    public static int CRUST_COLUMN_OFFSET_LAST_GPU_TASK_ID() {
+        return CRUST_COLUMN_OFFSET_LAST_GPU_TASK_ID;
+    }
+    private static final int CRUST_COLUMN_SIZE = (int)3776L;
+    /**
+     * {@snippet lang=c :
+     * #define CRUST_COLUMN_SIZE 3776
      * }
      */
     public static int CRUST_COLUMN_SIZE() {
@@ -8742,68 +8688,6 @@ public class CrustNative {
         }
     }
 
-    private static class crust_isPhaseAComputed {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_isPhaseAComputed");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * int crust_isPhaseAComputed(int worldId, int cx, int cz)
-     * }
-     */
-    public static FunctionDescriptor crust_isPhaseAComputed$descriptor() {
-        return crust_isPhaseAComputed.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * int crust_isPhaseAComputed(int worldId, int cx, int cz)
-     * }
-     */
-    public static MethodHandle crust_isPhaseAComputed$handle() {
-        return crust_isPhaseAComputed.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * int crust_isPhaseAComputed(int worldId, int cx, int cz)
-     * }
-     */
-    public static MemorySegment crust_isPhaseAComputed$address() {
-        return crust_isPhaseAComputed.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * int crust_isPhaseAComputed(int worldId, int cx, int cz)
-     * }
-     */
-    public static int crust_isPhaseAComputed(int worldId, int cx, int cz) {
-        var mh$ = crust_isPhaseAComputed.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_isPhaseAComputed", worldId, cx, cz);
-            }
-            return (int)mh$.invokeExact(worldId, cx, cz);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
     private static class crust_setSurfaceSectionY {
         public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
             CrustNative.C_INT,
@@ -9049,67 +8933,6 @@ public class CrustNative {
                 traceDowncall("crust_isColumnFullyGenerated", worldId, cx, cz);
             }
             return (int)mh$.invokeExact(worldId, cx, cz);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class crust_setPhaseAComputed {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
-            CrustNative.C_INT,
-            CrustNative.C_INT,
-            CrustNative.C_INT
-        );
-
-        public static final MemorySegment ADDR = FFMCompat.findOrThrow(SYMBOL_LOOKUP, "crust_setPhaseAComputed");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * void crust_setPhaseAComputed(int worldId, int cx, int cz)
-     * }
-     */
-    public static FunctionDescriptor crust_setPhaseAComputed$descriptor() {
-        return crust_setPhaseAComputed.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * void crust_setPhaseAComputed(int worldId, int cx, int cz)
-     * }
-     */
-    public static MethodHandle crust_setPhaseAComputed$handle() {
-        return crust_setPhaseAComputed.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * void crust_setPhaseAComputed(int worldId, int cx, int cz)
-     * }
-     */
-    public static MemorySegment crust_setPhaseAComputed$address() {
-        return crust_setPhaseAComputed.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * void crust_setPhaseAComputed(int worldId, int cx, int cz)
-     * }
-     */
-    public static void crust_setPhaseAComputed(int worldId, int cx, int cz) {
-        var mh$ = crust_setPhaseAComputed.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("crust_setPhaseAComputed", worldId, cx, cz);
-            }
-            mh$.invokeExact(worldId, cx, cz);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {

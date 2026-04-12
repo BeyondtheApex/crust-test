@@ -142,6 +142,7 @@ public:
         fn_get_progress_ = (Fn_get_progress)GetProcAddress(hDll_, "crust_runner_get_progress");
         fn_get_error_  = (Fn_get_error)GetProcAddress(hDll_, "crust_runner_get_error");
         fn_set_mode_   = (Fn_set_mode)GetProcAddress(hDll_, "crust_runner_set_mode");
+        fn_set_record_tasks_ = (Fn_set_record_tasks)GetProcAddress(hDll_, "crust_runner_set_record_tasks");
 
         if (!fn_create_ || !fn_destroy_ || !fn_start_ || !fn_get_status_) {
             lastError_ = "Failed to resolve crust_runner_* symbols";
@@ -184,6 +185,13 @@ public:
     void setMode(GpuRunMode mode) {
         if (runner_ && fn_set_mode_) {
             fn_set_mode_(runner_, static_cast<int>(mode));
+        }
+    }
+
+    /** 启用/禁用任务记录 (在 start 之前调用) */
+    void setRecordTasks(bool enable) {
+        if (runner_ && fn_set_record_tasks_) {
+            fn_set_record_tasks_(runner_, enable ? 1 : 0);
         }
     }
 
@@ -266,6 +274,7 @@ private:
     using Fn_get_progress = void(*)(void*, void*);
     using Fn_get_error  = const char*(*)(void*);
     using Fn_set_mode   = void(*)(void*, int);
+    using Fn_set_record_tasks = void(*)(void*, int);
 
     Fn_create fn_create_ = nullptr;
     Fn_destroy fn_destroy_ = nullptr;
@@ -275,6 +284,7 @@ private:
     Fn_get_progress fn_get_progress_ = nullptr;
     Fn_get_error fn_get_error_ = nullptr;
     Fn_set_mode fn_set_mode_ = nullptr;
+    Fn_set_record_tasks fn_set_record_tasks_ = nullptr;
 };
 
 } // namespace gui

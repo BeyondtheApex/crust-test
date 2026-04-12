@@ -16,6 +16,7 @@
 #include <cstring>
 #include <algorithm>
 #include <cmath>
+#include "DataMatrixDebugLayer.h"
 
 namespace crust {
 namespace gui {
@@ -42,6 +43,7 @@ public:
         int32_t maxCx = 0, maxCz = 0;
         int yMin = MC_MIN_Y;
         int yMax = MC_MIN_Y + VOX_MAX_DIM;
+        bool enableDebugLayer = false;   // 在 Y=-66 添加 Data Matrix 调试层
         std::string outputPath;
     };
 
@@ -64,6 +66,10 @@ public:
         int xBlocks = (params.maxCx - params.minCx + 1) * 16;
         int zBlocks = (params.maxCz - params.minCz + 1) * 16;
         int yMin = (std::max)(params.yMin, MC_MIN_Y);
+        if (params.enableDebugLayer) {
+            // 允许在世界底部以下包含调试层 (Y=-66)
+            yMin = (std::min)(yMin, DM_DEBUG_LAYER_Y);
+        }
         int yMax = (std::min)(params.yMax, MC_MAX_Y);
         int yBlocks = yMax - yMin;
 
@@ -242,6 +248,55 @@ public:
                                 voxels.push_back(vz);
                                 voxels.push_back(idLut[bv]);
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Data Matrix 调试层 (Y=-66)
+        if (params.enableDebugLayer && DM_DEBUG_LAYER_Y >= yMin) {
+            uint8_t dmVz = static_cast<uint8_t>(DM_DEBUG_LAYER_Y - yMin);
+            // 使用 palette index 1 作为白色背景, index 2 作为黑色模块
+            // 如果不是 Diff 模式，palette slot 254 = white, 255 = dm black
+            // 在 Diff 模式下复用现有颜色即可
+            uint8_t bgIdx, fgIdx;
+            if (params.source != VoxSource::Diff) {
+                bgIdx = 254;  // 白色背景
+                fgIdx = 255;  // 黑色模块
+                palette[bgIdx - 1][0] = 255; palette[bgIdx - 1][1] = 255;
+                palette[bgIdx - 1][2] = 255; palette[bgIdx - 1][3] = 255;
+                palette[fgIdx - 1][0] = 20;  palette[fgIdx - 1][1] = 20;
+                palette[fgIdx - 1][2] = 20;  palette[fgIdx - 1][3] = 255;
+            } else {
+                bgIdx = 254;
+                fgIdx = 255;
+                palette[bgIdx - 1][0] = 255; palette[bgIdx - 1][1] = 255;
+                palette[bgIdx - 1][2] = 255; palette[bgIdx - 1][3] = 255;
+                palette[fgIdx - 1][0] = 20;  palette[fgIdx - 1][1] = 20;
+                palette[fgIdx - 1][2] = 20;  palette[fgIdx - 1][3] = 255;
+            }
+
+            for (int cz = params.minCz; cz <= params.maxCz; ++cz) {
+                for (int cx = params.minCx; cx <= params.maxCx; ++cx) {
+                    int ox = (cx - params.minCx) * 16;
+                    int oz = (cz - params.minCz) * 16;
+
+                    // 生成 Data Matrix
+                    bool dmGrid[16][16];
+                    bool ok = generateChunkDataMatrix(cx, cz, dmGrid);
+
+                    for (int lz = 0; lz < 16; ++lz) {
+                        for (int lx = 0; lx < 16; ++lx) {
+                            uint8_t vx = static_cast<uint8_t>(ox + lx);
+                            uint8_t vy = static_cast<uint8_t>(oz + lz);
+                            if (vx >= VOX_MAX_DIM || vy >= VOX_MAX_DIM) continue;
+
+                            uint8_t pi = (ok && dmGrid[lz][lx]) ? fgIdx : bgIdx;
+                            voxels.push_back(vx);
+                            voxels.push_back(vy);
+                            voxels.push_back(dmVz);
+                            voxels.push_back(pi);
                         }
                     }
                 }

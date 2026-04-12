@@ -1,5 +1,5 @@
 ﻿cmake_minimum_required(VERSION 3.20)
-project(crust_gui LANGUAGES CXX)
+project(crust_gui LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -152,6 +152,18 @@ target_link_libraries(crust_plugins_shared_memory PUBLIC
 )
 
 # ============================================================================
+# libdmtx - Data Matrix 编码库 (用于 debug 层)
+# ============================================================================
+add_library(dmtx STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/libdmtx/dmtx.c
+)
+set_target_properties(dmtx PROPERTIES LINKER_LANGUAGE C)
+target_include_directories(dmtx PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/libdmtx
+)
+target_compile_definitions(dmtx PRIVATE VERSION="0.7.9")
+
+# ============================================================================
 # Benchmark 后端库
 # ============================================================================
 add_library(crust_gui_benchmark_backend STATIC
@@ -168,6 +180,7 @@ target_include_directories(crust_gui_benchmark_backend PUBLIC
 
 target_link_libraries(crust_gui_benchmark_backend PUBLIC
     crust_gui_core
+    dmtx
 )
 
 # ============================================================================

@@ -97,6 +97,15 @@ CRUST_API int crust_runner_start(void* runner);
 CRUST_API void crust_runner_set_mode(void* runner, int mode);
 
 /**
+ * 启用/禁用任务记录 (必须在 start 前调用)
+ * 启用后，每个 GPU 批次的任务数据会导出为 .bin 文件
+ * 存放在 benchmark 目录下的 task_dumps/ 子目录
+ * @param runner Runner 实例
+ * @param enable 1=启用, 0=禁用 (默认禁用)
+ */
+CRUST_API void crust_runner_set_record_tasks(void* runner, int enable);
+
+/**
  * 查询当前状态
  * @return CRUST_RUNNER_IDLE / RUNNING / COMPLETE / ERROR
  */

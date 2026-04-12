@@ -30,7 +30,6 @@
 #include "crust_core.h"
 #include "memory/SectionPool.h"
 #include "section/Section.h"          // For GenerationStatus
-#include "gpu/VerticalExistenceMap.h" // For LightweightVEResult
 #include <cstdint>
 #include <cstring>
 #include <array>
@@ -276,126 +275,6 @@ namespace crust
     bool isSectionNonEmpty(int sectionY) const;
 
     // ========================================================================
-    // VE 预计算数据管理 (GPU Section 生成系统)
-    // ========================================================================
-
-    /**
-     * 检查 VE 数据是否已计算
-     */
-    bool isVEComputed() const { return veResult_.isValid(); }
-
-    /**
-     * 标记 VE 数据已计算 (通过设置 valid 标志)
-     */
-    void markVEComputed() { veResult_.setValid(true); }
-
-    /**
-     * 获取轻量化 VE 结果 (只读)
-     * @return LightweightVEResult 引用
-     */
-    const gpu::LightweightVEResult &getVEResult() const { return veResult_; }
-
-    /**
-     * 获取轻量化 VE 结果 (可写)
-     * @return LightweightVEResult 引用
-     */
-    gpu::LightweightVEResult &getVEResult() { return veResult_; }
-
-    /**
-     * 设置 VE 结果 (自动标记为有效)
-     * @param result VE 计算结果
-     */
-    void setVEResult(const gpu::LightweightVEResult &result)
-    {
-      veResult_ = result;
-      veResult_.setValid(true);
-    }
-
-    /**
-     * 获取 VE 预计算的表面 Y 坐标 (方块级)
-     * @return 表面 Y 坐标，未计算返回 0
-     */
-    int16_t getVESurfaceY() const
-    {
-      return veResult_.isValid() ? veResult_.surfaceY : 0;
-    }
-
-    /**
-     * 获取 VE 预计算的 erosion 值（Chunk 中心点）
-     * @return erosion 值
-     */
-    float getVEErosion() const
-    {
-      // 从 cache2dGrid_ 读取 (1,1) 对应 block (4,4) 的 EROSION 噪声
-      // 4×4 网格中这是最接近中心的点
-      return cache2dGrid_.get(gpu::Cache2DGrid::EROSION, 1, 1);
-    }
-
-    /**
-     * 获取 VE 预计算的 depth 值（Chunk 中心点）
-     *
-     * 注意: depth 是 3D 函数 (包含 yClampedGradient)，无法在 2D VE 阶段正确计算。
-     * 此函数保留以保持 API 兼容性，但始终返回 0.0f。
-     * Deep Dark 检测应依赖 isDeepDarkRegion() 或在 Section 生成时进行。
-     *
-     * @return 始终返回 0.0f (已弃用)
-     */
-    float getVEDepth() const
-    {
-      // depth 是 3D 函数，无法在 2D VE 阶段缓存
-      return 0.0f;
-    }
-
-    /**
-     * 检查是否为 Deep Dark 区域 (VE 预计算)
-     * @return true = Deep Dark 区域
-     */
-    bool isDeepDarkRegion() const
-    {
-      return veResult_.isValid() && veResult_.isDeepDark();
-    }
-
-    // ========================================================================
-    // 2D 噪声缓存 (Cache2DGrid) 管理
-    // ========================================================================
-
-    /**
-     * 获取 2D 噪声缓存 (只读)
-     */
-    const gpu::Cache2DGrid &getCache2DGrid() const { return cache2dGrid_; }
-
-    /**
-     * 获取 2D 噪声缓存 (可写)
-     */
-    gpu::Cache2DGrid &getCache2DGrid() { return cache2dGrid_; }
-
-    /**
-     * 设置 2D 噪声缓存
-     */
-    void setCache2DGrid(const gpu::Cache2DGrid &grid) { cache2dGrid_ = grid; }
-
-    /**
-     * 获取 GPU 缓存槽位
-     * @return 槽位索引,或 -1 表示未分配
-     */
-    int32_t getGpuCacheSlot() const { return gpuCacheSlot_; }
-
-    /**
-     * 设置 GPU 缓存槽位
-     */
-    void setGpuCacheSlot(int32_t slot) { gpuCacheSlot_ = slot; }
-
-    /**
-     * 检查是否有 GPU 缓存
-     */
-    bool hasGpuCache() const { return gpuCacheSlot_ >= 0; }
-
-    /**
-     * 使 GPU 缓存失效 (被 LRU 淘汰时调用)
-     */
-    void invalidateGpuCache() { gpuCacheSlot_ = -1; }
-
-    // ========================================================================
     // Section 生成状态管理 (Section 粒度地形生成系统)
     // ========================================================================
 
@@ -481,12 +360,6 @@ namespace crust
     // ========================================================================
 
     /**
-     * 检查 Phase A 元数据是否已计算
-     * (Phase A 通过 VE 阶段完成，使用 veResult_ 判断)
-     */
-    bool isPhaseAComputed() const { return veResult_.isValid(); }
-
-    /**
      * 设置表面 Section Y (Phase A 预计算)
      * @param localX 局部 X [0-15]
      * @param localZ 局部 Z [0-15]
@@ -543,13 +416,6 @@ namespace crust
      * 检查整列是否所有需要生成的 Section 都已完成
      */
     bool isColumnFullyGenerated() const;
-
-    /**
-     * 标记 Phase A 元数据计算完成
-     * @param minSurfaceY 最低表面 Section Y (用于快速访问)
-     * @param maxSurfaceY 最高表面 Section Y
-     */
-    void setPhaseAComputed(int8_t minSurfaceY, int8_t maxSurfaceY);
 
     /**
      * 重置所有生成状态 (用于重新生成)
@@ -705,6 +571,16 @@ namespace crust
      */
     uint32_t getPoolHandle() const { return poolHandle_; }
 
+    /**
+     * 設置最后更新此 chunk 的 GPU 任务 ID (调试用)
+     */
+    void setLastGpuTaskId(uint32_t taskId) { lastGpuTaskId_ = taskId; }
+
+    /**
+     * 獲取最后更新此 chunk 的 GPU 任务 ID (调试用)
+     */
+    uint32_t getLastGpuTaskId() const { return lastGpuTaskId_; }
+
     // ========================================================================
     // Section 网络编解码
     // ========================================================================
@@ -770,6 +646,22 @@ namespace crust
     int16_t cachedBottomY_; // 缓存的最低非空 Section Y
     uint16_t flags_;        // 标志位
 
+    // ========================================================================
+    // 5b. GPU 管理字段 (利用 heightmapData_ alignas(64) 前的 40B gap)
+    // ========================================================================
+    //
+    // gpuInflightCount_: GPU 流水線中引用此 column 的請求數量
+    // poolHandle_:       此 column 在 ChunkColumnPool 中的句柄 (延遲釋放時需要)
+    // deferredRelease_:  true = unloadChunk 已被呼叫但因 GPU 使用中而延遲
+    // lastGpuTaskId_:    最后更新此 chunk 的 GPU 任务 ID (调试用)
+    //
+    std::atomic<uint32_t> gpuInflightCount_{0}; // 4 bytes @ offset 1112
+    uint32_t poolHandle_{0xFFFFFFFF};            // 4 bytes @ offset 1116
+    std::atomic<bool> deferredRelease_{false};   // 1 byte  @ offset 1120
+    // 3 bytes padding (alignment)
+    uint32_t lastGpuTaskId_{0};                  // 4 bytes @ offset 1124 (调试用)
+    // 24 bytes padding to align heightmapData_ to 64-byte boundary
+
     // 6. 高度图数组 (4种类型) - 固定内存布局
     //    内存: 256 * 2 * 4 = 2048 bytes (每种512字节)
     //    格式: int16_t 直接存储 Y 坐标 (不使用位压缩，追求访问速度)
@@ -801,24 +693,6 @@ namespace crust
     //     用于快速检查整列是否生成完毕
     uint64_t completedMask_[BITMASK_LONGS]; // 32 bytes
 
-    // 7.4 轻量化 VE 结果 (8 bytes)
-    //     存储 GPU VE 阶段预计算的 2D 信息
-    //     包含: surfaceY, surfaceSectionY, flags, cache2dSlot
-    //     使用 veResult_.isValid() 判断是否已计算
-    gpu::LightweightVEResult veResult_; // 8 bytes
-
-    // 7.5 2D 噪声采样网格缓存 (704 bytes)
-    //     存储 VE 阶段预计算的 11 个 2D 噪声的 4×4 采样网格
-    //     包含 7 种标准噪声 + 4 种 Large Biomes 噪声
-    //     同一列的所有 Section 共享此缓存
-    //     用于 GPU Section 生成时避免重复计算 2D 噪声
-    gpu::Cache2DGrid cache2dGrid_; // 704 bytes (alignas(16))
-
-    // 7.6 GPU 缓存槽位 (-1 表示未分配)
-    //     当 Section 生成时,如果 gpuCacheSlot_ != -1,直接使用
-    //     否则需要上传 cache2dGrid_ 到 GPU
-    int32_t gpuCacheSlot_ = -1; // 4 bytes
-
     // ========================================================================
     // 8. Section 生成状态缓存 (调度器专用)
     // ========================================================================
@@ -833,18 +707,6 @@ namespace crust
     // - 连续数组: L1 cache hit, CPU prefetcher 友好
     // - 指针追逐: 随机内存访问, cache miss 高
     alignas(64) uint8_t sectionStatus_[SECTION_COUNT]; // 256 bytes
-
-    // ========================================================================
-    // 9. GPU 延遲釋放機制
-    // ========================================================================
-    //
-    // gpuInflightCount_: GPU 流水線中引用此 column 的請求數量
-    // poolHandle_:       此 column 在 ChunkColumnPool 中的句柄 (延遲釋放時需要)
-    // deferredRelease_:  true = unloadChunk 已被呼叫但因 GPU 使用中而延遲
-    //
-    std::atomic<uint32_t> gpuInflightCount_{0}; // 4 bytes
-    uint32_t poolHandle_{0xFFFFFFFF};            // 4 bytes
-    std::atomic<bool> deferredRelease_{false};   // 1 byte + padding
 
     // 标志位定义
     static constexpr uint16_t FLAG_TOP_DIRTY = 0x01;    // 顶部缓存脏
@@ -962,6 +824,15 @@ namespace crust
     static_assert(offsetof(ChunkColumn, sectionCount_) == CRUST_COLUMN_OFFSET_SECTION_COUNT,
                   "sectionCount_ offset mismatch! Update crust_memory_layout.h");
 
+    static_assert(offsetof(ChunkColumn, gpuInflightCount_) == CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT,
+                  "gpuInflightCount_ offset mismatch! Update crust_memory_layout.h");
+
+    static_assert(offsetof(ChunkColumn, poolHandle_) == CRUST_COLUMN_OFFSET_POOL_HANDLE,
+                  "poolHandle_ offset mismatch! Update crust_memory_layout.h");
+
+    static_assert(offsetof(ChunkColumn, lastGpuTaskId_) == CRUST_COLUMN_OFFSET_LAST_GPU_TASK_ID,
+                  "lastGpuTaskId_ offset mismatch! Update crust_memory_layout.h");
+
     static_assert(offsetof(ChunkColumn, heightmapData_) == CRUST_COLUMN_OFFSET_HEIGHTMAP,
                   "heightmapData_ offset mismatch! Update crust_memory_layout.h");
 
@@ -974,23 +845,8 @@ namespace crust
     static_assert(offsetof(ChunkColumn, completedMask_) == CRUST_COLUMN_OFFSET_COMPLETED_MASK,
                   "completedMask_ offset mismatch! Update crust_memory_layout.h");
 
-    static_assert(offsetof(ChunkColumn, veResult_) == CRUST_COLUMN_OFFSET_VE_RESULT,
-                  "veResult_ offset mismatch! Update crust_memory_layout.h");
-
-    static_assert(offsetof(ChunkColumn, cache2dGrid_) == CRUST_COLUMN_OFFSET_CACHE2D_GRID,
-                  "cache2dGrid_ offset mismatch! Update crust_memory_layout.h");
-
-    static_assert(offsetof(ChunkColumn, gpuCacheSlot_) == CRUST_COLUMN_OFFSET_GPU_CACHE_SLOT,
-                  "gpuCacheSlot_ offset mismatch! Update crust_memory_layout.h");
-
     static_assert(offsetof(ChunkColumn, sectionStatus_) == CRUST_COLUMN_OFFSET_SECTION_STATUS,
                   "sectionStatus_ offset mismatch! Update crust_memory_layout.h");
-
-    static_assert(offsetof(ChunkColumn, gpuInflightCount_) == CRUST_COLUMN_OFFSET_GPU_INFLIGHT_COUNT,
-                  "gpuInflightCount_ offset mismatch! Update crust_memory_layout.h");
-
-    static_assert(offsetof(ChunkColumn, poolHandle_) == CRUST_COLUMN_OFFSET_POOL_HANDLE,
-                  "poolHandle_ offset mismatch! Update crust_memory_layout.h");
 
     // 验证 ChunkColumn 对齐和大小（ARM 架构兼容性）
     static_assert(alignof(ChunkColumn) == 64,

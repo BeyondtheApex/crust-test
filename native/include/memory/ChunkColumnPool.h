@@ -29,13 +29,11 @@
  * │ surfaceSectionY_      :  256 bytes (alignas(16))            │
  * │ needsGenerationMask_  :   32 bytes                          │
  * │ completedMask_        :   32 bytes                          │
- * │ veResult_             :   16 bytes (LightweightVEResult)    │
- * │ [padding]             :   48 bytes (对齐到 64B)             │
  * ├─────────────────────────────────────────────────────────────┤
  * │ sectionStatus_[256]   :  256 bytes (调度器状态缓存)         │
- * │                         alignas(64), 从 offset 3584 开始    │
+ * │                         从 offset 3520 开始                 │
  * └─────────────────────────────────────────────────────────────┘
- * 总大小: 3840 bytes (64B 对齐)
+ * 总大小: 3776 bytes (64B 对齐)
  *
  * 注: FFM 偏移量见 crust_memory_layout.h，所有偏移量相对于对象起始地址
  *
