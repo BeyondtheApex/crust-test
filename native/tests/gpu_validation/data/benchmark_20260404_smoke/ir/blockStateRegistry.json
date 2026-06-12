@@ -1,0 +1,34 @@
+{
+  "version": 2,
+  "description": "BlockState ID mapping and random seeds for GPU comparison",
+  "blocks": {
+    "air": 0,
+    "stone": 1,
+    "deepslate": 27722,
+    "bedrock": 85,
+    "water": 86,
+    "lava": 102,
+    "copper_ore": 25111,
+    "raw_copper_block": 29376,
+    "granite": 2,
+    "deepslate_iron_ore": 132,
+    "raw_iron_block": 29375,
+    "tuff": 23250
+  },
+  "aquiferSeed": {
+    "seedLo": -4259977079488903212,
+    "seedHi": -3037238129960715840,
+    "seedLoX": -1581119532,
+    "seedLoY": -991853206,
+    "seedHiX": 1164671424,
+    "seedHiY": -707162109
+  },
+  "oreSeed": {
+    "seedLo": 3268952776338674338,
+    "seedHi": 6316339691793706882,
+    "seedLoX": -47082846,
+    "seedLoY": 761112378,
+    "seedHiX": -99586174,
+    "seedHiY": 1470637435
+  }
+}

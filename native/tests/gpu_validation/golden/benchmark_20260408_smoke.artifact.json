@@ -1,0 +1,26 @@
+{
+  "artifactVersion": 1,
+  "caseId": "benchmark_20260408_smoke",
+  "caseVersion": 1,
+  "generatorVersion": "current-pre-worldgen-validator",
+  "caseInputHash": "fnv1a64:c624eab686ba31fc",
+  "pipelineSpecHash": "fnv1a64:9b13144bb56bb34a",
+  "compatibilityKey": "fnv1a64:0b5ce9d45b8a42bd",
+  "runtimeKey": "fnv1a64:f97f5bc5a0ee15b2",
+  "shaderVariantKey": "fnv1a64:618458b7784184aa",
+  "glslHash": "pending:worldgen-shader-builder",
+  "spirvHash": "pending:worldgen-shader-builder",
+  "bufferLayoutHash": "pending:worldgen-buffer-layout",
+  "descriptorLayoutHash": "pending:worldgen-buffer-layout",
+  "blocksBytesHash": "fnv1a64:28b08e375b95cbd3",
+  "biomeOutputHash": "fnv1a64:22e270f0085e2ca5",
+  "metadata": {
+    "irDir": "../data/benchmark_20260408_smoke/ir",
+    "benchmarkDir": "../data/benchmark_20260408_smoke",
+    "inputBinaryCount": 17,
+    "sectionRequestCount": 120,
+    "outputChunkCount": 5,
+    "world": {"minY": -64, "maxY": 320, "height": 384, "seaLevel": 63, "lavaLevel": -54, "worldSeed": 57164774498781031},
+    "options": {"enableAquifer": true, "enableOreVein": true, "enableBiomeOutput": true, "enableBlockGeneration": true, "enableBeardifier": false, "enableTransferQueue": false, "enableTimelineSemaphore": false, "enableShaderCache": false, "phase3Variant": "current", "workgroupSize": 64, "maxColumnsPerBatch": 64, "regionPoolCapacity": 384}
+  }
+}

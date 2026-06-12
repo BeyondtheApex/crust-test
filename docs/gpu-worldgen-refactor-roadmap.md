@@ -1,0 +1,490 @@
+# GPU Worldgen Refactor Roadmap
+
+## 环境信息
+
+- OS: Windows 11
+- GPU: AMD RX series
+- VS: 2026 (v18.6), MSVC 14.51
+- VS Path: D:\Program Files\Microsoft Visual Studio\18\Community
+- CMake: 4.2 (bundled with VS)
+- Vulkan SDK: D:\VulkanSDK\1.4.335.0
+- Python: C:\ProgramData\miniconda3\python.exe
+- RenderDoc: C:\Program Files\RenderDoc\
+- Project root: G:\mc\crust
+- Build dir: G:\mc\crust\native\build
+
+## 背景
+
+当前 `native/src/gpu` 已经验证了世界生成模型的正确性，但代码维护成本很高：
+
+- 大量 GLSL 代码以 C++ 字符串拼接形式存在，分布在 executor、`*_glsl.h` 和 IR compiler 中。
+- `SectionGpuExecutor.cpp` 过大，同时负责 shader 生成、pipeline 创建、SSBO 分配、descriptor、任务上传、三重缓冲、命令录制和读回。
+- 旧的单点 GPU executor、测试 executor 仍然编译进主库或测试目标，会持续牵引接口设计。
+- 世界高度、生成 Y 范围、海平面、SSBO 容量、batch size、shader 变体等参数正在向数据驱动迁移，但仍有不少硬编码散落在 C++ 和 GLSL 生成逻辑里。
+
+本次重构的目标不是改变生成算法，而是把已验证行为固定下来，并把维护路径收敛到一条清晰、可验证、可配置的三重缓冲世界生成管线。
+
+## 当前主链路
+
+主维护链路应该是：
+
+```text
+WorldGenerator
+  -> IRCacheAnalyzer
+  -> VerticalExistenceGpuExecutor
+  -> GpuRegionCache2DPool
+  -> SectionGpuExecutor
+      -> Phase 1 Interp
+      -> Phase 1.5 Biome
+      -> Phase 2 Density
+      -> Phase 2.5 Aquifer Grid
+      -> Phase 3 Block Generation
+      -> Staging Readback
+```
+
+关键文件：
+
+- `native/include/gpu/WorldGenerator.h`
+- `native/src/gpu/WorldGenerator.cpp`
+- `native/include/gpu/SectionGpuExecutor.h`
+- `native/src/gpu/SectionGpuExecutor.cpp`
+- `native/src/gpu/VerticalExistenceGpuExecutor.cpp`
+- `native/src/gpu/BiomeGpuExecutor.cpp`
+- `native/src/gpu/AquiferGridGpuExecutor.cpp`
+- `native/src/gpu/FlatTaskBuilder.cpp`
+- `native/src/gpu/ir_compiler.cpp`
+- `native/src/gpu/ir_compiler_visitors.cpp`
+
+`WorldGenerator::executeSectionsPipelined()` 是未来主入口。它负责按 chunk column 分组、预分配 region slot、构造 VE 参数、提交三重缓冲 batch，并通过 `SectionGpuExecutor::submitBatchAsync()` / `waitAndReadback()` 交错执行 GPU 计算和 CPU 回读。
+
+## 需要退出主路径的旧链路
+
+以下代码可以保留为 legacy 或迁移期间的调试工具，但不应继续作为主库默认维护路径：
+
+- `IRGpuExecutor`
+- `PerlinSimplexGpuExecutor`
+- `ComputeEngine`
+- `BiomeBVHGpuExecutor`
+- 依赖上述 executor 的旧 gtest
+- `WorldGenerator::executeSections()` 同步路径
+- `SectionGpuExecutor::executeBatch()` 旧同步接口
+
+建议先通过 CMake option 或 `gpu/legacy` 目录隔离，而不是立即删除。等三重缓冲验证系统稳定后，再删除或彻底移出主构建。
+
+## 目标结构
+
+重构后的主链路应该收敛为：
+
+```text
+WorldGenerator
+  -> WorldgenPipelineSpec
+  -> WorldgenBufferLayout
+  -> ShaderBuilder / ShaderCache
+  -> SectionPipelineResources
+  -> SectionFrameRing
+  -> SectionTaskUploader
+  -> SectionCommandRecorder
+  -> SectionReadback
+  -> WorldgenValidator
+```
+
+每个模块的边界必须清楚：
+
+- `WorldGenerator`：对外门面，接收配置、IR、block ids、biome tree 和 section requests。
+- `WorldgenPipelineSpec`：内部唯一配置事实来源。
+- `WorldgenBufferLayout`：根据 spec 计算所有 SSBO/UBO 大小、stride、binding 和 descriptor layout。
+- `ShaderBuilder`：从 GLSL 模板和 spec 生成 shader 代码。
+- `ShaderCache`：根据 shader variant key 缓存 GLSL/SPIR-V。
+- `SectionPipelineResources`：创建静态 pipeline、shader module、descriptor layout 和静态 buffer。
+- `SectionFrameRing`：管理三重缓冲 frame、per-frame SSBO、staging、fence/timeline semaphore。
+- `SectionTaskUploader`：上传 `FlatTaskBuildResult` 到当前 frame。
+- `SectionCommandRecorder`：只负责编排并录制 VE、Biome、Phase 1、Phase 2、Aquifer、Phase 3、copy。
+- `SectionReadback`：只负责 staging map、blocks/biomes 拷贝、palette 转换。
+- `WorldgenValidator`：执行 golden 生成、断言、差异定位。
+
+## PipelineSpec
+
+新增 `WorldgenPipelineSpec`，作为内部唯一配置对象。
+
+它应该包含：
+
+- 世界参数：`minY`、`maxY`、`height`、`seaLevel`、`lavaLevel`。
+- 噪声参数：`noiseSizeHorizontal`、`noiseSizeVertical`、density cell width/height。
+- seed 参数：world seed、aquifer positional random seed、ore vein positional random seed。
+- 功能开关：Aquifer、OreVein、Biome、Beardifier、BlockGeneration。
+- 批处理参数：frame count、max columns per batch、max sections per batch、region pool capacity。
+- shader 变体参数：cache2d 数量、interpolated node 数量、cacheAllInCell 数量、density output channel 数量。
+- buffer layout 参数：每个 buffer 的元素数量、stride、总字节数、set/binding。
+- 验证参数：是否记录中间输出、是否 dump shader、是否要求 bit-exact。
+
+外部配置仍然可以由 `WorldGeneratorConfig` 提供，但进入 GPU 内部后应先归一化为 `WorldgenPipelineSpec`。后续 shader、buffer、descriptor、dispatch 不再直接读取零散配置。
+
+## 规则常量和可调参数
+
+必须区分两类数字。
+
+规则常量：
+
+- chunk 宽度 16。
+- section 高度 16。
+- section 方块数 4096。
+- biome quart 采样 4x4x4。
+- aquifer spacing/range，如果目标是兼容 Minecraft 原版，则视为规则常量。
+
+可调参数：
+
+- 世界最小/最大 Y。
+- 世界高度。
+- 海平面。
+- 岩浆层。
+- batch size。
+- region pool capacity。
+- SSBO 容量。
+- frame count。
+- shader variant。
+- workgroup size，如果后续需要按 GPU 调优。
+
+规则常量建议进入 `WorldgenRules`。可调参数进入 `WorldgenPipelineSpec`。代码中不应继续出现无来源的 `24`、`64`、`256`、`12416` 等裸数字。确实固定的常量也必须有命名和说明。
+
+## Shader 重构
+
+GLSL 应从 C++ 大字符串迁出。
+
+建议目录：
+
+```text
+native/shaders/worldgen/
+  common/*.glsl
+  phase1_interp.comp.glsl.in
+  phase2_density.comp.glsl.in
+  phase3_block.comp.glsl.in
+  biome.comp.glsl.in
+  aquifer_grid.comp.glsl.in
+  vertical_existence.comp.glsl.in
+```
+
+C++ 侧只负责：
+
+- 选择模板。
+- 注入 spec 常量。
+- 拼接 common include。
+- 生成 shader variant key。
+- 计算 GLSL hash。
+- 编译 SPIR-V。
+- 计算 SPIR-V hash。
+- 创建 shader module。
+
+迁移顺序建议：
+
+1. Phase 3 block generation。
+2. Biome shader。
+3. Aquifer grid shader。
+4. Vertical existence shader。
+5. IR compiler 生成的 Phase 1 / Phase 2 shader。
+
+Phase 3 最适合先迁，因为它现在已经通过 `generateBlockGenShader()` 独立生成，边界相对明确。
+
+## SectionGpuExecutor 拆分
+
+`SectionGpuExecutor` 最终只保留门面职责。内部拆分为：
+
+- `SectionPipelineResources`
+- `SectionFrameRing`
+- `SectionTaskUploader`
+- `SectionCommandRecorder`
+- `SectionReadback`
+
+拆分重点：
+
+- 不再通过替换子 executor 内部 SSBO 来实现 per-frame 资源。
+- Biome、Aquifer、VE recorder 应接受当前 frame 的资源视图。
+- `recordFrameCommands()` 最终只负责阶段编排，不负责创建资源、计算 layout、上传所有数据和读回。
+- buffer 大小和 descriptor layout 均来自 `WorldgenBufferLayout`。
+
+## FlatTaskBuilder 边界
+
+`FlatTaskBuilder` 只负责 CPU 请求到 GPU task 的转换。
+
+它应该做：
+
+- section requests 分组。
+- region dependency 写入 `ColumnInfo`。
+- Phase 1 / 1.5 / 2 / 2.5 / 3 task 构建。
+- prefix sum 构建。
+- indirect dispatch 参数构建。
+
+它不应该做：
+
+- 创建 Vulkan buffer。
+- 生成 shader。
+- 读写 GPU。
+- 私自使用世界高度或 section 数硬编码。
+
+## 验证断言系统
+
+### 目标
+
+建立一套持续验证系统，保证：
+
+- 对同一组 IR 和输入数据。
+- 在不同版本的生成器中。
+- 使用相同的选项和相同的 pipeline spec。
+- 可以持续产生完全相同的结果。
+
+后续新功能必须通过显式 option 新增。默认 option 组合必须保持旧版本兼容；新 option 只影响声明启用它的 case。
+
+### 核心概念
+
+验证系统由四类对象组成：
+
+- `WorldgenCase`：一次生成所需的完整输入。
+- `WorldgenOptions`：显式功能选项和 pipeline 选项。
+- `WorldgenArtifact`：一次运行产生的全部可比较输出和元数据。
+- `WorldgenAssertion`：比较两个 artifact 是否兼容的规则。
+
+### WorldgenCase
+
+`WorldgenCase` 必须完整描述生成输入，不能依赖进程内隐式状态。
+
+建议内容：
+
+- case id 和版本。
+- 所有 IR 的序列化二进制或稳定文本表示。
+- `WorldGeneratorConfig`。
+- block id 表。
+- biome search tree。
+- aquifer / ore vein seed。
+- section request 列表。
+- region pool 初始状态，或声明为空池。
+- Beardifier 输入，如果 case 使用结构生成。
+- 预期启用的 option 列表。
+
+Case 文件可以放在：
+
+```text
+native/tests/gpu_validation/cases/
+```
+
+### WorldgenOptions
+
+所有影响输出的功能都必须是显式 option。
+
+示例：
+
+```text
+enableAquifer
+enableOreVein
+enableBiomeOutput
+enableBlockGeneration
+enableBeardifier
+enableTransferQueue
+enableTimelineSemaphore
+enableShaderCache
+phase3Variant
+workgroupSize
+maxColumnsPerBatch
+regionPoolCapacity
+```
+
+规则：
+
+- 新功能必须新增 option。
+- option 必须进入 `WorldgenPipelineSpec`。
+- option 必须进入 artifact metadata。
+- 默认值必须保持兼容旧行为，除非明确提升 baseline version。
+- 影响输出的 option 必须参与 compatibility key。
+- 不影响输出的性能 option 必须参与 runtime key，但不参与 output compatibility key。
+
+### WorldgenArtifact
+
+一次运行应输出 artifact，用于后续对比。
+
+建议内容：
+
+- case id。
+- generator version。
+- pipeline spec hash。
+- compatibility key。
+- runtime key。
+- shader variant key。
+- GLSL hash。
+- SPIR-V hash。
+- buffer layout hash。
+- descriptor layout hash。
+- blocks bytes hash。
+- biome palette/indices hash。
+- 可选：density hash。
+- 可选：aquifer grid hash。
+- 可选：region cache hash。
+- 可选：完整 blocks/biomes 二进制。
+- 可选：首个差异位置索引。
+
+Artifact 可以放在：
+
+```text
+native/tests/gpu_validation/golden/
+native/tests/gpu_validation/out/
+```
+
+### 断言层级
+
+验证断言分为四层。
+
+第一层：配置断言。
+
+- 同一个 case 必须生成相同的 `WorldgenPipelineSpec`。
+- spec hash 不一致时，先报告配置差异，不进入输出比较。
+- 如果是新 option 导致 spec hash 变化，必须确认 compatibility key 是否仍相同。
+
+第二层：layout 断言。
+
+- buffer layout hash 必须一致。
+- descriptor layout hash 必须一致。
+- CPU struct size / align 必须与 GLSL layout 描述一致。
+- SSBO size 必须满足 task 上限。
+
+第三层：shader 断言。
+
+- 同一 compatibility key 下，GLSL hash 应稳定。
+- 同一 compiler 环境下，SPIR-V hash 应稳定。
+- 如果只发生注释或格式变化，可以允许 GLSL text 不一致，但 normalized shader hash 必须一致。
+
+第四层：输出断言。
+
+- blocks 必须 byte-exact。
+- biome palette 和 indices 必须 byte-exact。
+- density / aquifer / region cache 作为调试层输出，默认要求 bit-exact。
+- 如果未来允许浮点容差，必须只作用于 debug 中间值，不能放宽最终 blocks/biomes。
+
+### 兼容性规则
+
+兼容性由 `compatibility key` 决定。
+
+同一个 compatibility key 表示结果必须完全相同。
+
+compatibility key 应包含：
+
+- case input hash。
+- IR hash。
+- 世界规则 hash。
+- 输出相关 option。
+- shader variant key。
+- buffer layout hash。
+
+runtime key 应包含：
+
+- GPU adapter 信息。
+- driver 信息。
+- shader compiler 版本。
+- transfer queue 开关。
+- timeline semaphore 开关。
+- debug readback 开关。
+- shader cache 开关。
+
+runtime key 不应改变输出。如果 runtime key 改变但 compatibility key 相同，最终输出仍必须 byte-exact。
+
+### Golden 更新规则
+
+Golden 文件不能随意更新。
+
+允许更新 golden 的情况：
+
+- 明确修复了旧 bug。
+- 明确提升了 compatibility version。
+- 明确新增 option，并为新 option 建立新 baseline。
+- Minecraft 规则版本升级，且 case 标记了新的 rules version。
+
+不允许更新 golden 的情况：
+
+- 单纯重构。
+- shader 字符串迁移。
+- buffer layout 迁移但 compatibility key 未变化。
+- executor 拆分。
+- 性能优化。
+- descriptor 或 command recorder 重排。
+
+### 新功能接入规则
+
+后续新增功能必须走以下流程：
+
+1. 新增 option。
+2. option 进入 `WorldgenPipelineSpec`。
+3. option 进入 artifact metadata。
+4. 标记 option 是否影响输出。
+5. 如果不影响输出，同一 case 的 blocks/biomes 必须与旧 golden 相同。
+6. 如果影响输出，新增一组 case 或新增 option variant golden。
+7. 文档记录 option 默认值和兼容性含义。
+
+### 差异定位
+
+验证失败时应输出高信号差异，而不是只给 hash mismatch。
+
+至少输出：
+
+- case id。
+- compatibility key。
+- generator version。
+- 第一个不同的 section。
+- 第一个不同的 block index。
+- world x/y/z。
+- expected block id。
+- actual block id。
+- biome palette/indices 首个不同位置。
+- 如果启用 debug，输出对应 density/aquifer/region cache 差异。
+- 相关 shader hash、buffer layout hash。
+
+### 建议命令
+
+建议后续提供两个命令：
+
+```text
+gpu_validation --case native/tests/gpu_validation/cases/overworld_smoke.json --write-golden
+gpu_validation --case native/tests/gpu_validation/cases/overworld_smoke.json --compare-golden
+```
+
+批量模式：
+
+```text
+gpu_validation --case-dir native/tests/gpu_validation/cases --compare-golden
+```
+
+### 最小 case 集
+
+初始验证集不需要很大，但要覆盖关键路径。
+
+建议：
+
+- 空区域 smoke case：只验证基础 block generation。
+- 普通 overworld case：覆盖 density、biome、aquifer。
+- ore vein case：覆盖 veinToggle、veinRidged、veinGap。
+- 跨 region 边界 case：覆盖 region dependency 和 cache2d slot。
+- 负坐标 case：覆盖 floorDiv / floorMod。
+- 最低/最高 section case：覆盖 minY / maxY。
+- Beardifier case：如果结构生成仍保留。
+- 多 batch case：覆盖三重缓冲 frame 轮转和 readback。
+
+## 推荐执行顺序
+
+1. 建立验证 case/artifact/golden 目录和最小 runner。
+2. 用当前实现生成第一版 golden。
+3. 隔离 legacy executor 和旧测试链路。
+4. 新增 `WorldgenPipelineSpec`，只接入配置，不改行为。
+5. 新增 `WorldgenBufferLayout`，把 SSBO size 和 descriptor layout 计算集中起来。
+6. 迁移 Phase 3 shader 到外部模板。
+7. 拆分 `SectionGpuExecutor` 的 frame ring、resources、recorder、readback。
+8. 迁移 Biome、Aquifer、VE shader。
+9. 迁移 IR compiler 的 Phase 1 / Phase 2 shader 输出结构。
+10. 删除或彻底 legacy 化同步路径。
+11. 在验证稳定后做性能优化。
+
+## 完成标准
+
+重构完成时应满足：
+
+- 主构建只依赖三重缓冲世界生成器。
+- 同一 `WorldgenCase + WorldgenOptions` 能跨版本 byte-exact 复现结果。
+- 所有影响输出的新功能都通过 option 显式启用。
+- GLSL 不再作为大块 C++ 字符串维护。
+- SSBO size、descriptor layout、shader binding 来自同一份 layout 描述。
+- `SectionGpuExecutor` 不再是单一超大文件。
+- 性能优化可以独立进行，并由 validation 保证不改变输出。

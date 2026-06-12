@@ -1,0 +1,34 @@
+{
+  "id": "overworld_smoke",
+  "version": 1,
+  "irDir": "../../testir/ir_export",
+  "config": {
+    "minY": -64,
+    "maxY": 320,
+    "height": 384,
+    "seaLevel": 63,
+    "lavaLevel": -54,
+    "noiseSizeHorizontal": 1,
+    "noiseSizeVertical": 2,
+    "worldSeed": -2928141749306900572
+  },
+  "options": {
+    "enableAquifer": true,
+    "enableOreVein": true,
+    "enableBiomeOutput": true,
+    "enableBlockGeneration": true,
+    "enableBeardifier": false,
+    "enableTransferQueue": false,
+    "enableTimelineSemaphore": false,
+    "enableShaderCache": false,
+    "phase3Variant": "current",
+    "workgroupSize": 64,
+    "maxColumnsPerBatch": 64,
+    "regionPoolCapacity": 384
+  },
+  "sectionRequests": [
+    {"chunkX": 0, "chunkZ": 0, "sectionY": -4},
+    {"chunkX": 0, "chunkZ": 0, "sectionY": 0},
+    {"chunkX": 0, "chunkZ": 0, "sectionY": 19}
+  ]
+}

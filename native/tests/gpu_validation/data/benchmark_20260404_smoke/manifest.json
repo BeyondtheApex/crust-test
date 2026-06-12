@@ -1,0 +1,69 @@
+{
+  "archiveFormat": 1,
+  "caseId": "benchmark_20260404_smoke",
+  "sourceDumpName": "parallel_benchmark_20260404_161233",
+  "sourceMode": "parallel",
+  "sourceSeed": -8694908790437976172,
+  "sourceCenter": {
+    "x": -9,
+    "z": -22
+  },
+  "sourceRadius": 32,
+  "sourceChunkCount": 4225,
+  "selectedChunks": [
+    {
+      "x": -9,
+      "z": -22
+    },
+    {
+      "x": -41,
+      "z": -54
+    },
+    {
+      "x": 23,
+      "z": 10
+    },
+    {
+      "x": -16,
+      "z": -16
+    },
+    {
+      "x": 0,
+      "z": 0
+    }
+  ],
+  "copiedIrFiles": [
+    "barrierNoise.bin",
+    "biomeSearchTree.bin",
+    "blockStateRegistry.json",
+    "continents.bin",
+    "depth.bin",
+    "erosion.bin",
+    "finalDensity.bin",
+    "fluidLevelFloodednessNoise.bin",
+    "fluidLevelSpreadNoise.bin",
+    "lavaNoise.bin",
+    "preliminarySurfaceLevel.bin",
+    "ridges.bin",
+    "temperature.bin",
+    "vegetation.bin",
+    "veinGap.bin",
+    "veinRidged.bin",
+    "veinToggle.bin"
+  ],
+  "copiedBlockResultFiles": [
+    "chunk_-9_-22.bin",
+    "chunk_-41_-54.bin",
+    "chunk_23_10.bin",
+    "chunk_-16_-16.bin",
+    "chunk_0_0.bin"
+  ],
+  "copiedBiomeResultFiles": [
+    "chunk_-9_-22.bin",
+    "chunk_-41_-54.bin",
+    "chunk_23_10.bin",
+    "chunk_-16_-16.bin",
+    "chunk_0_0.bin"
+  ],
+  "copiedBeardifierFiles": []
+}

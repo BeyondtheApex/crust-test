@@ -681,5 +681,6 @@ option(BUILD_TESTS "Build unit tests" ON)
 
 if(BUILD_TESTS)
     message(STATUS "Building tests enabled")
+    enable_testing()
     add_subdirectory(tests)
 endif()

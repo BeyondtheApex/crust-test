@@ -1,0 +1,52 @@
+{
+  "id": "benchmark_20260404_smoke",
+  "version": 1,
+  "benchmarkDir": "../data/benchmark_20260404_smoke",
+  "irDir": "../data/benchmark_20260404_smoke/ir",
+  "config": {
+    "minY": -64,
+    "maxY": 320,
+    "height": 384,
+    "seaLevel": 63,
+    "lavaLevel": -54,
+    "noiseSizeHorizontal": 1,
+    "noiseSizeVertical": 2,
+    "worldSeed": -8694908790437976172
+  },
+  "options": {
+    "enableAquifer": true,
+    "enableOreVein": true,
+    "enableBiomeOutput": true,
+    "enableBlockGeneration": true,
+    "enableBeardifier": false,
+    "enableTransferQueue": false,
+    "enableTimelineSemaphore": false,
+    "enableShaderCache": false,
+    "phase3Variant": "current",
+    "workgroupSize": 64,
+    "maxColumnsPerBatch": 64,
+    "regionPoolCapacity": 384
+  },
+  "chunkColumns": [
+    {
+      "x": -9,
+      "z": -22
+    },
+    {
+      "x": -41,
+      "z": -54
+    },
+    {
+      "x": 23,
+      "z": 10
+    },
+    {
+      "x": -16,
+      "z": -16
+    },
+    {
+      "x": 0,
+      "z": 0
+    }
+  ]
+}
