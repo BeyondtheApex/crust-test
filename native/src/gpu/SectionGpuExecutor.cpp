@@ -1232,6 +1232,23 @@ namespace crust
             aquiferBarrier.size = VK_WHOLE_SIZE;
             phase3Barriers.push_back(aquiferBarrier);
           }
+
+          // Phase 2.5 also writes skipSamplingAboveY into RegionCache2DPool.
+          // Phase 3 reads that value before aquifer interpolation, so make the
+          // RegionPool writes visible along with the AquiferGrid SSBO.
+          if (m_regionCache2dPool && m_regionCache2dPool->isInitialized())
+          {
+            VkBufferMemoryBarrier regionPoolBarrier = {};
+            regionPoolBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            regionPoolBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            regionPoolBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            regionPoolBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            regionPoolBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            regionPoolBarrier.buffer = m_regionCache2dPool->getBuffer();
+            regionPoolBarrier.offset = 0;
+            regionPoolBarrier.size = static_cast<VkDeviceSize>(m_regionCache2dPool->getBufferSize());
+            phase3Barriers.push_back(regionPoolBarrier);
+          }
         }
 
         if (!phase3Barriers.empty())
@@ -2659,6 +2676,11 @@ namespace crust
       if (m_phase25Initialized && m_aquiferGridExecutor && m_aquiferGridExecutor->isInitialized())
       {
         aquiferBuildResult = m_aquiferGridExecutor->buildTasks(columns, columnCount, m_regionCache2dPool);
+        if (!aquiferBuildResult.success)
+        {
+          GPU_LOG_ERROR("[SectionGpuExecutor] Phase 2.5 Aquifer Grid task build failed");
+          return GpuResult::ErrorInvalidParameter;
+        }
 
         if (aquiferBuildResult.success && aquiferBuildResult.totalGridPoints > 0)
         {
@@ -2666,6 +2688,7 @@ namespace crust
           if (phase25Result != GpuResult::Success)
           {
             GPU_LOG_ERROR("[SectionGpuExecutor] Phase 2.5 Aquifer Grid execution failed");
+            return phase25Result;
           }
           else
           {
@@ -5321,6 +5344,40 @@ namespace crust
             b.offset = 0;
             b.size = VK_WHOLE_SIZE;
             p3Barriers.push_back(b);
+          }
+          // Barrier 2: Aquifer Grid (Phase 2.5 → Phase 3)
+          if (m_phase25Initialized && m_aquiferGridExecutor && m_aquiferGridExecutor->isInitialized())
+          {
+            const auto &aqSSBO = m_aquiferGridExecutor->getOutputSSBO();
+            if (aqSSBO.isValid())
+            {
+              VkBufferMemoryBarrier b = {};
+              b.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+              b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+              b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+              b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+              b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+              b.buffer = aqSSBO.buffer;
+              b.offset = 0;
+              b.size = VK_WHOLE_SIZE;
+              p3Barriers.push_back(b);
+            }
+
+            // Phase 2.5 writes skipSamplingAboveY into RegionCache2DPool; Phase 3
+            // reads it from the same buffer.
+            if (m_regionCache2dPool && m_regionCache2dPool->isInitialized())
+            {
+              VkBufferMemoryBarrier b = {};
+              b.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+              b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+              b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+              b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+              b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+              b.buffer = m_regionCache2dPool->getBuffer();
+              b.offset = 0;
+              b.size = static_cast<VkDeviceSize>(m_regionCache2dPool->getBufferSize());
+              p3Barriers.push_back(b);
+            }
           }
           if (!p3Barriers.empty())
           {

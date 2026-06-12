@@ -61,7 +61,6 @@ namespace crust
     constexpr int AQUIFER_Y_RANGE = 9;
     constexpr int AQUIFER_Z_RANGE = 10;
     constexpr int SAMPLE_OFFSET_X = -5;
-    constexpr int SAMPLE_OFFSET_Y = 1;
     constexpr int SAMPLE_OFFSET_Z = -5;
 
     /// 每個 Chunk 需要訪問的網格範圍
@@ -86,9 +85,25 @@ namespace crust
     /// 原版 gridY 計算 (使用 floorDiv)
     static inline int gridY(int y)
     {
-      int adjusted = y + SAMPLE_OFFSET_Y;
-      return (adjusted >= 0) ? adjusted / AQUIFER_Y_SPACING
-                             : (adjusted - AQUIFER_Y_SPACING + 1) / AQUIFER_Y_SPACING;
+      return (y >= 0) ? y / AQUIFER_Y_SPACING
+                      : (y - AQUIFER_Y_SPACING + 1) / AQUIFER_Y_SPACING;
+    }
+
+    static inline uint32_t maxGridPointsPerColumn(const AquiferGridConfig &config)
+    {
+      // Keep this formula identical to buildTasks()/FlatTaskBuilder. The full
+      // world-height column is the worst case for the fixed-size output SSBO.
+      const int minGridY = gridY(config.minWorldY + 1) - 1;
+      const int maxGridY = gridY(config.maxWorldY + 1) + 1;
+      const int gridSizeY = maxGridY - minGridY + 1;
+      if (gridSizeY <= 0)
+      {
+        return 0;
+      }
+
+      constexpr uint32_t gridSizeX = 3;
+      constexpr uint32_t gridSizeZ = 3;
+      return gridSizeX * static_cast<uint32_t>(gridSizeY) * gridSizeZ;
     }
 
     /// 原版 gridZ 計算
@@ -311,6 +326,14 @@ namespace crust
         return result;
       }
 
+      if (columnCount > m_config.maxColumnsPerBatch)
+      {
+        GPU_LOG_ERROR("[AquiferGridGpuExecutor] Column count %zu exceeds maxColumnsPerBatch=%u",
+                      columnCount, m_config.maxColumnsPerBatch);
+        result.success = false;
+        return result;
+      }
+
       result.tasks.reserve(columnCount);
       result.prefixSum.reserve(columnCount + 1);
       result.prefixSum.push_back(0);
@@ -428,12 +451,38 @@ namespace crust
         return GpuResult::ErrorNotInitialized;
       }
 
-      if (!buildResult.success || buildResult.totalGridPoints == 0)
+      if (!buildResult.success)
+      {
+        GPU_LOG_ERROR("[AquiferGridGpuExecutor] Refusing to execute failed build result");
+        return GpuResult::ErrorInvalidParameter;
+      }
+
+      if (buildResult.totalGridPoints == 0)
       {
         return GpuResult::Success; // 無任務
       }
 
       auto &resources = ResourceSystem::instance();
+
+      const VkDeviceSize requiredTaskSize =
+          static_cast<VkDeviceSize>(buildResult.tasks.size() * sizeof(AquiferGridTask));
+      const VkDeviceSize requiredPrefixSize =
+          static_cast<VkDeviceSize>(8 + buildResult.prefixSum.size() * sizeof(uint32_t));
+      const VkDeviceSize requiredOutputSize =
+          static_cast<VkDeviceSize>(buildResult.totalGridPoints) * sizeof(AquiferGridPoint);
+
+      if (requiredTaskSize > m_taskSSBO.size ||
+          requiredPrefixSize > m_prefixSumSSBO.size ||
+          requiredOutputSize > m_outputSSBO.size)
+      {
+        GPU_LOG_ERROR("[AquiferGridGpuExecutor] SSBO capacity exceeded: "
+                      "tasks required=%zu available=%zu, prefix required=%zu available=%zu, "
+                      "output required=%zu available=%zu",
+                      static_cast<size_t>(requiredTaskSize), static_cast<size_t>(m_taskSSBO.size),
+                      static_cast<size_t>(requiredPrefixSize), static_cast<size_t>(m_prefixSumSSBO.size),
+                      static_cast<size_t>(requiredOutputSize), static_cast<size_t>(m_outputSSBO.size));
+        return GpuResult::ErrorInvalidParameter;
+      }
 
       // ========================================================================
       // 1. 上傳任務數據到 Task SSBO
@@ -540,6 +589,16 @@ namespace crust
       }
 
       auto &resources = ResourceSystem::instance();
+
+      const VkDeviceSize requiredOutputSize =
+          static_cast<VkDeviceSize>(buildResult.totalGridPoints) * sizeof(AquiferGridPoint);
+      if (requiredOutputSize > m_outputSSBO.size)
+      {
+        GPU_LOG_ERROR("[AquiferGridGpuExecutor::debugReadOutput] Output SSBO too small: "
+                      "required=%zu available=%zu",
+                      static_cast<size_t>(requiredOutputSize), static_cast<size_t>(m_outputSSBO.size));
+        return GpuResult::ErrorInvalidParameter;
+      }
 
       // Map 輸出 SSBO
       void *mapped = resources.mapBuffer(m_outputSSBO);
@@ -669,6 +728,17 @@ namespace crust
 
       GPU_LOG_INFO("[AquiferGridGpuExecutor] Shader compiled: %zu SPIR-V words",
                    compileResult.spirvCode.size());
+
+      // Dump shader for debugging (成功時也輸出)
+      {
+        std::ofstream dumpFile("aquifer_grid_shader.glsl");
+        if (dumpFile.is_open()) {
+          dumpFile << glslCode;
+          dumpFile.close();
+          GPU_LOG_INFO("[AquiferGridGpuExecutor] Dumped Aquifer Grid shader to aquifer_grid_shader.glsl (%zu bytes)",
+                       glslCode.size());
+        }
+      }
 
       // 創建 Shader Module
       GpuResult result = compiler.createShaderModule(compileResult.spirvCode, &m_shaderModule);
@@ -937,24 +1007,34 @@ namespace crust
       auto &resources = ResourceSystem::instance();
 
       // 計算所需大小
-      // Task SSBO: 每個 Column 一個 AquiferGridTask (112 bytes)
-      constexpr size_t AQUIFER_GRID_TASK_SIZE = 112;
-      VkDeviceSize taskSize = m_config.maxColumnsPerBatch * AQUIFER_GRID_TASK_SIZE;
+      // Task SSBO: 每個 Column 一個 AquiferGridTask
+      VkDeviceSize taskSize =
+          static_cast<VkDeviceSize>(m_config.maxColumnsPerBatch) * sizeof(AquiferGridTask);
 
       // PrefixSum SSBO: header (8 bytes) + prefixSum[maxColumns + 1] (4 bytes each)
       VkDeviceSize prefixSumSize = 8 + (m_config.maxColumnsPerBatch + 1) * sizeof(uint32_t);
 
-      // Output SSBO: AquiferGridPoint (32 bytes) × 最大網格點數
-      // 每個 Column 最大: 3×(384/12+2)×3 = 3×34×3 = 306 網格點
-      constexpr uint32_t MAX_GRID_POINTS_PER_COLUMN = 306;
-      constexpr size_t AQUIFER_GRID_POINT_SIZE = 32;
-      VkDeviceSize outputSize = m_config.maxColumnsPerBatch * MAX_GRID_POINTS_PER_COLUMN * AQUIFER_GRID_POINT_SIZE;
+      // Output SSBO: AquiferGridPoint × 最大網格點數。
+      // Must match buildTasks()/FlatTaskBuilder exactly. For a vanilla
+      // -64..320 world this is 3×35×3 = 315 points per column.
+      const uint32_t maxPointsPerColumn = maxGridPointsPerColumn(m_config);
+      if (maxPointsPerColumn == 0)
+      {
+        GPU_LOG_ERROR("[AquiferGridGpuExecutor] Invalid Aquifer output capacity for worldY=[%d,%d]",
+                      m_config.minWorldY, m_config.maxWorldY);
+        return GpuResult::ErrorInvalidParameter;
+      }
+      VkDeviceSize outputSize =
+          static_cast<VkDeviceSize>(m_config.maxColumnsPerBatch) *
+          maxPointsPerColumn *
+          sizeof(AquiferGridPoint);
 
       // Indirect Dispatch Buffer: VkDispatchIndirectCommand (12 bytes)
       VkDeviceSize indirectSize = sizeof(uint32_t) * 3;
 
-      GPU_LOG_INFO("[AquiferGridGpuExecutor] Creating SSBOs: task=%zu, prefixSum=%zu, output=%zu, indirect=%zu",
-                   (size_t)taskSize, (size_t)prefixSumSize, (size_t)outputSize, (size_t)indirectSize);
+      GPU_LOG_INFO("[AquiferGridGpuExecutor] Creating SSBOs: task=%zu, prefixSum=%zu, output=%zu, indirect=%zu, maxPointsPerColumn=%u",
+                   (size_t)taskSize, (size_t)prefixSumSize, (size_t)outputSize, (size_t)indirectSize,
+                   maxPointsPerColumn);
 
       // 創建 Task SSBO (Host Visible，需要 CPU 上傳任務)
       GpuResult result = resources.createBuffer(

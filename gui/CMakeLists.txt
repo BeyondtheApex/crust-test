@@ -4,6 +4,11 @@ project(crust_gui LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# 强制 UTF-8 源码编码 (MSVC 默认 code page 936 会导致中文注释解析失败)
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
+
 # 输出目录
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)

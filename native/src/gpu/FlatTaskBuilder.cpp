@@ -349,13 +349,12 @@ namespace crust
       // Aquifer Grid 佈局預計算 (為 Phase 3 提供偏移量)
       // ========================================================================
       // 計算每個 Column 的 Aquifer Grid 參數，與 Phase 2.5 保持一致
-      // 原版 gridY(y) = floorDiv(y + 1, 12) (SAMPLE_OFFSET_Y = 1)
-      constexpr int SAMPLE_OFFSET_Y = 1;
+      // 原版 Aquifer.gridY(y) = floorDiv(y, 12). Call sites apply the +1
+      // offset explicitly, matching Aquifer.java.
       auto gridY = [](int y) -> int
       {
-        int adjusted = y + SAMPLE_OFFSET_Y;
-        return (adjusted >= 0) ? (adjusted / AQUIFER_Y_SPACING)
-                               : ((adjusted - AQUIFER_Y_SPACING + 1) / AQUIFER_Y_SPACING);
+        return (y >= 0) ? (y / AQUIFER_Y_SPACING)
+                        : ((y - AQUIFER_Y_SPACING + 1) / AQUIFER_Y_SPACING);
       };
 
       // 存儲每個 Column 的 Aquifer Grid 信息

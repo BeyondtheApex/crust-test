@@ -26,12 +26,94 @@ BUILD_DIR = os.path.join(NATIVE_DIR, "build")
 GUI_DIR = os.path.join(SCRIPT_DIR, "gui")
 GUI_BUILD_DIR = os.path.join(GUI_DIR, "build")
 
-# Windows 使用 VS 2022 (多配置生成器), 其他平台用 Ninja
+# Windows 使用 VS 生成器 (自动检测版本), 其他平台用 Ninja
 IS_WINDOWS = sys.platform == "win32"
-GENERATOR = "Visual Studio 17 2022" if IS_WINDOWS else "Ninja"
+GENERATOR = None       # 延迟到 check_tools() 中设置
+VS_DEVCMD = None        # VsDevCmd.bat 路径
+
+
+def _find_vswhere() -> str | None:
+    """查找 vswhere.exe"""
+    vswhere_path = os.path.join(
+        os.environ.get("ProgramFiles(x86)", "C:\\Program Files (x86)"),
+        "Microsoft Visual Studio\\Installer\\vswhere.exe"
+    )
+    if os.path.isfile(vswhere_path):
+        return vswhere_path
+    return None
+
+
+def _detect_vs() -> tuple[str, str, str] | None:
+    """
+    检测已安装的 Visual Studio。
+    返回 (generator_name, vs_install_path, vs_devcmd_path)
+    例如: ("Visual Studio 18 2025", "D:\\...\\18\\Community", "D:\\...\\Tools\\VsDevCmd.bat")
+    """
+    vswhere = _find_vswhere()
+    if vswhere:
+        try:
+            result = subprocess.run(
+                [vswhere, "-latest", "-property", "installationPath"],
+                capture_output=True, text=True, timeout=10
+            )
+            install_path = result.stdout.strip()
+            result_ver = subprocess.run(
+                [vswhere, "-latest", "-property", "installationVersion"],
+                capture_output=True, text=True, timeout=10
+            )
+            version = result_ver.stdout.strip()
+            if install_path and version:
+                major_ver = version.split(".")[0]
+                # VS 主版本 → 年份 (已知映射)
+                vs_year = {"16": "2019", "17": "2022", "18": "2026"}.get(major_ver)
+                if vs_year is None:
+                    print(f"WARNING: Unknown VS version {major_ver}, trying as-is")
+                    vs_year = major_ver
+                generator = f"Visual Studio {major_ver} {vs_year}"
+                devcmd = os.path.join(install_path, "Common7\\Tools\\VsDevCmd.bat")
+                if os.path.isfile(devcmd):
+                    return (generator, install_path, devcmd)
+        except Exception:
+            pass
+
+    # Fallback: 扫描目录
+    if IS_WINDOWS:
+        # 目录名 → VS 主版本
+        dir_to_major = {"2022": "17", "18": "18"}
+        vs_to_year = {"17": "2022", "18": "2026"}
+        for drive in ("C", "D", "E"):
+            for vs_dir in dir_to_major:
+                vs_root = os.path.join(
+                    f"{drive}:\\Program Files\\Microsoft Visual Studio", vs_dir, "Community"
+                )
+                devcmd = os.path.join(vs_root, "Common7\\Tools\\VsDevCmd.bat")
+                if os.path.isfile(devcmd):
+                    major = dir_to_major[vs_dir]
+                    year = vs_to_year[major]
+                    generator = f"Visual Studio {major} {year}"
+                    return (generator, vs_root, devcmd)
+    return None
+
+
+def _vs_run(cmd_parts: list[str], cwd: str | None = None) -> subprocess.CompletedProcess:
+    """在 VS 开发者环境中运行命令"""
+    # 对含空格的参数加双引号
+    quoted = [f'"{p}"' if " " in p and not (p.startswith('"') and p.endswith('"')) else p
+              for p in cmd_parts]
+    flat_cmd = " ".join(quoted)
+    full_cmd = f'cmd /c "call "{VS_DEVCMD}" -arch=amd64 >nul 2>&1 && {flat_cmd}"'
+    print(f"\n>>> {flat_cmd}")
+    result = subprocess.run(full_cmd, shell=True, cwd=cwd or NATIVE_DIR)
+    if result.returncode != 0:
+        print(f"\nFAILED (exit {result.returncode})")
+        sys.exit(result.returncode)
+    return result
 
 
 def run(cmd: list[str], cwd: str | None = None) -> subprocess.CompletedProcess:
+    """运行命令（Windows 下自动使用 VS 开发者环境）"""
+    if IS_WINDOWS and VS_DEVCMD:
+        return _vs_run(cmd, cwd)
     print(f"\n>>> {' '.join(cmd)}")
     result = subprocess.run(cmd, cwd=cwd or NATIVE_DIR)
     if result.returncode != 0:
@@ -41,13 +123,22 @@ def run(cmd: list[str], cwd: str | None = None) -> subprocess.CompletedProcess:
 
 
 def check_tools():
-    if shutil.which("cmake") is None:
-        print("ERROR: cmake not found in PATH")
-        sys.exit(1)
-    if not IS_WINDOWS and shutil.which("ninja") is None:
-        print("WARNING: ninja not found, falling back to Unix Makefiles")
-        global GENERATOR
-        GENERATOR = "Unix Makefiles"
+    global GENERATOR, VS_DEVCMD
+
+    if IS_WINDOWS:
+        vs_info = _detect_vs()
+        if vs_info:
+            GENERATOR, vs_path, VS_DEVCMD = vs_info
+            print(f"Auto-detected VS: {vs_path}")
+            print(f"CMake Generator: {GENERATOR}")
+        else:
+            print("ERROR: No Visual Studio installation found")
+            sys.exit(1)
+    else:
+        GENERATOR = "Ninja"
+        if shutil.which("ninja") is None:
+            print("WARNING: ninja not found, falling back to Unix Makefiles")
+            GENERATOR = "Unix Makefiles"
 
 
 def configure(*, debug: bool, tests: bool):
@@ -60,7 +151,7 @@ def configure(*, debug: bool, tests: bool):
         "CRUST_MIN_LOG_LEVEL": "0" if is_debug else "1",
     }
     # 非多配置生成器需要设置 CMAKE_BUILD_TYPE
-    if GENERATOR not in ("Visual Studio 17 2022", "Visual Studio 16 2019", "Xcode"):
+    if not GENERATOR.startswith("Visual Studio") and GENERATOR != "Xcode":
         cmake_opts["CMAKE_BUILD_TYPE"] = "Debug" if is_debug else "Release"
 
     print("=" * 60)
@@ -109,12 +200,18 @@ def _find_vcpkg_root() -> str | None:
         return os.path.dirname(os.path.realpath(vcpkg_path))
     # 3. Visual Studio 自带 vcpkg (常见 Windows 路径)
     if IS_WINDOWS:
+        # VS 版本列表: (版本号, 版本目录名)
+        vs_versions = [
+            ("2022", "2022"),
+            ("18", "18"),
+        ]
         for drive in ("C", "D", "E"):
-            vs_vcpkg = os.path.join(
-                f"{drive}:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\vcpkg"
-            )
-            if os.path.isfile(os.path.join(vs_vcpkg, "vcpkg.exe")):
-                return vs_vcpkg
+            for vs_ver, vs_dir in vs_versions:
+                vs_vcpkg = os.path.join(
+                    f"{drive}:\\Program Files\\Microsoft Visual Studio\\{vs_dir}\\Community\\VC\\vcpkg"
+                )
+                if os.path.isfile(os.path.join(vs_vcpkg, "vcpkg.exe")):
+                    return vs_vcpkg
     return None
 
 
@@ -135,7 +232,7 @@ def configure_gui(*, debug: bool):
     print("=" * 60)
     print(f"Configuring GUI {config_name} build (preset: {preset})")
     print("=" * 60)
-    run(["cmake", "--preset", preset], cwd=GUI_DIR)
+    run(["cmake", "--preset", preset, "-G", GENERATOR], cwd=GUI_DIR)
 
 
 def build_gui(*, debug: bool):
@@ -147,6 +244,17 @@ def build_gui(*, debug: bool):
     cmd = ["cmake", "--build", GUI_BUILD_DIR, "--config", config, "--target", "crust_gui"]
     cmd += ["--", "/m"] if IS_WINDOWS and GENERATOR.startswith("Visual Studio") else []
     run(cmd)
+
+
+def _rmtree_force(path: str):
+    """强制删除目录（处理 Windows 只读/占用文件）"""
+    if not os.path.isdir(path):
+        return
+    if IS_WINDOWS:
+        # Windows 下用 rd /s /q 最可靠
+        subprocess.run(f'cmd /c rd /s /q "{path}"', shell=True, timeout=30)
+    else:
+        shutil.rmtree(path)
 
 
 def main():
@@ -174,10 +282,10 @@ def main():
 
     if args.clean and os.path.isdir(BUILD_DIR):
         print(f"Cleaning build directory: {BUILD_DIR}")
-        shutil.rmtree(BUILD_DIR)
+        _rmtree_force(BUILD_DIR)
     if args.clean and args.gui and os.path.isdir(GUI_BUILD_DIR):
         print(f"Cleaning GUI build directory: {GUI_BUILD_DIR}")
-        shutil.rmtree(GUI_BUILD_DIR)
+        _rmtree_force(GUI_BUILD_DIR)
 
     configure(debug=args.debug, tests=args.tests)
     if args.gui:

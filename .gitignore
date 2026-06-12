@@ -43,3 +43,7 @@ ve_classify_shader.glsl
 .DS_Store
 
 test_output/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
