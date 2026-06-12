@@ -3,7 +3,7 @@
  * @brief 计算引擎实现 - 命令录制与调度
  */
 
-#include "gpu/ComputeEngine.h"
+#include "gpu/legacy/ComputeEngine.h"
 #ifdef CRUST_USE_VULKAN
 
 namespace crust {

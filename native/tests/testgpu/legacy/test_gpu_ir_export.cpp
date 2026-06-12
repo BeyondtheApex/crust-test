@@ -17,8 +17,8 @@
 #endif
 
 #include "gpu/GpuModule.h"
-#include "gpu/IRGpuExecutor.h"
-#include "gpu/PerlinSimplexGpuExecutor.h"
+#include "gpu/legacy/IRGpuExecutor.h"
+#include "gpu/legacy/PerlinSimplexGpuExecutor.h"
 #include "generator/density_ir.h"
 #include <fstream>
 #include <sstream>

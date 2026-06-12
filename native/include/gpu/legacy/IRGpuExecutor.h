@@ -11,7 +11,7 @@
 #include "VulkanCore.h"
 #include "ResourceSystem.h"
 #include "PipelineSystem.h"
-#include "ComputeEngine.h"
+#include "gpu/legacy/ComputeEngine.h"
 #include "ir_compiler.h"
 #include "gpu_data_layout.h"
 #include "sampling_config.h"

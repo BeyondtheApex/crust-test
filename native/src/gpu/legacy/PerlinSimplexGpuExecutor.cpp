@@ -3,7 +3,7 @@
  * @brief GPU 端 PerlinSimplexNoise 执行器实现
  */
 
-#include "gpu/PerlinSimplexGpuExecutor.h"
+#include "gpu/legacy/PerlinSimplexGpuExecutor.h"
 
 #ifdef CRUST_USE_VULKAN
 

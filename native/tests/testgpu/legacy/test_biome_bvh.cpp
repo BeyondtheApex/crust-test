@@ -481,7 +481,7 @@ TEST_F(BiomeBVHTest, SearchPerformance) {
 #ifdef CRUST_USE_VULKAN
 
 #include "gpu/GpuModule.h"
-#include "gpu/BiomeBVHGpuExecutor.h"
+#include "gpu/legacy/BiomeBVHGpuExecutor.h"
 
 class BiomeBVHGpuTest : public BiomeBVHTest {
 protected:

@@ -4,7 +4,7 @@
  * SPSC 无锁队列，用于 Java 到 Native 的 VE 请求传递。
  */
 
-#include "gpu/VERequestQueue.h"
+#include "gpu/legacy/VERequestQueue.h"
 #include <cstring>
 
 namespace crust

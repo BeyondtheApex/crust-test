@@ -23,15 +23,9 @@ endif()
 # ============================================================================
 # 测试源文件
 # ============================================================================
-# 只保留可正常編譯的測試
-# 舊測試 (test_section_gpu_executor.cpp 等) 已過時，暫時排除
+# GPU gtest 只保留 WorldGenerator 端到端入口。其余过时 GPU gtest
+# 由 gpu_validation 和 GUI/验证程序取代，不再编译进默认测试目标。
 set(TEST_SOURCES
-    test_gpu_init.cpp
-    test_ir_compiler.cpp
-    test_ir_gpu_executor.cpp
-    test_gpu_ir_export.cpp
-    test_biome_bvh.cpp
-    test_vertical_existence.cpp
     test_world_generator.cpp
 )
 

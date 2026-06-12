@@ -17,7 +17,6 @@
 #include "VulkanCore.h"
 #include "ResourceSystem.h"
 #include "PipelineSystem.h"
-#include "ComputeEngine.h"
 
 namespace crust
 {
@@ -31,8 +30,6 @@ namespace crust
      * 1. VulkanCore
      * 2. ResourceSystem
      * 3. PipelineSystem
-     * 4. ComputeEngine
-     *
      * @param config 配置参数
      * @return 操作结果
      */
@@ -62,16 +59,6 @@ namespace crust
         return result;
       }
 
-      // 初始化 ComputeEngine
-      result = ComputeEngine::instance().initialize();
-      if (result != GpuResult::Success)
-      {
-        PipelineSystem::instance().shutdown();
-        ResourceSystem::instance().shutdown();
-        VulkanCore::instance().shutdown();
-        return result;
-      }
-
       return GpuResult::Success;
     }
 
@@ -82,7 +69,6 @@ namespace crust
      */
     inline void shutdownGpuSystem()
     {
-      ComputeEngine::instance().shutdown();
       PipelineSystem::instance().shutdown();
       ResourceSystem::instance().shutdown();
       VulkanCore::instance().shutdown();

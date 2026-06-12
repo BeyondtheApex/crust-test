@@ -448,6 +448,101 @@ gpu_validation --case native/tests/gpu_validation/cases/overworld_smoke.json --c
 gpu_validation --case-dir native/tests/gpu_validation/cases --compare-golden
 ```
 
+### 已完成进展（2026-06-13）
+
+已建立第一版验证系统，目录位于：
+
+```text
+native/tests/gpu_validation/
+```
+
+当前包含：
+
+- `cases/`：验证 case。
+- `data/`：从本地 benchmark dump 复制出来的独立归档输入和选定输出。
+- `golden/`：审核过的 artifact baseline。
+- `out/`：临时运行输出，不作为版本控制基线。
+- `archive_benchmark_case.py`：从 `run/crust_dumps/benchmark/...` 复制所需数据到 `data/<case_id>/`，不会修改原始 dump。
+- `gpu_validation`：C++ 验证 runner。
+- `PASS_CRITERIA.md`：pass/fail 判定机制说明。
+- `LIVE_GPU_PRODUCERS.md`：live GPU producer 设计说明。
+
+当前验证 runner 支持两个 producer：
+
+- `archive`：默认 producer，不加载 native GPU 库，只读取 `data/<case_id>/` 中的归档数据并和 golden 对比。适合无 GPU CI。
+- `native-live`：开发者本地快速验证 producer。它把归档 IR 复制到 `out/live-native/<case_id>/`，动态加载 `run/native/crust_native.dll`，通过 `crust_runner_*` 运行真实 native GPU 生成，再 hash 临时生成的 `gpu_block_results/` 和 `gpu_biome_results/`，并和同一份 golden 对比。
+
+`native-live` 不依赖 `run/crust_dumps/benchmark/...` 原始目录，不会修改 `data/` 或 `golden/`。它只改写 `out/live-native/<case_id>/` 和当前 artifact 输出。
+
+已归档两组来自 Minecraft 1.21.11 的 benchmark smoke case：
+
+- `benchmark_20260404_smoke`
+- `benchmark_20260408_smoke`
+
+已验证：
+
+- `ctest -R gpu_validation` 默认 archive 模式：3/3 pass。
+- `benchmark_20260404_smoke --producer native-live`：4225/4225 chunks，pass。
+- `benchmark_20260408_smoke --producer native-live`：16641/16641 chunks，pass。
+- `benchmark_20260404_smoke --producer native-live` 连续运行 10 次：10/10 pass，没有发现偶发 hash 差异或运行失败。
+
+### 已完成进展（2026-06-13，legacy 隔离）
+
+已将 standalone legacy GPU executor 移入独立目录：
+
+```text
+native/src/gpu/legacy/
+native/include/gpu/legacy/
+```
+
+当前默认构建不再编译：
+
+- `ComputeEngine`
+- `IRGpuExecutor`
+- `PerlinSimplexGpuExecutor`
+- `BiomeBVHGpuExecutor`
+- `VERequestQueue`
+
+同时将 `biome_bvh_glsl.h` 中 legacy-only 的 standalone BVH 测试 shader 移入 `native/include/gpu/legacy/biome_bvh_test_glsl.h`，主路径只保留 Biome GPU shader 仍需使用的 BVH binding/helper/search GLSL 片段。
+
+如需临时构建旧调试链路，必须显式开启：
+
+```text
+-DCRUST_BUILD_GPU_LEGACY_EXECUTORS=ON
+```
+
+默认 `gpu_tests` 只保留 `test_world_generator.cpp`。其他过时 GPU gtest 已移入 `native/tests/testgpu/legacy/`，不再编译进默认测试目标。验证主轴迁移到 `gpu_validation`、native-live producer 和 GUI/验证程序。
+
+`GpuModule` 和 `SyncBridge` 现在只初始化当前主链路所需的 `VulkanCore`、`ResourceSystem` 和 `PipelineSystem`，不再拉起 legacy `ComputeEngine`。
+
+本次隔离后已验证：
+
+- `crust_native`、`gpu_validation`、只包含 `test_world_generator.cpp` 的默认 `gpu_tests` 构建成功。
+- 生成的 `crust_core.vcxproj` 中没有 legacy executor 源文件。
+- 生成的默认 `gpu_tests.vcxproj` 中只有 `test_world_generator.cpp`。
+- `ctest -R gpu_validation` 默认 archive 模式：3/3 pass。
+- `benchmark_20260404_smoke --producer native-live`：4225/4225 chunks，pass。
+- `benchmark_20260408_smoke --producer native-live`：16641/16641 chunks，pass。
+
+注意：过时 GPU gtest 文件只保留在 `native/tests/testgpu/legacy/` 中作为历史参考，不参与默认构建或 pass/fail 判定。本次重构验证以 `gpu_validation` archive 和 native-live golden 对比为准。
+
+当前 pass 判定仍是 artifact 字段断言，不是 raw JSON 全文比较。比较层级包括：
+
+- case identity。
+- config hash / pipeline spec surrogate / compatibility key。
+- layout hash 占位字段。
+- shader hash 占位字段。
+- final blocks/biomes output hash。
+
+`runtimeKey` 只作诊断，不参与失败判定。
+
+当前限制：
+
+- `native-live` 第一版使用 `crust_runner_*` benchmark runner API，已经能满足“构建后直接运行真实 GPU 生成并验证输出”的开发者快速检查需求。
+- 它还不是 Java FFM scheduler ring 路径，也不是 C API scheduler ring 的完全等效驱动。
+- 后续如果需要更贴近 Java 调用方式，应新增或替换内部 producer 为 native C API scheduler-ring driver，但保持现有 `WorldgenArtifact` 和断言机制不变。
+- 目前 case 仍主要覆盖 overworld smoke 区域。大坐标、其他维度、巨型生物群系、结构 Beardifier 等极端 case 需要后续补充。
+
 ### 最小 case 集
 
 初始验证集不需要很大，但要覆盖关键路径。
@@ -465,9 +560,9 @@ gpu_validation --case-dir native/tests/gpu_validation/cases --compare-golden
 
 ## 推荐执行顺序
 
-1. 建立验证 case/artifact/golden 目录和最小 runner。
-2. 用当前实现生成第一版 golden。
-3. 隔离 legacy executor 和旧测试链路。
+1. 已完成：建立验证 case/artifact/golden 目录和最小 runner。
+2. 已完成：用当前实现建立第一版 golden，并提供 archive / native-live 两种 producer。
+3. 已完成：隔离 legacy executor 和旧测试链路。
 4. 新增 `WorldgenPipelineSpec`，只接入配置，不改行为。
 5. 新增 `WorldgenBufferLayout`，把 SSBO size 和 descriptor layout 计算集中起来。
 6. 迁移 Phase 3 shader 到外部模板。

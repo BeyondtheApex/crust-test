@@ -3,11 +3,11 @@
  * @brief BiomeBVH GPU 执行器实现
  */
 
-#include "gpu/BiomeBVHGpuExecutor.h"
+#include "gpu/legacy/BiomeBVHGpuExecutor.h"
 
 #ifdef CRUST_USE_VULKAN
 
-#include "gpu/biome_bvh_glsl.h"
+#include "gpu/legacy/biome_bvh_test_glsl.h"
 #include <cstring>
 #include <algorithm>
 

@@ -3,7 +3,7 @@
  * @brief GPU 端 DensityIR 执行器实现
  */
 
-#include "gpu/IRGpuExecutor.h"
+#include "gpu/legacy/IRGpuExecutor.h"
 
 #ifdef CRUST_USE_VULKAN
 

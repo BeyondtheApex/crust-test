@@ -3,7 +3,7 @@
  * @brief GPU 系统 C API — 供 Java FFM 调用
  *
  * 仅保留初始化/关闭/查询 C API。
- * 内部直接调用 VulkanCore / ResourceSystem / PipelineSystem / ComputeEngine。
+ * 内部直接调用 VulkanCore / ResourceSystem / PipelineSystem。
  */
 
 #pragma once
@@ -28,7 +28,7 @@ namespace crust
     {
 
       /**
-       * @brief 初始化 GPU 系统（VulkanCore → ResourceSystem → PipelineSystem → ComputeEngine）
+       * @brief 初始化 GPU 系统（VulkanCore → ResourceSystem → PipelineSystem）
        * @return 0 成功，非 0 失败
        */
       CRUST_API int32_t crust_gpu_initialize();

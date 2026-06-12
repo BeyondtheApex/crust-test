@@ -9,7 +9,6 @@
 #include "gpu/VulkanCore.h"
 #include "gpu/ResourceSystem.h"
 #include "gpu/PipelineSystem.h"
-#include "gpu/ComputeEngine.h"
 
 #include <cstring>
 
@@ -48,22 +47,11 @@ namespace crust
         return static_cast<int32_t>(result);
       }
 
-      // 初始化 ComputeEngine
-      result = ComputeEngine::instance().initialize();
-      if (result != GpuResult::Success)
-      {
-        PipelineSystem::instance().shutdown();
-        ResourceSystem::instance().shutdown();
-        VulkanCore::instance().shutdown();
-        return static_cast<int32_t>(result);
-      }
-
       return 0;
     }
 
     CRUST_API void crust_gpu_shutdown()
     {
-      ComputeEngine::instance().shutdown();
       PipelineSystem::instance().shutdown();
       ResourceSystem::instance().shutdown();
       VulkanCore::instance().shutdown();

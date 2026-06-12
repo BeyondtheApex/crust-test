@@ -13,7 +13,7 @@
 #include "gpu/GpuModule.h"
 #include "gpu/VerticalExistenceGpuExecutor.h"
 #include "gpu/GpuRegionCache2DPool.h"
-#include "gpu/IRGpuExecutor.h"
+#include "gpu/legacy/IRGpuExecutor.h"
 #include "generator/density_ir.h"
 #include <random>
 #include <cmath>
