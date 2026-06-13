@@ -1,0 +1,135 @@
+// ============================================================================
+// Biome Phase 1.5 — 主函数 (Shared Memory 优化版)
+// ============================================================================
+//
+// 优化策略:
+// - 每个工作组 = 1 个 Section = 64 个 quarts (4×4×4)
+// - 同一 Section 的所有 quarts 共享同一个 Chunk 的 Cache2D
+// - 使用 Shared Memory 预载入 5 种 Climate 噪声 × 16 points = 80 floats
+// - 减少 SSBO 读取: 64×5 = 320 次 → 80 次 (75% 减少)
+// ============================================================================
+
+// === Shared Memory: Climate 预载入 ===
+// 布局: s_climate[noiseType][4*4 grid points]
+// noiseType: 0=temperature, 1=humidity, 2=continentalness, 3=erosion, 4=weirdness
+shared float s_climate[5][16];
+
+// === Shared Memory: Region 访问参数预计算 ===
+shared int s_slotIdx;          // Region Slot 索引
+shared int s_chunkLocalX;      // Chunk 在 Region 内的位置 X
+shared int s_chunkLocalZ;      // Chunk 在 Region 内的位置 Z
+
+void main() {
+    uint localId = gl_LocalInvocationID.x;
+    uint globalId = gl_GlobalInvocationID.x;
+
+    // 边界检查
+    if (globalId >= uPrefixSum.totalItems) return;
+
+    // ========================================================
+    // Phase 1: 任务查找 (固定大小位移优化)
+    // ========================================================
+#define POINTS_PER_TASK 64u
+#define POINTS_PER_TASK_SHIFT 6u
+#include "worldgen/common/task_search/fixed_size_group_level.glsl.in"
+
+    // 读取任务参数
+    BiomeSectionTask task = uTasks.tasks[taskIdx];
+    ColumnInfo colInfo = uColumnInfo.columns[task.columnIdx];
+    RegionSlotParams regionParams = colInfo.regionParams;
+
+    // ========================================================
+    // Phase 2: 预计算 Region 访问参数 (Thread 0 only)
+    // ========================================================
+    if (localId == 0u) {
+        // 计算当前 Chunk 坐标
+        int chunkX = regionParams.currentChunkX;
+        int chunkZ = regionParams.currentChunkZ;
+
+        // 查找 Region Slot
+        int slotArrayIdx = findRegionSlotIdx(chunkX, chunkZ, regionParams);
+        if (slotArrayIdx >= 0) {
+            s_slotIdx = getRegionSlotBiome(regionParams, slotArrayIdx);
+        } else {
+            s_slotIdx = -1;
+        }
+
+        // 计算 Chunk 在 Region 内的位置
+        s_chunkLocalX = floorModInt(chunkX, int(REGION_SIZE));
+        s_chunkLocalZ = floorModInt(chunkZ, int(REGION_SIZE));
+    }
+    barrier();
+
+    // ========================================================
+    // Phase 3: 预载入 Cache2D 到 Shared Memory
+    // 16 个线程载入 5×16 = 80 floats
+    // ========================================================
+    if (localId < 16u && s_slotIdx >= 0) {
+        // localId 0-15 对应 16 个采样点 (4×4 grid)
+        uint px = localId & 3u;     // 0-3
+        uint pz = localId >> 2u;    // 0-3
+
+        // 计算基础偏移 (chunk 在 slot 内的起始位置)
+        uint chunkOffset = uint(s_chunkLocalZ * int(REGION_SIZE) + s_chunkLocalX) * CACHE2D_FLOATS_PER_CHUNK;
+        uint pointIdx = pz * 4u + px;
+        uint baseOffset = uint(s_slotIdx) * CACHE2D_SLOT_SIZE_UINTS + chunkOffset + pointIdx;
+
+        // 载入 5 种 Climate 噪声
+        s_climate[0][localId] = uintBitsToFloat(uRegionPool.data[baseOffset + NOISE_IDX_TEMPERATURE * REGION_POINTS_PER_NOISE]);
+        s_climate[1][localId] = uintBitsToFloat(uRegionPool.data[baseOffset + NOISE_IDX_HUMIDITY * REGION_POINTS_PER_NOISE]);
+        s_climate[2][localId] = uintBitsToFloat(uRegionPool.data[baseOffset + NOISE_IDX_CONTINENTALNESS * REGION_POINTS_PER_NOISE]);
+        s_climate[3][localId] = uintBitsToFloat(uRegionPool.data[baseOffset + NOISE_IDX_EROSION * REGION_POINTS_PER_NOISE]);
+        s_climate[4][localId] = uintBitsToFloat(uRegionPool.data[baseOffset + NOISE_IDX_RIDGES * REGION_POINTS_PER_NOISE]);
+    }
+    barrier();
+
+    // ========================================================
+    // Phase 4: 计算 quart 坐标和读取 Climate
+    // ========================================================
+    uint localQuartIdx = globalId - taskStartOffset;
+
+    // Quart 布局: Y-Z-X 顺序 (idx = qY * 16 + qZ * 4 + qX)
+    uint qLocalX = localQuartIdx & 3u;
+    uint qLocalZ = (localQuartIdx >> 2u) & 3u;
+    uint qLocalY = (localQuartIdx >> 4u) & 3u;
+
+    // 计算世界 quart 坐标
+    int qx = (task.sectionWorldX >> 2) + int(qLocalX);
+    int qy = (task.sectionWorldY >> 2) + int(qLocalY);
+    int qz = (task.sectionWorldZ >> 2) + int(qLocalZ);
+
+    // 设置全局变量 (供 Depth IR 编译代码使用)
+    g_regionAccess = regionParams;
+    g_gridPos = uvec3(qLocalX, qLocalY, qLocalZ);
+    g_quartWorld = ivec3(qx, qy, qz);
+
+    // 从 Shared Memory 读取 Climate 参数 (2D: 仅 X-Z)
+    uint gridIdx = qLocalZ * 4u + qLocalX;  // 对应 s_climate[*][gridIdx]
+
+    int climate[7];
+    if (s_slotIdx >= 0) {
+        // 从 Shared Memory 快速读取
+        climate[0] = int(s_climate[0][gridIdx] * 10000.0);
+        climate[1] = int(s_climate[1][gridIdx] * 10000.0);
+        climate[2] = int(s_climate[2][gridIdx] * 10000.0);
+        climate[3] = int(s_climate[3][gridIdx] * 10000.0);
+        climate[5] = int(s_climate[4][gridIdx] * 10000.0);
+    } else {
+        // Fallback: 无效 slot 时使用 0
+        climate[0] = 0;
+        climate[1] = 0;
+        climate[2] = 0;
+        climate[3] = 0;
+        climate[5] = 0;
+    }
+    // Depth 仍需计算 (3D 参数)
+    climate[4] = int(getClimate_depth(qx, qy, qz) * 10000.0);
+    climate[6] = 0;  // offset
+
+    // ========================================================
+    // Phase 5: BVH 搜索和输出
+    // ========================================================
+    uint outputIdx = task.biomeOutputOffset + localQuartIdx;
+    uint biomeId = findBiomeBVH(climate);
+    uBiomeOutput.biomes[outputIdx] = biomeId;
+}

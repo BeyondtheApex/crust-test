@@ -17,18 +17,14 @@
 #include "gpu/ResourceSystem.h"
 #include "gpu/PipelineSystem.h"
 #include "gpu/ir_compiler.h"
-#include "gpu/biome_glsl.h"
+#include "gpu/ShaderBuilder.h"
+#include "gpu/WorldgenShaderSources.h"
 #include "gpu/biome_bvh.h"
 #include "gpu/SectionBatchQueue.h"
 #include "gpu/SectionBatchSSBO.h"
 #include "gpu/FlatTaskStructures.h"
 #include "gpu/FlatTaskBuilder.h"
-#include <sstream>
 #include <cstring>
-#include <fstream>
-
-// [DEBUG] 啟用此宏導出 Biome Shader 代碼
-#define DEBUG_DUMP_BIOME_SHADER
 
 namespace crust
 {
@@ -317,52 +313,74 @@ namespace crust
 
     GpuResult BiomeGpuExecutor::createShader(const BiomeSearchTree &biomeSearchTree)
     {
-      // 配置
-      BiomeShaderConfig shaderConfig;
-      shaderConfig.minWorldY = m_config.minWorldY;
-      shaderConfig.maxWorldY = m_config.maxWorldY;
-      shaderConfig.seaLevel = m_config.seaLevel;
-      shaderConfig.customNoiseCount = m_config.customNoiseCount;
-      shaderConfig.bvhStackSize = m_config.bvhStackSize;
-      shaderConfig.depthNoiseOffset = m_depthNoiseOffset;
-      shaderConfig.taskBinding = WorldgenDescriptorBindings::Biome::TASKS;
-      shaderConfig.prefixSumBinding = WorldgenDescriptorBindings::Biome::PREFIX_SUM;
-      shaderConfig.columnInfoBinding = WorldgenDescriptorBindings::Biome::COLUMN_INFO;
-      shaderConfig.regionPoolBinding = WorldgenDescriptorBindings::Biome::REGION_POOL;
-      shaderConfig.outputBinding = WorldgenDescriptorBindings::Biome::OUTPUT;
-      shaderConfig.globalConfigBinding = WorldgenDescriptorBindings::Biome::GLOBAL_CONFIG;
-      shaderConfig.bvhBinding = WorldgenDescriptorBindings::Biome::BVH;
+      // ========================================================================
+      // 配置 Biome Shader 构建 (使用模板 + define 注入)
+      // ========================================================================
 
-      // 生成 Shader 代碼
-      std::string glslCode = generateBiomeShader(shaderConfig, m_compiledDepthCode);
+      ShaderBuildRequest request;
+      request.shaderName = "worldgen.biome";
+      request.rootSourceName = "worldgen/biome.comp.glsl.in";
+      request.shaderType = ShaderType::Compute;
+      request.entryPoint = "main";
+      request.dumpGlsl = true;
+      request.dumpGlslPath = "biome_shader_phase15.glsl";
+      request.preprocessOptions.emitLineMarkers = false;
 
-#ifdef DEBUG_DUMP_BIOME_SHADER
+      // 注册嵌入式世界生成着色器源
+      registerEmbeddedWorldgenShaderSources(request.sources);
+
+      // 注册编译的 Depth IR 代码 (动态注入)
+      request.sources.registerSource(
+          "worldgen/generated/biome_depth.glsl",
+          m_compiledDepthCode,
+          "generated:biome_depth_ir");
+
+      // 设置模板参数 (通过 ${VAR} 注入)
+      auto &defs = request.preprocessOptions.defines;
+      defs["MIN_WORLD_Y"] = std::to_string(m_config.minWorldY);
+      defs["MAX_WORLD_Y"] = std::to_string(m_config.maxWorldY);
+      defs["CUSTOM_NOISE_COUNT"] = std::to_string(m_config.customNoiseCount);
+      defs["TASK_BINDING"] = std::to_string(WorldgenDescriptorBindings::Biome::TASKS);
+      defs["PREFIX_SUM_BINDING"] = std::to_string(WorldgenDescriptorBindings::Biome::PREFIX_SUM);
+      defs["COLUMN_INFO_BINDING"] = std::to_string(WorldgenDescriptorBindings::Biome::COLUMN_INFO);
+      defs["REGION_POOL_BINDING"] = std::to_string(WorldgenDescriptorBindings::Biome::REGION_POOL);
+      defs["OUTPUT_BINDING"] = std::to_string(WorldgenDescriptorBindings::Biome::OUTPUT);
+      defs["GLOBAL_CONFIG_BINDING"] = std::to_string(WorldgenDescriptorBindings::Biome::GLOBAL_CONFIG);
+      defs["BVH_BINDING"] = std::to_string(WorldgenDescriptorBindings::Biome::BVH);
+      defs["BVH_MAX_STACK_SIZE"] = std::to_string(m_config.bvhStackSize);
+      // Cache2D slot size
       {
-        std::ofstream ofs("biome_shader_phase15.glsl");
-        if (ofs.is_open())
-        {
-          ofs << glslCode;
-          ofs.close();
-          GPU_LOG_INFO("[BiomeGpuExecutor] Dumped shader to biome_shader_phase15.glsl");
-        }
+        uint32_t floatsPerChunk = (11 + m_config.customNoiseCount) * 16;
+        uint32_t floatsPerRegion = 16 * floatsPerChunk;
+        uint32_t surfaceBytes = 256 * sizeof(int16_t);
+        uint32_t skipYBytes = 16 * sizeof(int32_t);
+        uint32_t cache2dBytes = floatsPerRegion * sizeof(float);
+        uint32_t slotSizeBytes = ((cache2dBytes + surfaceBytes + skipYBytes + 3) / 4) * 4;
+        uint32_t slotSizeUints = slotSizeBytes / sizeof(uint32_t);
+        defs["CACHE2D_SLOT_SIZE_UINTS"] = std::to_string(slotSizeUints);
       }
-#endif
 
-      // 編譯 SPIR-V
-      ShaderCompiler shaderCompiler;
-      auto spirvResult = shaderCompiler.compile(glslCode, ShaderType::Compute);
-      if (!spirvResult.success)
+      // 构建 Shader
+      ShaderBuilder shaderBuilder;
+      ShaderBuildResult buildResult = shaderBuilder.build(request);
+      if (!buildResult.success)
       {
-        GPU_LOG_ERROR("[BiomeGpuExecutor] Failed to compile shader: {}", spirvResult.errorMessage.c_str());
+        GPU_LOG_ERROR("[BiomeGpuExecutor] Biome shader build failed: {}",
+                      buildResult.errorMessage.c_str());
         return GpuResult::ErrorShaderCompileFailed;
       }
 
-      // 創建 Shader Module
+      GPU_LOG_INFO("[BiomeGpuExecutor] Biome shader built: glslHash={}, spirvHash={}, spirvBytes={}",
+                   buildResult.glslHash.c_str(),
+                   buildResult.spirvHash.c_str(),
+                   buildResult.spirvCode.size() * sizeof(uint32_t));
+
+      // 创建 Shader Module
       VkDevice device = VulkanCore::instance().getDevice();
       VkShaderModuleCreateInfo moduleInfo = {};
       moduleInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-      moduleInfo.codeSize = spirvResult.spirvCode.size() * sizeof(uint32_t);
-      moduleInfo.pCode = spirvResult.spirvCode.data();
+      moduleInfo.codeSize = buildResult.spirvCode.size() * sizeof(uint32_t);
+      moduleInfo.pCode = buildResult.spirvCode.data();
 
       if (vkCreateShaderModule(device, &moduleInfo, nullptr, &m_shaderModule) != VK_SUCCESS)
       {
@@ -370,11 +388,10 @@ namespace crust
         return GpuResult::ErrorShaderCompileFailed;
       }
 
-      // 創建 BVH SSBO
+      // 创建 BVH SSBO
       auto &resources = ResourceSystem::instance();
       auto bvhData = packBiomeBVHData(biomeSearchTree, m_config.bvhStackSize);
 
-      // bvhData 是 std::vector<uint8_t>，size() 已經是字節數
       GpuResult result = resources.createReadbackBuffer(bvhData.size(), &m_biomeBVHSSBO);
       if (result != GpuResult::Success)
       {
@@ -390,7 +407,7 @@ namespace crust
       }
 
       GPU_LOG_INFO("[BiomeGpuExecutor] Shader created: {} bytes GLSL, {} entries BVH, {} bytes BVH data",
-                   glslCode.size(), biomeSearchTree.entries.size(), bvhData.size());
+                   buildResult.glslCode.size(), biomeSearchTree.entries.size(), bvhData.size());
       return GpuResult::Success;
     }
 

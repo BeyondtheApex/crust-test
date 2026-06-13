@@ -1,0 +1,50 @@
+// ============================================================================
+// Biome Phase 1.5 — 资源绑定
+// ============================================================================
+// Template variables:
+//   ${TASK_BINDING}
+//   ${PREFIX_SUM_BINDING}
+//   ${COLUMN_INFO_BINDING}
+//   ${REGION_POOL_BINDING}
+//   ${OUTPUT_BINDING}
+//   ${GLOBAL_CONFIG_BINDING}
+//   ${CACHE2D_SLOT_SIZE_UINTS}
+// ============================================================================
+
+// === 常量 (Slot 大小) ===
+const uint CACHE2D_SLOT_SIZE_UINTS = ${CACHE2D_SLOT_SIZE_UINTS}u;
+
+// === Set 0, Binding 0: Task 缓冲区 ===
+layout(std430, set = 0, binding = ${TASK_BINDING}) readonly buffer TaskBuffer {
+    BiomeSectionTask tasks[];
+} uTasks;
+
+// === Set 0, Binding 1: 前缀和缓冲区 ===
+layout(std430, set = 0, binding = ${PREFIX_SUM_BINDING}) readonly buffer PrefixSumBuffer {
+    uint taskCount;
+    uint totalItems;
+    uint prefixSum[];
+} uPrefixSum;
+
+// === Set 0, Binding 2: ColumnInfo 缓冲区 ===
+layout(std430, set = 0, binding = ${COLUMN_INFO_BINDING}) readonly buffer ColumnInfoBuffer {
+    ColumnInfo columns[];
+} uColumnInfo;
+
+// === Set 0, Binding 3: Region Cache2D Pool ===
+layout(std430, set = 0, binding = ${REGION_POOL_BINDING}) readonly buffer RegionCache2DPool {
+    uint data[];
+} uRegionPool;
+
+// === Set 0, Binding 4: Biome 输出 ===
+layout(std430, set = 0, binding = ${OUTPUT_BINDING}) buffer BiomeOutput {
+    uint biomes[];
+} uBiomeOutput;
+
+// === Set 0, Binding 5: 全局配置 ===
+layout(std140, set = 0, binding = ${GLOBAL_CONFIG_BINDING}) uniform GlobalConfig {
+    int minWorldY;
+    int maxWorldY;
+    int seaLevel;
+    uint _pad;
+} uGlobalConfig;

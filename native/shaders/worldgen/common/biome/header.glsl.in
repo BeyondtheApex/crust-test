@@ -1,0 +1,27 @@
+// ============================================================================
+// Biome Phase 1.5 — 常量和配置
+// ============================================================================
+// Template variables (injected by ShaderBuilder):
+//   ${MIN_WORLD_Y}      — 世界最小 Y 坐标
+//   ${MAX_WORLD_Y}      — 世界最大 Y 坐标
+//   ${CUSTOM_NOISE_COUNT} — 自定义噪声数量
+// ============================================================================
+
+// === 世界常量 ===
+const int MIN_WORLD_Y = ${MIN_WORLD_Y};
+const int MAX_WORLD_Y = ${MAX_WORLD_Y};
+
+// === Cache2D 常量 ===
+const uint REGION_SIZE = 4u;
+const uint REGION_BUILTIN_NOISE_COUNT = 11u;
+const uint REGION_CUSTOM_NOISE_COUNT = ${CUSTOM_NOISE_COUNT}u;
+const uint REGION_TOTAL_NOISE_COUNT = REGION_BUILTIN_NOISE_COUNT + REGION_CUSTOM_NOISE_COUNT;
+const uint REGION_POINTS_PER_NOISE = 16u;
+const uint CACHE2D_FLOATS_PER_CHUNK = REGION_TOTAL_NOISE_COUNT * REGION_POINTS_PER_NOISE;
+
+// === Climate 噪声索引 ===
+const uint NOISE_IDX_TEMPERATURE = 0u;
+const uint NOISE_IDX_HUMIDITY = 1u;
+const uint NOISE_IDX_CONTINENTALNESS = 2u;
+const uint NOISE_IDX_EROSION = 3u;
+const uint NOISE_IDX_RIDGES = 4u;

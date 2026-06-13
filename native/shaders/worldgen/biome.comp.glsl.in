@@ -1,0 +1,30 @@
+#version 450
+
+// ==========================================
+// Phase 1.5 Biome Shader
+// ==========================================
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+// === Biome Header (constants) ===
+#include "worldgen/common/biome/header.glsl.in"
+
+// === Biome Structures ===
+#include "worldgen/common/biome/structs.glsl"
+
+// === Biome Bindings (SSBOs / UBOs) ===
+#include "worldgen/common/biome/bindings.glsl.in"
+
+// === Cache2D 读取 + Climate 辅助函数 ===
+#include "worldgen/common/biome/read_cache2d.glsl"
+
+// === Depth 计算 (3D) — 从 IR 编译 (动态注入) ===
+#include "worldgen/generated/biome_depth.glsl"
+
+// === BVH Biome 搜索 ===
+#define BVH_BINDING_BASE ${BVH_BINDING}
+#define BVH_MAX_STACK_SIZE ${BVH_MAX_STACK_SIZE}
+#include "worldgen/common/biome/bvh.glsl.in"
+
+// === 主函数 ===
+#include "worldgen/common/biome/main.glsl.in"
