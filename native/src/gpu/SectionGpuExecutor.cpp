@@ -3677,25 +3677,8 @@ namespace crust
       }
 
       // ========================================================================
-      // 生成 Phase 3 Shader 代码
+      // 配置 Phase 3 Shader 构建 (使用模板 + define 注入)
       // ========================================================================
-
-      auto stripVersionDirective = [](std::string shader)
-      {
-        if (!shader.starts_with("#version"))
-          return shader;
-        const size_t lineEnd = shader.find('\n');
-        if (lineEnd == std::string::npos)
-          return std::string{};
-        size_t bodyStart = lineEnd + 1;
-        if (bodyStart < shader.size() && shader[bodyStart] == '\r')
-          ++bodyStart;
-        if (bodyStart < shader.size() && shader[bodyStart] == '\n')
-          ++bodyStart;
-        return shader.substr(bodyStart);
-      };
-
-      std::string legacyPhase3Body = stripVersionDirective(generateBlockGenShader(m_blockIds, m_blockGenConfig));
 
       ShaderBuildRequest phase3Request;
       phase3Request.shaderName = "worldgen.phase3.block";
@@ -3705,11 +3688,107 @@ namespace crust
       phase3Request.dumpGlsl = true;
       phase3Request.dumpGlslPath = "phase3_block_gen_shader.glsl";
       phase3Request.preprocessOptions.emitLineMarkers = false;
+
+      // 注册嵌入式世界生成着色器源
       registerEmbeddedWorldgenShaderSources(phase3Request.sources);
+
+      // 注册 Set 1 噪声绑定 (动态生成)
       phase3Request.sources.registerSource(
-          "worldgen/generated/phase3_legacy_body.glsl",
-          std::move(legacyPhase3Body),
-          "generated:block_generator_glsl.h");
+          "worldgen/generated/set1_noise_bindings.glsl",
+          getBlockGenSet1NoiseBindingsGLSL(),
+          "generated:set1_bindings");
+
+      // 注册 BarrierNoise IR (动态编译)
+      if (m_blockGenConfig.enableAquifer && !m_blockGenConfig.compiledBarrierNoiseIR.empty())
+      {
+        phase3Request.sources.registerSource(
+            "worldgen/generated/barrier_noise.glsl",
+            m_blockGenConfig.compiledBarrierNoiseIR,
+            "generated:barrier_noise_ir");
+      }
+      else
+      {
+        phase3Request.sources.registerSource(
+            "worldgen/generated/barrier_noise.glsl", "", "generated:barrier_noise_empty");
+      }
+
+      // 注册 VeinGap IR (动态编译)
+      if (m_blockGenConfig.enableOreVein && !m_blockGenConfig.compiledVeinGapIR.empty())
+      {
+        phase3Request.sources.registerSource(
+            "worldgen/generated/vein_gap.glsl",
+            m_blockGenConfig.compiledVeinGapIR,
+            "generated:vein_gap_ir");
+      }
+      else
+      {
+        phase3Request.sources.registerSource(
+            "worldgen/generated/vein_gap.glsl", "", "generated:vein_gap_empty");
+      }
+
+      // 设置模板参数 (通过 ${VAR} 注入)
+      auto &defs = phase3Request.preprocessOptions.defines;
+      // Block IDs
+      defs["BLOCK_ID_AIR"] = std::to_string(m_blockIds.air) + "u";
+      defs["BLOCK_ID_STONE"] = std::to_string(m_blockIds.stone) + "u";
+      defs["BLOCK_ID_BEDROCK"] = std::to_string(m_blockIds.bedrock) + "u";
+      defs["BLOCK_ID_WATER"] = std::to_string(m_blockIds.water) + "u";
+      defs["BLOCK_ID_LAVA"] = std::to_string(m_blockIds.lava) + "u";
+      defs["BLOCK_ID_COPPER_ORE"] = std::to_string(m_blockIds.copperOre) + "u";
+      defs["BLOCK_ID_RAW_COPPER"] = std::to_string(m_blockIds.rawCopperBlock) + "u";
+      defs["BLOCK_ID_GRANITE"] = std::to_string(m_blockIds.granite) + "u";
+      defs["BLOCK_ID_DEEPSLATE_IRON_ORE"] = std::to_string(m_blockIds.deepslateIronOre) + "u";
+      defs["BLOCK_ID_RAW_IRON"] = std::to_string(m_blockIds.rawIronBlock) + "u";
+      defs["BLOCK_ID_TUFF"] = std::to_string(m_blockIds.tuff) + "u";
+      // Sea/Lava/MinY/WorldSeed
+      defs["BLOCK_GEN_SEA_LEVEL"] = std::to_string(m_blockIds.seaLevel);
+      defs["BLOCK_GEN_LAVA_LEVEL"] = std::to_string(m_blockIds.lavaLevel);
+      defs["BLOCK_GEN_MIN_WORLD_Y"] = std::to_string(m_blockIds.minWorldY);
+      defs["BLOCK_GEN_WORLD_SEED"] = std::to_string(m_blockIds.worldSeed) + "u";
+      // Aquifer factory seeds
+      defs["AQUIFER_FACTORY_SEED_LO_X"] = std::to_string(m_blockIds.factorySeedLoX) + "u";
+      defs["AQUIFER_FACTORY_SEED_LO_Y"] = std::to_string(m_blockIds.factorySeedLoY) + "u";
+      defs["AQUIFER_FACTORY_SEED_HI_X"] = std::to_string(m_blockIds.factorySeedHiX) + "u";
+      defs["AQUIFER_FACTORY_SEED_HI_Y"] = std::to_string(m_blockIds.factorySeedHiY) + "u";
+      // OreVein factory seeds
+      defs["ORE_VEIN_FACTORY_SEED_LO_X"] = std::to_string(m_blockIds.oreFactorySeedLoX) + "u";
+      defs["ORE_VEIN_FACTORY_SEED_LO_Y"] = std::to_string(m_blockIds.oreFactorySeedLoY) + "u";
+      defs["ORE_VEIN_FACTORY_SEED_HI_X"] = std::to_string(m_blockIds.oreFactorySeedHiX) + "u";
+      defs["ORE_VEIN_FACTORY_SEED_HI_Y"] = std::to_string(m_blockIds.oreFactorySeedHiY) + "u";
+      // Config constants
+      defs["CELL_WIDTH"] = std::to_string(m_blockGenConfig.cellWidth) + "u";
+      defs["CELL_HEIGHT"] = std::to_string(m_blockGenConfig.cellHeight) + "u";
+      defs["BLOCKS_PER_SECTION"] = std::to_string(m_blockGenConfig.blocksPerSection) + "u";
+      defs["NOISE_MIN_Y"] = std::to_string(m_blockGenConfig.minWorldY);
+      defs["NOISE_HEIGHT"] = std::to_string(m_blockGenConfig.worldHeight);
+      defs["NOISE_CELL_HEIGHT"] = std::to_string(m_blockGenConfig.cellHeight);
+      // Region cache
+      {
+        RegionCache2DConfig rc = m_blockGenConfig.toRegionConfig();
+        defs["CUSTOM_NOISE_COUNT"] = std::to_string(rc.customNoiseCount);
+        defs["CACHE2D_SLOT_SIZE_UINTS"] = std::to_string(rc.slotSizeBytes() / sizeof(uint32_t));
+        defs["REGION_SKIP_SAMPLING_Y_OFFSET_UINTS"] = std::to_string(rc.skipSamplingYOffsetBytes() / sizeof(uint32_t));
+        defs["REGION_POOL_BINDING"] = std::to_string(rc.regionPoolBinding);
+      }
+      // Bindings
+      defs["DENSITY_INPUT_BINDING"] = std::to_string(m_blockGenConfig.densityInputBinding);
+      defs["BLOCK_OUTPUT_BINDING"] = std::to_string(m_blockGenConfig.blockOutputBinding);
+      defs["TASK_BINDING"] = std::to_string(m_blockGenConfig.taskBinding);
+      defs["PREFIX_SUM_BINDING"] = std::to_string(m_blockGenConfig.prefixSumBinding);
+      defs["COLUMN_INFO_BINDING"] = std::to_string(m_blockGenConfig.columnInfoBinding);
+      defs["AQUIFER_GRID_BINDING"] = std::to_string(m_blockGenConfig.aquiferGridBinding);
+      // Flags
+      defs["ENABLE_AQUIFER"] = m_blockGenConfig.enableAquifer ? "1" : "0";
+      defs["ENABLE_ORE_VEIN"] = m_blockGenConfig.enableOreVein ? "1" : "0";
+      defs["MAX_SECTIONS"] = std::to_string(m_blockGenConfig.maxSections) + "u";
+      // Task size
+      {
+        uint32_t pts = m_blockGenConfig.blocksPerSection;
+        uint32_t shift = 0;
+        while (pts > 1) { pts >>= 1; shift++; }
+        defs["POINTS_PER_TASK"] = std::to_string(m_blockGenConfig.blocksPerSection) + "u";
+        defs["POINTS_PER_TASK_SHIFT"] = std::to_string(shift) + "u";
+      }
 
       ShaderBuilder shaderBuilder;
       ShaderBuildResult phase3Build = shaderBuilder.build(phase3Request);

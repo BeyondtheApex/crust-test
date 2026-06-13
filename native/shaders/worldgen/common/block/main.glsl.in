@@ -1,0 +1,71 @@
+// ============================================================================
+// Phase 3 Block Generation Main 函數 (扁平化架構)
+// 變更: 使用 Phase 2.5 Aquifer Grid 而非 Region Pool
+// ============================================================================
+// 使用方式: 在 include 前通过 #define 设置参数:
+//   BLOCKS_PER_SECTION (默认 4096u)
+//   POINTS_PER_TASK_SHIFT (默认 12u)
+// ============================================================================
+
+// WorkGroup: 64 線程 (固定 local_size)
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+void main() {
+    // ========================================================================
+    // Step 1: 計算全局方塊索引
+    // ========================================================================
+    uint globalId = gl_GlobalInvocationID.x;  // 使用統一命名
+
+    // Step 2: Binary search para taskIdx + taskStartOffset (fixed-size)
+#define POINTS_PER_TASK BLOCKS_PER_SECTION
+#include "worldgen/common/task_search/fixed_size_group_level.glsl.in"
+
+    // ========================================================================
+    // Step 3: 邊界檢查
+    // ========================================================================
+    if (globalId >= uPrefixSum.totalBlocks) {
+        return;
+    }
+
+    // ========================================================================
+    // Step 4: 獲取任務數據
+    // ========================================================================
+    SectionBlockTask task = uTasks.tasks[taskIdx];
+    uint localBlockIdx = globalId - taskStartOffset;
+
+    // ========================================================================
+    // Step 5: 解碼方塊坐標
+    // ========================================================================
+    int localX = int(localBlockIdx & 15u);
+    int localZ = int((localBlockIdx >> 4) & 15u);
+    int localY = int((localBlockIdx >> 8) & 15u);
+
+    int worldX = task.sectionWorldX + localX;
+    int worldY = task.sectionWorldY + localY;
+    int worldZ = task.sectionWorldZ + localZ;
+
+    // ========================================================================
+    // Step 6: 讀取 per-block 密度值 (Phase 2 已完成插值)
+    // ========================================================================
+    uint densityOffset = task.densitySampleOffset;
+    float density = getPerBlockDensity(densityOffset, localBlockIdx);
+
+    // ========================================================================
+    // Step 7: 決策方塊類型 (Region 參數從 Task 中取得)
+    // ========================================================================
+
+    uint blockId = decideBlockTypeWithGrid(taskIdx, localX, localY, localZ, worldX, worldY, worldZ, density, task);
+
+    // ========================================================================
+    // Step 8: 寫入輸出 SSBO (packed uint16 格式)
+    // ========================================================================
+    uint outputOffset = task.blockOutputOffset;
+    uint packedIdx = outputOffset + (localBlockIdx >> 1u);
+    uint blockId16 = blockId & 0xFFFFu;
+
+    if ((localBlockIdx & 1u) == 0u) {
+        atomicOr(uBlockOutput.blocks[packedIdx], blockId16);
+    } else {
+        atomicOr(uBlockOutput.blocks[packedIdx], blockId16 << 16u);
+    }
+}

@@ -1,0 +1,374 @@
+// ============================================================================
+// Phase 2.5 Aquifer Grid SSBO 定義 (預計算的 FluidStatus)
+// ============================================================================
+
+// Aquifer 網格間距常量 (與 Minecraft Aquifer.java 一致)
+const int AQUIFER_X_SPACING = 16;
+const int AQUIFER_Y_SPACING = 12;
+const int AQUIFER_Z_SPACING = 16;
+
+// 每個 Chunk 的網格範圍
+const int AQUIFER_GRID_SIZE_X = 3;  // 固定 3 (2 columns + 邊界)
+const int AQUIFER_GRID_SIZE_Z = 3;  // 固定 3 (2 rows + 邊界)
+
+// Aquifer 網格點結構 (32 bytes, 與 Phase 2.5 輸出一致)
+struct AquiferGridPoint {
+    int centerX;      // 隨機偏移後的中心 X 座標
+    int centerY;      // 隨機偏移後的中心 Y 座標
+    int centerZ;      // 隨機偏移後的中心 Z 座標
+    int fluidLevel;   // 水位高度 (computeFluid 結果)
+    uint fluidType;   // 流體類型: 0=WATER, 1=LAVA, 2=AIR, 3=NONE
+    int gridX;        // 網格 X 索引 (可為負數)
+    int gridY;        // 網格 Y 索引 (可為負數)
+    int gridZ;        // 網格 Z 索引 (可為負數)
+};
+
+// FluidStatus 結構 (用於讀取和插值)
+struct FluidStatus {
+    int fluidLevel;
+    uint fluidType;
+};
+
+// 流體類型常量
+const uint FLUID_WATER = 0u;
+const uint FLUID_LAVA = 1u;
+const uint FLUID_AIR = 2u;
+const uint FLUID_NONE = 3u;
+
+#ifndef AQUIFER_GRID_BINDING
+#define AQUIFER_GRID_BINDING 8
+#endif
+
+// Aquifer Grid SSBO - 從 Phase 2.5 讀取
+layout(std430, set = 0, binding = AQUIFER_GRID_BINDING) readonly buffer AquiferGridBuffer {
+    AquiferGridPoint points[];
+} uAquiferGrid;
+
+// ============================================================================
+// Aquifer Grid 讀取函數
+// ============================================================================
+
+// 計算網格索引 (與 Minecraft Aquifer.java 一致)
+int gridX(int blockX) {
+    return (blockX - 5) >> 4;  // (x + SAMPLE_OFFSET) >> 4
+}
+
+int gridY(int blockY) {
+    int adjusted = blockY + 1;  // SAMPLE_OFFSET_Y = 1
+    return (adjusted >= 0) ? (adjusted / 12) : ((adjusted - 11) / 12);
+}
+
+int gridZ(int blockZ) {
+    return (blockZ - 5) >> 4;  // (z + SAMPLE_OFFSET) >> 4
+}
+
+// 計算網格點在 Chunk 區域內的局部索引
+// 布局與 Phase 2.5 寫入順序一致: localY * 9 + localZ * 3 + localX
+// Phase 2.5 遍歷順序: localY 外層 (gridSizeY), localZ 中層 (3), localX 內層 (3)
+uint calcAquiferGridLocalIndex(int localGridX, int localGridZ, int localGridY, uint gridSizeY) {
+    // 修復: 與 Phase 2.5 的 localIdx 計算一致
+    // Phase 2.5: localIdx = globalId - taskStartOffset (線性遍歷)
+    //            localY = localIdx / 9, localZ = (localIdx % 9) / 3, localX = localIdx % 3
+    // 所以: localIdx = localY * 9 + localZ * 3 + localX
+    return uint(localGridY * (AQUIFER_GRID_SIZE_X * AQUIFER_GRID_SIZE_Z) +
+                localGridZ * AQUIFER_GRID_SIZE_X + localGridX);
+}
+
+// 讀取單個網格點
+AquiferGridPoint readAquiferGridPoint(uint baseOffset, uint localIndex) {
+    return uAquiferGrid.points[baseOffset + localIndex];
+}
+
+// 獲取網格點的 FluidStatus
+FluidStatus getFluidStatusFromGridPoint(AquiferGridPoint point) {
+    FluidStatus fs;
+    fs.fluidLevel = point.fluidLevel;
+    fs.fluidType = point.fluidType;
+    return fs;
+}
+
+// 根據中心座標獲取流體類型 (與原版 Aquifer.getStatus 邏輯一致)
+uint fluidStatusAt(FluidStatus status, int y) {
+    if (y < status.fluidLevel) {
+        return status.fluidType;
+    }
+    return FLUID_AIR;
+}
+
+// ============================================================================
+// Aquifer Grid 完整計算 (從 Phase 2.5 預計算結果讀取)
+// 精確實現原版 Minecraft Aquifer 邏輯
+// ============================================================================
+
+// 全局流體狀態 (用於默認值)
+// 精確匹配原版 NoiseBasedChunkGenerator.createFluidPicker() 邏輯:
+//   lavaStatus = new FluidStatus(-54, LAVA)
+//   waterStatus = new FluidStatus(seaLevel, WATER)
+//   return y < Math.min(-54, seaLevel) ? lavaStatus : waterStatus
+// 對於 Overworld: lavaLevel = -54, seaLevel = 63，所以閾值是 -54
+FluidStatus getGlobalFluidStatus(int x, int y, int z, int seaLevel, int lavaLevel) {
+    FluidStatus fs;
+    // 原版: y < Math.min(lavaLevel, seaLevel)
+    // 對於 Overworld 這等價於 y < -54 (因為 -54 < 63)
+    if (y < min(lavaLevel, seaLevel)) {
+        fs.fluidLevel = lavaLevel;   // 原版: -54
+        fs.fluidType = FLUID_LAVA;
+    } else {
+        fs.fluidLevel = seaLevel;    // 原版: 63
+        fs.fluidType = FLUID_WATER;
+    }
+    return fs;
+}
+
+// 嘗試讀取網格點 (帶邊界檢查)
+// 優化版本：接收預先計算的 baseGridX/Z，避免在迴圈中重複計算
+// 返回 true 如果成功讀取，false 如果超出範圍
+bool tryReadGridPoint(
+    int gridX, int gridY, int gridZ,
+    SectionBlockTask task,
+    int baseGridX, int baseGridZ,  // 預先計算的基準網格座標
+    out AquiferGridPoint outPoint
+) {
+    // 計算局部網格座標
+    int localGx = gridX - baseGridX;
+    int localGz = gridZ - baseGridZ;
+    int localGy = gridY - task.aquiferGridMinY;
+
+    // 檢查範圍
+    if (localGx < 0 || localGx >= AQUIFER_GRID_SIZE_X ||
+        localGz < 0 || localGz >= AQUIFER_GRID_SIZE_Z ||
+        localGy < 0 || localGy >= int(task.aquiferGridSizeY)) {
+        return false;
+    }
+
+    // 讀取網格點
+    uint localIdx = calcAquiferGridLocalIndex(localGx, localGz, localGy, task.aquiferGridSizeY);
+    outPoint = readAquiferGridPoint(task.aquiferGridBaseOffset, localIdx);
+    return true;
+}
+
+// 計算 similarity (距離相似度)
+// Java: return 1.0 - (secondDistance - firstDistance) / 25.0
+float aquiferSimilarity(int firstDist, int secondDist) {
+    return 1.0 - float(secondDist - firstDist) / 25.0;
+}
+
+// 計算 pressure (屏障強度)
+// 這是原版 calculatePressure() 的 GLSL 實現
+float calculateAquiferPressure(
+    int blockY,
+    float barrierNoise,
+    FluidStatus fluid1,
+    FluidStatus fluid2
+) {
+    // 檢查水/岩漿衝突 (總是返回 2.0 作為強屏障)
+    uint type1 = fluidStatusAt(fluid1, blockY);
+    uint type2 = fluidStatusAt(fluid2, blockY);
+    if ((type1 == FLUID_LAVA && type2 == FLUID_WATER) ||
+        (type1 == FLUID_WATER && type2 == FLUID_LAVA)) {
+        return 2.0;
+    }
+
+    // 計算流體高度差
+    int levelDiff = abs(fluid1.fluidLevel - fluid2.fluidLevel);
+    if (levelDiff == 0) {
+        return 0.0;
+    }
+
+    // 計算相對位置
+    float avgLevel = 0.5 * float(fluid1.fluidLevel + fluid2.fluidLevel);
+    float relativeY = float(blockY) + 0.5 - avgLevel;
+    float halfDiff = float(levelDiff) / 2.0;
+
+    // 計算 d10 (基於 Y 位置的基礎壓力)
+    float d9 = halfDiff - abs(relativeY);
+    float d10;
+    if (relativeY > 0.0) {
+        float d11 = d9;  // 0.0 + d9
+        d10 = (d11 > 0.0) ? (d11 / 1.5) : (d11 / 2.5);
+    } else {
+        float d15 = 3.0 + d9;
+        d10 = (d15 > 0.0) ? (d15 / 3.0) : (d15 / 10.0);
+    }
+
+    // 在範圍內才使用 barrierNoise
+    float d12;
+    if (d10 >= -2.0 && d10 <= 2.0) {
+        d12 = barrierNoise;
+    } else {
+        d12 = 0.0;
+    }
+
+    return 2.0 * (d12 + d10);
+}
+
+// 完整的 Aquifer 方塊計算 (精確實現原版邏輯)
+// 返回值:
+//   0 = 保持原密度 (固體或非流體空氣)
+//   BLOCK_ID_WATER = 水
+//   BLOCK_ID_LAVA = 岩漿
+//   BLOCK_ID_AIR = 空氣 (被修改密度後的結果)
+//   AQUIFER_RESULT_USE_DENSITY = 不是流體，使用密度判斷固體
+uint computeAquiferFromGrid(
+    int localX, int localY, int localZ,
+    int worldX, int worldY, int worldZ,
+    float density,
+    SectionBlockTask task,
+    out float modifiedDensity
+) {
+    modifiedDensity = density;
+
+    // 1. 正密度 = 固體，返回特殊值表示繼續用密度判斷
+    if (density > 0.0) {
+        return AQUIFER_RESULT_USE_DENSITY;
+    }
+
+    // 2. 獲取全局流體狀態
+    FluidStatus globalFluid = getGlobalFluidStatus(worldX, worldY, worldZ, task.seaLevel, BLOCK_GEN_LAVA_LEVEL);
+
+    // 3. 高於 skipSamplingAboveY 優化
+    // 從 ColumnInfo SSBO 獲取 RegionSlotParams，然後從 RegionPool 讀取
+    RegionSlotParams regionParams = uColumnInfo.columns[task.columnIdx].regionParams;
+    int chunkX = regionParams.currentChunkX;
+    int chunkZ = regionParams.currentChunkZ;
+
+    // 預先計算 Aquifer 網格的基準座標 (與 Phase 2.5 一致)
+    // Phase 2.5: baseGridX = aquiferGridX(currentChunkX * 16) = floorDivInt(chunkX * 16 - 5, 16)
+    // 修復: 使用 floorDivInt 而非位移+額外偏移，確保與 Phase 2.5 一致
+    int aquiferBaseGridX = floorDivInt(chunkX * 16 - 5, 16);
+    int aquiferBaseGridZ = floorDivInt(chunkZ * 16 - 5, 16);
+
+    int skipY = getOrComputeSkipSamplingAboveY(chunkX, chunkZ, regionParams);
+    if (worldY > skipY) {
+        uint fluidBlock = fluidStatusAt(globalFluid, worldY);
+        if (fluidBlock == FLUID_WATER) return BLOCK_ID_WATER;
+        if (fluidBlock == FLUID_LAVA) return BLOCK_ID_LAVA;
+        return BLOCK_ID_AIR;
+    }
+
+    // 4. 如果全局狀態是岩漿，直接返回岩漿 (原版邏輯)
+    if (fluidStatusAt(globalFluid, worldY) == FLUID_LAVA) {
+        return BLOCK_ID_LAVA;
+    }
+
+    // 5. 計算基礎網格座標 (帶偏移)
+    int baseGx = gridX(worldX);
+    int baseGy = gridY(worldY);
+    int baseGz = gridZ(worldZ);
+
+    // 6. 遍歷 2×3×2 = 12 個鄰近網格點，找最近的 4 個
+    // 存儲: dist[0..3] = 最近4個的距離, idx[0..3] = 對應索引
+    int dist[4] = int[4](2147483647, 2147483647, 2147483647, 2147483647);
+    AquiferGridPoint nearest[4];
+    bool hasNearest[4] = bool[4](false, false, false, false);
+
+    for (int dx = 0; dx <= 1; dx++) {
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dz = 0; dz <= 1; dz++) {
+                int gx = baseGx + dx;
+                int gy = baseGy + dy;
+                int gz = baseGz + dz;
+
+                AquiferGridPoint gp;
+                if (!tryReadGridPoint(gx, gy, gz, task, aquiferBaseGridX, aquiferBaseGridZ, gp)) {
+                    continue;
+                }
+
+                // 計算距離 (平方)
+                int ddx = gp.centerX - worldX;
+                int ddy = gp.centerY - worldY;
+                int ddz = gp.centerZ - worldZ;
+                int d = ddx * ddx + ddy * ddy + ddz * ddz;
+
+                // 插入排序，保持 dist[] 有序
+                if (d < dist[0]) {
+                    dist[3] = dist[2]; nearest[3] = nearest[2]; hasNearest[3] = hasNearest[2];
+                    dist[2] = dist[1]; nearest[2] = nearest[1]; hasNearest[2] = hasNearest[1];
+                    dist[1] = dist[0]; nearest[1] = nearest[0]; hasNearest[1] = hasNearest[0];
+                    dist[0] = d; nearest[0] = gp; hasNearest[0] = true;
+                } else if (d < dist[1]) {
+                    dist[3] = dist[2]; nearest[3] = nearest[2]; hasNearest[3] = hasNearest[2];
+                    dist[2] = dist[1]; nearest[2] = nearest[1]; hasNearest[2] = hasNearest[1];
+                    dist[1] = d; nearest[1] = gp; hasNearest[1] = true;
+                } else if (d < dist[2]) {
+                    dist[3] = dist[2]; nearest[3] = nearest[2]; hasNearest[3] = hasNearest[2];
+                    dist[2] = d; nearest[2] = gp; hasNearest[2] = true;
+                } else if (d < dist[3]) {
+                    dist[3] = d; nearest[3] = gp; hasNearest[3] = true;
+                }
+            }
+        }
+    }
+
+    // 6. 如果沒有找到任何網格點，使用全局狀態
+    if (!hasNearest[0]) {
+        uint fluidAtY = fluidStatusAt(globalFluid, worldY);
+        if (fluidAtY == FLUID_WATER) return BLOCK_ID_WATER;
+        if (fluidAtY == FLUID_LAVA) return BLOCK_ID_LAVA;
+        return BLOCK_ID_AIR;
+    }
+
+    // 7. 獲取最近網格點的流體狀態
+    FluidStatus fluid1 = getFluidStatusFromGridPoint(nearest[0]);
+    uint fluidAtY = fluidStatusAt(fluid1, worldY);
+
+    // 8. 計算 similarity (第1和第2近的距離相似度)
+    float sim12 = aquiferSimilarity(dist[0], dist[1]);
+
+    // 9. 如果 similarity <= 0，直接返回最近的流體
+    if (sim12 <= 0.0) {
+        if (fluidAtY == FLUID_WATER) return BLOCK_ID_WATER;
+        if (fluidAtY == FLUID_LAVA) return BLOCK_ID_LAVA;
+        return BLOCK_ID_AIR;
+    }
+
+    // 9.5 水+岩漿邊界檢查 (原版 Java: blockstate.is(WATER) && globalFluidPicker(y-1).is(LAVA))
+    // 在 y ≈ lavaLevel 邊界，如果當前是水但下方全局流體是岩漿，直接返回水
+    if (fluidAtY == FLUID_WATER) {
+        FluidStatus belowGlobalFluid = getGlobalFluidStatus(worldX, worldY - 1, worldZ, task.seaLevel, BLOCK_GEN_LAVA_LEVEL);
+        if (fluidStatusAt(belowGlobalFluid, worldY - 1) == FLUID_LAVA) {
+            return BLOCK_ID_WATER;
+        }
+    }
+
+    // 10. 需要計算屏障，採樣 barrierNoise (使用 IR 編譯的函數，yScale 已嵌入)
+    float barrierNoise = computeBarrierNoise(float(worldX), float(worldY), float(worldZ));
+
+    // 11. 計算第一對水體的壓力
+    FluidStatus fluid2 = hasNearest[1] ? getFluidStatusFromGridPoint(nearest[1]) : globalFluid;
+    float pressure12 = sim12 * calculateAquiferPressure(worldY, barrierNoise, fluid1, fluid2);
+
+    if (density + pressure12 > 0.0) {
+        // 屏障生成固體
+        modifiedDensity = density + pressure12;
+        return AQUIFER_RESULT_USE_DENSITY;  // 讓調用者決定是石頭還是其他
+    }
+
+    // 12. 檢查第三近的水體
+    if (hasNearest[2]) {
+        float sim13 = aquiferSimilarity(dist[0], dist[2]);
+        if (sim13 > 0.0) {
+            FluidStatus fluid3 = getFluidStatusFromGridPoint(nearest[2]);
+            float pressure13 = sim12 * sim13 * calculateAquiferPressure(worldY, barrierNoise, fluid1, fluid3);
+            if (density + pressure13 > 0.0) {
+                modifiedDensity = density + pressure13;
+                return AQUIFER_RESULT_USE_DENSITY;
+            }
+        }
+
+        // 13. 檢查第二對和第三的交互
+        float sim23 = aquiferSimilarity(dist[1], dist[2]);
+        if (sim23 > 0.0 && hasNearest[1]) {
+            float pressure23 = sim12 * sim23 * calculateAquiferPressure(worldY, barrierNoise, fluid2, getFluidStatusFromGridPoint(nearest[2]));
+            if (density + pressure23 > 0.0) {
+                modifiedDensity = density + pressure23;
+                return AQUIFER_RESULT_USE_DENSITY;
+            }
+        }
+    }
+
+    // 14. 沒有屏障阻擋，返回流體
+    if (fluidAtY == FLUID_WATER) return BLOCK_ID_WATER;
+    if (fluidAtY == FLUID_LAVA) return BLOCK_ID_LAVA;
+    return BLOCK_ID_AIR;
+}

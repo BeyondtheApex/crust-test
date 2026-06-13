@@ -1,0 +1,62 @@
+// ============================================================================
+// OreVein 包装函数
+// veinToggle/veinRidged: 從 Phase 2 per-block 輸出直接讀取
+// Phase 2 已在 per-block 精度下完成 Interpolated 插值 + 外層非線性操作
+// veinGap: 由 IR 編譯生成 (與 BarrierNoise 相同方式)
+// ============================================================================
+// 使用方式: 在 include 前通过 #define 设置参数:
+//   MAX_SECTIONS (默认 32u)
+// veinGap IR 由 SectionGpuExecutor 動態注入到 generated/vein_gap.glsl
+// ============================================================================
+
+#ifndef MAX_SECTIONS
+#define MAX_SECTIONS 32u
+#endif
+
+// 從 Phase 2 per-block 輸出讀取指定通道的值 (直接讀取，無需插值)
+// channel: 0=density, 1=veinToggle, 2=veinRidged
+// localBlockIdx: X-Z-Y 順序 = localX + localZ*16 + localY*256
+float readDensityChannel(uint channel, uint localBlockIdx, SectionBlockTask task) {
+    uint channelStride = BLOCKS_PER_SECTION * MAX_SECTIONS;
+    uint channelOffset = channel * channelStride;
+    return uDensity.samples[channelOffset + task.densitySampleOffset + localBlockIdx];
+}
+
+// 計算 OreVein
+uint computeOreVeinFromCache(
+    int localX, int localY, int localZ,
+    int worldX, int worldY, int worldZ,
+    SectionBlockTask task
+) {
+    // localBlockIdx: X-Z-Y 順序 (與 Phase 2 輸出佈局一致)
+    uint localBlockIdx = uint(localX) + uint(localZ) * 16u + uint(localY) * 256u;
+
+    // veinToggle: 從 Phase 2 per-block 輸出直接讀取 (channel 1)
+    float veinToggle = readDensityChannel(1u, localBlockIdx, task);
+
+    // veinRidged: 從 Phase 2 per-block 輸出直接讀取 (channel 2)
+    float veinRidged = readDensityChannel(2u, localBlockIdx, task);
+
+    // veinGap: 由 IR 編譯生成函數計算
+    float veinGap = computeVeinGap(float(worldX), float(worldY), float(worldZ));
+
+    // 调用完整的 OreVein 计算函数 (来自 ore_vein_glsl.h)
+    // 使用 128 位 factory seed (Xoroshiro128++)
+    uint result = computeOreVein(worldX, worldY, worldZ, veinToggle, veinRidged, veinGap,
+                                  ORE_VEIN_FACTORY_SEED_LO, ORE_VEIN_FACTORY_SEED_HI);
+
+    return result;
+}
+
+// OreVein 结果转方块 ID
+uint oreVeinToBlockId(uint veinResult) {
+    switch (veinResult) {
+        case VEIN_COPPER_ORE: return BLOCK_ID_COPPER_ORE;
+        case VEIN_COPPER_RAW: return BLOCK_ID_RAW_COPPER;
+        case VEIN_GRANITE:    return BLOCK_ID_GRANITE;
+        case VEIN_IRON_ORE:   return BLOCK_ID_DEEPSLATE_IRON_ORE;
+        case VEIN_IRON_RAW:   return BLOCK_ID_RAW_IRON;
+        case VEIN_TUFF:       return BLOCK_ID_TUFF;
+        default:              return BLOCK_ID_STONE;
+    }
+}

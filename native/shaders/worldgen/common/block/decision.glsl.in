@@ -1,0 +1,78 @@
+// ============================================================================
+// 统一方块决策函数 (Phase 2.5 Aquifer Grid 版本)
+// 變更: 從 Aquifer Grid SSBO 讀取預計算的流體狀態
+// ============================================================================
+// 使用方式: 在 include 前通过 #define 设置参数:
+//   ENABLE_AQUIFER (默认 0)
+//   ENABLE_ORE_VEIN (默认 0)
+// ============================================================================
+
+#ifndef ENABLE_AQUIFER
+#define ENABLE_AQUIFER 0
+#endif
+#ifndef ENABLE_ORE_VEIN
+#define ENABLE_ORE_VEIN 0
+#endif
+
+uint decideBlockTypeWithGrid(
+    uint sectionIdx,
+    int localX, int localY, int localZ,
+    int worldX, int worldY, int worldZ,
+    float density,
+    SectionBlockTask task
+) {
+#if ENABLE_AQUIFER
+    // ========================================
+    // 從 Phase 2.5 Aquifer Grid 讀取流體狀態
+    // ========================================
+    float modifiedDensity = density;
+    uint aquiferResult = computeAquiferFromGrid(
+        localX, localY, localZ,
+        worldX, worldY, worldZ,
+        density,
+        task,
+        modifiedDensity
+    );
+
+    // 處理流體方塊 (AQUIFER_RESULT_USE_DENSITY 表示不是流體，繼續用密度判斷)
+    if (aquiferResult == BLOCK_ID_WATER) {
+        return BLOCK_ID_WATER;
+    }
+    if (aquiferResult == BLOCK_ID_LAVA) {
+        return BLOCK_ID_LAVA;
+    }
+    if (aquiferResult == BLOCK_ID_AIR) {
+        return BLOCK_ID_AIR;
+    }
+    // aquiferResult == AQUIFER_RESULT_USE_DENSITY: 繼續用密度判斷
+
+    // 使用修改後的密度繼續判斷
+    density = modifiedDensity;
+#endif
+
+    // ========================================
+    // 核心分支: 固體 vs 非固體
+    // ========================================
+
+    if (density > 0.0) {
+        // 固體方塊
+#if ENABLE_ORE_VEIN
+        // 檢查礦脈 (veinToggle/veinRidged 從 Phase 2 per-block 輸出，veinGap 直接計算)
+        uint oreResult = computeOreVeinFromCache(
+            localX, localY, localZ,
+            worldX, worldY, worldZ,
+            task
+        );
+
+        if (oreResult != VEIN_NONE) {
+            return oreVeinToBlockId(oreResult);
+        }
+#endif
+        // 默認: 石頭 (deepslate 替換由 SurfaceRules 在後續階段處理，不在 noise 階段)
+        return BLOCK_ID_STONE;
+    }
+    else {
+        // 非固體方塊 - 負密度 = 空氣
+        return BLOCK_ID_AIR;
+    }
+}

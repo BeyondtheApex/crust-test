@@ -1,0 +1,52 @@
+// ============================================================================
+// Set 0 SSBO 布局定义
+// ============================================================================
+// 使用方式: 在 include 前通过 #define 设置 binding 编号 (都有默认值):
+//   DENSITY_INPUT_BINDING (默认 1)
+//   BLOCK_OUTPUT_BINDING (默认 2)
+// ============================================================================
+
+#ifndef DENSITY_INPUT_BINDING
+#define DENSITY_INPUT_BINDING 1
+#endif
+
+#ifndef BLOCK_OUTPUT_BINDING
+#define BLOCK_OUTPUT_BINDING 2
+#endif
+
+// Density 输入 SSBO (binding 1)
+layout(set = 0, binding = DENSITY_INPUT_BINDING) readonly buffer DensityBuffer {
+    // 布局: [sectionIdx * 4096 * channelCount + channelOffset + blockIdx]
+    float samples[];
+} uDensity;
+
+// Block 输出 SSBO (binding 2)
+layout(set = 0, binding = BLOCK_OUTPUT_BINDING) writeonly buffer BlockOutputBuffer {
+    // 布局: [sectionIdx * 4096 + blockIdx]
+    // blockIdx: (y << 8) | (z << 4) | x (Y-Z-X 排列)
+    uint blocks[];
+} uBlockOutput;
+
+// ============================================================================
+// Phase 3 扁平化任務 SSBO 定義
+// ============================================================================
+
+#ifndef TASK_BINDING
+#define TASK_BINDING 6
+#endif
+
+#ifndef PREFIX_SUM_BINDING
+#define PREFIX_SUM_BINDING 7
+#endif
+
+// Task SSBO - 存儲所有 SectionBlockTask
+layout(std430, set = 0, binding = TASK_BINDING) readonly buffer TaskBuffer {
+    SectionBlockTask tasks[];
+} uTasks;
+
+// PrefixSum SSBO - 存儲方塊數量前綴和及元數據
+layout(std430, set = 0, binding = PREFIX_SUM_BINDING) readonly buffer PrefixSumBuffer {
+    uint taskCount;    // 任務總數 (Section 數量)
+    uint totalBlocks;  // 總方塊數 (用於 Indirect Dispatch)
+    uint prefixSum[];  // prefixSum[taskCount + 1]: [taskIdx] = 前 taskIdx 個任務的累計方塊數
+} uPrefixSum;

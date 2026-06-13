@@ -1,0 +1,125 @@
+// ============================================================================
+// Phase 3 配置常量 (编译时固定)
+// ============================================================================
+// 使用方式: 在 include 前通过 #define 设置参数 (都有默认值):
+//   BLOCK_ID_AIR, BLOCK_ID_STONE, BLOCK_ID_BEDROCK, BLOCK_ID_WATER, BLOCK_ID_LAVA,
+//   BLOCK_ID_COPPER_ORE, BLOCK_ID_RAW_COPPER, BLOCK_ID_GRANITE,
+//   BLOCK_ID_DEEPSLATE_IRON_ORE, BLOCK_ID_RAW_IRON, BLOCK_ID_TUFF,
+//   BLOCK_GEN_SEA_LEVEL, BLOCK_GEN_LAVA_LEVEL, BLOCK_GEN_MIN_WORLD_Y,
+//   BLOCK_GEN_WORLD_SEED,
+//   AQUIFER_FACTORY_SEED_LO_X/Y, AQUIFER_FACTORY_SEED_HI_X/Y,
+//   ORE_VEIN_FACTORY_SEED_LO_X/Y, ORE_VEIN_FACTORY_SEED_HI_X/Y,
+//   CELL_WIDTH, CELL_HEIGHT, BLOCKS_PER_SECTION,
+//   NOISE_MIN_Y, NOISE_HEIGHT, NOISE_CELL_HEIGHT
+// ============================================================================
+
+// ============================================================================
+// 方块 ID 常量
+// ============================================================================
+
+#ifndef BLOCK_ID_AIR
+#define BLOCK_ID_AIR 0u
+#endif
+#ifndef BLOCK_ID_STONE
+#define BLOCK_ID_STONE 1u
+#endif
+#ifndef BLOCK_ID_BEDROCK
+#define BLOCK_ID_BEDROCK 2u
+#endif
+#ifndef BLOCK_ID_WATER
+#define BLOCK_ID_WATER 4u
+#endif
+#ifndef BLOCK_ID_LAVA
+#define BLOCK_ID_LAVA 5u
+#endif
+#ifndef BLOCK_ID_COPPER_ORE
+#define BLOCK_ID_COPPER_ORE 6u
+#endif
+#ifndef BLOCK_ID_RAW_COPPER
+#define BLOCK_ID_RAW_COPPER 7u
+#endif
+#ifndef BLOCK_ID_GRANITE
+#define BLOCK_ID_GRANITE 8u
+#endif
+#ifndef BLOCK_ID_DEEPSLATE_IRON_ORE
+#define BLOCK_ID_DEEPSLATE_IRON_ORE 9u
+#endif
+#ifndef BLOCK_ID_RAW_IRON
+#define BLOCK_ID_RAW_IRON 10u
+#endif
+#ifndef BLOCK_ID_TUFF
+#define BLOCK_ID_TUFF 11u
+#endif
+
+// 特殊返回值: computeAquiferFromGrid 返回此值表示不是流體，應使用密度判斷
+const uint AQUIFER_RESULT_USE_DENSITY = 0xFFFFFFFFu;
+
+#ifndef BLOCK_GEN_SEA_LEVEL
+#define BLOCK_GEN_SEA_LEVEL 63
+#endif
+#ifndef BLOCK_GEN_LAVA_LEVEL
+#define BLOCK_GEN_LAVA_LEVEL -54
+#endif
+#ifndef BLOCK_GEN_MIN_WORLD_Y
+#define BLOCK_GEN_MIN_WORLD_Y -64
+#endif
+#ifndef BLOCK_GEN_WORLD_SEED
+#define BLOCK_GEN_WORLD_SEED 0u
+#endif
+
+// Aquifer positionalRandomFactory 种子 (Xoroshiro128++)
+#ifndef AQUIFER_FACTORY_SEED_LO_X
+#define AQUIFER_FACTORY_SEED_LO_X 0u
+#endif
+#ifndef AQUIFER_FACTORY_SEED_LO_Y
+#define AQUIFER_FACTORY_SEED_LO_Y 0u
+#endif
+#ifndef AQUIFER_FACTORY_SEED_HI_X
+#define AQUIFER_FACTORY_SEED_HI_X 0u
+#endif
+#ifndef AQUIFER_FACTORY_SEED_HI_Y
+#define AQUIFER_FACTORY_SEED_HI_Y 0u
+#endif
+const uvec2 AQUIFER_FACTORY_SEED_LO = uvec2(AQUIFER_FACTORY_SEED_LO_X, AQUIFER_FACTORY_SEED_LO_Y);
+const uvec2 AQUIFER_FACTORY_SEED_HI = uvec2(AQUIFER_FACTORY_SEED_HI_X, AQUIFER_FACTORY_SEED_HI_Y);
+
+// OreVein positionalRandomFactory 种子 (Xoroshiro128++)
+#ifndef ORE_VEIN_FACTORY_SEED_LO_X
+#define ORE_VEIN_FACTORY_SEED_LO_X 0u
+#endif
+#ifndef ORE_VEIN_FACTORY_SEED_LO_Y
+#define ORE_VEIN_FACTORY_SEED_LO_Y 0u
+#endif
+#ifndef ORE_VEIN_FACTORY_SEED_HI_X
+#define ORE_VEIN_FACTORY_SEED_HI_X 0u
+#endif
+#ifndef ORE_VEIN_FACTORY_SEED_HI_Y
+#define ORE_VEIN_FACTORY_SEED_HI_Y 0u
+#endif
+const uvec2 ORE_VEIN_FACTORY_SEED_LO = uvec2(ORE_VEIN_FACTORY_SEED_LO_X, ORE_VEIN_FACTORY_SEED_LO_Y);
+const uvec2 ORE_VEIN_FACTORY_SEED_HI = uvec2(ORE_VEIN_FACTORY_SEED_HI_X, ORE_VEIN_FACTORY_SEED_HI_Y);
+
+// ============================================================================
+// Phase 3 配置常量
+// ============================================================================
+
+#ifndef CELL_WIDTH
+#define CELL_WIDTH 4u
+#endif
+#ifndef CELL_HEIGHT
+#define CELL_HEIGHT 4u
+#endif
+#ifndef BLOCKS_PER_SECTION
+#define BLOCKS_PER_SECTION 4096u
+#endif
+
+// Aquifer 需要的 int 版本常量
+#ifndef NOISE_MIN_Y
+#define NOISE_MIN_Y -64
+#endif
+#ifndef NOISE_HEIGHT
+#define NOISE_HEIGHT 384
+#endif
+#ifndef NOISE_CELL_HEIGHT
+#define NOISE_CELL_HEIGHT 4
+#endif

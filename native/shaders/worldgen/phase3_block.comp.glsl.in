@@ -1,3 +1,113 @@
 #version 450
 
-#include "worldgen/generated/phase3_legacy_body.glsl"
+// ============================================================================
+// Phase 3 Block Generation Shader
+// 所有 C++ 端参数通过 ${VAR} 注入到 GLSL #define，然后 #include 组件文件
+// ============================================================================
+
+// 方块 ID 常量和配置常量 (通过 define + include 注入)
+#define BLOCK_ID_AIR ${BLOCK_ID_AIR}
+#define BLOCK_ID_STONE ${BLOCK_ID_STONE}
+#define BLOCK_ID_BEDROCK ${BLOCK_ID_BEDROCK}
+#define BLOCK_ID_WATER ${BLOCK_ID_WATER}
+#define BLOCK_ID_LAVA ${BLOCK_ID_LAVA}
+#define BLOCK_ID_COPPER_ORE ${BLOCK_ID_COPPER_ORE}
+#define BLOCK_ID_RAW_COPPER ${BLOCK_ID_RAW_COPPER}
+#define BLOCK_ID_GRANITE ${BLOCK_ID_GRANITE}
+#define BLOCK_ID_DEEPSLATE_IRON_ORE ${BLOCK_ID_DEEPSLATE_IRON_ORE}
+#define BLOCK_ID_RAW_IRON ${BLOCK_ID_RAW_IRON}
+#define BLOCK_ID_TUFF ${BLOCK_ID_TUFF}
+#define BLOCK_GEN_SEA_LEVEL ${BLOCK_GEN_SEA_LEVEL}
+#define BLOCK_GEN_LAVA_LEVEL ${BLOCK_GEN_LAVA_LEVEL}
+#define BLOCK_GEN_MIN_WORLD_Y ${BLOCK_GEN_MIN_WORLD_Y}
+#define BLOCK_GEN_WORLD_SEED ${BLOCK_GEN_WORLD_SEED}
+#define AQUIFER_FACTORY_SEED_LO_X ${AQUIFER_FACTORY_SEED_LO_X}
+#define AQUIFER_FACTORY_SEED_LO_Y ${AQUIFER_FACTORY_SEED_LO_Y}
+#define AQUIFER_FACTORY_SEED_HI_X ${AQUIFER_FACTORY_SEED_HI_X}
+#define AQUIFER_FACTORY_SEED_HI_Y ${AQUIFER_FACTORY_SEED_HI_Y}
+#define ORE_VEIN_FACTORY_SEED_LO_X ${ORE_VEIN_FACTORY_SEED_LO_X}
+#define ORE_VEIN_FACTORY_SEED_LO_Y ${ORE_VEIN_FACTORY_SEED_LO_Y}
+#define ORE_VEIN_FACTORY_SEED_HI_X ${ORE_VEIN_FACTORY_SEED_HI_X}
+#define ORE_VEIN_FACTORY_SEED_HI_Y ${ORE_VEIN_FACTORY_SEED_HI_Y}
+#define CELL_WIDTH ${CELL_WIDTH}
+#define CELL_HEIGHT ${CELL_HEIGHT}
+#define BLOCKS_PER_SECTION ${BLOCKS_PER_SECTION}
+#define NOISE_MIN_Y ${NOISE_MIN_Y}
+#define NOISE_HEIGHT ${NOISE_HEIGHT}
+#define NOISE_CELL_HEIGHT ${NOISE_CELL_HEIGHT}
+#include "worldgen/common/block/constants.glsl.in"
+
+// 数学工具函数
+#include "worldgen/common/math/floor_div.glsl"
+#include "worldgen/common/math/ivec4.glsl"
+
+// Region 常量和 RegionSlotParams
+#define CUSTOM_NOISE_COUNT ${CUSTOM_NOISE_COUNT}
+#define CACHE2D_SLOT_SIZE_UINTS ${CACHE2D_SLOT_SIZE_UINTS}
+#define REGION_SKIP_SAMPLING_Y_OFFSET_UINTS ${REGION_SKIP_SAMPLING_Y_OFFSET_UINTS}
+#include "worldgen/common/cache2d/constants.glsl.in"
+#include "worldgen/common/cache2d/slot_params.glsl"
+
+// SectionBlockTask 結構體
+#include "worldgen/common/block/tasks.glsl"
+
+// Set 1 NoiseData SSBO 和訪問函數
+#include "worldgen/generated/set1_noise_bindings.glsl"
+
+// 噪聲採樣函數庫
+#include "worldgen/common/noise/normal.glsl"
+
+// Set 0 SSBO 布局
+#define DENSITY_INPUT_BINDING ${DENSITY_INPUT_BINDING}
+#define BLOCK_OUTPUT_BINDING ${BLOCK_OUTPUT_BINDING}
+#define TASK_BINDING ${TASK_BINDING}
+#define PREFIX_SUM_BINDING ${PREFIX_SUM_BINDING}
+#include "worldgen/common/block/bindings.glsl.in"
+
+// Region Pool SSBO (只读版本 - 仅在 aquifer 启用时)
+#if ${ENABLE_AQUIFER}
+#define REGION_POOL_BINDING ${REGION_POOL_BINDING}
+#include "worldgen/common/cache2d/ssbo.glsl.in"
+#include "worldgen/common/cache2d/access.glsl.in"
+#include "worldgen/common/cache2d/skip_sampling_y.glsl"
+#endif
+
+// ColumnInfo SSBO
+#define COLUMN_INFO_BINDING ${COLUMN_INFO_BINDING}
+#include "worldgen/common/tasks/column_info.glsl"
+
+// Aquifer Grid SSBO (从 Phase 2.5 读取)
+#if ${ENABLE_AQUIFER}
+#define AQUIFER_GRID_BINDING ${AQUIFER_GRID_BINDING}
+#include "worldgen/common/block/aquifer_grid_read.glsl.in"
+#endif
+
+// Per-block 密度读取
+#include "worldgen/common/block/density_read.glsl"
+
+// 直接噪声计算 (BarrierNoise IR)
+#include "worldgen/common/block/direct_noise.glsl.in"
+#if ${ENABLE_AQUIFER}
+#include "worldgen/generated/barrier_noise.glsl"
+#endif
+
+// 固定任务大小查找
+#define POINTS_PER_TASK ${POINTS_PER_TASK}u
+#define POINTS_PER_TASK_SHIFT ${POINTS_PER_TASK_SHIFT}u
+#include "worldgen/common/task_search/fixed_size_group_level.glsl.in"
+
+// OreVein 库和包装函数
+#if ${ENABLE_ORE_VEIN}
+#include "worldgen/common/ore_vein/core.glsl"
+#include "worldgen/generated/vein_gap.glsl"
+#define MAX_SECTIONS ${MAX_SECTIONS}
+#include "worldgen/common/block/ore_vein_wrapper.glsl.in"
+#endif
+
+// 方块决策函数
+#define ENABLE_AQUIFER ${ENABLE_AQUIFER}
+#define ENABLE_ORE_VEIN ${ENABLE_ORE_VEIN}
+#include "worldgen/common/block/decision.glsl.in"
+
+// Main 函数
+#include "worldgen/common/block/main.glsl.in"
