@@ -728,7 +728,7 @@ namespace crust
        * 不包含噪声函数库。适用于需要编译多个 IR 到同一 shader 的场景。
        *
        * 调用者需要：
-       * 1. 手动添加一次噪声函数库 (调用 getNoiseLibraryGLSL() 等)
+       * 1. 通过 #include "worldgen/common/noise/normal.glsl" 等添加噪声库
        * 2. 提供噪声数据的 binding 定义
        *
        * @param ir DensityIR 对象
@@ -925,6 +925,14 @@ namespace crust
       void compilePhase1InterpShader(); // 编译 Phase 1 Interpolated Shader (3D 角点)
       void compilePhase2Shader();       // 编译 Phase 2 Shader (密度计算)
 
+      /**
+       * @brief 解析生成的 GLSL 中的 #include 指令
+       *
+       * 使用 ShaderPreprocessor 和嵌入式世界生成着色器源来解析 #include
+       * 指令。返回预处理后的完整 GLSL 代码。
+       */
+      std::string resolveShaderIncludes(const std::string &glslCode) const;
+
       // 3D 缓存代码生成辅助
       std::string emitInterpTrilinearLookup(const InterpolatedNodeInfo &info); // 从 InterpCache 直接读取 (采样点对齐)
       std::string emitCacheAllLookup(const CacheAllInCellNodeInfo &info);      // 生成 CacheAllInCell 查找代码
@@ -972,59 +980,22 @@ namespace crust
       std::string nodeTypeToString(generator::IRNodeType type);
     };
 
-    // ============================================================================
-    // 辅助函数
-    // ============================================================================
-
-    /**
-     * @brief 获取噪声数据访问函数 GLSL 代码
-     * 包含 getPerlinNoiseDef, getNormalNoiseDef, getOctavePerm, getOctaveData 等
-     * 这些函数用于从 uNoiseData SSBO 读取数据
-     * 调用者需要先定义 uNoiseData SSBO
-     */
-    std::string getNoiseAccessFunctionsGLSL();
-
-    /**
-     * @brief 获取噪声公共库 GLSL 代码
-     * 包含 hash, grad, lerp, perlinNoise 等基础函数
-     * 依赖于 getNoiseAccessFunctionsGLSL() 中定义的函数
-     */
-    std::string getNoiseLibraryGLSL();
-
-    /**
-     * @brief 获取 BlendedNoise 专用采样函数 GLSL 代码
-     * 依赖于 uBlendedNoise SSBO，只在有 BlendedNoise 节点时添加
-     */
-    std::string getBlendedNoiseLibraryGLSL();
-
-    /**
-     * @brief 获取 EndIsland 专用函数 GLSL 代码
-     * 包含 SimplexNoise2D 和 getEndIslandHeight
-     * 依赖于 uEndIsland SSBO，只在有 EndIsland 节点时添加
-     */
-    std::string getEndIslandLibraryGLSL();
-
-    /**
-     * @brief 获取 PerlinSimplexNoise 专用函数 GLSL 代码
-     * 包含多八度 2D Simplex Noise
-     * 依赖于 uPerlinSimplex SSBO，只在有 PerlinSimplexNoise 节点时添加
-     */
-    std::string getPerlinSimplexNoiseLibraryGLSL();
-
-    /**
-     * @brief 获取 Beardifier 专用函数 GLSL 代码
-     * 实现结构地形平滑算法 (Gaussian 衰减)
-     * 依赖于 uBeardifier SSBO，只在有 Beardifier 节点时添加
-     */
-    std::string getBeardifierLibraryGLSL();
-
-    /**
-     * @brief 生成 Perlin 噪声查找的 GLSL 代码
-     * 使用 SSBO 中的 permutation 表
-     */
-    std::string getPerlinNoiseGLSL();
-
   } // namespace gpu
 } // namespace crust
+
+#ifdef CRUST_USE_VULKAN
+namespace crust { namespace gpu {
+
+/**
+ * @brief 解析世界生成着色器源中的 #include 指令
+ *
+ * 注册嵌入式世界生成着色器源并使用 ShaderPreprocessor 解析
+ * 所有 #include 指令。如果代码不包含任何 #include 指令，
+ * 则直接返回原始代码。
+ */
+std::string resolveWorldgenShaderIncludes(const std::string &glslCode);
+
+}} // namespace crust::gpu
+#endif
 
 #endif // CRUST_USE_VULKAN

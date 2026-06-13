@@ -42,7 +42,7 @@
 #include "region_cache2d_glsl.h"
 #include "glsl_math_utils.h"  // for getMathUtilsGLSL (floorDivInt, floorModInt)
 #include "glsl_task_search.h" // for getSharedMemoryDeclGLSL, getGroupLevelSearchCodeGLSL, etc.
-#include "ir_compiler.h"      // for getNoiseLibraryGLSL (統一的噪聲庫)
+#include "ir_compiler.h"      // for DensityIRCompiler types (noise source now in worldgen/ .glsl files)
 
 namespace crust
 {
@@ -348,8 +348,8 @@ namespace crust
       return ss.str();
     }
 
-    // 噪声采样函数库已移至 ir_compiler.h::getNoiseLibraryGLSL()
-    // 避免代码重复，统一使用 IR 编译器提供的噪声库
+    // 噪声采样函数库已移至 worldgen/common/noise/*.glsl (通过 #include 包含)
+    // 避免代码重复，统一使用嵌入式 shader 源
 
     /**
      * @brief 生成 Set 0 SSBO 布局定义
@@ -1330,7 +1330,7 @@ void main() {
       ss << "\n";
 
       // 噪聲採樣函數庫 (使用 IR 編譯器統一的噪聲庫)
-      ss << getNoiseLibraryGLSL();
+      ss << "#include \"worldgen/common/noise/normal.glsl\"\n";
       ss << "\n";
 
       // Set 0 SSBO 布局 (Density, BlockOutput, Caches)

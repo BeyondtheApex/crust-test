@@ -15,6 +15,8 @@
 #include "gpu/glsl_math_utils.h"
 #include "gpu/glsl_task_search.h"
 #include "gpu/SectionBatchSSBO.h" // for SectionBatchLimits::MAX_SECTIONS_PER_BATCH
+#include "gpu/ShaderBuilder.h"
+#include "gpu/WorldgenShaderSources.h"
 #include <iomanip>
 #include <algorithm>
 
@@ -114,7 +116,7 @@ namespace crust
         m_beardifierEnabled = false;
 
         compilePhase2Shader();
-        result.glslCode = m_code.str();
+        result.glslCode = resolveShaderIncludes(m_code.str());
 
         // 填充结果
         result.success = true;
@@ -132,7 +134,7 @@ namespace crust
           m_beardifierEnabled = true;
 
           compilePhase2Shader();
-          result.phase2BeardifierCode = m_code.str();
+          result.phase2BeardifierCode = resolveShaderIncludes(m_code.str());
           m_beardifierEnabled = false;
 
           GPU_LOG_INFO("[IRCompiler] Beardifier variant compiled ({} bytes GLSL)",
@@ -285,51 +287,8 @@ namespace crust
       emit("} uNoiseData;");
       emit("");
 
-      // NormalNoise 辅助函数
-      emit("// 获取 PerlinNoise 定义 (8 uints = 32 bytes)");
-      emit("PerlinNoiseDef getPerlinNoiseDef(uint baseIdx) {");
-      emit("    PerlinNoiseDef def;");
-      emit("    def.octaveOffset = uNoiseData.rawData[baseIdx + 0u];");
-      emit("    def.octaveCount = uNoiseData.rawData[baseIdx + 1u];");
-      emit("    def.firstOctave = int(uNoiseData.rawData[baseIdx + 2u]);");
-      emit("    def.lowestFreqInputFactor = uintBitsToFloat(uNoiseData.rawData[baseIdx + 3u]);");
-      emit("    def.lowestFreqValueFactor = uintBitsToFloat(uNoiseData.rawData[baseIdx + 4u]);");
-      emit("    return def;");
-      emit("}");
-      emit("");
-
-      emit("// 获取 NormalNoise 定义 (20 uints = 80 bytes)");
-      emit("NormalNoiseDef getNormalNoiseDef(uint noiseIdx) {");
-      emit("    // header 大小是 32 bytes = 8 uints");
-      emit("    uint baseOffset = (uNoiseData.defArrayOffset / 4u) - 8u;");
-      emit("    uint idx = baseOffset + noiseIdx * 20u;  // NormalNoiseDef = 80 bytes = 20 uints");
-      emit("    NormalNoiseDef def;");
-      emit("    def.first = getPerlinNoiseDef(idx);");
-      emit("    def.second = getPerlinNoiseDef(idx + 8u);");
-      emit("    def.valueFactor = uintBitsToFloat(uNoiseData.rawData[idx + 16u]);");
-      emit("    return def;");
-      emit("}");
-      emit("");
-
-      // SoA 访问函数
-      emit("// 获取八度 permutation 表 (SoA: perm 在 meta 之后，每八度 256 int32)");
-      emit("int getOctavePerm(uint octaveIdx, int permIdx) {");
-      emit("    uint baseOffset = (uNoiseData.permArrayOffset / 4u) - 8u;");
-      emit("    uint octaveBase = baseOffset + octaveIdx * 256u;  // 256 uints per octave");
-      emit("    return int(uNoiseData.rawData[octaveBase + uint(permIdx & 0xFF)]);");
-      emit("}");
-      emit("");
-
-      emit("// 获取八度原点偏移和振幅 (SoA: meta 在 def 之后，每八度 4 floats)");
-      emit("vec4 getOctaveData(uint octaveIdx) {");
-      emit("    uint baseOffset = (uNoiseData.metaArrayOffset / 4u) - 8u;");
-      emit("    uint metaBase = baseOffset + octaveIdx * 4u;  // 4 uints per meta");
-      emit("    float xo = uintBitsToFloat(uNoiseData.rawData[metaBase + 0u]);");
-      emit("    float yo = uintBitsToFloat(uNoiseData.rawData[metaBase + 1u]);");
-      emit("    float zo = uintBitsToFloat(uNoiseData.rawData[metaBase + 2u]);");
-      emit("    float amplitude = uintBitsToFloat(uNoiseData.rawData[metaBase + 3u]);");
-      emit("    return vec4(xo, yo, zo, amplitude);");
-      emit("}");
+      // 噪声数据访问函数 (从 uNoiseData SSBO 读取, 包含在 common/noise/access.glsl)
+      emit("#include \"worldgen/common/noise/access.glsl\"");
       emit("");
 
       // 检查是否需要样条数据
@@ -548,35 +507,35 @@ namespace crust
 
       emitComment("--- 噪声函数库 ---");
       emit("");
-      emit(getNoiseLibraryGLSL());
+      emit("#include \"worldgen/common/noise/normal.glsl\"");
       emit("");
 
       // 与 emitBindings() 保持一致：使用 blendedNoiseData 判断是否需要 BlendedNoise 支持
       // 这确保 SSBO 声明和函数定义同步
       if (!m_currentIR->blendedNoiseData.empty())
       {
-        emit(getBlendedNoiseLibraryGLSL());
+        emit("#include \"worldgen/common/noise/blended.glsl\"");
         emit("");
       }
 
       // EndIsland 需要 SimplexNoise2D 和 getEndIslandHeight 函数
       if (!m_currentIR->endIslandData.empty())
       {
-        emit(getEndIslandLibraryGLSL());
+        emit("#include \"worldgen/common/noise/end_island.glsl\"");
         emit("");
       }
 
       // PerlinSimplexNoise 需要 2D simplex noise 和多八度采样函数
       if (!m_currentIR->perlinSimplexData.empty())
       {
-        emit(getPerlinSimplexNoiseLibraryGLSL());
+        emit("#include \"worldgen/common/noise/perlin_simplex.glsl\"");
         emit("");
       }
 
       // Beardifier 需要结构地形平滑算法 (仅 Beardifier 变体)
       if (m_hasBeardifier && m_beardifierEnabled)
       {
-        emit(getBeardifierLibraryGLSL());
+        emit("#include \"worldgen/common/beardifier/core.glsl\"");
         emit("");
       }
 
@@ -600,6 +559,11 @@ namespace crust
     void DensityIRCompiler::emitFooter()
     {
       // 空的，如果需要可以添加后缀
+    }
+
+    std::string DensityIRCompiler::resolveShaderIncludes(const std::string &glslCode) const
+    {
+      return resolveWorldgenShaderIncludes(glslCode);
     }
 
     // ============================================================================
@@ -1041,144 +1005,6 @@ namespace crust
       emit("    y = " + savedYVar + ";");
 
       return resultVar;
-    }
-
-    std::string getBeardifierLibraryGLSL()
-    {
-      return R"GLSL(
-// =============================================================================
-// Beardifier: 结构地形平滑算法
-// 严格对照 Minecraft Beardifier.java 实现
-// 数据结构与 C++ SectionBatchQueue.h 的 BeardifierRigid/BeardifierJunction 一致
-// =============================================================================
-
-// 地形调整类型常量 (与 TerrainAdjustment enum 一致)
-const uint TERRAIN_NONE = 0u;
-const uint TERRAIN_BURY = 1u;
-const uint TERRAIN_BEARD_THIN = 2u;
-const uint TERRAIN_BEARD_BOX = 3u;
-const uint TERRAIN_ENCAPSULATE = 4u;
-
-// 从 SSBO 获取结构件 (32 bytes = 8 uint32, 与 C++ BeardifierRigid 一致)
-BeardifierPiece getBeardifierPiece(uint idx) {
-    uint base = idx * 8u;
-    BeardifierPiece p;
-    p.minX = int(uBeardifier.rawData[base + 0u]);
-    p.minY = int(uBeardifier.rawData[base + 1u]);
-    p.minZ = int(uBeardifier.rawData[base + 2u]);
-    p.maxX = int(uBeardifier.rawData[base + 3u]);
-    p.maxY = int(uBeardifier.rawData[base + 4u]);
-    p.maxZ = int(uBeardifier.rawData[base + 5u]);
-    p.groundLevelDelta = int(uBeardifier.rawData[base + 6u]);
-    p.terrainAdjustment = uBeardifier.rawData[base + 7u];
-    return p;
-}
-
-// 从 SSBO 获取 Jigsaw 连接点 (12 bytes = 3 uint32, 与 C++ BeardifierJunction 一致)
-BeardifierJunction getBeardifierJunction(uint idx) {
-    uint base = uBeardifier.pieceCount * 8u + idx * 3u;
-    BeardifierJunction j;
-    j.sourceX = int(uBeardifier.rawData[base + 0u]);
-    j.sourceGroundY = int(uBeardifier.rawData[base + 1u]);
-    j.sourceZ = int(uBeardifier.rawData[base + 2u]);
-    return j;
-}
-
-// BEARD_KERNEL: exp(-(x² + (y+0.5)² + z²) / 16.0)
-// 运行时计算，避免存储 13824 个常量
-float beardKernel(int x, int y, int z) {
-    float fy = float(y) + 0.5;
-    float distSq = float(x * x) + fy * fy + float(z * z);
-    return exp(-distSq / 16.0);
-}
-
-// getBeardContribution: 梯度 × 核 (对照 Beardifier.java)
-// x, y, z: 相对坐标; height: blockY - groundY (l1)
-float getBeardContribution(int x, int y, int z, int height) {
-    int ki = x + 12;
-    int kj = y + 12;
-    int kk = z + 12;
-    if (ki < 0 || ki >= 24 || kj < 0 || kj >= 24 || kk < 0 || kk >= 24) {
-        return 0.0;
-    }
-    float d0 = float(height) + 0.5;
-    float d1 = float(x * x) + d0 * d0 + float(z * z);
-    float d2 = -d0 * inversesqrt(d1 * 0.5) * 0.5;
-    return d2 * beardKernel(x, y, z);
-}
-
-// getBuryContribution: 距离衰减 (对照 Beardifier.java)
-float getBuryContribution(float x, float y, float z) {
-    float dist = sqrt(x * x + y * y + z * z);
-    return clamp(1.0 - dist / 6.0, 0.0, 1.0);
-}
-
-// 计算结构件贡献 (严格对照 Beardifier.java compute() 方法)
-float computePieceContribution(BeardifierPiece p, int blockX, int blockY, int blockZ) {
-    uint adj = p.terrainAdjustment;
-    if (adj == TERRAIN_NONE) return 0.0;
-
-    int l = p.groundLevelDelta;
-    // i1 = max(0, max(minX - blockX, blockX - maxX))  — X 距离到 BBox
-    int i1 = max(0, max(p.minX - blockX, blockX - p.maxX));
-    // j1 = max(0, max(minZ - blockZ, blockZ - maxZ))  — Z 距离到 BBox
-    int j1 = max(0, max(p.minZ - blockZ, blockZ - p.maxZ));
-    // k1 = minY + groundLevelDelta (ground level)
-    int k1 = p.minY + l;
-    // l1 = blockY - k1 (高度差, 用于 BEARD 贡献)
-    int l1 = blockY - k1;
-
-    // i2: 依地形调整类型计算垂直距离
-    int i2;
-    if (adj == TERRAIN_BURY || adj == TERRAIN_BEARD_THIN) {
-        i2 = l1;
-    } else if (adj == TERRAIN_BEARD_BOX) {
-        i2 = max(0, max(k1 - blockY, blockY - p.maxY));
-    } else if (adj == TERRAIN_ENCAPSULATE) {
-        i2 = max(0, max(p.minY - blockY, blockY - p.maxY));
-    } else {
-        i2 = 0;
-    }
-
-    // 累加贡献
-    if (adj == TERRAIN_BURY) {
-        return getBuryContribution(float(i1), float(i2) / 2.0, float(j1));
-    } else if (adj == TERRAIN_BEARD_THIN || adj == TERRAIN_BEARD_BOX) {
-        return getBeardContribution(i1, i2, j1, l1) * 0.8;
-    } else if (adj == TERRAIN_ENCAPSULATE) {
-        return getBuryContribution(float(i1) / 2.0, float(i2) / 2.0, float(j1) / 2.0) * 0.8;
-    }
-    return 0.0;
-}
-
-// 计算 Jigsaw 连接点贡献 (对照 Beardifier.java)
-float computeJunctionContribution(BeardifierJunction junc, int blockX, int blockY, int blockZ) {
-    int j2 = blockX - junc.sourceX;
-    int k2 = blockY - junc.sourceGroundY;
-    int l2 = blockZ - junc.sourceZ;
-    return getBeardContribution(j2, k2, l2, k2) * 0.4;
-}
-
-// 主计算函数
-float computeBeardifier(float fx, float fy, float fz) {
-    if (uBeardifier.pieceCount == 0u && uBeardifier.junctionCount == 0u) {
-        return 0.0;
-    }
-
-    int blockX = int(floor(fx));
-    int blockY = int(floor(fy));
-    int blockZ = int(floor(fz));
-
-    float total = 0.0;
-    for (uint i = 0u; i < uBeardifier.pieceCount; i++) {
-        total += computePieceContribution(getBeardifierPiece(i), blockX, blockY, blockZ);
-    }
-    for (uint i = 0u; i < uBeardifier.junctionCount; i++) {
-        total += computeJunctionContribution(getBeardifierJunction(i), blockX, blockY, blockZ);
-    }
-    return total;
-}
-)GLSL";
     }
 
     // ============================================================================
@@ -2360,7 +2186,7 @@ float computeBeardifier(float fx, float fy, float fz) {
         emit("}");
 
         result.success = true;
-        result.glslCode = m_code.str();
+        result.glslCode = resolveShaderIncludes(m_code.str());
         result.nodeCount = static_cast<uint32_t>(ir.nodes.size());
         result.tempVarCount = m_tempVarCounter;
 
@@ -2824,6 +2650,34 @@ float computeBeardifier(float fx, float fy, float fz) {
     // ============================================================================
     // 注意: Climate 和 Biome 代碼生成已移至獨立的 Phase 1.5 BiomeGpuExecutor
     // 原有的 emitClimateCalculations(), emitBiomeBVHSearch(), emitBiomeOutput() 函數已廢棄
+
+    std::string resolveWorldgenShaderIncludes(const std::string &glslCode)
+    {
+      if (glslCode.find("#include") == std::string::npos)
+      {
+        return glslCode;
+      }
+
+      ShaderSourceRegistry registry;
+      registerEmbeddedWorldgenShaderSources(registry);
+
+      ShaderPreprocessor preprocessor;
+      ShaderPreprocessOptions options;
+      options.includeOnce = true;
+      options.emitLineMarkers = false;
+
+      auto result = preprocessor.preprocessText(
+          registry, "worldgen_shader", glslCode, options);
+
+      if (!result.success)
+      {
+        GPU_LOG_ERROR("[resolveWorldgenShaderIncludes] 无法解析 #include: {}",
+                      result.errorMessage.c_str());
+        return glslCode;
+      }
+
+      return result.text;
+    }
 
   } // namespace gpu
 } // namespace crust

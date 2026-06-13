@@ -36,7 +36,7 @@
 #include "region_cache2d_glsl.h" // for getRegionSlotParamsStructGLSL
 #include "glsl_math_utils.h"     // for getMathUtilsGLSL
 #include "glsl_task_search.h"    // for getBinarySearchGLSL
-#include "ir_compiler.h"         // for getNoiseAccessFunctionsGLSL, getNoiseLibraryGLSL
+#include "ir_compiler.h"         // for DensityIRCompiler types (noise sources now in worldgen/ .glsl files)
 
 namespace crust
 {
@@ -596,9 +596,8 @@ const ivec2 SURFACE_SAMPLING_OFFSETS[13] = ivec2[13](
       return ss.str();
     }
 
-    // 噪聲採樣函數庫已移至 ir_compiler.h
-    // 使用 getNoiseAccessFunctionsGLSL() 和 getNoiseLibraryGLSL()
-    // 避免代碼重複，統一使用 IR 編譯器提供的噪聲庫
+    // 噪聲採樣函數庫已移至 worldgen/common/noise/*.glsl (通过 #include 包含)
+    // 避免代碼重複，統一使用嵌入式 shader 源
 
     /**
      * @brief 生成所有 Aquifer IR 評估函數
@@ -1159,9 +1158,9 @@ void main() {
       ss << getAquiferGridMathUtilsGLSL();
       ss << getAquiferGridXoroshiroGLSL();
 
-      // 噪聲採樣函數庫 (使用 IR 編譯器統一的噪聲庫)
-      ss << getNoiseAccessFunctionsGLSL(); // 訪問函數 (getPerlinNoiseDef, etc.)
-      ss << getNoiseLibraryGLSL();         // 採樣函數 (sampleNormalNoise, etc.)
+      // 噪聲採樣函數庫 (使用 worldgen includes 替代舊的 C++ 函數)
+      ss << "#include \"worldgen/common/noise/access.glsl\"\n";
+      ss << "#include \"worldgen/common/noise/normal.glsl\"\n";
 
       // 條件性包含 IR 依賴的額外函數庫
       // 編譯後的 IR 代碼可能引用 EndIsland / BlendedNoise / PerlinSimplex 函數
@@ -1186,17 +1185,17 @@ void main() {
           ss << "    EndIslandNoiseData islands[];\n";
           ss << "} uEndIsland;\n\n";
 
-          ss << getEndIslandLibraryGLSL();
+          ss << "#include \"worldgen/common/noise/end_island.glsl\"\n";
           ss << "\n";
         }
         if (allIR.find("sampleBlendedNoise") != std::string::npos)
         {
-          ss << getBlendedNoiseLibraryGLSL();
+          ss << "#include \"worldgen/common/noise/blended.glsl\"\n";
           ss << "\n";
         }
         if (allIR.find("samplePerlinSimplex") != std::string::npos)
         {
-          ss << getPerlinSimplexNoiseLibraryGLSL();
+          ss << "#include \"worldgen/common/noise/perlin_simplex.glsl\"\n";
           ss << "\n";
         }
       }

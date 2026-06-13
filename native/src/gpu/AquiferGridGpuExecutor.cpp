@@ -711,6 +711,9 @@ namespace crust
 
       GPU_LOG_INFO("[AquiferGridGpuExecutor] Generated shader: %zu bytes", glslCode.size());
 
+      // 解析 #include 指令（嵌入的 worldgen shader 源）
+      glslCode = resolveWorldgenShaderIncludes(glslCode);
+
       // 編譯 GLSL -> SPIR-V
       auto &pipelineSystem = PipelineSystem::instance();
       auto &compiler = pipelineSystem.getShaderCompiler();

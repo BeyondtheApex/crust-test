@@ -1047,7 +1047,7 @@ namespace crust
       }
 
       // BlendedNoise SSBO - 与 ir_compiler 保持一致的结构
-      // 注意：即使 blendedNoiseData 为空，也需要完整定义结构以匹配 getBlendedNoiseLibraryGLSL() 生成的代码
+      // 注意：即使 blendedNoiseData 为空，也需要完整定义结构以匹配 blended.glsl 中的代码
       ss << "struct BlendedNoiseOctave {\n";
       ss << "    int perm[512];\n";
       ss << "    float xo, yo, zo;\n";
@@ -1125,31 +1125,31 @@ namespace crust
       }
 
       // 添加噪声数据访问函数 (getOctaveData, getOctavePerm, etc.)
-      ss << getNoiseAccessFunctionsGLSL();
+      ss << "#include \"worldgen/common/noise/access.glsl\"\n";
       ss << "\n";
 
       // 添加噪声库函数
-      ss << getNoiseLibraryGLSL();
+      ss << "#include \"worldgen/common/noise/normal.glsl\"\n";
       ss << "\n";
 
       // 如果有 BlendedNoise 数据
       if (!primaryIR->blendedNoiseData.empty())
       {
-        ss << getBlendedNoiseLibraryGLSL();
+        ss << "#include \"worldgen/common/noise/blended.glsl\"\n";
         ss << "\n";
       }
 
       // 如果有 EndIsland 数据 (末地维度)
       if (!primaryIR->endIslandData.empty())
       {
-        ss << getEndIslandLibraryGLSL();
+        ss << "#include \"worldgen/common/noise/end_island.glsl\"\n";
         ss << "\n";
       }
 
       // 如果有 PerlinSimplex 数据
       if (!primaryIR->perlinSimplexData.empty())
       {
-        ss << getPerlinSimplexNoiseLibraryGLSL();
+        ss << "#include \"worldgen/common/noise/perlin_simplex.glsl\"\n";
         ss << "\n";
       }
 
@@ -1491,6 +1491,9 @@ namespace crust
       VkDevice device = core.getDevice();
 
       std::string glslCode = generateClassifyShader();
+
+      // 解析 #include 指令（嵌入的 worldgen shader 源）
+      glslCode = resolveWorldgenShaderIncludes(glslCode);
 
       // [DEBUG] 導出生成的 shader 代碼到文件
 #ifdef DEBUG_DUMP_VE_SHADER

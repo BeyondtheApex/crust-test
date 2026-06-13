@@ -9,7 +9,7 @@
 
 #include "gpu/GpuModule.h"
 #include "gpu/PipelineSystem.h" // ShaderCompiler
-#include "gpu/ir_compiler.h"    // 复用 getPerlinSimplexNoiseLibraryGLSL()
+#include "gpu/ir_compiler.h"    // for DensityIRCompiler types (PerlinSimplex source now in worldgen/ .glsl)
 #include <cstring>
 #include <sstream>
 
@@ -389,7 +389,7 @@ namespace crust
       ss << "\n";
 
       // 添加 PerlinSimplex 函数库
-      ss << getPerlinSimplexNoiseLibraryGLSL();
+      ss << "#include \"worldgen/common/noise/perlin_simplex.glsl\"\n";
       ss << "\n";
 
       // main 函数
@@ -418,6 +418,9 @@ namespace crust
 
       // 生成着色器代码
       m_generatedGLSL = generateShaderCode();
+
+      // 解析 #include 指令（嵌入的 worldgen shader 源）
+      m_generatedGLSL = resolveWorldgenShaderIncludes(m_generatedGLSL);
 
       // 编译着色器
       ShaderCompiler compiler;

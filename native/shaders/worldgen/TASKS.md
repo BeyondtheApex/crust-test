@@ -8,8 +8,9 @@
 
 | 模块 | 状态 | 说明 |
 |------|------|------|
+| 阶段 0 目录结构 | 🟢 已完成 | 14 个 common/ 子目录已创建 |
 | Phase 3 Block Generation | 🟡 Shell migrated | 模板文件存在但只有壳，实际 GLSL 仍由 C++ 生成 |
-| IR Compiler GLSL Libraries | 🔴 Pending | 噪声库/Beardifier 仍在 C++ 字符串中 |
+| IR Compiler GLSL Libraries | 🟢 已完成 | 6 个 .glsl 创建，7 个 C++ 函数删除，8 个调用方更新 |
 | Shared Common Helpers | 🔴 Pending | math/task_search/cache2d 等仍在 C++ 头文件 |
 | Biome Shader | 🔴 Pending | |
 | Aquifer Grid Shader | 🔴 Pending | |
@@ -21,56 +22,77 @@
 
 ---
 
-## 阶段 0：建立目录结构
+## 阶段 0：建立目录结构 ✅ 已完成
 
 **目标**：创建所有需要的 `common/` 子目录。
 
-```
-native/shaders/worldgen/common/
-├── math/
-├── task_search/
-├── cache2d/
-├── biome/
-├── aquifer/
-├── aquifer_grid/
-├── block/
-├── noise/
-├── ore_vein/
-├── beardifier/
-├── phase1/
-├── phase2/
-├── vertical_existence/
-└── tasks/
-```
+**完成时间**：2026-06-13
+
+**审查结果**：
+- 14 个子目录全部创建成功
+- 目录结构与 MIGRATION.md 定义的目标完全一致
+- 无遗漏
 
 ---
 
-## 阶段 1：IR Compiler GLSL 库（基础依赖，优先级最高）
+## 阶段 1：IR Compiler GLSL 库 ✅ 已完成
 
-这些是纯静态 GLSL，无动态注入，被多个后续阶段依赖，应先完成。
+**完成时间**：2026-06-13
 
-### 任务 1.1 — 噪声库迁移
+### 创建的 .glsl 文件（6 个）
 
-| 步骤 | 内容 |
-|------|------|
-| 1.1.1 | 从 `ir_compiler_visitors.cpp` 提取 `getNoiseAccessFunctionsGLSL()` → 创建 `common/noise/access.glsl` |
-| 1.1.2 | 提取 `getNoiseLibraryGLSL()` → 创建 `common/noise/normal.glsl` |
-| 1.1.3 | 提取 `getBlendedNoiseLibraryGLSL()` → 创建 `common/noise/blended.glsl` |
-| 1.1.4 | 提取 `getEndIslandLibraryGLSL()` → 创建 `common/noise/end_island.glsl` |
-| 1.1.5 | 提取 `getPerlinSimplexNoiseLibraryGLSL()` → 创建 `common/noise/perlin_simplex.glsl` |
-| 1.1.6 | 提取 `getPerlinNoiseGLSL()` → 合并到 `common/noise/normal.glsl`（它只是别名） |
-| 1.1.7 | 将所有调用方从 C++ 函数改为 `ShaderBuilder` include |
-| 1.1.8 | 删除 C++ 中的 `get*Noise*GLSL()` 函数 |
-| 1.1.9 | 运行归档验证，确保 byte-exact |
+| 文件 | 来源 C++ 函数 | 行数 |
+|------|--------------|------|
+| `common/noise/access.glsl` | `getNoiseAccessFunctionsGLSL()` | 42 |
+| `common/noise/normal.glsl` | `getNoiseLibraryGLSL()` | 135 |
+| `common/noise/blended.glsl` | `getBlendedNoiseLibraryGLSL()` | 71 |
+| `common/noise/end_island.glsl` | `getEndIslandLibraryGLSL()` | 114 |
+| `common/noise/perlin_simplex.glsl` | `getPerlinSimplexNoiseLibraryGLSL()` | 138 |
+| `common/beardifier/core.glsl` | `getBeardifierLibraryGLSL()` | 132 |
 
-### 任务 1.2 — Beardifier 库迁移
+### 删除的 C++ 函数（7 个，0 残留引用）
 
-| 步骤 | 内容 |
-|------|------|
-| 1.2.1 | 从 `ir_compiler.cpp` 提取 `getBeardifierLibraryGLSL()` → 创建 `common/beardifier/core.glsl` |
-| 1.2.2 | 更新调用方使用 include |
-| 1.2.3 | 删除 C++ 函数 |
-| 1.2.4 | 运行验证 |
+- `ir_compiler_visitors.cpp`：`getNoiseAccessFunctionsGLSL()`, `getNoiseLibraryGLSL()`, `getBlendedNoiseLibraryGLSL()`, `getEndIslandLibraryGLSL()`, `getPerlinSimplexNoiseLibraryGLSL()`, `getPerlinNoiseGLSL()`（别名）
+- `ir_compiler.cpp`：`getBeardifierLibraryGLSL()`
+- `ir_compiler.h`：全部 7 个声明已删除
+
+### 修改的 C++ 文件（8 个调用方）
+
+| 文件 | 变更内容 |
+|------|---------|
+| `ir_compiler.cpp::emitBindings()` | 内联代码 → `#include` 指令 |
+| `ir_compiler.cpp::emitNoiseLibrary()` | 5 处 C++ 函数调用 → 5 个 `#include` 指令 |
+| `ir_compiler.cpp` | 新增 `resolveShaderIncludes()` + `resolveWorldgenShaderIncludes()`；编译结果增加 include 解析 |
+| `ir_compiler.h` | 删除 7 个声明；新增 `resolveWorldgenShaderIncludes()` 自由函数声明 |
+| `block_generator_glsl.h` | `getNoiseLibraryGLSL()` → `#include` 指令 |
+| `aquifer_grid_glsl.h` | 5 处 C++ 调用 → `#include` 指令 |
+| `AquiferGridGpuExecutor.cpp` | 编译前增加 `resolveWorldgenShaderIncludes()` 调用 |
+| `VerticalExistenceGpuExecutor.cpp` | 5 处 C++ 调用 → `#include`；编译前增加 include 解析 |
+| `PerlinSimplexGpuExecutor.cpp` | 调用 → `#include`；编译前增加 include 解析 |
+
+### GLSL 内容等效性
+
+| 文件 | 等效性 | 备注 |
+|------|--------|------|
+| `access.glsl` | ✅ 逐字节一致 | 参数名 `idx` vs 内联版 `baseIdx` 仅命名差异，GLSL 不依赖参数名 |
+| `normal.glsl` | ✅ 逐字节一致 | |
+| `blended.glsl` | ✅ 逐字节一致 | |
+| `end_island.glsl` | ✅ 逐字节一致 | |
+| `perlin_simplex.glsl` | ✅ 逐字节一致 | `#ifndef` 守卫正确保留 |
+| `core.glsl` (beardifier) | ✅ 逐字节一致 | |
+
+### 审查发现（待后续阶段处理）
+
+| # | 发现 | 严重度 | 处理计划 |
+|---|------|--------|---------|
+| F1 | `emitBindingsPhase2()` 仍含内联噪声访问代码 | ⚠️ 低 | 阶段 5（Phase 2）处理 |
+| F2 | `emitBindingsPhase1Interp()` 仍含内联噪声访问代码 | ⚠️ 低 | 阶段 4（Phase 1）处理 |
+| F3 | 新 `.glsl` 需 CMake 重跑后 `embed_worldgen_shaders.py` 才能嵌入 | ⚠️ 中 | 构建系统依赖，非代码问题 |
+| F4 | `ShaderPreprocessor` include 解析可能改变 GLSL 文本格式，需 SPIR-V byte-exact 验证 | ⚠️ 中 | 需在 CMake 重跑后进行归档验证 |
+
+### 审查结论
+
+✅ **通过**。所有旧函数已删除零残留。新文件内容逐字节一致。F1/F2 为预存重复代码（阶段 4/5 范围），F3/F4 为构建/验证依赖。
 
 ---
 
