@@ -1,0 +1,233 @@
+// ============================================================================
+// Vertical Existence — 常量、结构体与 SSBO 绑定
+// ============================================================================
+// Template variables:
+//   ${CUSTOM_NOISE_COUNT}     — 自定义 Cache2D 噪声数量
+//   ${TOTAL_NOISE_COUNT}      — 内置 + 自定义 = 11 + CUSTOM
+//   ${CACHE2D_FLOATS_PER_CHUNK}   — (11+N)×16
+//   ${CACHE2D_FLOATS_PER_REGION}  — FLOATS_PER_CHUNK × 16
+//   ${SURFACE_HEIGHTS_PER_REGION} — 256
+//   ${REGION_SLOT_FLOATS}        — Region Pool slot 大小 (floats)
+//   ${NEEDS_SPLINE} / ${NEEDS_END_ISLAND} / ${NEEDS_PERLIN_SIMPLEX}
+// ============================================================================
+
+// Region 常量
+const int REGION_SIZE = 4;  // 4×4 Chunks
+const uint CHUNKS_PER_REGION = 16u;
+const uint SURFACE_HEIGHTS_PER_CHUNK = 16u;  // 4×4 采样点
+
+// Cache2D 常量 (与 GpuRegionCache2DPool 布局匹配)
+const uint CACHE2D_POINTS_X = 4u;
+const uint CACHE2D_POINTS_Z = 4u;
+const uint CACHE2D_POINTS_2D = 16u;
+const uint CACHE2D_NUM_STANDARD_NOISES = 7u;  // 标准噪声数量 (回读到 CPU, 索引 0-6)
+const uint CACHE2D_NUM_LARGE_NOISES = 4u;     // Large Biomes 噪声数量 (索引 7-10, 当前不计算但保留空间)
+const uint CACHE2D_NUM_BUILTIN_NOISES = 11u;  // 内置噪声总数 (7 + 4)
+const uint CACHE2D_NUM_CUSTOM_NOISES = ${CUSTOM_NOISE_COUNT}u;  // 自定义噪声数量 (索引 11+)
+const uint CACHE2D_NUM_TOTAL_NOISES = ${TOTAL_NOISE_COUNT}u;    // 总噪声数量 (11+N)
+const uint CACHE2D_FLOATS_PER_CHUNK = ${CACHE2D_FLOATS_PER_CHUNK}u;
+const uint CACHE2D_FLOATS_PER_REGION = ${CACHE2D_FLOATS_PER_REGION}u;
+const uint SURFACE_HEIGHTS_PER_REGION = ${SURFACE_HEIGHTS_PER_REGION}u;
+const uint CACHE2D_CELL_WIDTH = 4u;
+
+// 噪声类型索引 (标准 7 个 2D 噪声)
+const uint NOISE_TEMPERATURE = 0u;
+const uint NOISE_HUMIDITY = 1u;
+const uint NOISE_CONTINENTALNESS = 2u;
+const uint NOISE_EROSION = 3u;
+const uint NOISE_RIDGES = 4u;
+const uint NOISE_SHIFT_X = 5u;
+const uint NOISE_SHIFT_Z = 6u;
+// Large Biomes 索引 (7-10, 预留空间但当前不计算)
+const uint NOISE_TEMPERATURE_LARGE = 7u;
+const uint NOISE_HUMIDITY_LARGE = 8u;
+const uint NOISE_CONTINENTALNESS_LARGE = 9u;
+const uint NOISE_EROSION_LARGE = 10u;
+
+// 自定义噪声索引常量 (从 11 开始)
+#if ${HAS_CUSTOM_NOISES}
+#include "worldgen/generated/ve_custom_constants.glsl"
+#endif
+
+// RegionParams 结构 (Region 模式)
+struct RegionParams {
+    int regionX;         // Region 坐标
+    int regionZ;
+    int regionSlot;      // Region Pool slot 索引
+    int minWorldY;
+    int maxWorldY;
+    int seaLevel;
+    int padding[2];
+};
+
+// 每 Chunk 结果 (16 bytes header + 112 floats = 464 bytes)
+struct ChunkResult {
+    int surfaceY;           // 精确表面 Y (方块粒度)
+    int surfaceSectionY;    // 表面 Section Y
+    uint flags;             // 标志位
+    uint _pad0;             // 填充到 16 bytes
+    float cache2dGrid[112]; // 7 标准噪声 × 16 采样点 (回读到 CPU)
+};
+
+// Region 结果 (16 × ChunkResult)
+struct RegionResult {
+    ChunkResult chunks[16];  // localZ * REGION_SIZE + localX 布局
+};
+
+// 标志位定义
+const uint VE_FLAG_VALID = 0x01u;
+const uint VE_FLAG_DEEP_DARK = 0x02u;
+const uint VE_FLAG_HAS_SURFACE = 0x04u;
+
+// ============================================================================
+// Set 0: Params + Output + RegionPool
+// ============================================================================
+
+layout(set = 0, binding = 0) readonly buffer ParamsBuffer {
+    RegionParams params[];
+} uParams;
+
+layout(set = 0, binding = 1) buffer ClassifyOutput {
+    RegionResult results[];
+} uOutput;
+
+// Region Pool 布局 (与 GpuRegionCache2DPool 匹配):
+//   [0, CACHE2D_FLOATS_PER_REGION): Cache2D (16 × TOTAL_NOISES × 16 floats)
+//   [CACHE2D_FLOATS_PER_REGION, +128): Surface Heights (256 int16 打包为 128 floats)
+//   [+128, REGION_SLOT_FLOATS): SkipSamplingY (16 int32 = 16 floats)
+const uint REGION_SLOT_FLOATS = ${REGION_SLOT_FLOATS}u;
+
+layout(set = 0, binding = 2) buffer RegionPool {
+    float data[];
+} uRegionPool;
+
+// ============================================================================
+// Set 1: 噪声数据 SSBO
+// ============================================================================
+
+// PerlinNoise 定义结构
+struct PerlinNoiseDef {
+    uint octaveOffset;
+    uint octaveCount;
+    int firstOctave;
+    float lowestFreqInputFactor;
+    float lowestFreqValueFactor;
+    uint _pad0, _pad1, _pad2;
+};
+
+// NormalNoise 定义结构
+struct NormalNoiseDef {
+    PerlinNoiseDef first;
+    PerlinNoiseDef second;
+    float valueFactor;
+    uint _pad0, _pad1, _pad2;
+};
+
+// NoiseData SSBO (Set 1, binding 0)
+layout(set = 1, binding = 0) buffer NoiseData {
+    uint normalNoiseCount;
+    uint octaveCount;
+    uint defArrayOffset;
+    uint metaArrayOffset;
+    uint permArrayOffset;
+    uint _pad[3];
+    uint rawData[];
+} uNoiseData;
+
+// SplineData SSBO (Set 1, binding 1) — 条件性包含
+#if ${NEEDS_SPLINE}
+struct SplinePoint {
+    float location;
+    float value;
+    float derivative;
+    uint pad;
+};
+
+layout(set = 1, binding = 1) buffer SplineData {
+    uint splineCount;
+    uint pointArrayOffset;
+    uint entryArrayOffset;
+    uint _pad;
+    uint rawData[];
+} uSplineData;
+#else
+layout(set = 1, binding = 1) buffer SplineData {
+    uint dummy;
+} uSplineData;
+#endif
+
+// BlendedNoise SSBO (Set 1, binding 2) — 始终定义
+struct BlendedNoiseOctave {
+    int perm[512];
+    float xo, yo, zo;
+    float amplitude;
+};
+
+struct BlendedNoiseHeader {
+    float xzMultiplier;
+    float yMultiplier;
+    float xzFactor;
+    float yFactor;
+    float smearScaleMultiplier;
+    float maxValue;
+    uint minLimitOctaves;
+    uint maxLimitOctaves;
+    uint mainOctaves;
+    uint pad[3];
+};
+
+layout(set = 1, binding = 2) buffer BlendedNoiseData {
+    BlendedNoiseHeader header;
+    BlendedNoiseOctave octaves[];
+} uBlendedNoise;
+
+// EndIsland SSBO (Set 1, binding 3) — 条件性包含
+#if ${NEEDS_END_ISLAND}
+struct EndIslandNoiseData {
+    int perm[256];
+    float xo, yo, zo;
+    float _pad;
+};
+
+layout(set = 1, binding = 3) buffer EndIslandData {
+    uint endIslandCount;
+    uint dataOffset;
+    uint reserved[2];
+    EndIslandNoiseData islands[];
+} uEndIsland;
+#else
+layout(set = 1, binding = 3) buffer EndIslandData {
+    uint dummy;
+} uEndIsland;
+#endif
+
+// PerlinSimplex SSBO (Set 1, binding 4) — 条件性包含
+#if ${NEEDS_PERLIN_SIMPLEX}
+struct SimplexOctave {
+    int perm[256];
+    float xo, yo;
+    float _pad[2];
+};
+
+struct PerlinSimplexHeader {
+    float highestFreqInputFactor;
+    float highestFreqValueFactor;
+    uint octaveCount;
+    uint octaveValidMask;
+    uint octaveArrayOffset;
+    uint _pad[3];
+};
+
+layout(set = 1, binding = 4) buffer PerlinSimplexData {
+    uint instanceCount;
+    uint totalOctaveCount;
+    uint headerArrayOffset;
+    uint octaveArrayOffset;
+    uint _pad[4];
+    uint rawData[];
+} uPerlinSimplex;
+#else
+layout(set = 1, binding = 4) buffer PerlinSimplexData {
+    uint dummy;
+} uPerlinSimplex;
+#endif

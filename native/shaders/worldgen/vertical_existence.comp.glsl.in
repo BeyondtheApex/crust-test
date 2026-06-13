@@ -1,0 +1,41 @@
+#version 450
+
+// ========================================
+// Region VE Shader (並行模式)
+// 每个 workgroup 处理一个 Region (4×4 = 16 Chunks)
+// 256 线程并行: 每线程处理 1 个 Cache2D 采样点
+// gl_WorkGroupID.x = region index
+// gl_LocalInvocationID.x = thread ID (0-255)
+// 支持 7 标准噪声 + ${CUSTOM_NOISE_COUNT} 自定义噪声
+// ========================================
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+// === Bindings (constants, structs, SSBOs) ===
+#include "worldgen/common/vertical_existence/bindings.glsl.in"
+
+// === Noise library functions ===
+#include "worldgen/common/noise/access.glsl"
+#include "worldgen/common/noise/normal.glsl"
+#if ${NEEDS_BLENDED}
+#include "worldgen/common/noise/blended.glsl"
+#endif
+#if ${NEEDS_END_ISLAND}
+#include "worldgen/common/noise/end_island.glsl"
+#endif
+#if ${NEEDS_PERLIN_SIMPLEX}
+#include "worldgen/common/noise/perlin_simplex.glsl"
+#endif
+
+// === Compiled IR noise functions (dynamically generated) ===
+#include "worldgen/generated/ve_standard_noises.glsl"
+#if ${HAS_CUSTOM_NOISES}
+#include "worldgen/generated/ve_custom_noises.glsl"
+#endif
+#include "worldgen/generated/ve_surface_level.glsl"
+
+// === Noise dispatch switch tables ===
+#include "worldgen/common/vertical_existence/noise_dispatch.glsl.in"
+
+// === Main function ===
+#include "worldgen/common/vertical_existence/main.glsl.in"

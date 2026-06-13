@@ -1,0 +1,28 @@
+// ============================================================================
+// Vertical Existence — 噪声分发函数 (switch 代替函数指针)
+// ============================================================================
+
+// 标准 2D 噪声函数 (switch 代替函数指针)
+float computeStandardNoise(uint noiseType, float x, float z) {
+    switch (noiseType) {
+        case NOISE_TEMPERATURE:    return computeTemperature(x, 0.0, z);
+        case NOISE_HUMIDITY:       return computeHumidity(x, 0.0, z);
+        case NOISE_CONTINENTALNESS:return computeContinentalness(x, 0.0, z);
+        case NOISE_EROSION:        return computeErosion(x, 0.0, z);
+        case NOISE_RIDGES:         return computeRidges(x, 0.0, z);
+        case NOISE_SHIFT_X:        return computeShiftX(x, 0.0, z);
+        case NOISE_SHIFT_Z:        return computeShiftZ(x, 0.0, z);
+        default: return 0.0;
+    }
+}
+
+// 自定义 2D 噪声函数 (GPU 专用)
+#if ${HAS_CUSTOM_NOISES}
+#include "worldgen/generated/ve_custom_dispatch.glsl"
+#endif
+
+// 计算表面高度 (直接调用 preliminarySurfaceLevel density function)
+// 与原版 NoiseChunk.computePreliminarySurfaceLevel 完全一致
+int computeSurfaceY(float worldX, float worldZ) {
+    return int(floor(computePreliminarySurfaceLevel(worldX, 0.0, worldZ)));
+}

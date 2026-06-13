@@ -18,12 +18,13 @@
 #include "gpu/ir_compiler.h"
 #include "gpu/gpu_data_layout.h"
 #include "gpu/GpuRegionCache2DPool.h"
+#include "gpu/ShaderBuilder.h"
+#include "gpu/WorldgenShaderSources.h"
 #include "generator/density_ir.h"
 #include <sstream>
 #include <fstream>
 
-// 啟用 VE shader 導出 (調試用)
-#define DEBUG_DUMP_VE_SHADER
+// (调試用) — VE shader 导出现在由 ShaderBuilder::dumpGlsl 控制
 
 namespace crust
 {
@@ -846,7 +847,196 @@ namespace crust
     }
 
     // ============================================================================
-    // Shader 生成 (使用真实噪声和 IR 编译)
+    // 生成的 IR 源码准备 (动态注入)
+    // ============================================================================
+
+    /**
+     * 编译所有动态 IR 函数为 GLSL 源码，供 ShaderBuilder 注册为虚拟源文件。
+     *
+     * 从 generateClassifyShader() 提取的纯 CPU 编译逻辑，
+     * 不再拼接静态 GLSL 模板字符。
+     */
+    static void prepareGeneratedSources(
+        const generator::DensityIR *const veIRs[VerticalExistenceGpuExecutor::IR_COUNT],
+        const uint32_t veIRNoiseOffsets[VerticalExistenceGpuExecutor::IR_COUNT],
+        const Cache2DAnalysisResult *cache2dAnalysis,
+        const IRSet &irSet,
+        uint32_t customCache2DCount,
+        std::string &outStandardNoises,
+        std::string &outCustomNoises,
+        std::string &outSurfaceLevel,
+        std::string &outCustomConstants,
+        std::string &outCustomDispatch)
+    {
+      DensityIRCompiler compiler;
+
+      // 2D 噪声函数名称映射 (7 个标准 2D 噪声)
+      static const char *noise2DFuncNames[VerticalExistenceGpuExecutor::IR_2D_COUNT] = {
+          "computeTemperature",     // 0 = TEMPERATURE
+          "computeHumidity",        // 1 = HUMIDITY
+          "computeContinentalness", // 2 = CONTINENTALNESS
+          "computeErosion",         // 3 = EROSION
+          "computeRidges",          // 4 = RIDGES
+          "computeShiftX",          // 5 = SHIFT_X
+          "computeShiftZ"           // 6 = SHIFT_Z
+      };
+
+      // ============================================
+      // 编译 7 个标准 2D 噪声函数
+      // ============================================
+      {
+        std::stringstream ss;
+        ss << "// ============================================\n";
+        ss << "// Compiled 2D Noise Functions for Cache2DGrid\n";
+        ss << "// ============================================\n\n";
+
+        for (int i = 0; i < VerticalExistenceGpuExecutor::IR_2D_COUNT; ++i)
+        {
+          if (veIRs[i])
+          {
+            uint32_t noiseOffset = veIRNoiseOffsets[i];
+            IRCompileResult result = compiler.compileDensityFunctionBody(*veIRs[i], noiseOffset);
+            if (result.success)
+            {
+              std::string code = result.glslCode;
+              std::string newFuncDef = std::string("float ") + noise2DFuncNames[i] + "(";
+              size_t pos = code.find("float computeDensity(");
+              if (pos != std::string::npos)
+              {
+                code.replace(pos, 21, newFuncDef);
+              }
+              ss << code << "\n";
+            }
+            else
+            {
+              ss << "float " << noise2DFuncNames[i] << "(float x, float y, float z) { return 0.0; }\n\n";
+            }
+          }
+          else
+          {
+            ss << "float " << noise2DFuncNames[i] << "(float x, float y, float z) { return 0.0; }\n\n";
+          }
+        }
+        outStandardNoises = ss.str();
+      }
+
+      // ============================================
+      // 编译自定义 Cache2D 噪声函数 (从全局分析结果)
+      // ============================================
+      if (customCache2DCount > 0 && cache2dAnalysis)
+      {
+        std::stringstream ss;
+        ss << "// ============================================\n";
+        ss << "// Custom Cache2D Noise Functions (GPU Only)\n";
+        ss << "// From IRCacheAnalyzer global analysis\n";
+        ss << "// ============================================\n\n";
+
+        for (uint32_t i = 0; i < customCache2DCount; ++i)
+        {
+          const auto &entry = cache2dAnalysis->customEntries[i];
+          std::string funcName = "computeCustomNoise" + std::to_string(i);
+
+          const auto *sourceIR = irSet.get(entry.sourceIR);
+          if (!sourceIR)
+          {
+            GPU_LOG_WARN("[VE] Missing IR for custom Cache2D slot %u (IRType=%d)",
+                         entry.slotIndex, static_cast<int>(entry.sourceIR));
+            ss << "float " << funcName << "(float x, float y, float z) { return 0.0; }\n\n";
+            continue;
+          }
+
+          uint32_t noiseOffset = cache2dAnalysis->getNoiseOffset(entry.sourceIR);
+          IRCompileResult result = compiler.compileDensityFunctionBodyFromSubtree(
+              *sourceIR, entry.sourceChildIndex, noiseOffset);
+
+          if (result.success)
+          {
+            std::string code = result.glslCode;
+            std::string newFuncDef = "float " + funcName + "(";
+            size_t pos = code.find("float computeDensity(");
+            if (pos != std::string::npos)
+            {
+              code.replace(pos, 21, newFuncDef);
+            }
+            ss << "// Slot " << entry.slotIndex << ": from IR " << static_cast<int>(entry.sourceIR)
+               << ", node " << entry.sourceNodeIndex << ", child " << entry.sourceChildIndex << "\n";
+            ss << code << "\n";
+          }
+          else
+          {
+            ss << "float " << funcName << "(float x, float y, float z) { return 0.0; }\n\n";
+            GPU_LOG_WARN("[VE] Failed to compile custom Cache2D subtree %u: %s",
+                         entry.slotIndex, result.errorMessage.c_str());
+          }
+        }
+        outCustomNoises = ss.str();
+      }
+
+      // ============================================
+      // 编译 preliminarySurfaceLevel (2D, 包含 FindTopSurface)
+      // ============================================
+      {
+        std::stringstream ss;
+        ss << "// ============================================\n";
+        ss << "// PreliminarySurfaceLevel (直接计算表面高度)\n";
+        ss << "// 替代旧的二分查找方法，使用 FindTopSurface IR 节点\n";
+        ss << "// ============================================\n\n";
+
+        uint32_t surfaceLevelNoiseOffset =
+            veIRNoiseOffsets[VerticalExistenceGpuExecutor::IR_PRELIMINARY_SURFACE_LEVEL];
+        IRCompileResult surfaceResult = compiler.compileDensityFunctionBody(
+            *veIRs[VerticalExistenceGpuExecutor::IR_PRELIMINARY_SURFACE_LEVEL], surfaceLevelNoiseOffset);
+        if (surfaceResult.success)
+        {
+          std::string code = surfaceResult.glslCode;
+          size_t pos = code.find("float computeDensity(");
+          if (pos != std::string::npos)
+          {
+            code.replace(pos, 21, "float computePreliminarySurfaceLevel(");
+          }
+          ss << code << "\n";
+        }
+        else
+        {
+          GPU_LOG_ERROR("[VE] Failed to compile preliminarySurfaceLevel IR: %s",
+                        surfaceResult.errorMessage.c_str());
+          ss << "float computePreliminarySurfaceLevel(float x, float y, float z) { return 0.0; }\n\n";
+        }
+        outSurfaceLevel = ss.str();
+      }
+
+      // ============================================
+      // 生成自定义噪声常量 + dispatch 开关
+      // ============================================
+      if (customCache2DCount > 0)
+      {
+        {
+          std::stringstream ss;
+          for (uint32_t i = 0; i < customCache2DCount; ++i)
+          {
+            ss << "const uint NOISE_CUSTOM_" << i << " = " << (11 + i) << "u;\n";
+          }
+          outCustomConstants = ss.str();
+        }
+        {
+          std::stringstream ss;
+          ss << "// 自定义 2D 噪声函数 (GPU 专用)\n";
+          ss << "float computeCustomNoise(uint customIndex, float x, float z) {\n";
+          ss << "    switch (customIndex) {\n";
+          for (uint32_t i = 0; i < customCache2DCount; ++i)
+          {
+            ss << "        case " << i << "u: return computeCustomNoise" << i << "(x, 0.0, z);\n";
+          }
+          ss << "        default: return 0.0;\n";
+          ss << "    }\n";
+          ss << "}\n";
+          outCustomDispatch = ss.str();
+        }
+      }
+    }
+
+    // ============================================================================
+    // Shader 代码生成 (旧版 - 将由 ShaderBuilder 替代)
     // ============================================================================
 
     std::string VerticalExistenceGpuExecutor::generateClassifyShader()
@@ -1490,44 +1680,114 @@ namespace crust
       auto &core = VulkanCore::instance();
       VkDevice device = core.getDevice();
 
-      std::string glslCode = generateClassifyShader();
-
-      // 解析 #include 指令（嵌入的 worldgen shader 源）
-      glslCode = resolveWorldgenShaderIncludes(glslCode);
-
-      // [DEBUG] 導出生成的 shader 代碼到文件
-#ifdef DEBUG_DUMP_VE_SHADER
+      if (!m_mergedNoiseIR)
       {
-        std::ofstream dumpFile("ve_classify_shader.glsl");
-        if (dumpFile.is_open())
-        {
-          dumpFile << glslCode;
-          dumpFile.close();
-          GPU_LOG_INFO("[VerticalExistenceGpuExecutor] Dumped VE shader to ve_classify_shader.glsl (%zu bytes)",
-                       glslCode.size());
-        }
+        GPU_LOG_ERROR("[VerticalExistenceGpuExecutor] Merged IR is null");
+        return GpuResult::ErrorUnknown;
       }
-#endif
+      const DensityIR *primaryIR = m_mergedNoiseIR.get();
+      uint32_t customCount = getCustomCache2DCount();
 
-      // 编译 GLSL -> SPIR-V
-      ShaderCompiler compiler;
-      ShaderCompileResult compileResult = compiler.compile(glslCode, ShaderType::Compute);
-      if (!compileResult.success)
+      // ========================================================================
+      // 准备动态生成的 IR 源码
+      // ========================================================================
+      std::string standardNoisesCode, customNoisesCode, surfaceLevelCode;
+      std::string customConstantsCode, customDispatchCode;
+      prepareGeneratedSources(m_veIRs, m_veIRNoiseOffsets, m_cache2dAnalysis, m_irSet,
+                              customCount,
+                              standardNoisesCode, customNoisesCode, surfaceLevelCode,
+                              customConstantsCode, customDispatchCode);
+
+      // ========================================================================
+      // 构建 ShaderBuildRequest
+      // ========================================================================
+      ShaderBuildRequest req;
+      req.shaderName = "worldgen.vertical_existence";
+      req.rootSourceName = "worldgen/vertical_existence.comp.glsl.in";
+      req.shaderType = ShaderType::Compute;
+      req.entryPoint = "main";
+      req.dumpGlsl = true;
+      req.dumpGlslPath = "ve_classify_shader.glsl";
+      req.preprocessOptions.emitLineMarkers = false;
+
+      // 注册嵌入式 shader 模板源
+      registerEmbeddedWorldgenShaderSources(req.sources);
+
+      // 注册动态生成的 IR 代码为虚拟源文件
+      req.sources.registerSource(
+          "worldgen/generated/ve_standard_noises.glsl",
+          standardNoisesCode, "generated:ve_standard_noises");
+      req.sources.registerSource(
+          "worldgen/generated/ve_surface_level.glsl",
+          surfaceLevelCode, "generated:ve_surface_level");
+      if (customCount > 0)
       {
-        GPU_LOG_ERROR("[VerticalExistenceGpuExecutor] 编译 Classify Shader 失败: %s",
-                      compileResult.errorMessage.c_str());
+        req.sources.registerSource(
+            "worldgen/generated/ve_custom_noises.glsl",
+            customNoisesCode, "generated:ve_custom_noises");
+        req.sources.registerSource(
+            "worldgen/generated/ve_custom_constants.glsl",
+            customConstantsCode, "generated:ve_custom_constants");
+        req.sources.registerSource(
+            "worldgen/generated/ve_custom_dispatch.glsl",
+            customDispatchCode, "generated:ve_custom_dispatch");
+      }
+
+      // 设置模板变量 (${VAR} 注入)
+      uint32_t totalNoiseCount = 11 + customCount;
+      uint32_t floatsPerChunk = totalNoiseCount * 16;
+      uint32_t floatsPerRegion = floatsPerChunk * VE_CHUNKS_PER_REGION;
+      uint32_t veSurfaceHeightsRegion = VE_SURFACE_HEIGHTS_PER_CHUNK * VE_CHUNKS_PER_REGION;
+      uint32_t regionSlotFloats = floatsPerRegion + (veSurfaceHeightsRegion + 1) / 2 + 16;
+
+      auto &defs = req.preprocessOptions.defines;
+      defs["CUSTOM_NOISE_COUNT"] = std::to_string(customCount);
+      defs["TOTAL_NOISE_COUNT"] = std::to_string(totalNoiseCount);
+      defs["CACHE2D_FLOATS_PER_CHUNK"] = std::to_string(floatsPerChunk);
+      defs["CACHE2D_FLOATS_PER_REGION"] = std::to_string(floatsPerRegion);
+      defs["SURFACE_HEIGHTS_PER_REGION"] = std::to_string(veSurfaceHeightsRegion);
+      defs["REGION_SLOT_FLOATS"] = std::to_string(regionSlotFloats);
+      defs["HAS_CUSTOM_NOISES"] = customCount > 0 ? "1" : "0";
+      defs["NEEDS_SPLINE"] = primaryIR->splines.empty() ? "0" : "1";
+      defs["NEEDS_END_ISLAND"] = primaryIR->endIslandData.empty() ? "0" : "1";
+      defs["NEEDS_PERLIN_SIMPLEX"] = primaryIR->perlinSimplexData.empty() ? "0" : "1";
+      defs["NEEDS_BLENDED"] = primaryIR->blendedNoiseData.empty() ? "0" : "1";
+
+      // ========================================================================
+      // 构建 Shader (预处理 + 编译 GLSL → SPIR-V)
+      // ========================================================================
+      ShaderBuilder shaderBuilder;
+      ShaderBuildResult buildResult = shaderBuilder.build(req);
+      if (!buildResult.success)
+      {
+        GPU_LOG_ERROR("[VerticalExistenceGpuExecutor] Shader build failed: {}",
+                      buildResult.errorMessage);
         return GpuResult::ErrorShaderCompileFailed;
       }
 
+      GPU_LOG_INFO("[VerticalExistenceGpuExecutor] VE shader built: glslHash={}, spirvHash={}, spirvBytes={}",
+                   buildResult.glslHash.c_str(),
+                   buildResult.spirvHash.c_str(),
+                   buildResult.spirvCode.size() * sizeof(uint32_t));
+
+      // ========================================================================
       // 创建 Shader Module
+      // ========================================================================
+      VkShaderModuleCreateInfo moduleInfo = {};
+      moduleInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+      moduleInfo.codeSize = buildResult.spirvCode.size() * sizeof(uint32_t);
+      moduleInfo.pCode = buildResult.spirvCode.data();
+
       VkShaderModule shaderModule;
-      GpuResult result = compiler.createShaderModule(compileResult.spirvCode, &shaderModule);
-      if (result != GpuResult::Success)
+      if (vkCreateShaderModule(device, &moduleInfo, nullptr, &shaderModule) != VK_SUCCESS)
       {
-        return result;
+        GPU_LOG_ERROR("[VerticalExistenceGpuExecutor] Failed to create shader module");
+        return GpuResult::ErrorShaderCompileFailed;
       }
 
+      // ========================================================================
       // 创建 Compute Pipeline
+      // ========================================================================
       VkPipelineShaderStageCreateInfo stageInfo = {};
       stageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
       stageInfo.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -1542,7 +1802,7 @@ namespace crust
       VkResult vkResult = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1,
                                                    &pipelineInfo, nullptr, &m_classifyPipeline);
 
-      compiler.destroyShaderModule(shaderModule);
+      vkDestroyShaderModule(device, shaderModule, nullptr);
 
       if (vkResult != VK_SUCCESS)
       {

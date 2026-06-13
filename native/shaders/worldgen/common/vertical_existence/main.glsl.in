@@ -1,0 +1,139 @@
+// ============================================================================
+// Vertical Existence — Main 函数 (256 线程并行模式)
+// 每线程处理 1 个 Surface 采样点 + ~1-2 个 Cache2D 采样点
+// ============================================================================
+
+// 共享内存: 存储每 Chunk 的 erosion 中心值 (用于 Deep Dark 判断)
+shared float sharedErosion[16];
+shared uint sharedFlags[16];
+shared int sharedSurfaceHeights[256];
+
+void main() {
+    uint regionIdx = gl_WorkGroupID.x;
+    uint tid = gl_LocalInvocationID.x;  // 0-255
+
+    RegionParams p = uParams.params[regionIdx];
+    int regionX = p.regionX;
+    int regionZ = p.regionZ;
+    int regionSlot = p.regionSlot;
+
+    // Region 基准坐标 (Chunk 坐标)
+    int baseChunkX = regionX * REGION_SIZE;
+    int baseChunkZ = regionZ * REGION_SIZE;
+
+    // Region Pool 基准偏移
+    bool usePoolDirect = (regionSlot >= 0);
+    uint poolBase = uint(regionSlot) * REGION_SLOT_FLOATS;
+    uint surfaceHeightsBase = poolBase + CACHE2D_FLOATS_PER_REGION;
+
+    // 初始化共享内存
+    if (tid < CHUNKS_PER_REGION) {
+        sharedErosion[tid] = 0.0;
+        sharedFlags[tid] = VE_FLAG_VALID;
+    }
+    barrier();
+
+    // ============================================
+    // 阶段 1: 并行计算 Cache2D (256 采样点, 每线程 1 个)
+    // 16 Chunks × 16 采样点 = 256, 每线程处理 1 个采样点
+    // ============================================
+    // tid 0-255 对应 16 Chunks × 16 采样点 (4×4)
+    uint cacheChunk = tid / 16u;     // 0-15: Chunk 索引
+    uint sampleIdx = tid % 16u;      // 0-15: Chunk 内采样点索引
+    uint px = sampleIdx % 4u;        // 0-3: X 方向
+    uint pz = sampleIdx / 4u;        // 0-3: Z 方向
+
+    int chunkWorldX = (baseChunkX + int(cacheChunk % uint(REGION_SIZE))) * 16;
+    int chunkWorldZ = (baseChunkZ + int(cacheChunk / uint(REGION_SIZE))) * 16;
+    // 采样点偏移: 0, 4, 8, 12 (每 4 blocks 一个)
+    float worldX = float(chunkWorldX + int(px) * 4);
+    float worldZ = float(chunkWorldZ + int(pz) * 4);
+
+    uint chunkCache2dBase = poolBase + cacheChunk * CACHE2D_FLOATS_PER_CHUNK;
+
+    // 计算 7 个标准噪声
+    for (uint noiseType = 0u; noiseType < CACHE2D_NUM_STANDARD_NOISES; noiseType++) {
+        float value = computeStandardNoise(noiseType, worldX, worldZ);
+        uint noiseIdx = noiseType * CACHE2D_POINTS_2D + pz * CACHE2D_POINTS_X + px;
+
+        // 写入 CPU readback buffer
+        uOutput.results[regionIdx].chunks[cacheChunk].cache2dGrid[noiseIdx] = value;
+
+        // 写入 Region Pool
+        if (usePoolDirect) {
+            uRegionPool.data[chunkCache2dBase + noiseIdx] = value;
+        }
+
+        // 记录中心点的 erosion 到共享内存 (px=1,pz=1 对应 block 4,4)
+        if (px == 1u && pz == 1u && noiseType == NOISE_EROSION) {
+            sharedErosion[cacheChunk] = value;
+        }
+    }
+
+    // 计算自定义噪声 (仅 GPU Pool)
+#if ${HAS_CUSTOM_NOISES}
+    if (usePoolDirect) {
+        for (uint customIdx = 0u; customIdx < CACHE2D_NUM_CUSTOM_NOISES; customIdx++) {
+            uint noiseType = CACHE2D_NUM_BUILTIN_NOISES + customIdx;
+            float value = computeCustomNoise(customIdx, worldX, worldZ);
+            uint noiseIdx = noiseType * CACHE2D_POINTS_2D + pz * CACHE2D_POINTS_X + px;
+            uRegionPool.data[chunkCache2dBase + noiseIdx] = value;
+        }
+    }
+#endif
+
+    barrier();  // 等待所有 Cache2D 计算完成
+
+    // ============================================
+    // 阶段 2: 并行计算 Surface Heights (256 采样点, 每线程 1 个)
+    // ============================================
+    // tid 0-255 对应 16 Chunks × 16 采样点
+    uint surfChunk = tid / 16u;     // 0-15
+    uint surfSampleIdx = tid % 16u; // 0-15
+    uint sx = surfSampleIdx % 4u;
+    uint sz = surfSampleIdx / 4u;
+
+    int surfChunkWorldX = (baseChunkX + int(surfChunk % uint(REGION_SIZE))) * 16;
+    int surfChunkWorldZ = (baseChunkZ + int(surfChunk / uint(REGION_SIZE))) * 16;
+    float surfSampleX = float(surfChunkWorldX + int(sx) * 4 + 2);
+    float surfSampleZ = float(surfChunkWorldZ + int(sz) * 4 + 2);
+
+    int height = computeSurfaceY(surfSampleX, surfSampleZ);
+
+    // 写入 Region Pool
+    // 打包方式: 偶数索引线程负责写入完整的 packed float
+    // 使用 shared memory 暂存所有线程的高度值
+    sharedSurfaceHeights[tid] = height;
+    barrier();
+
+    if (usePoolDirect && (surfSampleIdx & 1u) == 0u) {
+        // 偶数索引线程: 打包自己和下一个线程的高度值
+        uint chunkSurfaceBase = surfaceHeightsBase + surfChunk * (SURFACE_HEIGHTS_PER_CHUNK / 2u);
+        uint packedIdx = surfSampleIdx / 2u;
+
+        int h0 = sharedSurfaceHeights[tid];       // 当前线程的高度
+        int h1 = sharedSurfaceHeights[tid + 1u];  // 下一个线程的高度
+
+        uint h16_0 = uint(clamp(h0, -32768, 32767) + 32768);
+        uint h16_1 = uint(clamp(h1, -32768, 32767) + 32768);
+        uint packed = h16_0 | (h16_1 << 16u);
+
+        uRegionPool.data[chunkSurfaceBase + packedIdx] = uintBitsToFloat(packed);
+    }
+
+    barrier();  // 等待所有 Surface 写入完成
+
+    // ============================================
+    // 阶段 3: 生成 Chunk 结果 (线程 0-15 各写一个 Chunk)
+    // ============================================
+    if (tid < CHUNKS_PER_REGION) {
+        float erosion = sharedErosion[tid];
+        bool maybeDeepDark = (erosion < -0.225);
+        uint flags = VE_FLAG_VALID;
+        if (maybeDeepDark) flags |= VE_FLAG_DEEP_DARK;
+
+        uOutput.results[regionIdx].chunks[tid].surfaceY = 0;
+        uOutput.results[regionIdx].chunks[tid].surfaceSectionY = 0;
+        uOutput.results[regionIdx].chunks[tid].flags = flags;
+    }
+}
