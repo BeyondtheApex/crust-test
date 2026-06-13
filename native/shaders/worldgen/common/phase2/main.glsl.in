@@ -1,0 +1,79 @@
+// ============================================================================
+// Phase 2 Main Function
+// Per-block density evaluation (4096 invocations per Section)
+//
+// Each invocation corresponds to one block position. Interpolated nodes
+// use trilinear interpolation from InterpCache for exact values.
+// Outer non-linear operations (Abs, Max, Add, etc.) are executed at
+// per-block precision to match Java behavior.
+//
+// Output layout: X-Z-Y order (same as Phase 3 localBlockIdx)
+// idx = localX + localZ * 16 + localY * 256
+// ============================================================================
+
+void main() {
+    uint globalId = gl_GlobalInvocationID.x;
+
+    // === Boundary check ===
+    if (globalId >= uPrefixSum.totalItems) return;
+
+    // Fixed-size task search
+    uint taskIdx = globalId / POINTS_PER_TASK;
+    uint taskStartOffset = taskIdx * POINTS_PER_TASK;
+
+    // === Read task parameters ===
+    SectionDensityTask task = uSectionTasks.tasks[taskIdx];
+    ColumnInfo colInfo = uColumnInfo.columns[task.columnIdx];
+
+    // Use RegionSlotParams from ColumnInfo
+    g_regionAccess = colInfo.regionParams;
+
+    // === Calculate block local coordinates (X-Z-Y order, 0-15) ===
+    uint localSampleIdx = globalId - taskStartOffset;
+
+    // Per-block layout: X-Z-Y order (consistent with Phase 3 localBlockIdx)
+    uint localX = localSampleIdx & 15u;
+    uint localZ = (localSampleIdx >> 4u) & 15u;
+    uint localY = (localSampleIdx >> 8u) & 15u;
+    uvec3 localPos = uvec3(localX, localY, localZ);
+
+    // Cache2D grid coordinates (block pos / cellWidth, 0-3)
+    g_gridPos = uvec3(localX / uGlobalConfig.cellWidth, 0u, localZ / uGlobalConfig.cellWidth);
+
+    // === Calculate block world coordinates ===
+    float x = float(task.sectionWorldX) + float(localX);
+    float y = float(task.sectionWorldY) + float(localY);
+    float z = float(task.sectionWorldZ) + float(localZ);
+
+    // === Section index (for InterpCache lookup) ===
+    uint sectionIdx = task.sectionY;
+
+    // === Compute density function ===
+${FINAL_DENSITY_BODY}
+
+    // === Output per-block density (Channel 0) ===
+    uint outIdx = task.densityOutputOffset + localSampleIdx;
+    uOutput.density[outIdx] = ${FINAL_DENSITY_VAR};
+
+#if ${ENABLE_VEIN_OUTPUT}
+    // === Compute and output veinToggle/veinRidged (Channel 1, 2) ===
+    // Multi-channel output: density[0..N-1], veinToggle[N..2N-1], veinRidged[2N..3N-1]
+    uint channelStride = 4096u * ${MAX_SECTIONS}u;
+
+    // --- veinToggle (Channel 1) ---
+#if ${HAS_VEIN_TOGGLE}
+${VEIN_TOGGLE_BODY}
+    uOutput.density[channelStride + outIdx] = ${VEIN_TOGGLE_VAR};
+#else
+    uOutput.density[channelStride + outIdx] = 0.0;
+#endif
+
+    // --- veinRidged (Channel 2) ---
+#if ${HAS_VEIN_RIDGED}
+${VEIN_RIDGED_BODY}
+    uOutput.density[channelStride * 2u + outIdx] = ${VEIN_RIDGED_VAR};
+#else
+    uOutput.density[channelStride * 2u + outIdx] = 0.0;
+#endif
+#endif // ENABLE_VEIN_OUTPUT
+}

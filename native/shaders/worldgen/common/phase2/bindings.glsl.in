@@ -1,0 +1,197 @@
+// ============================================================================
+// Phase 2 Resource Bindings (Flat Architecture)
+// ============================================================================
+
+// RegionSlotParams structure
+#include "worldgen/common/cache2d/slot_params.glsl"
+
+// === SectionDensityTask structure (32 bytes) ===
+// Consistent with C++ FlatTaskStructures.h
+struct SectionDensityTask {
+    uint columnIdx;           // Column index
+    uint sectionY;            // Section Y index (0-23)
+    uint densityOutputOffset; // Offset in Density SSBO
+    uint blockCount;          // Block count for this Section (usually 4096)
+    int sectionWorldX;        // Section world X coordinate
+    int sectionWorldY;        // Section world Y coordinate
+    int sectionWorldZ;        // Section world Z coordinate
+    uint _reserved;           // Reserved
+};
+
+// === ColumnInfo structure (144 bytes) ===
+// Consistent with C++ FlatTaskStructures.h::ColumnInfo
+struct ColumnInfo {
+    // Interp layout info (32 bytes)
+    uint cornerOutputOffset;  // Offset in Interp SSBO
+    uint minCellY;            // Min cell Y
+    uint activeCellCountY;    // Active cell count Y
+    uint sliceSize;           // Single slice corner count
+    uint totalSlices;         // X direction slice count
+    uint interpNodeCount;     // Interpolated node count
+    uint cellWidth;           // Cell width
+    uint cellHeight;          // Cell height
+    // RegionSlotParams (112 bytes)
+    RegionSlotParams regionParams;
+};
+
+// ============================================================================
+// Set 0: Flat Task Bindings
+// ============================================================================
+
+// === Set 0, Binding 0: Section Task Buffer ===
+layout(std430, set = 0, binding = ${PHASE2_TASK_BINDING}) readonly buffer SectionTaskBuffer {
+    SectionDensityTask tasks[];
+} uSectionTasks;
+
+// === Set 0, Binding 1: Prefix Sum Buffer ===
+layout(std430, set = 0, binding = ${PHASE2_PREFIX_SUM_BINDING}) readonly buffer PrefixSumBuffer {
+    uint taskCount;
+    uint totalItems;  // Total block count
+    uint prefixSum[]; // prefixSum[taskCount + 1]
+} uPrefixSum;
+
+// === Set 0, Binding 2: ColumnInfo Buffer ===
+layout(std430, set = 0, binding = ${PHASE2_COLUMN_INFO_BINDING}) readonly buffer ColumnInfoBuffer {
+    ColumnInfo columns[];
+} uColumnInfo;
+
+// === Set 0, Binding 3: Interpolated Cache (from Phase 1) ===
+layout(std430, set = 0, binding = ${PHASE2_INTERP_INPUT_BINDING}) readonly buffer InterpCache {
+    float interpData[];
+} uInterpCache;
+
+// === Set 0, Binding 4: Region Cache2D Pool SSBO ===
+layout(std430, set = 0, binding = ${PHASE2_REGION_POOL_BINDING}) readonly buffer RegionCache2DPool {
+    uint data[];
+} uRegionPool;
+
+// === Set 0, Binding 5: Density Output SSBO ===
+layout(std430, set = 0, binding = ${PHASE2_DENSITY_OUTPUT_BINDING}) buffer DensityOutput {
+    float density[];
+} uOutput;
+
+// === Set 0, Binding 6: Global Config UBO (std140 alignment) ===
+layout(std140, set = 0, binding = ${PHASE2_GLOBAL_CONFIG_BINDING}) uniform GlobalConfig {
+    uint cellWidth;           // Cell width (offset 0)
+    uint cellHeight;          // Cell height (offset 4)
+    uint cellCountXZ;         // 16 / cellWidth (offset 8)
+    uint interpNodeCount;     // Interpolated node count (offset 12)
+    uint pointsX;             // 16 (offset 16, reserved for layout)
+    uint pointsY;             // 16 (offset 20)
+    uint pointsZ;             // 16 (offset 24)
+    uint totalPoints;         // 4096 (offset 28)
+    uint totalFloatsPerSlot;  // Cache2D slot size (offset 32)
+    uint fixedNoiseCount;     // Cache2D fixed noise count (offset 36)
+    uint _pad0, _pad1;        // Padding (offset 40, 44)
+} uGlobalConfig;
+
+// === Set 0, Binding 7: CacheAllInCell Buffer (optional) ===
+#if ${HAS_CACHE_ALL}
+layout(std430, set = 0, binding = ${PHASE2_CACHE_ALL_BINDING}) readonly buffer CacheAllInCellData {
+    float cacheAllData[];
+} uCacheAllInCell;
+#endif
+
+// ============================================================================
+// Set 1: Static Noise Data
+// ============================================================================
+#if ${HAS_SET1_BINDINGS}
+
+// PerlinNoise definition structure (32 bytes)
+struct PerlinNoiseDef {
+    uint octaveOffset;
+    uint octaveCount;
+    int firstOctave;
+    float lowestFreqInputFactor;
+    float lowestFreqValueFactor;
+    uint _pad0, _pad1, _pad2;
+};
+
+// NormalNoise definition structure (80 bytes)
+struct NormalNoiseDef {
+    PerlinNoiseDef first;
+    PerlinNoiseDef second;
+    float valueFactor;
+    uint _pad0, _pad1, _pad2;
+};
+
+// === Set 1, Binding 0: Noise Data Buffer ===
+layout(std430, set = 1, binding = 0) buffer NoiseData {
+    uint normalNoiseCount;
+    uint octaveCount;
+    uint defArrayOffset;
+    uint metaArrayOffset;
+    uint permArrayOffset;
+    uint _pad[3];
+    uint rawData[];
+} uNoiseData;
+
+// Noise data access functions
+#include "worldgen/common/noise/access.glsl"
+
+#if ${HAS_BLENDED_NOISE}
+// --- Set 1, Binding 2: BlendedNoise ---
+struct BlendedNoiseOctave {
+    int perm[512];
+    float xo, yo, zo;
+    float amplitude;
+};
+struct BlendedNoiseHeader {
+    float xzMultiplier;
+    float yMultiplier;
+    float xzFactor;
+    float yFactor;
+    float smearScaleMultiplier;
+    float maxValue;
+    uint minLimitOctaves;
+    uint maxLimitOctaves;
+    uint mainOctaves;
+    uint pad[3];
+};
+layout(set = 1, binding = 2) buffer BlendedNoiseData {
+    BlendedNoiseHeader header;
+    BlendedNoiseOctave octaves[];
+} uBlendedNoise;
+#endif
+
+#if ${HAS_END_ISLAND}
+// --- Set 1, Binding 3: EndIsland ---
+struct EndIslandNoiseData {
+    int perm[256];
+    float xo, yo, zo;
+    float _pad;
+};
+layout(set = 1, binding = 3) buffer EndIslandData {
+    uint endIslandCount;
+    uint dataOffset;
+    uint reserved[2];
+    EndIslandNoiseData islands[];
+} uEndIsland;
+#endif
+
+#if ${HAS_PERLIN_SIMPLEX}
+// --- Set 1, Binding 4: PerlinSimplexNoise ---
+struct SimplexOctave {
+    int perm[256];
+    float xo, yo;
+    float _pad[2];
+};
+struct PerlinSimplexHeader {
+    float highestFreqInputFactor;
+    float highestFreqValueFactor;
+    uint octaveCount;
+    uint octaveValidMask;
+    uint octaveArrayOffset;
+    uint _pad[3];
+};
+layout(set = 1, binding = 4) buffer PerlinSimplexData {
+    uint instanceCount;
+    uint totalOctaveCount;
+    uint headerArrayOffset;
+    uint octaveArrayOffset;
+    uint _pad[4];
+    uint rawData[];
+} uPerlinSimplex;
+#endif
+
+#endif // HAS_SET1_BINDINGS
