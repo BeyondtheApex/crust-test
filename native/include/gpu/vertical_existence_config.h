@@ -38,7 +38,7 @@ namespace crust
     // 通用配置
     // ============================================================================
 
-    // 注意: 海平面高度等配置應從 WorldGeneratorConfig 獲取，不再使用編譯時常量
+    // 注意: 海平面高度等配置应从 WorldgenPipelineSpec 派生，不再使用编译时常量
     // 舊的 DEFAULT_SEA_LEVEL 已移除，避免硬編碼默認值
 
     /// Deep Dark 判定阈值 (erosion + depth)

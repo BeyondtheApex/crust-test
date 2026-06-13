@@ -42,7 +42,6 @@
 #include "region_cache2d_glsl.h"
 #include "glsl_math_utils.h"  // for getMathUtilsGLSL (floorDivInt, floorModInt)
 #include "glsl_task_search.h" // for getSharedMemoryDeclGLSL, getGroupLevelSearchCodeGLSL, etc.
-#include "SectionBatchSSBO.h" // for SectionBatchLimits::MAX_SECTIONS_PER_BATCH
 #include "ir_compiler.h"      // for getNoiseLibraryGLSL (統一的噪聲庫)
 
 namespace crust
@@ -59,7 +58,7 @@ namespace crust
      *
      * 在初始化时从 Minecraft BlockRegistry 获取并固化
      *
-     * 注意: 世界參數必須從 WorldGeneratorConfig 顯式設置
+     * 注意: 世界参数必须由 WorldgenPipelineSpec 派生后显式设置
      */
     struct BlockGenBlockIds
     {
@@ -149,7 +148,7 @@ namespace crust
     // ============================================================================
 
     /**
-     * 注意: 世界參數必須從 WorldGeneratorConfig 顯式設置
+     * 注意: 世界参数必须由 WorldgenPipelineSpec 派生后显式设置
      */
     struct BlockGenConfig
     {
@@ -167,7 +166,6 @@ namespace crust
       bool useAquiferRegionCache = true; // 使用 Region Cache 的 Aquifer (需要 region_cache2d_glsl.h)
 
       // Set 0 SSBO Binding 索引
-      // binding 0: SectionParams UBO (由 region_cache2d_glsl.h 定义)
       // binding 1: DensityBuffer
       // binding 2: BlockOutputBuffer
       // binding 3: RegionPool SSBO
@@ -178,6 +176,9 @@ namespace crust
       uint32_t densityInputBinding = 1;
       uint32_t blockOutputBinding = 2;
       uint32_t regionPoolBinding = 3;
+      uint32_t taskBinding = 6;
+      uint32_t prefixSumBinding = 7;
+      uint32_t aquiferGridBinding = 8;
       uint32_t columnInfoBinding = 9;
 
       // Set 1: NoiseData (与 Phase 1/2 共享，binding 0)
@@ -219,6 +220,7 @@ namespace crust
 
       // 最大批处理 Section 数量
       uint32_t maxSections = 64;
+      uint32_t blocksPerSection = 4096;
 
       // 构建 RegionCache2DConfig
       RegionCache2DConfig toRegionConfig() const
@@ -256,7 +258,7 @@ namespace crust
       ss << "// ============================================================================\n\n";
       ss << "const uint CELL_WIDTH = " << config.cellWidth << "u;\n";
       ss << "const uint CELL_HEIGHT = " << config.cellHeight << "u;\n";
-      ss << "const uint BLOCKS_PER_SECTION = 4096u;\n\n";
+      ss << "const uint BLOCKS_PER_SECTION = " << config.blocksPerSection << "u;\n\n";
       // Aquifer 需要的 int 版本常量
       ss << "// Aquifer 需要的世界参数常量\n";
       ss << "const int NOISE_MIN_Y = " << config.minWorldY << ";\n";
@@ -367,13 +369,13 @@ namespace crust
       ss << "// ============================================================================\n\n";
 
       // Density 输入 SSBO (binding 1)
-      ss << "layout(set = 0, binding = 1) readonly buffer DensityBuffer {\n";
+      ss << "layout(set = 0, binding = " << config.densityInputBinding << ") readonly buffer DensityBuffer {\n";
       ss << "    // 布局: [sectionIdx * 4096 * channelCount + channelOffset + blockIdx]\n";
       ss << "    float samples[];\n";
       ss << "} uDensity;\n\n";
 
       // Block 输出 SSBO (binding 2)
-      ss << "layout(set = 0, binding = 2) writeonly buffer BlockOutputBuffer {\n";
+      ss << "layout(set = 0, binding = " << config.blockOutputBinding << ") writeonly buffer BlockOutputBuffer {\n";
       ss << "    // 布局: [sectionIdx * 4096 + blockIdx]\n";
       ss << "    // blockIdx: (y << 8) | (z << 4) | x (Y-Z-X 排列)\n";
       ss << "    uint blocks[];\n";
@@ -478,12 +480,12 @@ float getPerBlockDensity(uint sectionOffset, uint localBlockIdx) {
 
       // 生成 per-block 通道讀取函數
       // 布局: [density_ch0...][veinToggle_ch1...][veinRidged_ch2...]
-      // 每個通道大小 = 4096 * MAX_SECTIONS_PER_BATCH (與 Phase 2 一致)
+      // 每個通道大小 = blocksPerSection * maxSections (與 Phase 2 一致)
       ss << "// 從 Phase 2 per-block 輸出讀取指定通道的值 (直接讀取，無需插值)\n";
       ss << "// channel: 0=density, 1=veinToggle, 2=veinRidged\n";
       ss << "// localBlockIdx: X-Z-Y 順序 = localX + localZ*16 + localY*256\n";
       ss << "float readDensityChannel(uint channel, uint localBlockIdx, SectionBlockTask task) {\n";
-      ss << "    uint channelStride = 4096u * " << SectionBatchLimits::MAX_SECTIONS_PER_BATCH << "u;\n";
+      ss << "    uint channelStride = " << config.blocksPerSection << "u * " << config.maxSections << "u;\n";
       ss << "    uint channelOffset = channel * channelStride;\n";
       ss << "    return uDensity.samples[channelOffset + task.densitySampleOffset + localBlockIdx];\n";
       ss << "}\n\n";
@@ -684,26 +686,32 @@ struct SectionBlockTask {
      * - binding 6: TaskBuffer (SectionBlockTask[])
      * - binding 7: PrefixSumBuffer (uint[])
      */
-    inline std::string getBlockGenTaskSSBOLayoutsGLSL()
+    inline std::string getBlockGenTaskSSBOLayoutsGLSL(const BlockGenConfig &config)
     {
-      return R"GLSL(
+      std::ostringstream ss;
+      ss << R"GLSL(
 // ============================================================================
 // Phase 3 扁平化任務 SSBO 定義
 // ============================================================================
 
-// Task SSBO (binding 6) - 存儲所有 SectionBlockTask
-layout(std430, set = 0, binding = 6) readonly buffer TaskBuffer {
+)GLSL";
+      ss << "// Task SSBO (binding " << config.taskBinding << ") - 存儲所有 SectionBlockTask\n";
+      ss << "layout(std430, set = 0, binding = " << config.taskBinding << ") readonly buffer TaskBuffer {\n";
+      ss << R"GLSL(
     SectionBlockTask tasks[];
 } uTasks;
 
-// PrefixSum SSBO (binding 7) - 存儲方塊數量前綴和及元數據
-layout(std430, set = 0, binding = 7) readonly buffer PrefixSumBuffer {
+)GLSL";
+      ss << "// PrefixSum SSBO (binding " << config.prefixSumBinding << ") - 存儲方塊數量前綴和及元數據\n";
+      ss << "layout(std430, set = 0, binding = " << config.prefixSumBinding << ") readonly buffer PrefixSumBuffer {\n";
+      ss << R"GLSL(
     uint taskCount;    // 任務總數 (Section 數量)
     uint totalBlocks;  // 總方塊數 (用於 Indirect Dispatch)
     uint prefixSum[];  // prefixSum[taskCount + 1]: [taskIdx] = 前 taskIdx 個任務的累計方塊數
 } uPrefixSum;
 
 )GLSL";
+      return ss.str();
     }
 
     /**
@@ -715,11 +723,12 @@ layout(std430, set = 0, binding = 7) readonly buffer PrefixSumBuffer {
      * Phase 3 通過 task.columnIdx 訪問 ColumnInfo.regionParams，
      * 避免在每個 SectionBlockTask 中重複存儲 64 bytes 的 RegionSlotParams。
      */
-    inline std::string getBlockGenColumnInfoSSBOGLSL()
+    inline std::string getBlockGenColumnInfoSSBOGLSL(const BlockGenConfig &config)
     {
-      return R"GLSL(
+      std::ostringstream ss;
+      ss << R"GLSL(
 // ============================================================================
-// ColumnInfo SSBO (共享 RegionSlotParams) - binding 9
+// ColumnInfo SSBO (共享 RegionSlotParams)
 // ============================================================================
 
 // ColumnInfo 結構 (144 bytes) - 與 C++ FlatTaskStructures.h::ColumnInfo 一致 (6 Slot 版本)
@@ -737,12 +746,15 @@ struct ColumnInfo {
     RegionSlotParams regionParams;
 };
 
-// ColumnInfo SSBO (binding 9) - 共享 RegionSlotParams
-layout(std430, set = 0, binding = 9) readonly buffer ColumnInfoBuffer {
+)GLSL";
+      ss << "// ColumnInfo SSBO (binding " << config.columnInfoBinding << ") - 共享 RegionSlotParams\n";
+      ss << "layout(std430, set = 0, binding = " << config.columnInfoBinding << ") readonly buffer ColumnInfoBuffer {\n";
+      ss << R"GLSL(
     ColumnInfo columns[];
 } uColumnInfo;
 
 )GLSL";
+      return ss.str();
     }
 
     /**
@@ -751,9 +763,10 @@ layout(std430, set = 0, binding = 9) readonly buffer ColumnInfoBuffer {
      * Set 0 新增綁定:
      * - binding 8: AquiferGridBuffer (AquiferGridPoint[])
      */
-    inline std::string getBlockGenAquiferGridSSBOGLSL()
+    inline std::string getBlockGenAquiferGridSSBOGLSL(const BlockGenConfig &config)
     {
-      return R"GLSL(
+      std::ostringstream ss;
+      ss << R"GLSL(
 // ============================================================================
 // Phase 2.5 Aquifer Grid SSBO 定義 (預計算的 FluidStatus)
 // ============================================================================
@@ -791,8 +804,10 @@ const uint FLUID_LAVA = 1u;
 const uint FLUID_AIR = 2u;
 const uint FLUID_NONE = 3u;
 
-// Aquifer Grid SSBO (binding 8) - 從 Phase 2.5 讀取
-layout(std430, set = 0, binding = 8) readonly buffer AquiferGridBuffer {
+)GLSL";
+      ss << "// Aquifer Grid SSBO (binding " << config.aquiferGridBinding << ") - 從 Phase 2.5 讀取\n";
+      ss << "layout(std430, set = 0, binding = " << config.aquiferGridBinding << ") readonly buffer AquiferGridBuffer {\n";
+      ss << R"GLSL(
     AquiferGridPoint points[];
 } uAquiferGrid;
 
@@ -848,6 +863,7 @@ uint fluidStatusAt(FluidStatus status, int y) {
 }
 
 )GLSL";
+      return ss.str();
     }
 
     /**
@@ -1204,7 +1220,7 @@ void main() {
 )GLSL";
 
       // 使用固定大小位移優化的查找 (4096 = 2^12)
-      ss << glsl::getFixedSizeGroupLevelSearchCodeGLSL(4096);
+      ss << glsl::getFixedSizeGroupLevelSearchCodeGLSL(config.blocksPerSection);
 
       ss << R"GLSL(
     // ========================================================================
@@ -1329,15 +1345,15 @@ void main() {
       }
 
       // Task SSBO 和 PrefixSum SSBO (扁平化架構)
-      ss << getBlockGenTaskSSBOLayoutsGLSL();
+      ss << getBlockGenTaskSSBOLayoutsGLSL(config);
 
       // ColumnInfo SSBO (共享 RegionSlotParams) - binding 9
-      ss << getBlockGenColumnInfoSSBOGLSL();
+      ss << getBlockGenColumnInfoSSBOGLSL(config);
 
       // Aquifer Grid SSBO (從 Phase 2.5 讀取)
       if (config.enableAquifer)
       {
-        ss << getBlockGenAquiferGridSSBOGLSL();
+        ss << getBlockGenAquiferGridSSBOGLSL(config);
         ss << "\n";
       }
 
@@ -1356,7 +1372,7 @@ void main() {
       }
 
       // 固定任務大小 (4096 blocks/section = 2^12, 位移優化)
-      ss << glsl::getSharedMemoryFixedTaskSearchGLSL(4096);
+      ss << glsl::getSharedMemoryFixedTaskSearchGLSL(config.blocksPerSection);
 
       // OreVein 庫和包裝函數 (如果啟用)
       if (config.enableOreVein)

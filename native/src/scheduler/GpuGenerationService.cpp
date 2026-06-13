@@ -421,9 +421,9 @@ namespace crust
         return;
 
       // Step 2: 轉換為 SectionRequest
-      const auto &config = gen->getConfig();
-      int32_t minSY = config.minY / 16;
-      int32_t sectionsPerCol = config.sectionsPerColumn();
+      const auto &spec = gen->getPipelineSpec();
+      int32_t minSY = spec.minSectionY();
+      int32_t sectionsPerCol = spec.sectionsPerColumn();
 
       std::vector<gpu::WorldGenerator::SectionRequest> sectionRequests;
       sectionRequests.reserve(count * 24);

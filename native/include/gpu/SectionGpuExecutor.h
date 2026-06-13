@@ -56,6 +56,7 @@
 #include "gpu/AquiferGridGpuExecutor.h"
 #include "gpu/BiomeGpuExecutor.h"
 #include "gpu/VerticalExistenceGpuExecutor.h"
+#include "gpu/WorldgenBufferLayout.h"
 
 #ifdef CRUST_USE_VULKAN
 #include <vulkan/vulkan.h>
@@ -87,7 +88,7 @@ namespace crust
      * @struct SectionGpuExecutorConfig
      * @brief Section 生成执行器配置
      *
-     * 注意: 世界高度參數必須從 WorldGeneratorConfig 顯式設置
+     * 注意: 世界高度參數必須從 WorldgenPipelineSpec 顯式設置
      */
     struct SectionGpuExecutorConfig
     {
@@ -136,14 +137,14 @@ namespace crust
       int32_t worldHeight;
 
       /// 是否启用 Biome 输出 (GPU 计算群系并输出到 SSBO)
-      bool enableBiomeOutput = false;
+      bool enableBiomeOutput = true;
 
       // ========================================================================
       // Phase 3 Block Generation 配置
       // ========================================================================
 
       /// 是否启用 Phase 3 方块生成
-      bool enableBlockGeneration = false;
+      bool enableBlockGeneration = true;
 
       /// 是否启用 Aquifer (水/岩浆判断)
       bool enableAquifer = true;
@@ -156,6 +157,9 @@ namespace crust
 
       /// 世界种子 (用于 OreVein 随机)
       uint32_t worldSeed = 0;
+
+      /// Derived CPU/GPU buffer contract for this pipeline.
+      WorldgenBufferLayout bufferLayout;
     };
 
     // ============================================================================
@@ -218,36 +222,6 @@ namespace crust
         return columnOffset + localPointIdx * interpNodeCount + nodeIdx;
       }
     };
-
-    // ============================================================================
-    // GPU SSBO 输出布局
-    // ============================================================================
-
-    /**
-     * Section 输出数据布局
-     *
-     * 与 SectionData 兼容，GPU 直接写入:
-     * - blocks[4096]: uint16_t, 方块 ID
-     * - biome_indices[64]: uint8_t, biome 调色板索引
-     * - biome_palette[16]: uint16_t, biome ID
-     */
-    struct SectionOutputData
-    {
-      // 跳过 Header (由 CPU 填充)
-      uint8_t header_skip[128]; // [0x00 - 0x7F]
-
-      // 方块数据 (GPU 写入)
-      uint16_t blocks[4096]; // [0x80 - 0x207F], 8192 bytes
-
-      // 光照数据 (GPU 清零)
-      uint8_t block_light[2048]; // [0x2080 - 0x287F]
-      uint8_t sky_light[2048];   // [0x2880 - 0x307F]
-    };
-
-    static_assert(sizeof(SectionOutputData) == 12416, "SectionOutputData size mismatch");
-
-    // 常量定义
-    constexpr size_t SECTION_OUTPUT_SIZE = sizeof(SectionOutputData);
 
     // ============================================================================
     // 可交換 GPU 資源 (Swappable Resources)
@@ -924,6 +898,7 @@ namespace crust
       bool m_initialized = false;
       bool m_deviceLost = false; // GPU 设备丢失状态标志
       SectionGpuExecutorConfig m_config;
+      WorldgenBufferLayout m_layout;
 
       // Descriptor 布局
       VkDescriptorSetLayout m_set1Layout = VK_NULL_HANDLE; // 噪声数据 (静态)

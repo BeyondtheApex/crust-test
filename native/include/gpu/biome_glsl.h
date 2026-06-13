@@ -22,6 +22,7 @@
 #include <cstdint>
 #include "gpu/biome_bvh_glsl.h"
 #include "gpu/glsl_task_search.h"
+#include "gpu/WorldgenBufferLayout.h"
 
 namespace crust
 {
@@ -33,7 +34,7 @@ namespace crust
     // ============================================================================
 
     /**
-     * 注意: 世界參數必須從 WorldGeneratorConfig 顯式設置
+     * 注意: 世界参数必须由 WorldgenPipelineSpec 派生后显式设置
      */
     struct BiomeShaderConfig
     {
@@ -52,6 +53,14 @@ namespace crust
 
       /// Depth IR 噪聲偏移量
       uint32_t depthNoiseOffset = 0;
+
+      uint32_t taskBinding = WorldgenDescriptorBindings::Biome::TASKS;
+      uint32_t prefixSumBinding = WorldgenDescriptorBindings::Biome::PREFIX_SUM;
+      uint32_t columnInfoBinding = WorldgenDescriptorBindings::Biome::COLUMN_INFO;
+      uint32_t regionPoolBinding = WorldgenDescriptorBindings::Biome::REGION_POOL;
+      uint32_t outputBinding = WorldgenDescriptorBindings::Biome::OUTPUT;
+      uint32_t globalConfigBinding = WorldgenDescriptorBindings::Biome::GLOBAL_CONFIG;
+      uint32_t bvhBinding = WorldgenDescriptorBindings::Biome::BVH;
     };
 
     // ============================================================================
@@ -168,34 +177,34 @@ namespace crust
       ss << "const uint CACHE2D_SLOT_SIZE_UINTS = " << slotSizeUints << "u;\n\n";
 
       ss << "// === Set 0, Binding 0: Task 緩衝區 ===\n";
-      ss << "layout(std430, set = 0, binding = 0) readonly buffer TaskBuffer {\n";
+      ss << "layout(std430, set = 0, binding = " << config.taskBinding << ") readonly buffer TaskBuffer {\n";
       ss << "    BiomeSectionTask tasks[];\n";
       ss << "} uTasks;\n\n";
 
       ss << "// === Set 0, Binding 1: 前綴和緩衝區 ===\n";
-      ss << "layout(std430, set = 0, binding = 1) readonly buffer PrefixSumBuffer {\n";
+      ss << "layout(std430, set = 0, binding = " << config.prefixSumBinding << ") readonly buffer PrefixSumBuffer {\n";
       ss << "    uint taskCount;\n";
       ss << "    uint totalItems;\n";
       ss << "    uint prefixSum[];\n";
       ss << "} uPrefixSum;\n\n";
 
       ss << "// === Set 0, Binding 2: ColumnInfo 緩衝區 ===\n";
-      ss << "layout(std430, set = 0, binding = 2) readonly buffer ColumnInfoBuffer {\n";
+      ss << "layout(std430, set = 0, binding = " << config.columnInfoBinding << ") readonly buffer ColumnInfoBuffer {\n";
       ss << "    ColumnInfo columns[];\n";
       ss << "} uColumnInfo;\n\n";
 
       ss << "// === Set 0, Binding 3: Region Cache2D Pool ===\n";
-      ss << "layout(std430, set = 0, binding = 3) readonly buffer RegionCache2DPool {\n";
+      ss << "layout(std430, set = 0, binding = " << config.regionPoolBinding << ") readonly buffer RegionCache2DPool {\n";
       ss << "    uint data[];\n";
       ss << "} uRegionPool;\n\n";
 
       ss << "// === Set 0, Binding 4: Biome 輸出 ===\n";
-      ss << "layout(std430, set = 0, binding = 4) buffer BiomeOutput {\n";
+      ss << "layout(std430, set = 0, binding = " << config.outputBinding << ") buffer BiomeOutput {\n";
       ss << "    uint biomes[];\n";
       ss << "} uBiomeOutput;\n\n";
 
       ss << "// === Set 0, Binding 5: 全局配置 ===\n";
-      ss << "layout(std140, set = 0, binding = 5) uniform GlobalConfig {\n";
+      ss << "layout(std140, set = 0, binding = " << config.globalConfigBinding << ") uniform GlobalConfig {\n";
       ss << "    int minWorldY;\n";
       ss << "    int maxWorldY;\n";
       ss << "    int seaLevel;\n";
@@ -558,7 +567,7 @@ namespace crust
       ss << "\n";
 
       // 7. BVH 搜索
-      ss << generateBiomeBVHCode(config.bvhStackSize, 6);
+      ss << generateBiomeBVHCode(config.bvhStackSize, config.bvhBinding);
 
       // 8. 主函數
       ss << generateBiomeMainFunction();

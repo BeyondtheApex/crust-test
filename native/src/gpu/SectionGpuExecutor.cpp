@@ -35,6 +35,7 @@
 #include <vector>
 #include <fstream>
 #include <chrono>
+#include <algorithm>
 
 namespace crust
 {
@@ -427,7 +428,7 @@ namespace crust
         VkWriteDescriptorSet write = {};
         write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         write.dstSet = m_res->phase1InterpDescriptor;
-        write.dstBinding = 3;
+        write.dstBinding = WorldgenDescriptorBindings::Phase1::REGION_POOL;
         write.dstArrayElement = 0;
         write.descriptorCount = 1;
         write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -461,6 +462,12 @@ namespace crust
       }
 
       m_config = config;
+      m_layout = config.bufferLayout;
+      if (m_layout.maxColumnsPerBatch == 0)
+      {
+        GPU_LOG_ERROR("[SectionGpuExecutor] Missing WorldgenBufferLayout; initialize through WorldGenerator/WorldgenInitDesc");
+        return GpuResult::ErrorInvalidParameter;
+      }
       GPU_LOG_INFO("Initializing SectionGpuExecutor...");
       GPU_LOG_INFO("[SectionGpuExecutor] Config: enableBiomeOutput={}, biomeSearchTree.entries.size={}",
                    m_config.enableBiomeOutput, ir.biomeSearchTree.entries.size());
@@ -613,17 +620,17 @@ namespace crust
       // ========================================================================
       std::vector<VkDescriptorSetLayoutBinding> phase1InterpBindings = {
           // binding 0: TaskBuffer SSBO (ColumnInterpTask[])
-          {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          {WorldgenDescriptorBindings::Phase1::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
           // binding 1: PrefixSumBuffer SSBO (uint32_t[])
-          {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          {WorldgenDescriptorBindings::Phase1::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
           // binding 2: InterpOutput SSBO (float[] 输出)
-          {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          {WorldgenDescriptorBindings::Phase1::INTERP_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
           // binding 3: Cache2DPool SSBO (VE 阶段预计算的 Cache2D 数据)
-          {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          {WorldgenDescriptorBindings::Phase1::REGION_POOL, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
           // binding 4: GlobalConfig UBO
-          {4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          {WorldgenDescriptorBindings::Phase1::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
           // binding 5: ColumnInfoBuffer SSBO (用于访问 regionParams)
-          {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+          {WorldgenDescriptorBindings::Phase1::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
 
       VkDescriptorSetLayoutCreateInfo phase1InterpInfo = {};
       phase1InterpInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -744,8 +751,8 @@ namespace crust
       GPU_LOG_INFO("[SectionGpuExecutor] VkEvent created for Phase parallel control (3 events)");
 #endif
 
-      // 创建 Descriptor Pool (容量随 MAX_COLUMNS_PER_BATCH 自动缩放)
-      const uint32_t dpScale = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
+      // 创建 Descriptor Pool (容量随 layout 的 maxColumnsPerBatch 自动缩放)
+      const uint32_t dpScale = std::max<uint32_t>(64u, m_layout.maxColumnsPerBatch);
       VkDescriptorPoolSize poolSizes[] = {
           {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, dpScale},
           {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, dpScale * 4}};
@@ -1022,7 +1029,7 @@ namespace crust
         return GpuResult::ErrorDeviceLost;
       }
 
-      if (columnCount == 0 || columnCount > SectionBatchLimits::MAX_COLUMNS_PER_BATCH)
+      if (columnCount == 0 || columnCount > m_layout.maxColumnsPerBatch)
       {
         return GpuResult::ErrorInvalidParameter;
       }
@@ -1039,7 +1046,7 @@ namespace crust
         return GpuResult::Success; // 没有需要处理的 Section
       }
 
-      if (totalSections > SectionBatchLimits::MAX_SECTIONS_PER_BATCH)
+      if (totalSections > m_layout.maxSectionsPerBatch)
       {
         return GpuResult::ErrorInvalidParameter;
       }
@@ -1367,9 +1374,9 @@ namespace crust
         // SectionData 布局: Header (128 bytes) + blocks[4096] (8192 bytes) + ...
         // GPU 打包布局: [sectionIdx * 4096 + blockIdx] 直接是 uint16
 
-        constexpr size_t SECTION_DATA_SIZE = 12416;             // SectionData 总大小
-        constexpr size_t BLOCKS_OFFSET = 128;                   // Header 大小
-        constexpr size_t BLOCKS_SIZE = 4096 * sizeof(uint16_t); // 8192 bytes
+        const size_t sectionDataSize = m_layout.sectionOutputStride;
+        const size_t blocksOffset = m_layout.sectionBlockOffset;
+        const size_t blocksSize = m_layout.sectionBlockBytes;
 
         uint32_t outputSectionIdx = 0;
         for (size_t col = 0; col < columnCount; col++)
@@ -1377,20 +1384,19 @@ namespace crust
           const auto &group = columns[col];
           uint32_t readyMask = group.getReadySectionMask();
 
-          for (int secY = 0; secY < 24; secY++)
+          for (uint32_t secY = 0; secY < m_layout.sectionsPerColumn; secY++)
           { // SECTIONS_PER_COLUMN
             if ((readyMask & (1u << secY)) == 0)
               continue;
 
-            // GPU SSBO 偏移: sectionIdx * 4096 (uint16)
-            const uint16_t *srcBlocks = gpuBlocks + outputSectionIdx * 4096;
+            const uint16_t *srcBlocks = gpuBlocks + outputSectionIdx * m_layout.blocksPerSection;
 
             // OutputBuffer 偏移: sectionIdx * SECTION_DATA_SIZE + BLOCKS_OFFSET
-            uint8_t *dstSection = outData + outputSectionIdx * SECTION_DATA_SIZE;
-            uint16_t *dstBlocks = reinterpret_cast<uint16_t *>(dstSection + BLOCKS_OFFSET);
+            uint8_t *dstSection = outData + outputSectionIdx * sectionDataSize;
+            uint16_t *dstBlocks = reinterpret_cast<uint16_t *>(dstSection + blocksOffset);
 
             // 直接 memcpy (打包布局与 uint16[] 兼容)
-            std::memcpy(dstBlocks, srcBlocks, BLOCKS_SIZE);
+            std::memcpy(dstBlocks, srcBlocks, blocksSize);
 
             outputSectionIdx++;
           }
@@ -1445,6 +1451,7 @@ namespace crust
       compilerConfig.noiseSettings.noiseSizeVertical = m_config.noiseSizeVertical;
       compilerConfig.noiseSettings.height = m_config.worldHeight;
       compilerConfig.noiseSettings.minY = m_config.minWorldY;
+      compilerConfig.maxSectionsPerBatch = m_layout.maxSectionsPerBatch;
 
       // DEBUG: InterpCache 原始值调试输出 (已禁用)
       compilerConfig.debugOutputInterpCacheRaw = false;
@@ -1614,8 +1621,11 @@ namespace crust
         uint32_t maxCornersPerColumn = (interpLayout.cellCountXZ + 1) *
                                        (interpLayout.cellCountXZ + 1) *
                                        (interpLayout.activeCellCountY + 1);
-        size_t maxTotalCorners = maxCornersPerColumn * SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
-        size_t interpSsboSize = maxTotalCorners * interpLayout.interpNodeCount * sizeof(float);
+        size_t maxTotalCorners = maxCornersPerColumn * m_layout.maxColumnsPerBatch;
+        size_t interpSsboSize = m_layout.phase1InterpBytes(
+            interpLayout.cellCountXZ,
+            interpLayout.activeCellCountY,
+            interpLayout.interpNodeCount);
 
         if (interpSsboSize > 0)
         {
@@ -1650,7 +1660,7 @@ namespace crust
           m_interpCacheInfo.floatsPerNode = static_cast<uint32_t>(interpFloatsPerNode);
           m_interpCacheInfo.interpNodeCount = interpLayout.interpNodeCount;
           m_interpCacheInfo.ssboSize = interpSsboSize;
-          m_interpCacheInfo.maxColumns = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
+          m_interpCacheInfo.maxColumns = m_layout.maxColumnsPerBatch;
         }
 
         // ====================================================================
@@ -1660,7 +1670,7 @@ namespace crust
         // Task SSBO: 存储 ColumnInterpTask[]
         // 每个任务 80 字节 (COLUMN_INTERP_TASK_SIZE)
         {
-          size_t taskSsboSize = SectionBatchLimits::MAX_COLUMNS_PER_BATCH * COLUMN_INTERP_TASK_SIZE;
+          size_t taskSsboSize = m_layout.phase1TaskBytes;
           GpuResult bufferResult = ResourceSystem::instance().createBuffer(
               taskSsboSize,
               BufferUsage::StorageBuffer | BufferUsage::HostVisible,
@@ -1676,7 +1686,7 @@ namespace crust
         // PrefixSum SSBO: { uint taskCount; uint totalItems; uint prefixSum[taskCount + 1]; }
         {
           // Header (2 uints) + prefixSum array (MAX_COLUMNS + 1 uints)
-          size_t prefixSumSize = (2 + SectionBatchLimits::MAX_COLUMNS_PER_BATCH + 1) * sizeof(uint32_t);
+          size_t prefixSumSize = m_layout.phase1PrefixSumBytes;
           GpuResult bufferResult = ResourceSystem::instance().createBuffer(
               prefixSumSize,
               BufferUsage::StorageBuffer | BufferUsage::HostVisible,
@@ -1722,7 +1732,7 @@ namespace crust
 
         // ColumnInfo SSBO: 供 Phase 2 查找 Interp 数据
         {
-          size_t columnInfoSize = SectionBatchLimits::MAX_COLUMNS_PER_BATCH * COLUMN_INFO_SIZE;
+          size_t columnInfoSize = m_layout.columnInfoBytes;
           GpuResult bufferResult = ResourceSystem::instance().createBuffer(
               columnInfoSize,
               BufferUsage::StorageBuffer | BufferUsage::HostVisible,
@@ -1744,8 +1754,9 @@ namespace crust
       {
         const auto &cacheAllLayout = compileResult.cacheAllLayout;
         size_t cacheAllFloatsPerNode = cacheAllLayout.getFloatsPerNode();
-        size_t cacheAllSsboSize = cacheAllLayout.cacheAllNodeCount * cacheAllFloatsPerNode *
-                                  SectionBatchLimits::MAX_COLUMNS_PER_BATCH * sizeof(float);
+        size_t cacheAllSsboSize = m_layout.cacheAllInCellBytes(
+            cacheAllLayout.cacheAllNodeCount,
+            cacheAllFloatsPerNode);
 
         if (cacheAllSsboSize > 0)
         {
@@ -1771,7 +1782,7 @@ namespace crust
       // ========================================================================
 
       // Phase 2 per-block 模式: 每個 Section 輸出 4096 個值
-      uint32_t totalPoints = 4096; // 16×16×16 per-block evaluation
+      uint32_t totalPoints = m_layout.blocksPerSection; // 16×16×16 per-block evaluation
 
       // ========================================================================
       // Density 输出 SSBO (Phase 2 → Phase 3)
@@ -1788,7 +1799,7 @@ namespace crust
           channelCount = 3; // density + veinToggle + veinRidged
         }
 
-        size_t densitySsboSize = totalPoints * SectionBatchLimits::MAX_SECTIONS_PER_BATCH * channelCount * sizeof(float);
+        size_t densitySsboSize = m_layout.densityOutputBytesFor(channelCount);
 
         // 中間數據 SSBO: Debug 模式使用 ReadbackBuffer (可讀回)，Production 使用 DeviceLocal (性能最優)
 #if CRUST_GPU_DEBUG_READBACK
@@ -1809,7 +1820,7 @@ namespace crust
         }
 
         GPU_LOG_INFO("[SectionGpuExecutor] Density output SSBO: {} KB ({} points × {} sections × {} channels)",
-                     densitySsboSize / 1024, totalPoints, SectionBatchLimits::MAX_SECTIONS_PER_BATCH, channelCount);
+                     densitySsboSize / 1024, totalPoints, m_layout.maxSectionsPerBatch, channelCount);
 
         // 記錄多通道配置供 Phase 3 使用
         m_densityOutputChannelCount = channelCount;
@@ -1873,25 +1884,25 @@ namespace crust
         // ====================================================================
         std::vector<VkDescriptorSetLayoutBinding> phase2Bindings = {
             // binding 0: SectionTaskBuffer SSBO
-            {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {WorldgenDescriptorBindings::Phase2::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             // binding 1: PrefixSumBuffer SSBO
-            {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {WorldgenDescriptorBindings::Phase2::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             // binding 2: ColumnInfoBuffer SSBO
-            {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {WorldgenDescriptorBindings::Phase2::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             // binding 3: InterpCache SSBO
-            {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {WorldgenDescriptorBindings::Phase2::INTERP_INPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             // binding 4: Cache2DData SSBO
-            {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {WorldgenDescriptorBindings::Phase2::REGION_POOL, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             // binding 5: DensityOutput SSBO
-            {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {WorldgenDescriptorBindings::Phase2::DENSITY_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
             // binding 6: GlobalConfig UBO
-            {6, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {WorldgenDescriptorBindings::Phase2::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         };
 
         // 可选: CacheAllInCell (binding 7)
         if (m_res->cacheAllInCellSSBO.isValid())
         {
-          phase2Bindings.push_back({7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+          phase2Bindings.push_back({WorldgenDescriptorBindings::Phase2::CACHE_ALL_IN_CELL, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
         }
 
         // 注意: BiomeOutput 已移至 Phase 1.5 BiomeGpuExecutor
@@ -2046,7 +2057,7 @@ namespace crust
         // Task SSBO: 存储 SectionDensityTask[]
         // 每个任务 32 字节 (SECTION_DENSITY_TASK_SIZE)
         {
-          size_t taskSsboSize = SectionBatchLimits::MAX_SECTIONS_PER_BATCH * SECTION_DENSITY_TASK_SIZE;
+          size_t taskSsboSize = m_layout.phase2TaskBytes;
           GpuResult bufferResult = ResourceSystem::instance().createBuffer(
               taskSsboSize,
               BufferUsage::StorageBuffer | BufferUsage::HostVisible,
@@ -2057,13 +2068,13 @@ namespace crust
             return GpuResult::ErrorBufferAllocationFailed;
           }
           GPU_LOG_INFO("[SectionGpuExecutor] Phase 2 Task SSBO: {} KB ({} tasks × {} bytes)",
-                       taskSsboSize / 1024, SectionBatchLimits::MAX_SECTIONS_PER_BATCH, SECTION_DENSITY_TASK_SIZE);
+                       taskSsboSize / 1024, m_layout.maxSectionsPerBatch, SECTION_DENSITY_TASK_SIZE);
         }
 
         // PrefixSum SSBO: { uint taskCount; uint totalItems; uint prefixSum[taskCount + 1]; }
         {
           // Header (2 uints) + prefixSum array (MAX_SECTIONS + 1 uints)
-          size_t prefixSumSize = (2 + SectionBatchLimits::MAX_SECTIONS_PER_BATCH + 1) * sizeof(uint32_t);
+          size_t prefixSumSize = m_layout.phase2PrefixSumBytes;
           GpuResult bufferResult = ResourceSystem::instance().createBuffer(
               prefixSumSize,
               BufferUsage::StorageBuffer | BufferUsage::HostVisible,
@@ -2163,7 +2174,7 @@ namespace crust
           VkWriteDescriptorSet write = {};
           write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           write.dstSet = m_res->phase2Descriptor;
-          write.dstBinding = 0;
+          write.dstBinding = WorldgenDescriptorBindings::Phase2::TASKS;
           write.dstArrayElement = 0;
           write.descriptorCount = 1;
           write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -2179,7 +2190,7 @@ namespace crust
           VkWriteDescriptorSet write = {};
           write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           write.dstSet = m_res->phase2Descriptor;
-          write.dstBinding = 1;
+          write.dstBinding = WorldgenDescriptorBindings::Phase2::PREFIX_SUM;
           write.dstArrayElement = 0;
           write.descriptorCount = 1;
           write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -2195,7 +2206,7 @@ namespace crust
           VkWriteDescriptorSet write = {};
           write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           write.dstSet = m_res->phase2Descriptor;
-          write.dstBinding = 2;
+          write.dstBinding = WorldgenDescriptorBindings::Phase2::COLUMN_INFO;
           write.dstArrayElement = 0;
           write.descriptorCount = 1;
           write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -2211,7 +2222,7 @@ namespace crust
           VkWriteDescriptorSet write = {};
           write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           write.dstSet = m_res->phase2Descriptor;
-          write.dstBinding = 3;
+          write.dstBinding = WorldgenDescriptorBindings::Phase2::INTERP_INPUT;
           write.dstArrayElement = 0;
           write.descriptorCount = 1;
           write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -2228,7 +2239,7 @@ namespace crust
           VkWriteDescriptorSet write = {};
           write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           write.dstSet = m_res->phase2Descriptor;
-          write.dstBinding = 4;
+          write.dstBinding = WorldgenDescriptorBindings::Phase2::REGION_POOL;
           write.dstArrayElement = 0;
           write.descriptorCount = 1;
           write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -2244,7 +2255,7 @@ namespace crust
           VkWriteDescriptorSet write = {};
           write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           write.dstSet = m_res->phase2Descriptor;
-          write.dstBinding = 5;
+          write.dstBinding = WorldgenDescriptorBindings::Phase2::DENSITY_OUTPUT;
           write.dstArrayElement = 0;
           write.descriptorCount = 1;
           write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -2260,7 +2271,7 @@ namespace crust
           VkWriteDescriptorSet write = {};
           write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           write.dstSet = m_res->phase2Descriptor;
-          write.dstBinding = 6;
+          write.dstBinding = WorldgenDescriptorBindings::Phase2::GLOBAL_CONFIG;
           write.dstArrayElement = 0;
           write.descriptorCount = 1;
           write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -2276,7 +2287,7 @@ namespace crust
           VkWriteDescriptorSet write = {};
           write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           write.dstSet = m_res->phase2Descriptor;
-          write.dstBinding = 7;
+          write.dstBinding = WorldgenDescriptorBindings::Phase2::CACHE_ALL_IN_CELL;
           write.dstArrayElement = 0;
           write.descriptorCount = 1;
           write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -2316,7 +2327,7 @@ namespace crust
           VkWriteDescriptorSet write = {};
           write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           write.dstSet = m_res->phase1InterpDescriptor;
-          write.dstBinding = 0;
+          write.dstBinding = WorldgenDescriptorBindings::Phase1::TASKS;
           write.dstArrayElement = 0;
           write.descriptorCount = 1;
           write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -2332,7 +2343,7 @@ namespace crust
           VkWriteDescriptorSet write = {};
           write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           write.dstSet = m_res->phase1InterpDescriptor;
-          write.dstBinding = 1;
+          write.dstBinding = WorldgenDescriptorBindings::Phase1::PREFIX_SUM;
           write.dstArrayElement = 0;
           write.descriptorCount = 1;
           write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -2348,7 +2359,7 @@ namespace crust
           VkWriteDescriptorSet write = {};
           write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           write.dstSet = m_res->phase1InterpDescriptor;
-          write.dstBinding = 2;
+          write.dstBinding = WorldgenDescriptorBindings::Phase1::INTERP_OUTPUT;
           write.dstArrayElement = 0;
           write.descriptorCount = 1;
           write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -2365,7 +2376,7 @@ namespace crust
           VkWriteDescriptorSet write = {};
           write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           write.dstSet = m_res->phase1InterpDescriptor;
-          write.dstBinding = 3;
+          write.dstBinding = WorldgenDescriptorBindings::Phase1::REGION_POOL;
           write.dstArrayElement = 0;
           write.descriptorCount = 1;
           write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -2387,7 +2398,7 @@ namespace crust
           VkWriteDescriptorSet write = {};
           write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           write.dstSet = m_res->phase1InterpDescriptor;
-          write.dstBinding = 4;
+          write.dstBinding = WorldgenDescriptorBindings::Phase1::GLOBAL_CONFIG;
           write.dstArrayElement = 0;
           write.descriptorCount = 1;
           write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -2403,7 +2414,7 @@ namespace crust
           VkWriteDescriptorSet write = {};
           write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           write.dstSet = m_res->phase1InterpDescriptor;
-          write.dstBinding = 5;
+          write.dstBinding = WorldgenDescriptorBindings::Phase1::COLUMN_INFO;
           write.dstArrayElement = 0;
           write.descriptorCount = 1;
           write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -2449,6 +2460,7 @@ namespace crust
         config.interpNodeCount = m_config.interpolatedNodeCount;
         config.maxWorldY = m_config.maxWorldY;
         config.seaLevel = m_config.seaLevel;
+        config.layout = m_layout;
         builder.setConfig(config);
         m_res->flatTaskResult = builder.build(columns, columnCount, m_regionCache2dPool);
       }
@@ -2459,20 +2471,7 @@ namespace crust
 
       if (m_phase1InterpPipeline != VK_NULL_HANDLE && m_res->interpCacheSSBO.isValid())
       {
-        // 使用 FlatTaskBuilder 构建扁平化任务
-        FlatTaskBuilder builder;
-
-        // 配置 NoiseSettings
-        FlatTaskBuilderConfig config;
-        config.minWorldY = m_config.minWorldY;
-        config.worldHeight = m_config.worldHeight;
-        config.cellWidth = m_config.densityCellWidth;
-        config.cellHeight = m_config.densityCellHeight;
-        config.interpNodeCount = m_config.interpolatedNodeCount;
-        builder.setConfig(config);
-
-        // 构建扁平化任务
-        auto buildResult = builder.build(columns, columnCount, m_regionCache2dPool);
+        const auto &buildResult = m_res->flatTaskResult;
 
         if (!buildResult.success || buildResult.totalSpatialPoints == 0)
         {
@@ -2963,7 +2962,7 @@ namespace crust
             cfg->pointsX = 16;
             cfg->pointsY = 16;
             cfg->pointsZ = 16;
-            cfg->totalPoints = 4096;
+            cfg->totalPoints = m_layout.blocksPerSection;
 
             // Cache2D 配置
             // 每噪聲 16 個採樣點 (4×4 網格), 邊界點從相鄰 Chunk 讀取
@@ -3050,7 +3049,7 @@ namespace crust
       }
 
       // 分配臨時緩衝區存儲原始 biome ID
-      std::vector<uint32_t> rawBiomes(sectionCount * 64);
+      std::vector<uint32_t> rawBiomes(sectionCount * m_layout.biomeSamplesPerSection);
       GpuResult result = m_biomeGpuExecutor->readbackResults(sectionCount, rawBiomes.data());
       if (result != GpuResult::Success)
       {
@@ -3060,8 +3059,8 @@ namespace crust
       }
 
       // 轉換為調色盤格式
-      constexpr size_t QUARTS_PER_SECTION = 64;
-      constexpr size_t MAX_PALETTE_SIZE = 16;
+      const size_t quartsPerSection = m_layout.biomeSamplesPerSection;
+      const size_t maxPaletteSize = m_layout.biomePaletteCapacity;
 
       for (size_t s = 0; s < sectionCount; ++s)
       {
@@ -3069,18 +3068,18 @@ namespace crust
         std::unordered_map<uint32_t, uint8_t> biomeToIndex;
         uint16_t paletteSize = 0;
 
-        uint16_t *sectionPalette = outPalettes + s * MAX_PALETTE_SIZE;
-        uint8_t *sectionIndices = outIndices + s * QUARTS_PER_SECTION;
+        uint16_t *sectionPalette = outPalettes + s * maxPaletteSize;
+        uint8_t *sectionIndices = outIndices + s * quartsPerSection;
 
-        for (size_t q = 0; q < QUARTS_PER_SECTION; ++q)
+        for (size_t q = 0; q < quartsPerSection; ++q)
         {
-          uint32_t biomeId = rawBiomes[s * QUARTS_PER_SECTION + q];
+          uint32_t biomeId = rawBiomes[s * quartsPerSection + q];
 
           auto it = biomeToIndex.find(biomeId);
           if (it == biomeToIndex.end())
           {
             // 新 biome，加入調色盤
-            if (paletteSize < MAX_PALETTE_SIZE)
+            if (paletteSize < maxPaletteSize)
             {
               biomeToIndex[biomeId] = static_cast<uint8_t>(paletteSize);
               sectionPalette[paletteSize] = static_cast<uint16_t>(biomeId & 0xFFFF);
@@ -3090,8 +3089,8 @@ namespace crust
             else
             {
               // 調色盤已滿，使用最後一個
-              GPU_LOG_WARN("[SectionGpuExecutor] Section %zu has more than 16 unique biomes", s);
-              sectionIndices[q] = MAX_PALETTE_SIZE - 1;
+              GPU_LOG_WARN("[SectionGpuExecutor] Section %zu has more than %zu unique biomes", s, maxPaletteSize);
+              sectionIndices[q] = static_cast<uint8_t>(maxPaletteSize - 1);
             }
           }
           else
@@ -3171,8 +3170,8 @@ namespace crust
     {
       DensityChannelInfo info{};
       info.channelCount = m_densityOutputChannelCount;
-      info.samplesPerSection = 4096; // 16×16×16 per-block evaluation
-      info.channelStride = static_cast<size_t>(info.samplesPerSection) * SectionBatchLimits::MAX_SECTIONS_PER_BATCH;
+      info.samplesPerSection = m_layout.densityValuesPerSection; // 16×16×16 per-block evaluation
+      info.channelStride = m_layout.densityChannelStrideFloats();
       info.totalFloats = info.channelStride * info.channelCount;
       return info;
     }
@@ -3204,7 +3203,7 @@ namespace crust
 
       // SSBO 佈局: [density...][veinToggle...][veinRidged...]
       // 每個通道: samplesPerSection × MAX_SECTIONS_PER_BATCH
-      size_t channelStride = samplesPerSection * SectionBatchLimits::MAX_SECTIONS_PER_BATCH;
+      size_t channelStride = m_layout.densityChannelStrideFloats();
 
       // 為每個通道複製數據
       for (uint32_t channel = 0; channel < m_densityOutputChannelCount; channel++)
@@ -3326,7 +3325,15 @@ namespace crust
       m_blockGenConfig.cellHeight = m_config.densityCellHeight;
       m_blockGenConfig.enableAquifer = m_config.enableAquifer;
       m_blockGenConfig.enableOreVein = m_config.enableOreVein;
-      m_blockGenConfig.maxSections = SectionBatchLimits::MAX_SECTIONS_PER_BATCH;
+      m_blockGenConfig.maxSections = m_layout.maxSectionsPerBatch;
+      m_blockGenConfig.blocksPerSection = m_layout.blocksPerSection;
+      m_blockGenConfig.densityInputBinding = WorldgenDescriptorBindings::Phase3::DENSITY_INPUT;
+      m_blockGenConfig.blockOutputBinding = WorldgenDescriptorBindings::Phase3::BLOCK_OUTPUT;
+      m_blockGenConfig.regionPoolBinding = WorldgenDescriptorBindings::Phase3::REGION_POOL;
+      m_blockGenConfig.taskBinding = WorldgenDescriptorBindings::Phase3::TASKS;
+      m_blockGenConfig.prefixSumBinding = WorldgenDescriptorBindings::Phase3::PREFIX_SUM;
+      m_blockGenConfig.aquiferGridBinding = WorldgenDescriptorBindings::Phase3::AQUIFER_GRID;
+      m_blockGenConfig.columnInfoBinding = WorldgenDescriptorBindings::Phase3::COLUMN_INFO;
 
       // Region Pool 是必需的 (Phase 3 只有 Region Cache 模式)
       if (m_regionPool == nullptr)
@@ -3512,8 +3519,14 @@ namespace crust
         aquiferConfig.maxWorldY = m_config.maxWorldY;
         aquiferConfig.seaLevel = m_config.seaLevel;
         aquiferConfig.lavaLevel = m_config.lavaLevel;
-        aquiferConfig.maxColumnsPerBatch = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
-        aquiferConfig.maxSectionsPerBatch = SectionBatchLimits::MAX_SECTIONS_PER_BATCH;
+        aquiferConfig.maxColumnsPerBatch = m_layout.maxColumnsPerBatch;
+        aquiferConfig.maxSectionsPerBatch = m_layout.maxSectionsPerBatch;
+        aquiferConfig.taskSSBOBinding = WorldgenDescriptorBindings::Aquifer::TASKS;
+        aquiferConfig.prefixSumSSBOBinding = WorldgenDescriptorBindings::Aquifer::PREFIX_SUM;
+        aquiferConfig.outputSSBOBinding = WorldgenDescriptorBindings::Aquifer::OUTPUT;
+        aquiferConfig.regionPoolBinding = WorldgenDescriptorBindings::Aquifer::REGION_POOL;
+        aquiferConfig.noiseDataBinding = WorldgenDescriptorBindings::Aquifer::NOISE_DATA;
+        aquiferConfig.columnInfoBinding = WorldgenDescriptorBindings::Aquifer::COLUMN_INFO;
 
         // 从 BlockGenBlockIds 获取 Aquifer positionalRandomFactory 种子
         aquiferConfig.factorySeedLoX = m_blockIds.factorySeedLoX;
@@ -3551,6 +3564,7 @@ namespace crust
         biomeConfig.seaLevel = m_config.seaLevel;
         biomeConfig.customNoiseCount = m_config.customCache2dCount;
         biomeConfig.bvhStackSize = 32;
+        biomeConfig.bufferLayout = m_layout;
 
         // 獲取 Depth IR
         const DensityIR *depthIR = m_climateIRs[4]; // Depth IR index
@@ -3596,45 +3610,36 @@ namespace crust
       }
 
       // Phase 3 需要完整的噪声计算能力，包括：
-      // - Set 0: Phase 3 专用资源 (UBO, Density, Block输出, 缓存访问)
+      // - Set 0: Phase 3 专用资源 (Density, Block输出, 缓存访问)
       // - Set 1: 与 Phase 1/2 共享的噪声数据 (NoiseData, SplineData 等)
 
       // ========================================================================
       // 创建 Phase 3 Set 0 Descriptor Set Layout (扁平化架構)
       // ========================================================================
       // Phase 3 Set 0 bindings:
-      // binding 0: SectionParams UBO (包含 region 信息) - 保留用於兼容
       // binding 1: DensityBuffer (Phase 2 输出的 density 数据)
       // binding 2: BlockOutputBuffer (输出)
       // binding 3: RegionPool SSBO (Cache2D 数据)
-      // binding 4: (已移除 - Interpolated Cache)
-      // binding 5: (已移除 - CacheAllInCell)
       // binding 6: TaskBuffer SSBO (扁平化任務列表)
       // binding 7: PrefixSumBuffer SSBO (方塊數量前綴和)
       // binding 8: AquiferGridBuffer SSBO (Phase 2.5 Aquifer Grid)
       // binding 9: ColumnInfoBuffer SSBO (共享 RegionSlotParams)
 
       std::vector<VkDescriptorSetLayoutBinding> phase3Set0Bindings = {
-          // binding 0: SectionParams UBO (保留)
-          {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
           // binding 1: DensityBuffer
-          {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          {WorldgenDescriptorBindings::Phase3::DENSITY_INPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
           // binding 2: BlockOutputBuffer
-          {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          {WorldgenDescriptorBindings::Phase3::BLOCK_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
           // binding 3: RegionPool SSBO
-          {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-          // binding 4: (已移除 - Interpolated Cache SSBO)
-          {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-          // binding 5: (已移除 - CacheAllInCell SSBO)
-          {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          {WorldgenDescriptorBindings::Phase3::REGION_POOL, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
           // binding 6: TaskBuffer SSBO (扁平化任務)
-          {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          {WorldgenDescriptorBindings::Phase3::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
           // binding 7: PrefixSumBuffer SSBO (前綴和)
-          {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          {WorldgenDescriptorBindings::Phase3::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
           // binding 8: AquiferGridBuffer SSBO (Phase 2.5)
-          {8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          {WorldgenDescriptorBindings::Phase3::AQUIFER_GRID, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
           // binding 9: ColumnInfoBuffer SSBO (共享 RegionSlotParams)
-          {9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          {WorldgenDescriptorBindings::Phase3::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
       };
 
       VkDescriptorSetLayoutCreateInfo set0LayoutInfo = {};
@@ -3743,7 +3748,7 @@ namespace crust
       //   - 低 16 位: blockId[2n]
       //   - 高 16 位: blockId[2n+1]
       // 每个 section 有 4096 blocks，打包后需要 2048 个 uint32
-      size_t blockSsboSize = m_blockGenConfig.maxSections * 4096 * sizeof(uint16_t); // 实际每 block 2 字节
+      size_t blockSsboSize = m_layout.blockOutputBytes;
 
       // 使用 Readback Buffer (Host Visible + Host Cached)
       GpuResult bufferResult = ResourceSystem::instance().createReadbackBuffer(
@@ -3762,7 +3767,7 @@ namespace crust
 
       // Task SSBO: SectionBlockTask[maxSections]
       // 注意: 需要 HostVisible 才能從 CPU 上傳數據
-      size_t taskSsboSize = m_blockGenConfig.maxSections * SECTION_BLOCK_TASK_SIZE;
+      size_t taskSsboSize = m_layout.phase3TaskBytes;
       bufferResult = ResourceSystem::instance().createBuffer(
           taskSsboSize,
           BufferUsage::StorageBuffer | BufferUsage::HostVisible,
@@ -3776,7 +3781,7 @@ namespace crust
       // PrefixSum SSBO: { taskCount, totalBlocks, prefixSum[maxSections + 1] }
       // 頭部 2 個 uint32 + 前綴和數組
       // 注意: 需要 HostVisible 才能從 CPU 上傳數據
-      size_t prefixSumSsboSize = (2 + m_blockGenConfig.maxSections + 1) * sizeof(uint32_t);
+      size_t prefixSumSsboSize = m_layout.phase3PrefixSumBytes;
       bufferResult = ResourceSystem::instance().createBuffer(
           prefixSumSsboSize,
           BufferUsage::StorageBuffer | BufferUsage::HostVisible,
@@ -3845,7 +3850,7 @@ namespace crust
         VkWriteDescriptorSet write = {};
         write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         write.dstSet = m_res->phase3Descriptor;
-        write.dstBinding = 1;
+        write.dstBinding = WorldgenDescriptorBindings::Phase3::DENSITY_INPUT;
         write.descriptorCount = 1;
         write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         write.pBufferInfo = &bufferInfos.back();
@@ -3862,7 +3867,7 @@ namespace crust
         VkWriteDescriptorSet write = {};
         write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         write.dstSet = m_res->phase3Descriptor;
-        write.dstBinding = 2;
+        write.dstBinding = WorldgenDescriptorBindings::Phase3::BLOCK_OUTPUT;
         write.descriptorCount = 1;
         write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         write.pBufferInfo = &bufferInfos.back();
@@ -3881,7 +3886,7 @@ namespace crust
           VkWriteDescriptorSet write = {};
           write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           write.dstSet = m_res->phase3Descriptor;
-          write.dstBinding = 3;
+          write.dstBinding = WorldgenDescriptorBindings::Phase3::REGION_POOL;
           write.descriptorCount = 1;
           write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
           write.pBufferInfo = &bufferInfos.back();
@@ -3907,7 +3912,7 @@ namespace crust
         VkWriteDescriptorSet write = {};
         write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         write.dstSet = m_res->phase3Descriptor;
-        write.dstBinding = 6;
+        write.dstBinding = WorldgenDescriptorBindings::Phase3::TASKS;
         write.descriptorCount = 1;
         write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         write.pBufferInfo = &bufferInfos.back();
@@ -3921,7 +3926,7 @@ namespace crust
         VkWriteDescriptorSet write = {};
         write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         write.dstSet = m_res->phase3Descriptor;
-        write.dstBinding = 7;
+        write.dstBinding = WorldgenDescriptorBindings::Phase3::PREFIX_SUM;
         write.descriptorCount = 1;
         write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         write.pBufferInfo = &bufferInfos.back();
@@ -3939,7 +3944,7 @@ namespace crust
           VkWriteDescriptorSet write = {};
           write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           write.dstSet = m_res->phase3Descriptor;
-          write.dstBinding = 8;
+          write.dstBinding = WorldgenDescriptorBindings::Phase3::AQUIFER_GRID;
           write.descriptorCount = 1;
           write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
           write.pBufferInfo = &bufferInfos.back();
@@ -3964,7 +3969,7 @@ namespace crust
         VkWriteDescriptorSet write = {};
         write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         write.dstSet = m_res->phase3Descriptor;
-        write.dstBinding = 9;
+        write.dstBinding = WorldgenDescriptorBindings::Phase3::COLUMN_INFO;
         write.descriptorCount = 1;
         write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         write.pBufferInfo = &bufferInfos.back();
@@ -3980,8 +3985,8 @@ namespace crust
       }
 
       GPU_LOG_INFO("[SectionGpuExecutor] Phase 3 resources created (扁平化架構):");
-      GPU_LOG_INFO("  - Block output SSBO: {} KB ({} sections × 4096 × uint16)",
-                   blockSsboSize / 1024, m_blockGenConfig.maxSections);
+      GPU_LOG_INFO("  - Block output SSBO: {} KB ({} sections × {} × uint16)",
+                   blockSsboSize / 1024, m_blockGenConfig.maxSections, m_layout.blocksPerSection);
       GPU_LOG_INFO("  - Task SSBO: {} KB, PrefixSum SSBO: {} KB",
                    m_res->phase3TaskSSBO.size / 1024, m_res->phase3PrefixSumSSBO.size / 1024);
       // Note: Interpolated Cache 和 CacheAllInCell 已不再使用
@@ -4352,9 +4357,9 @@ namespace crust
           writes.push_back(w);
         };
 
-        addBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase1TaskSSBO);
-        addBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase1PrefixSumSSBO);
-        addBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.interpCacheSSBO);
+        addBinding(WorldgenDescriptorBindings::Phase1::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase1TaskSSBO);
+        addBinding(WorldgenDescriptorBindings::Phase1::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase1PrefixSumSSBO);
+        addBinding(WorldgenDescriptorBindings::Phase1::INTERP_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.interpCacheSSBO);
         // binding 3: Cache2D Pool (共享)
         if (m_regionCache2dPool)
         {
@@ -4366,16 +4371,16 @@ namespace crust
             VkWriteDescriptorSet w = {};
             w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w.dstSet = frame.res.phase1InterpDescriptor;
-            w.dstBinding = 3;
+            w.dstBinding = WorldgenDescriptorBindings::Phase1::REGION_POOL;
             w.descriptorCount = 1;
             w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             w.pBufferInfo = &infos.back();
             writes.push_back(w);
           }
         }
-        addBinding(4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame.res.phase1GlobalConfigUBO);
+        addBinding(WorldgenDescriptorBindings::Phase1::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame.res.phase1GlobalConfigUBO);
         // binding 5: ColumnInfoBuffer SSBO (用于访问 regionParams)
-        addBinding(5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
+        addBinding(WorldgenDescriptorBindings::Phase1::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
 
         if (!writes.empty())
           vkUpdateDescriptorSets(device, (uint32_t)writes.size(), writes.data(), 0, nullptr);
@@ -4412,9 +4417,9 @@ namespace crust
         };
 
         // binding 1: DensityBuffer (Phase 2 output)
-        addBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.densityOutputSSBO);
+        addBinding(WorldgenDescriptorBindings::Phase3::DENSITY_INPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.densityOutputSSBO);
         // binding 2: BlockOutputBuffer
-        addBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.blockOutputSSBO);
+        addBinding(WorldgenDescriptorBindings::Phase3::BLOCK_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.blockOutputSSBO);
         // binding 3: RegionPool (共享)
         if (m_regionPool)
         {
@@ -4425,7 +4430,7 @@ namespace crust
             VkWriteDescriptorSet w = {};
             w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w.dstSet = frame.res.phase3Descriptor;
-            w.dstBinding = 3;
+            w.dstBinding = WorldgenDescriptorBindings::Phase3::REGION_POOL;
             w.descriptorCount = 1;
             w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             w.pBufferInfo = &infos.back();
@@ -4433,13 +4438,13 @@ namespace crust
           }
         }
         // binding 6: TaskBuffer
-        addBinding(6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase3TaskSSBO);
+        addBinding(WorldgenDescriptorBindings::Phase3::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase3TaskSSBO);
         // binding 7: PrefixSum
-        addBinding(7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase3PrefixSumSSBO);
+        addBinding(WorldgenDescriptorBindings::Phase3::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase3PrefixSumSSBO);
         // binding 8: AquiferGrid
-        addBinding(8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferOutputSSBO);
+        addBinding(WorldgenDescriptorBindings::Phase3::AQUIFER_GRID, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferOutputSSBO);
         // binding 9: ColumnInfo
-        addBinding(9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
+        addBinding(WorldgenDescriptorBindings::Phase3::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
 
         if (!writes.empty())
           vkUpdateDescriptorSets(device, (uint32_t)writes.size(), writes.data(), 0, nullptr);
@@ -4475,10 +4480,10 @@ namespace crust
           writes.push_back(w);
         };
 
-        addBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase2TaskSSBO);
-        addBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase2PrefixSumSSBO);
-        addBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
-        addBinding(3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.interpCacheSSBO);
+        addBinding(WorldgenDescriptorBindings::Phase2::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase2TaskSSBO);
+        addBinding(WorldgenDescriptorBindings::Phase2::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase2PrefixSumSSBO);
+        addBinding(WorldgenDescriptorBindings::Phase2::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
+        addBinding(WorldgenDescriptorBindings::Phase2::INTERP_INPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.interpCacheSSBO);
         // binding 4: Cache2DPool (共享)
         if (m_regionCache2dPool && m_regionCache2dPool->isInitialized())
         {
@@ -4487,15 +4492,15 @@ namespace crust
           VkWriteDescriptorSet w = {};
           w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           w.dstSet = frame.res.phase2Descriptor;
-          w.dstBinding = 4;
+          w.dstBinding = WorldgenDescriptorBindings::Phase2::REGION_POOL;
           w.descriptorCount = 1;
           w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
           w.pBufferInfo = &infos.back();
           writes.push_back(w);
         }
-        addBinding(5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.densityOutputSSBO);
-        addBinding(6, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame.res.phase2GlobalConfigUBO);
-        addBinding(7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.cacheAllInCellSSBO);
+        addBinding(WorldgenDescriptorBindings::Phase2::DENSITY_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.densityOutputSSBO);
+        addBinding(WorldgenDescriptorBindings::Phase2::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame.res.phase2GlobalConfigUBO);
+        addBinding(WorldgenDescriptorBindings::Phase2::CACHE_ALL_IN_CELL, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.cacheAllInCellSSBO);
 
         if (!writes.empty())
           vkUpdateDescriptorSets(device, (uint32_t)writes.size(), writes.data(), 0, nullptr);
@@ -4555,9 +4560,9 @@ namespace crust
           writes.push_back(w);
         };
 
-        addBiomeBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomeTaskSSBO);
-        addBiomeBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomePrefixSumSSBO);
-        addBiomeBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomeColumnInfoSSBO);
+        addBiomeBinding(WorldgenDescriptorBindings::Biome::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomeTaskSSBO);
+        addBiomeBinding(WorldgenDescriptorBindings::Biome::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomePrefixSumSSBO);
+        addBiomeBinding(WorldgenDescriptorBindings::Biome::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomeColumnInfoSSBO);
         // binding 3: regionPool (shared)
         if (m_regionCache2dPool && m_regionCache2dPool->isInitialized())
         {
@@ -4566,16 +4571,16 @@ namespace crust
           VkWriteDescriptorSet w = {};
           w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           w.dstSet = frame.biomeDescriptor;
-          w.dstBinding = 3;
+          w.dstBinding = WorldgenDescriptorBindings::Biome::REGION_POOL;
           w.descriptorCount = 1;
           w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
           w.pBufferInfo = &infos.back();
           writes.push_back(w);
         }
-        addBiomeBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomeOutputSSBO);
-        addBiomeBinding(5, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame.biomeGlobalConfigUBO);
+        addBiomeBinding(WorldgenDescriptorBindings::Biome::OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomeOutputSSBO);
+        addBiomeBinding(WorldgenDescriptorBindings::Biome::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame.biomeGlobalConfigUBO);
         // binding 6: BVH (shared, use biome executor's original)
-        addBiomeBinding(6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, m_biomeGpuExecutor->m_biomeBVHSSBO);
+        addBiomeBinding(WorldgenDescriptorBindings::Biome::BVH, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, m_biomeGpuExecutor->m_biomeBVHSSBO);
 
         if (!writes.empty())
           vkUpdateDescriptorSets(device, (uint32_t)writes.size(), writes.data(), 0, nullptr);
@@ -4613,9 +4618,9 @@ namespace crust
         };
 
         // Aquifer bindings: 0=task, 1=prefixSum, 2=output, 3=regionPool, 4=noiseData, 5=columnInfo
-        addAqBinding(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferTaskSSBO);
-        addAqBinding(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferPrefixSumSSBO);
-        addAqBinding(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferOutputSSBO);
+        addAqBinding(WorldgenDescriptorBindings::Aquifer::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferTaskSSBO);
+        addAqBinding(WorldgenDescriptorBindings::Aquifer::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferPrefixSumSSBO);
+        addAqBinding(WorldgenDescriptorBindings::Aquifer::OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferOutputSSBO);
         // binding 3: regionPool (shared)
         if (m_regionCache2dPool && m_regionCache2dPool->isInitialized())
         {
@@ -4624,7 +4629,7 @@ namespace crust
           VkWriteDescriptorSet w = {};
           w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           w.dstSet = frame.aquiferDescriptor;
-          w.dstBinding = 3;
+          w.dstBinding = WorldgenDescriptorBindings::Aquifer::REGION_POOL;
           w.descriptorCount = 1;
           w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
           w.pBufferInfo = &infos.back();
@@ -4632,9 +4637,9 @@ namespace crust
         }
         // binding 4: noiseData (shared)
         if (m_noiseDataSSBO.isValid())
-          addAqBinding(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, m_noiseDataSSBO);
+          addAqBinding(WorldgenDescriptorBindings::Aquifer::NOISE_DATA, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, m_noiseDataSSBO);
         // binding 5: columnInfo (per-frame)
-        addAqBinding(5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
+        addAqBinding(WorldgenDescriptorBindings::Aquifer::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
 
         if (!writes.empty())
           vkUpdateDescriptorSets(device, (uint32_t)writes.size(), writes.data(), 0, nullptr);
@@ -4943,21 +4948,21 @@ namespace crust
 
         uint8_t *outData = static_cast<uint8_t *>(outputBuffer) + outputOffset;
 
-        constexpr size_t SECTION_DATA_SIZE = 12416;
-        constexpr size_t BLOCKS_OFFSET = 128;
-        constexpr size_t BLOCKS_SIZE = 4096 * sizeof(uint16_t);
+        const size_t sectionDataSize = m_layout.sectionOutputStride;
+        const size_t blocksOffset = m_layout.sectionBlockOffset;
+        const size_t blocksSize = m_layout.sectionBlockBytes;
 
         uint32_t outputSectionIdx = 0;
         for (size_t col = 0; col < frame.columns.size(); col++)
         {
           uint32_t readyMask = frame.columns[col].getReadySectionMask();
-          for (int secY = 0; secY < 24; secY++)
+          for (uint32_t secY = 0; secY < m_layout.sectionsPerColumn; secY++)
           {
             if ((readyMask & (1u << secY)) == 0)
               continue;
-            const uint16_t *src = gpuBlocks + outputSectionIdx * 4096;
-            uint8_t *dst = outData + outputSectionIdx * SECTION_DATA_SIZE;
-            std::memcpy(dst + BLOCKS_OFFSET, src, BLOCKS_SIZE);
+            const uint16_t *src = gpuBlocks + outputSectionIdx * m_layout.blocksPerSection;
+            uint8_t *dst = outData + outputSectionIdx * sectionDataSize;
+            std::memcpy(dst + blocksOffset, src, blocksSize);
             outputSectionIdx++;
           }
         }

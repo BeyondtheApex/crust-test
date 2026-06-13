@@ -652,6 +652,116 @@ uint64_t hashPipelineSpec(const WorldgenCase &c) {
   return hash;
 }
 
+struct ValidationBufferLayout {
+  uint32_t sectionsPerColumn = 0;
+  uint32_t blocksPerSection = 4096;
+  uint32_t biomeSamplesPerSection = 64;
+  uint32_t biomePaletteCapacity = 16;
+  uint64_t sectionOutputStride = 12416;
+  uint64_t sectionBlockOffset = 128;
+  uint64_t sectionBlockBytes = 8192;
+  uint64_t sectionLightBytes = 4096;
+  uint32_t maxColumnsPerBatch = 0;
+  uint32_t maxSectionsPerBatch = 0;
+  uint64_t maxSectionOutputBytes = 0;
+  uint32_t densityValuesPerSection = 4096;
+  uint32_t densityChannelCount = 1;
+  uint64_t densityChannelStrideBytes = 0;
+  uint64_t densityOutputBytes = 0;
+  uint64_t blockOutputBytes = 0;
+  uint64_t blockStagingBytes = 0;
+  uint64_t phase1TaskBytes = 0;
+  uint64_t phase1PrefixSumBytes = 0;
+  uint64_t phase2TaskBytes = 0;
+  uint64_t phase2PrefixSumBytes = 0;
+  uint64_t phase3TaskBytes = 0;
+  uint64_t phase3PrefixSumBytes = 0;
+  uint64_t columnInfoBytes = 0;
+  uint64_t biomeTaskBytes = 0;
+  uint64_t biomePrefixSumBytes = 0;
+};
+
+uint64_t prefixSumBytes(uint32_t maxTasks) {
+  return (2ull + maxTasks + 1ull) * sizeof(uint32_t);
+}
+
+ValidationBufferLayout makeValidationBufferLayout(const WorldgenCase &c) {
+  ValidationBufferLayout layout;
+  layout.sectionsPerColumn = static_cast<uint32_t>(c.config.height / 16);
+  layout.maxColumnsPerBatch = static_cast<uint32_t>(c.options.maxColumnsPerBatch);
+  layout.maxSectionsPerBatch = layout.maxColumnsPerBatch * layout.sectionsPerColumn;
+  layout.maxSectionOutputBytes = layout.maxSectionsPerBatch * layout.sectionOutputStride;
+  layout.densityChannelCount = 3u;
+  layout.densityChannelStrideBytes =
+      static_cast<uint64_t>(layout.densityValuesPerSection) * layout.maxSectionsPerBatch * sizeof(float);
+  layout.densityOutputBytes = layout.densityChannelStrideBytes * layout.densityChannelCount;
+  layout.blockOutputBytes =
+      static_cast<uint64_t>(layout.maxSectionsPerBatch) * layout.blocksPerSection * sizeof(uint16_t);
+  layout.blockStagingBytes = layout.blockOutputBytes;
+  layout.phase1TaskBytes = static_cast<uint64_t>(layout.maxColumnsPerBatch) * 64ull;
+  layout.phase1PrefixSumBytes = prefixSumBytes(layout.maxColumnsPerBatch);
+  layout.phase2TaskBytes = static_cast<uint64_t>(layout.maxSectionsPerBatch) * 32ull;
+  layout.phase2PrefixSumBytes = prefixSumBytes(layout.maxSectionsPerBatch);
+  layout.phase3TaskBytes = static_cast<uint64_t>(layout.maxSectionsPerBatch) * 64ull;
+  layout.phase3PrefixSumBytes = prefixSumBytes(layout.maxSectionsPerBatch);
+  layout.columnInfoBytes = static_cast<uint64_t>(layout.maxColumnsPerBatch) * 144ull;
+  layout.biomeTaskBytes = static_cast<uint64_t>(layout.maxSectionsPerBatch) * 32ull;
+  layout.biomePrefixSumBytes = prefixSumBytes(layout.maxSectionsPerBatch);
+  return layout;
+}
+
+void mixLayoutValue(uint64_t &hash, uint64_t value) {
+  hash ^= value;
+  hash *= kFnvPrime;
+}
+
+uint64_t hashBufferLayout(const WorldgenCase &c) {
+  const ValidationBufferLayout layout = makeValidationBufferLayout(c);
+  uint64_t hash = kFnvOffset;
+  mixLayoutValue(hash, layout.sectionsPerColumn);
+  mixLayoutValue(hash, layout.blocksPerSection);
+  mixLayoutValue(hash, layout.biomeSamplesPerSection);
+  mixLayoutValue(hash, layout.biomePaletteCapacity);
+  mixLayoutValue(hash, layout.sectionOutputStride);
+  mixLayoutValue(hash, layout.sectionBlockOffset);
+  mixLayoutValue(hash, layout.sectionBlockBytes);
+  mixLayoutValue(hash, layout.sectionLightBytes);
+  mixLayoutValue(hash, layout.maxColumnsPerBatch);
+  mixLayoutValue(hash, layout.maxSectionsPerBatch);
+  mixLayoutValue(hash, layout.maxSectionOutputBytes);
+  mixLayoutValue(hash, layout.densityValuesPerSection);
+  mixLayoutValue(hash, layout.densityChannelCount);
+  mixLayoutValue(hash, layout.densityChannelStrideBytes);
+  mixLayoutValue(hash, layout.densityOutputBytes);
+  mixLayoutValue(hash, layout.blockOutputBytes);
+  mixLayoutValue(hash, layout.blockStagingBytes);
+  mixLayoutValue(hash, layout.phase1TaskBytes);
+  mixLayoutValue(hash, layout.phase1PrefixSumBytes);
+  mixLayoutValue(hash, layout.phase2TaskBytes);
+  mixLayoutValue(hash, layout.phase2PrefixSumBytes);
+  mixLayoutValue(hash, layout.phase3TaskBytes);
+  mixLayoutValue(hash, layout.phase3PrefixSumBytes);
+  mixLayoutValue(hash, layout.columnInfoBytes);
+  mixLayoutValue(hash, layout.biomeTaskBytes);
+  mixLayoutValue(hash, layout.biomePrefixSumBytes);
+  return hash;
+}
+
+uint64_t hashDescriptorLayout() {
+  constexpr uint32_t values[] = {
+      0, 1, 2, 3, 4, 5,
+      0, 1, 2, 3, 4, 5, 6, 7,
+      1, 2, 3, 6, 7, 8, 9,
+      0, 1, 2, 3, 4, 5, 6,
+      0, 1, 2, 3, 4, 5,
+  };
+  uint64_t hash = kFnvOffset;
+  for (uint32_t value : values) {
+    mixLayoutValue(hash, value);
+  }
+  return hash;
+}
+
 uint64_t hashRuntimeKey(const WorldgenCase &c) {
   uint64_t hash = kFnvOffset;
   hashString(hash, "worldgen-runtime-key-v1;");
@@ -680,6 +790,10 @@ std::string boolText(bool value) {
 }
 
 std::string makeArtifact(const WorldgenCase &c, std::string_view producer = "archive") {
+  if (!c.options.enableAquifer || !c.options.enableOreVein ||
+      !c.options.enableBiomeOutput || !c.options.enableBlockGeneration) {
+    throw std::runtime_error("gpu_validation requires aquifer, ore vein, biome output, and block generation enabled");
+  }
   if (!fs::exists(c.irDir)) {
     throw std::runtime_error("case IR directory does not exist: " + c.irDir.string());
   }
@@ -689,6 +803,8 @@ std::string makeArtifact(const WorldgenCase &c, std::string_view producer = "arc
 
   const uint64_t inputHash = hashInputFiles(c);
   const uint64_t specHash = hashPipelineSpec(c);
+  const uint64_t bufferLayoutHash = hashBufferLayout(c);
+  const uint64_t descriptorLayoutHash = hashDescriptorLayout();
   const uint64_t runtimeHash = hashRuntimeKey(c);
   const uint64_t blocksHash = hashChunkFiles(c, "gpu_block_results");
   const uint64_t biomesHash = hashChunkFiles(c, "gpu_biome_results");
@@ -720,8 +836,8 @@ std::string makeArtifact(const WorldgenCase &c, std::string_view producer = "arc
   out << "  \"shaderVariantKey\": \"fnv1a64:" << hex64(shaderVariant) << "\",\n";
   out << "  \"glslHash\": \"pending:worldgen-shader-builder\",\n";
   out << "  \"spirvHash\": \"pending:worldgen-shader-builder\",\n";
-  out << "  \"bufferLayoutHash\": \"pending:worldgen-buffer-layout\",\n";
-  out << "  \"descriptorLayoutHash\": \"pending:worldgen-buffer-layout\",\n";
+  out << "  \"bufferLayoutHash\": \"fnv1a64:" << hex64(bufferLayoutHash) << "\",\n";
+  out << "  \"descriptorLayoutHash\": \"fnv1a64:" << hex64(descriptorLayoutHash) << "\",\n";
   if (blocksHash == 0) {
     out << "  \"blocksBytesHash\": \"pending:gpu-output-readback\",\n";
   } else {

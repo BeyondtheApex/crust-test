@@ -18,6 +18,7 @@
 #include "generator/density_ir.h"
 #include "gpu/GpuCommon.h"
 #include "gpu/IRCacheAnalyzer.h"
+#include "gpu/SectionBatchSSBO.h"
 #include <string>
 #include <sstream>
 #include <vector>
@@ -37,7 +38,7 @@ namespace crust
      *
      * 用于参数化采样点的 3D 网格布局，支持数据包动态配置。
      *
-     * 注意: cellWidth 和 cellHeight 必須從 WorldGeneratorConfig 顯式設置
+     * 注意: cellWidth 和 cellHeight 必须由 WorldgenPipelineSpec 派生后显式设置
      */
     struct DensitySamplingConfig
     {
@@ -109,7 +110,7 @@ namespace crust
      * 决定 Interpolated 和 CacheAllInCell 缓存的大小。
      * noiseSizeHorizontal/Vertical: 1-4, cellWidth/Height = size * 4
      *
-     * 注意: 世界參數必須從 WorldGeneratorConfig 顯式設置
+     * 注意: 世界参数必须由 WorldgenPipelineSpec 派生后显式设置
      */
     struct NoiseSettingsConfig
     {
@@ -179,6 +180,8 @@ namespace crust
       bool enableVeinOutputChannels = false;              // 是否啟用 vein 多通道輸出
       const generator::DensityIR *veinToggleIR = nullptr; // veinToggle IR (IRType::VeinToggle)
       const generator::DensityIR *veinRidgedIR = nullptr; // veinRidged IR (IRType::VeinRidged)
+
+      uint32_t maxSectionsPerBatch = SectionBatchLimits::MAX_SECTIONS_PER_BATCH;
     };
 
     // ============================================================================
@@ -246,7 +249,7 @@ namespace crust
      *
      * Interpolated 缓存预计算角点值，运行时进行三线性插值。
      *
-     * 注意: cellWidth 和 cellHeight 必須從 WorldGeneratorConfig 顯式設置
+     * 注意: cellWidth 和 cellHeight 必须由 WorldgenPipelineSpec 派生后显式设置
      */
     struct InterpolatedCacheLayout
     {
@@ -365,7 +368,7 @@ namespace crust
      *
      * CacheAllInCell 预计算一个 cell 内的所有点。
      *
-     * 注意: cellWidth 和 cellHeight 必須從 WorldGeneratorConfig 顯式設置
+     * 注意: cellWidth 和 cellHeight 必须由 WorldgenPipelineSpec 派生后显式设置
      */
     struct CacheAllInCellLayout
     {

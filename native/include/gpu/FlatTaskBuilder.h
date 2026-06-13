@@ -12,6 +12,7 @@
 
 #include "gpu/FlatTaskStructures.h"
 #include "gpu/SectionBatchQueue.h"
+#include "gpu/WorldgenBufferLayout.h"
 #include <vector>
 #include <cstdint>
 
@@ -24,7 +25,7 @@ namespace crust
      * @struct FlatTaskBuilderConfig
      * @brief 扁平化任務構建器配置
      *
-     * 注意: 世界參數必須從 WorldGeneratorConfig 顯式設置
+     * 注意: 世界参数必须由 WorldgenPipelineSpec / WorldgenBufferLayout 派生后显式设置
      */
     struct FlatTaskBuilderConfig
     {
@@ -51,6 +52,8 @@ namespace crust
 
       /// 海平面高度 - 必須設置
       int32_t seaLevel;
+
+      WorldgenBufferLayout layout;
 
       // 派生數據
       uint32_t cellCountXZ() const { return 16 / cellWidth; }

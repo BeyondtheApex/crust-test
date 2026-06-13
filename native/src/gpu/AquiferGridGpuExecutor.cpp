@@ -684,6 +684,12 @@ namespace crust
       shaderConfig.factorySeedLoY = m_config.factorySeedLoY;
       shaderConfig.factorySeedHiX = m_config.factorySeedHiX;
       shaderConfig.factorySeedHiY = m_config.factorySeedHiY;
+      shaderConfig.taskSSBOBinding = m_config.taskSSBOBinding;
+      shaderConfig.prefixSumSSBOBinding = m_config.prefixSumSSBOBinding;
+      shaderConfig.outputSSBOBinding = m_config.outputSSBOBinding;
+      shaderConfig.regionPoolBinding = m_config.regionPoolBinding;
+      shaderConfig.noiseDataBinding = m_config.noiseDataBinding;
+      shaderConfig.columnInfoBinding = m_config.columnInfoBinding;
 
       // 從 Region Pool 獲取自定義噪聲數量 (必須與 Phase 3 一致)
       if (m_regionPool)
@@ -816,37 +822,37 @@ namespace crust
       VkDescriptorSetLayoutBinding bindings[7] = {};
 
       // Binding 0: Task SSBO
-      bindings[0].binding = 0;
+      bindings[0].binding = m_config.taskSSBOBinding;
       bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       bindings[0].descriptorCount = 1;
       bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
       // Binding 1: PrefixSum SSBO
-      bindings[1].binding = 1;
+      bindings[1].binding = m_config.prefixSumSSBOBinding;
       bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       bindings[1].descriptorCount = 1;
       bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
       // Binding 2: Output SSBO
-      bindings[2].binding = 2;
+      bindings[2].binding = m_config.outputSSBOBinding;
       bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       bindings[2].descriptorCount = 1;
       bindings[2].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
       // Binding 3: Region Pool SSBO
-      bindings[3].binding = 3;
+      bindings[3].binding = m_config.regionPoolBinding;
       bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       bindings[3].descriptorCount = 1;
       bindings[3].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
       // Binding 4: NoiseData SSBO
-      bindings[4].binding = 4;
+      bindings[4].binding = m_config.noiseDataBinding;
       bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       bindings[4].descriptorCount = 1;
       bindings[4].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
       // Binding 5: ColumnInfo SSBO (shared RegionSlotParams)
-      bindings[5].binding = 5;
+      bindings[5].binding = m_config.columnInfoBinding;
       bindings[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       bindings[5].descriptorCount = 1;
       bindings[5].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -946,42 +952,42 @@ namespace crust
 
       writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
       writes[0].dstSet = m_descriptorSet;
-      writes[0].dstBinding = 0;
+      writes[0].dstBinding = m_config.taskSSBOBinding;
       writes[0].descriptorCount = 1;
       writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       writes[0].pBufferInfo = &taskInfo;
 
       writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
       writes[1].dstSet = m_descriptorSet;
-      writes[1].dstBinding = 1;
+      writes[1].dstBinding = m_config.prefixSumSSBOBinding;
       writes[1].descriptorCount = 1;
       writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       writes[1].pBufferInfo = &prefixSumInfo;
 
       writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
       writes[2].dstSet = m_descriptorSet;
-      writes[2].dstBinding = 2;
+      writes[2].dstBinding = m_config.outputSSBOBinding;
       writes[2].descriptorCount = 1;
       writes[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       writes[2].pBufferInfo = &outputInfo;
 
       writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
       writes[3].dstSet = m_descriptorSet;
-      writes[3].dstBinding = 3;
+      writes[3].dstBinding = m_config.regionPoolBinding;
       writes[3].descriptorCount = 1;
       writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       writes[3].pBufferInfo = &regionPoolInfo;
 
       writes[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
       writes[4].dstSet = m_descriptorSet;
-      writes[4].dstBinding = 4;
+      writes[4].dstBinding = m_config.noiseDataBinding;
       writes[4].descriptorCount = 1;
       writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       writes[4].pBufferInfo = &noiseInfo;
 
       writes[5].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
       writes[5].dstSet = m_descriptorSet;
-      writes[5].dstBinding = 5;
+      writes[5].dstBinding = m_config.columnInfoBinding;
       writes[5].descriptorCount = 1;
       writes[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       writes[5].pBufferInfo = &columnInfo;

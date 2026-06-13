@@ -652,41 +652,42 @@ namespace crust
         WorldGenerator gen;
 
         // Config
-        WorldGeneratorConfig cfg{};
-        cfg.minY = -64;
-        cfg.maxY = 320;
-        cfg.height = 384;
-        cfg.seaLevel = 63;
-        cfg.lavaLevel = -54;
-        cfg.noiseSizeHorizontal = 1;
-        cfg.noiseSizeVertical = 2;
-        cfg.worldSeed = worldSeed;
-        cfg.enableAquifer = extra.hasAquifer();
-        cfg.enableOreVein = extra.hasOreVein();
-        cfg.enableBiomeOutput = !biomeTree.entries.empty();
-        cfg.enableBlockGeneration = true;
-        cfg.chunkBatchSize = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
-        cfg.maxChunksPerCall = cfg.chunkBatchSize;
-        cfg.regionPoolCapacity = cfg.chunkBatchSize * 6; // 最壞情況: 每 chunk 依賴 6 個 region
-        cfg.veBatchSize = 16;
+        WorldgenPipelineSpec spec{};
+        spec.minY = -64;
+        spec.maxY = 320;
+        spec.height = 384;
+        spec.seaLevel = 63;
+        spec.lavaLevel = -54;
+        spec.noiseSizeHorizontal = 1;
+        spec.noiseSizeVertical = 2;
+        spec.worldSeed = worldSeed;
+        spec.options.enableAquifer = true;
+        spec.options.enableOreVein = true;
+        spec.options.enableBiomeOutput = true;
+        spec.options.enableBlockGeneration = true;
+        spec.maxColumnsPerBatch = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
+        spec.maxColumnsPerCall = spec.maxColumnsPerBatch;
+        spec.regionPoolCapacity = spec.maxColumnsPerBatch * 6; // 最壞情況: 每 chunk 依賴 6 個 region
+        spec.veBatchSize = 16;
 
         // Aquifer/Ore seeds
         if (useBenchmark && benchCfg.aquiferSeeds.loaded)
         {
-          cfg.aquiferSeeds = {benchCfg.aquiferSeeds.seedLoX, benchCfg.aquiferSeeds.seedLoY,
-                              benchCfg.aquiferSeeds.seedHiX, benchCfg.aquiferSeeds.seedHiY};
+          spec.aquiferSeeds = {benchCfg.aquiferSeeds.seedLoX, benchCfg.aquiferSeeds.seedLoY,
+                               benchCfg.aquiferSeeds.seedHiX, benchCfg.aquiferSeeds.seedHiY};
         }
         else
         {
           auto as = computeAquiferSeeds(worldSeed);
-          cfg.aquiferSeeds = {as.loX, as.loY, as.hiX, as.hiY};
+          spec.aquiferSeeds = {as.loX, as.loY, as.hiX, as.hiY};
         }
         if (useBenchmark && benchCfg.oreSeeds.loaded)
         {
-          cfg.oreVeinSeeds = {benchCfg.oreSeeds.seedLoX, benchCfg.oreSeeds.seedLoY,
-                              benchCfg.oreSeeds.seedHiX, benchCfg.oreSeeds.seedHiY};
+          spec.oreVeinSeeds = {benchCfg.oreSeeds.seedLoX, benchCfg.oreSeeds.seedLoY,
+                               benchCfg.oreSeeds.seedHiX, benchCfg.oreSeeds.seedHiY};
         }
-        gen.setConfig(cfg);
+        WorldgenInitDesc initDesc;
+        initDesc.spec = spec;
 
         // Block IDs
         WorldGeneratorBlockIds blk{};
@@ -708,33 +709,28 @@ namespace crust
         {
           blk = {0, 1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0};
         }
-        gen.setBlockIds(blk);
+        initDesc.blockIds = blk;
 
         // IRs
         const DensityIR *veIRs[VE_IR_COUNT];
         veSet.getPointers(veIRs);
-        gen.setVEIRs(veIRs);
-        gen.setIR(WorldGeneratorIRType::FinalDensity, extra.finalDensity.get());
+        for (uint32_t i = 0; i < VE_IR_COUNT; ++i)
+          initDesc.irs[i] = veIRs[i];
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::FinalDensity)] = extra.finalDensity.get();
         if (extra.depth)
-          gen.setIR(WorldGeneratorIRType::Depth, extra.depth.get());
-        if (extra.hasAquifer())
-        {
-          gen.setIR(WorldGeneratorIRType::BarrierNoise, extra.barrierNoise.get());
-          gen.setIR(WorldGeneratorIRType::Floodedness, extra.floodedness.get());
-          gen.setIR(WorldGeneratorIRType::FluidSpread, extra.fluidSpread.get());
-          gen.setIR(WorldGeneratorIRType::LavaNoise, extra.lavaNoise.get());
-        }
-        if (extra.hasOreVein())
-        {
-          gen.setIR(WorldGeneratorIRType::VeinToggle, extra.veinToggle.get());
-          gen.setIR(WorldGeneratorIRType::VeinRidged, extra.veinRidged.get());
-          gen.setIR(WorldGeneratorIRType::VeinGap, extra.veinGap.get());
-        }
-        gen.setBiomeSearchTree(std::move(biomeTree));
+          initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::Depth)] = extra.depth.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::BarrierNoise)] = extra.barrierNoise.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::Floodedness)] = extra.floodedness.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::FluidSpread)] = extra.fluidSpread.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::LavaNoise)] = extra.lavaNoise.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::VeinToggle)] = extra.veinToggle.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::VeinRidged)] = extra.veinRidged.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::VeinGap)] = extra.veinGap.get();
+        initDesc.biomeSearchTree = std::move(biomeTree);
 
         // Initialize
         log->log("[Step 2.5] Initializing WorldGenerator...");
-        GpuResult initResult = gen.initialize();
+        GpuResult initResult = gen.initialize(std::move(initDesc));
         ASSERT_EQ(initResult, GpuResult::Success) << "WorldGenerator initialize failed";
         log->log("  WorldGenerator initialized OK");
 
@@ -742,7 +738,7 @@ namespace crust
         const bool usePipelined = true; // 啟用三重緩衝流水線
         if (usePipelined)
         {
-          bool tbOk = gen.initTripleBuffering(3);
+          bool tbOk = gen.initTripleBuffering();
           ASSERT_TRUE(tbOk) << "initTripleBuffering failed";
           log->log("  Triple buffering initialized (3 frames in flight)");
         }
@@ -762,9 +758,9 @@ namespace crust
         log->logf("  %zu chunks (%d×%d)", allChunks.size(), side, side);
 
         // ====== Step 4: 分配固定批次緩衝 (流式處理) ======
-        const int32_t sectionsPerCol = cfg.sectionsPerColumn(); // 24
+        const int32_t sectionsPerCol = spec.sectionsPerColumn(); // 24
         const size_t totalSections = allChunks.size() * sectionsPerCol;
-        const size_t batchChunks = cfg.chunkBatchSize; // 64
+        const size_t batchChunks = spec.maxColumnsPerBatch; // 64
         const size_t sectionsPerBatch = batchChunks * sectionsPerCol;
         log->logf("[Step 4] Streaming: %zu chunks in batches of %zu (buffer ~%.1f MB, total ~%.1f GB)",
                   allChunks.size(), batchChunks,
@@ -866,7 +862,7 @@ namespace crust
                 WorldGenerator::SectionRequest sr{};
                 sr.chunkX = allChunks[bStart + ci].x;
                 sr.chunkZ = allChunks[bStart + ci].z;
-                sr.sectionY = cfg.minSectionY() + sy;
+                sr.sectionY = spec.minSectionY() + sy;
                 sr.outputBlocks = sd.blocks;
                 sr.outputBiomes = nullptr;
                 sr.outputHeader = &sd.header;
@@ -1069,7 +1065,7 @@ namespace crust
                        std::unique_ptr<scheduler::GpuGenRequestRing> ring,
                        std::vector<SectionData *> sectionDataPtrs,
                        int32_t sectionsPerCol)
-            : gen_(gen), ring_(std::move(ring)), sectionPtrs_(std::move(sectionDataPtrs)), sectionsPerCol_(sectionsPerCol), minSY_(gen->getConfig().minY / 16)
+            : gen_(gen), ring_(std::move(ring)), sectionPtrs_(std::move(sectionDataPtrs)), sectionsPerCol_(sectionsPerCol), minSY_(gen->getPipelineSpec().minSectionY())
         {
           reqBuf_.resize(SectionBatchLimits::MAX_COLUMNS_PER_BATCH);
         }
@@ -1179,36 +1175,37 @@ namespace crust
         log->log("[Step 2] Configuring WorldGenerator...");
         WorldGenerator gen;
 
-        WorldGeneratorConfig cfg{};
-        cfg.minY = -64;
-        cfg.maxY = 320;
-        cfg.height = 384;
-        cfg.seaLevel = 63;
-        cfg.lavaLevel = -54;
-        cfg.noiseSizeHorizontal = 1;
-        cfg.noiseSizeVertical = 2;
-        cfg.worldSeed = worldSeed;
-        cfg.enableAquifer = extra.hasAquifer();
-        cfg.enableOreVein = extra.hasOreVein();
-        cfg.enableBiomeOutput = !biomeTree.entries.empty();
-        cfg.enableBlockGeneration = true;
-        cfg.chunkBatchSize = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
-        cfg.maxChunksPerCall = cfg.chunkBatchSize;
-        cfg.regionPoolCapacity = cfg.chunkBatchSize * 6; // 最壞情況: 每 chunk 依賴 6 個 region
-        cfg.veBatchSize = 16;
+        WorldgenPipelineSpec spec{};
+        spec.minY = -64;
+        spec.maxY = 320;
+        spec.height = 384;
+        spec.seaLevel = 63;
+        spec.lavaLevel = -54;
+        spec.noiseSizeHorizontal = 1;
+        spec.noiseSizeVertical = 2;
+        spec.worldSeed = worldSeed;
+        spec.options.enableAquifer = true;
+        spec.options.enableOreVein = true;
+        spec.options.enableBiomeOutput = true;
+        spec.options.enableBlockGeneration = true;
+        spec.maxColumnsPerBatch = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
+        spec.maxColumnsPerCall = spec.maxColumnsPerBatch;
+        spec.regionPoolCapacity = spec.maxColumnsPerBatch * 6; // 最壞情況: 每 chunk 依賴 6 個 region
+        spec.veBatchSize = 16;
 
         if (useBenchmark && benchCfg.aquiferSeeds.loaded)
-          cfg.aquiferSeeds = {benchCfg.aquiferSeeds.seedLoX, benchCfg.aquiferSeeds.seedLoY,
-                              benchCfg.aquiferSeeds.seedHiX, benchCfg.aquiferSeeds.seedHiY};
+          spec.aquiferSeeds = {benchCfg.aquiferSeeds.seedLoX, benchCfg.aquiferSeeds.seedLoY,
+                               benchCfg.aquiferSeeds.seedHiX, benchCfg.aquiferSeeds.seedHiY};
         else
         {
           auto as = computeAquiferSeeds(worldSeed);
-          cfg.aquiferSeeds = {as.loX, as.loY, as.hiX, as.hiY};
+          spec.aquiferSeeds = {as.loX, as.loY, as.hiX, as.hiY};
         }
         if (useBenchmark && benchCfg.oreSeeds.loaded)
-          cfg.oreVeinSeeds = {benchCfg.oreSeeds.seedLoX, benchCfg.oreSeeds.seedLoY,
-                              benchCfg.oreSeeds.seedHiX, benchCfg.oreSeeds.seedHiY};
-        gen.setConfig(cfg);
+          spec.oreVeinSeeds = {benchCfg.oreSeeds.seedLoX, benchCfg.oreSeeds.seedLoY,
+                               benchCfg.oreSeeds.seedHiX, benchCfg.oreSeeds.seedHiY};
+        WorldgenInitDesc initDesc;
+        initDesc.spec = spec;
 
         WorldGeneratorBlockIds blk{};
         if (useBenchmark && benchCfg.blockIds.loaded)
@@ -1229,36 +1226,31 @@ namespace crust
         {
           blk = {0, 1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0};
         }
-        gen.setBlockIds(blk);
+        initDesc.blockIds = blk;
 
         const DensityIR *veIRs[VE_IR_COUNT];
         veSet.getPointers(veIRs);
-        gen.setVEIRs(veIRs);
-        gen.setIR(WorldGeneratorIRType::FinalDensity, extra.finalDensity.get());
+        for (uint32_t i = 0; i < VE_IR_COUNT; ++i)
+          initDesc.irs[i] = veIRs[i];
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::FinalDensity)] = extra.finalDensity.get();
         if (extra.depth)
-          gen.setIR(WorldGeneratorIRType::Depth, extra.depth.get());
-        if (extra.hasAquifer())
-        {
-          gen.setIR(WorldGeneratorIRType::BarrierNoise, extra.barrierNoise.get());
-          gen.setIR(WorldGeneratorIRType::Floodedness, extra.floodedness.get());
-          gen.setIR(WorldGeneratorIRType::FluidSpread, extra.fluidSpread.get());
-          gen.setIR(WorldGeneratorIRType::LavaNoise, extra.lavaNoise.get());
-        }
-        if (extra.hasOreVein())
-        {
-          gen.setIR(WorldGeneratorIRType::VeinToggle, extra.veinToggle.get());
-          gen.setIR(WorldGeneratorIRType::VeinRidged, extra.veinRidged.get());
-          gen.setIR(WorldGeneratorIRType::VeinGap, extra.veinGap.get());
-        }
-        gen.setBiomeSearchTree(std::move(biomeTree));
+          initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::Depth)] = extra.depth.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::BarrierNoise)] = extra.barrierNoise.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::Floodedness)] = extra.floodedness.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::FluidSpread)] = extra.fluidSpread.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::LavaNoise)] = extra.lavaNoise.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::VeinToggle)] = extra.veinToggle.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::VeinRidged)] = extra.veinRidged.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::VeinGap)] = extra.veinGap.get();
+        initDesc.biomeSearchTree = std::move(biomeTree);
 
         log->log("[Step 2.5] Initializing WorldGenerator...");
-        ASSERT_EQ(gen.initialize(), GpuResult::Success) << "WorldGenerator init failed";
+        ASSERT_EQ(gen.initialize(std::move(initDesc)), GpuResult::Success) << "WorldGenerator init failed";
         log->log("  WorldGenerator initialized OK");
 
         // 初始化三重緩衝 (用於 executeSectionsPipelined 流水線模式)
         {
-          bool tbOk = gen.initTripleBuffering(3);
+          bool tbOk = gen.initTripleBuffering();
           ASSERT_TRUE(tbOk) << "initTripleBuffering failed";
           log->log("  Triple buffering initialized (3 frames in flight)");
         }
@@ -1276,7 +1268,7 @@ namespace crust
             allChunks.push_back({cx + dx, cz + dz});
         log->logf("[Step 3] %zu chunks (%d×%d)", allChunks.size(), side, side);
 
-        const int32_t sectionsPerCol = cfg.sectionsPerColumn();
+        const int32_t sectionsPerCol = spec.sectionsPerColumn();
         const size_t totalSections = allChunks.size() * sectionsPerCol;
 
         // chunkKey lambda (供 Beardifier 查找)
@@ -1298,7 +1290,7 @@ namespace crust
         // hasBeardifierData = false; beardifierMap.clear();
 
         // ====== Step 4: World + Pipeline 設定 ======
-        const size_t batchChunks = cfg.chunkBatchSize;
+        const size_t batchChunks = spec.maxColumnsPerBatch;
         const size_t pipelineBatch = batchChunks * 4;
         log->logf("[Step 4] Pipeline mode: %zu chunks in batches of %zu (pipeline=%zu, pool)",
                   allChunks.size(), batchChunks, pipelineBatch);
@@ -1337,7 +1329,7 @@ namespace crust
 
           // 建立 Ring + PipelineExecutor (每 pass 新建)
           auto ring = std::make_unique<GpuGenRequestRing>(
-              0, ringCap, cfg.minY / 16, (cfg.maxY - 1) / 16);
+              0, ringCap, spec.minSectionY(), spec.maxSectionY());
           auto *ringPtr = ring.get();
 
           // Beardifier 提交環 (benchmark + 有結構數據時啟用)
@@ -1528,7 +1520,7 @@ namespace crust
             }
 
             // 統計非空氣方塊 (從 ChunkColumn 的 SectionData 讀取)
-            const int32_t minSY = cfg.minY / 16;
+            const int32_t minSY = spec.minSectionY();
             for (size_t ci = 0; ci < bCount; ++ci)
             {
               for (int32_t s = 0; s < sectionsPerCol; ++s)

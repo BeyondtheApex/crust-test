@@ -485,32 +485,33 @@ namespace crust
       worldGenerator_ = std::make_unique<gpu::WorldGenerator>();
 
       // 2. 设置配置
-      gpu::WorldGeneratorConfig config;
-      config.minY = -64; // 1.18+ 默认
-      config.maxY = 320; // 1.18+ 默认
-      config.height = 384;
-      config.seaLevel = 63;
-      config.lavaLevel = -54;
-      config.noiseSizeHorizontal = 1;
-      config.noiseSizeVertical = 2;
-      config.biomeSampleStep = 4;
-      config.maxChunksPerCall = config.chunkBatchSize;       // 匹配測試配置: MAX_COLUMNS_PER_BATCH
-      config.veBatchSize = 16;
+      gpu::WorldgenPipelineSpec spec;
+      spec.minY = -64; // 1.18+ 默认
+      spec.maxY = 320; // 1.18+ 默认
+      spec.height = 384;
+      spec.seaLevel = 63;
+      spec.lavaLevel = -54;
+      spec.noiseSizeHorizontal = 1;
+      spec.noiseSizeVertical = 2;
+      spec.biomeSampleStep = 4;
+      spec.maxColumnsPerCall = spec.maxColumnsPerBatch;       // 匹配測試配置: MAX_COLUMNS_PER_BATCH
+      spec.veBatchSize = 16;
       // chunkBatchSize 使用默认值 (= SectionBatchLimits::MAX_COLUMNS_PER_BATCH)
-      config.regionPoolCapacity = config.chunkBatchSize * 6; // 最壞情況: 每 chunk 依賴 6 個 region
+      spec.regionPoolCapacity = spec.maxColumnsPerBatch * 6; // 最壞情況: 每 chunk 依賴 6 個 region
 
       // 种子配置 (从成员变量读取，通过 FFI 设置)
-      config.worldSeed = worldSeed_;
-      config.aquiferSeeds.loX = aquiferSeeds_.loX;
-      config.aquiferSeeds.loY = aquiferSeeds_.loY;
-      config.aquiferSeeds.hiX = aquiferSeeds_.hiX;
-      config.aquiferSeeds.hiY = aquiferSeeds_.hiY;
-      config.oreVeinSeeds.loX = oreVeinSeeds_.loX;
-      config.oreVeinSeeds.loY = oreVeinSeeds_.loY;
-      config.oreVeinSeeds.hiX = oreVeinSeeds_.hiX;
-      config.oreVeinSeeds.hiY = oreVeinSeeds_.hiY;
+      spec.worldSeed = worldSeed_;
+      spec.aquiferSeeds.loX = aquiferSeeds_.loX;
+      spec.aquiferSeeds.loY = aquiferSeeds_.loY;
+      spec.aquiferSeeds.hiX = aquiferSeeds_.hiX;
+      spec.aquiferSeeds.hiY = aquiferSeeds_.hiY;
+      spec.oreVeinSeeds.loX = oreVeinSeeds_.loX;
+      spec.oreVeinSeeds.loY = oreVeinSeeds_.loY;
+      spec.oreVeinSeeds.hiX = oreVeinSeeds_.hiX;
+      spec.oreVeinSeeds.hiY = oreVeinSeeds_.hiY;
 
-      worldGenerator_->setConfig(config);
+      gpu::WorldgenInitDesc initDesc;
+      initDesc.spec = spec;
 
       // 2.5 设置方块 ID 映射 (从成员变量读取，通过 FFI 设置)
       gpu::WorldGeneratorBlockIds blockIds;
@@ -526,57 +527,53 @@ namespace crust
       blockIds.deepslateIronOre = blockIds_.deepslateIronOre;
       blockIds.rawIronBlock = blockIds_.rawIronBlock;
       blockIds.tuff = blockIds_.tuff;
-      worldGenerator_->setBlockIds(blockIds);
+      initDesc.blockIds = blockIds;
 
       // 2.6 设置群系搜索树 (如果已设置)
       // 注意: 这里使用 copy 而非 move，因为初始化可能失败
       // 所有权转移推迟到初始化成功之后
       if (biomeSearchTree_ && !biomeSearchTree_->entries.empty())
       {
-        generator::BiomeSearchTree treeCopy;
-        treeCopy.entries = biomeSearchTree_->entries; // copy
-        worldGenerator_->setBiomeSearchTree(std::move(treeCopy));
+        initDesc.biomeSearchTree.entries = biomeSearchTree_->entries; // copy
       }
 
       // 3. 设置 VE IRs (0-9)
-      const generator::DensityIR *veIRs[gpu::VE_IR_COUNT];
       for (size_t i = 0; i < gpu::VE_IR_COUNT; ++i)
       {
-        veIRs[i] = veIRs_[i].get();
+        initDesc.irs[i] = veIRs_[i].get();
       }
-      worldGenerator_->setVEIRs(veIRs);
 
       // 4. 设置其他 IRs (Aquifer, OreVein, FinalDensity)
       // 索引与 crust_api.h 中 CRUST_VE_IR_* 枚举一致:
       //   LAVA_NOISE=8, FLOODEDNESS=9, BARRIER_NOISE=10, FLUID_SPREAD=11
       //   VEIN_TOGGLE=12, VEIN_RIDGED=13, VEIN_GAP=14
       if (veIRs_[8])
-        worldGenerator_->setIR(gpu::WorldGeneratorIRType::LavaNoise, veIRs_[8].get());
+        initDesc.irs[static_cast<size_t>(gpu::WorldGeneratorIRType::LavaNoise)] = veIRs_[8].get();
       if (veIRs_[9])
-        worldGenerator_->setIR(gpu::WorldGeneratorIRType::Floodedness, veIRs_[9].get());
+        initDesc.irs[static_cast<size_t>(gpu::WorldGeneratorIRType::Floodedness)] = veIRs_[9].get();
       if (veIRs_[10])
-        worldGenerator_->setIR(gpu::WorldGeneratorIRType::BarrierNoise, veIRs_[10].get());
+        initDesc.irs[static_cast<size_t>(gpu::WorldGeneratorIRType::BarrierNoise)] = veIRs_[10].get();
       if (veIRs_[11])
-        worldGenerator_->setIR(gpu::WorldGeneratorIRType::FluidSpread, veIRs_[11].get());
+        initDesc.irs[static_cast<size_t>(gpu::WorldGeneratorIRType::FluidSpread)] = veIRs_[11].get();
 
       // OreVein IRs
       if (veIRs_[12])
-        worldGenerator_->setIR(gpu::WorldGeneratorIRType::VeinToggle, veIRs_[12].get());
+        initDesc.irs[static_cast<size_t>(gpu::WorldGeneratorIRType::VeinToggle)] = veIRs_[12].get();
       if (veIRs_[13])
-        worldGenerator_->setIR(gpu::WorldGeneratorIRType::VeinRidged, veIRs_[13].get());
+        initDesc.irs[static_cast<size_t>(gpu::WorldGeneratorIRType::VeinRidged)] = veIRs_[13].get();
       if (veIRs_[14])
-        worldGenerator_->setIR(gpu::WorldGeneratorIRType::VeinGap, veIRs_[14].get());
+        initDesc.irs[static_cast<size_t>(gpu::WorldGeneratorIRType::VeinGap)] = veIRs_[14].get();
 
       // FinalDensity
       if (densityIR_)
-        worldGenerator_->setIR(gpu::WorldGeneratorIRType::FinalDensity, densityIR_.get());
+        initDesc.irs[static_cast<size_t>(gpu::WorldGeneratorIRType::FinalDensity)] = densityIR_.get();
 
       // Depth IR (含水层需要)
       if (depthIR_)
-        worldGenerator_->setIR(gpu::WorldGeneratorIRType::Depth, depthIR_.get());
+        initDesc.irs[static_cast<size_t>(gpu::WorldGeneratorIRType::Depth)] = depthIR_.get();
 
       // 5. 初始化
-      auto result = worldGenerator_->initialize();
+      auto result = worldGenerator_->initialize(std::move(initDesc));
       if (result != gpu::GpuResult::Success)
       {
         LOG_ERROR(LOG_CAT, "WorldGenerator initialization failed: %d", static_cast<int>(result));
@@ -591,7 +588,7 @@ namespace crust
       }
 
       // 6. 初始化三重緩衝 (流水線模式)
-      if (!worldGenerator_->initTripleBuffering(3))
+      if (!worldGenerator_->initTripleBuffering())
       {
         LOG_WARN(LOG_CAT, "Triple buffering init failed for world %d, falling back to sync", worldId_);
       }

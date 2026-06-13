@@ -6,9 +6,8 @@
  * 基於 test_section_gpu_executor.cpp 的 ExecuteWithRealIRs 測試流程。
  *
  * 設計原則:
- * - 所有配置通過 WorldGeneratorConfig 統一管理
- * - 所有 IR 通過 setXxxIR() 方法傳入
- * - 初始化順序由內部管理，對外部透明
+ * - GPU 內部配置以 WorldgenPipelineSpec 作為唯一事實來源
+ * - 新初始化入口使用 WorldgenInitDesc 一次性提交 spec、IR、block ids 和 biome tree
  */
 
 #pragma once
@@ -18,6 +17,8 @@
 #include "gpu/SectionGpuExecutor.h"
 #include "gpu/GpuRegionCache2DPool.h"
 #include "gpu/IRCacheAnalyzer.h"
+#include "gpu/WorldgenBufferLayout.h"
+#include "gpu/WorldgenPipelineSpec.h"
 #include "generator/density_ir.h"
 #include <memory>
 #include <array>
@@ -31,131 +32,6 @@ namespace crust
 
   namespace gpu
   {
-
-    // ============================================================================
-    // 統一配置結構
-    // ============================================================================
-
-    /**
-     * @struct WorldGeneratorConfig
-     * @brief 世界生成器的統一配置
-     *
-     * 所有參數都應從遊戲 (Java) 端傳入，不應使用硬編碼默認值。
-     *
-     * 【重要】調用者必須顯式設置所有世界參數，沒有默認值。
-     */
-    struct WorldGeneratorConfig
-    {
-      // ========================================================================
-      // 世界高度參數 (來自 DimensionType + NoiseGeneratorSettings) - 必須設置
-      // ========================================================================
-
-      /// 世界最小 Y (方塊坐標)
-      /// Java 來源: DimensionType.minY()
-      int32_t minY; // Overworld = -64
-
-      /// 世界最大 Y (方塊坐標)
-      /// Java 來源: DimensionType.minY() + DimensionType.height()
-      int32_t maxY; // Overworld = 320
-
-      /// 世界高度 (方塊數)
-      /// Java 來源: DimensionType.height()
-      int32_t height; // Overworld = 384
-
-      /// 海平面高度
-      /// Java 來源: NoiseGeneratorSettings.seaLevel()
-      int32_t seaLevel; // Overworld = 63
-
-      /// 岩漿層高度 (通常為 minY + 10)
-      /// Java 來源: Aquifer.LAVA_AT_N 或計算得出
-      int32_t lavaLevel; // Overworld = -54
-
-      // ========================================================================
-      // 噪聲尺寸參數 (來自 NoiseSettings) - 必須設置
-      // ========================================================================
-
-      /// 水平噪聲大小 (1-4, cellWidth = noiseSizeHorizontal * 4)
-      /// Java 來源: noiseSettings().sizeDegrees().horizontal()
-      uint32_t noiseSizeHorizontal; // Overworld = 1
-
-      /// 垂直噪聲大小 (1-4, cellHeight = noiseSizeVertical * 4)
-      /// Java 來源: noiseSettings().sizeDegrees().vertical()
-      uint32_t noiseSizeVertical; // Overworld = 2
-
-      /// 生態群系採樣步長
-      uint32_t biomeSampleStep = 4;
-
-      // ========================================================================
-      // 種子和 ID 配置
-      // ========================================================================
-
-      /// 世界種子
-      int64_t worldSeed = 0;
-
-      /// Aquifer positionalRandomFactory 種子
-      struct
-      {
-        uint32_t loX = 0;
-        uint32_t loY = 0;
-        uint32_t hiX = 0;
-        uint32_t hiY = 0;
-      } aquiferSeeds;
-
-      /// OreVein positionalRandomFactory 種子
-      struct
-      {
-        uint32_t loX = 0;
-        uint32_t loY = 0;
-        uint32_t hiX = 0;
-        uint32_t hiY = 0;
-      } oreVeinSeeds;
-
-      // ========================================================================
-      // 功能開關
-      // ========================================================================
-
-      /// 是否啟用 Aquifer (水/岩漿生成)
-      bool enableAquifer = true;
-
-      /// 是否啟用 OreVein (大型礦脈生成)
-      bool enableOreVein = true;
-
-      /// 是否啟用 Biome 輸出
-      bool enableBiomeOutput = true;
-
-      /// 是否啟用方塊生成 (Phase 3)
-      bool enableBlockGeneration = true;
-
-      // ========================================================================
-      // 批處理配置
-      // ========================================================================
-
-      /// Region Pool 容量 (每個 slot = 4×4 chunks 的 Cache2D 數據)
-      /// 最低要求: maxChunksPerCall * MAX_REGIONS_PER_SECTION (6)
-      /// 在 initialize() 中會自動 clamp 到此下限
-      uint32_t regionPoolCapacity = 256;
-
-      /// 每次 executeSections() 調用的最大 chunk 數量
-      /// 用於計算 regionPoolCapacity 的下限
-      uint32_t maxChunksPerCall = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
-
-      /// VE 批處理大小 (每批處理的 Region 數量)
-      uint32_t veBatchSize = 16;
-
-      /// 每批次最大 Chunk (Column) 數量 (以 chunk 為單位計數)
-      /// 所有 batch size 統一從 SectionBatchLimits::MAX_COLUMNS_PER_BATCH 派生
-      uint32_t chunkBatchSize = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
-
-      // ========================================================================
-      // 派生值計算
-      // ========================================================================
-
-      uint32_t cellWidth() const { return noiseSizeHorizontal * 4; }
-      uint32_t cellHeight() const { return noiseSizeVertical * 4; }
-      int32_t sectionsPerColumn() const { return height / 16; }
-      int32_t minSectionY() const { return minY / 16; }
-      int32_t maxSectionY() const { return (maxY - 1) / 16; }
-    };
 
     // ============================================================================
     // 方塊 ID 配置 (從 BlockStateRegistry 獲取)
@@ -229,6 +105,22 @@ namespace crust
     // VE IR 數量 (0-9, Temperature ~ Floodedness)
     constexpr uint32_t VE_IR_COUNT = 10;
 
+    /**
+     * @struct WorldgenInitDesc
+     * @brief New canonical initialization payload for GPU worldgen.
+     *
+     * Runtime code should initialize through this descriptor. The legacy
+     * setConfig/setIR/setBlockIds flow is kept as an adapter and converted into
+     * this descriptor before any GPU resources are created.
+     */
+    struct WorldgenInitDesc
+    {
+      WorldgenPipelineSpec spec;
+      WorldGeneratorBlockIds blockIds;
+      std::array<const generator::DensityIR *, static_cast<size_t>(WorldGeneratorIRType::Count)> irs = {};
+      generator::BiomeSearchTree biomeSearchTree;
+    };
+
     // ============================================================================
     // WorldGenerator 類
     // ============================================================================
@@ -241,13 +133,11 @@ namespace crust
      * @class WorldGenerator
      * @brief 統一的 GPU 世界生成器
      *
-     * 使用流程:
-     * 1. 創建實例並設置配置: setConfig()
-     * 2. 設置方塊 ID: setBlockIds()
-     * 3. 設置所有 IR: setIR()
-     * 4. 初始化: initialize()
-     * 5. 執行 VE 預計算: executeVE()
-     * 6. 執行 Section 生成: executeSections()
+     * Preferred flow:
+     * 1. Build a WorldgenPipelineSpec and WorldgenInitDesc.
+     * 2. Call initialize(desc).
+     * 3. Call executeSectionsPipelined().
+     *
      */
     class WorldGenerator
     {
@@ -259,63 +149,24 @@ namespace crust
       WorldGenerator(const WorldGenerator &) = delete;
       WorldGenerator &operator=(const WorldGenerator &) = delete;
 
-      // ========================================================================
-      // 配置設置 (必須在 initialize() 之前調用)
-      // ========================================================================
+      /**
+       * @brief 获取 canonical pipeline spec.
+       */
+      const WorldgenPipelineSpec &getPipelineSpec() const { return m_spec; }
 
       /**
-       * @brief 設置生成器配置
-       * @param config 統一配置
+       * @brief 获取 buffer layout derived from the spec.
        */
-      void setConfig(const WorldGeneratorConfig &config);
-
-      /**
-       * @brief 獲取當前配置
-       */
-      const WorldGeneratorConfig &getConfig() const { return m_config; }
-
-      /**
-       * @brief 設置方塊 ID 映射
-       * @param blockIds 方塊 ID 配置
-       */
-      void setBlockIds(const WorldGeneratorBlockIds &blockIds);
-
-      /**
-       * @brief 設置單個 IR
-       * @param type IR 類型
-       * @param ir IR 指針 (所有權由調用者管理)
-       * @return 是否成功
-       */
-      bool setIR(WorldGeneratorIRType type, const generator::DensityIR *ir);
-
-      /**
-       * @brief 批量設置 VE IRs (0-9)
-       * @param veIRs VE_IR_COUNT 個 IR 指針數組
-       */
-      void setVEIRs(const generator::DensityIR *veIRs[VE_IR_COUNT]);
-
-      /**
-       * @brief 設置 BiomeSearchTree
-       * @param tree BiomeSearchTree (移動語義)
-       */
-      void setBiomeSearchTree(generator::BiomeSearchTree tree);
+      const WorldgenBufferLayout &getBufferLayout() const { return m_layout; }
 
       // ========================================================================
       // 初始化
       // ========================================================================
 
       /**
-       * @brief 初始化生成器
-       *
-       * 執行順序:
-       * 1. IRCacheAnalyzer 分析所有 IR
-       * 2. 初始化 VE Executor
-       * 3. 初始化 Region Pool
-       * 4. 初始化 Section Executor
-       *
-       * @return 成功返回 GpuResult::Success
+       * @brief Initialize from the canonical worldgen descriptor.
        */
-      GpuResult initialize();
+      GpuResult initialize(WorldgenInitDesc desc);
 
       /**
        * @brief 檢查是否已初始化
@@ -397,7 +248,7 @@ namespace crust
        * @param frameCount 幀數 (2 或 3)
        * @return 是否成功
        */
-      bool initTripleBuffering(uint32_t frameCount = 3);
+      bool initTripleBuffering(uint32_t frameCount = 0);
 
       /**
        * @brief 等待 Section 執行完成
@@ -443,8 +294,9 @@ namespace crust
       // 配置
       // ========================================================================
 
-      WorldGeneratorConfig m_config;
       WorldGeneratorBlockIds m_blockIds;
+      WorldgenPipelineSpec m_spec;
+      WorldgenBufferLayout m_layout;
       bool m_initialized = false;
 
       // ========================================================================

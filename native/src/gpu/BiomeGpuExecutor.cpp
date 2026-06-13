@@ -80,6 +80,12 @@ namespace crust
       }
 
       m_config = config;
+      m_layout = config.bufferLayout;
+      if (m_layout.maxColumnsPerBatch == 0)
+      {
+        GPU_LOG_ERROR("[BiomeGpuExecutor] Missing WorldgenBufferLayout; initialize through SectionGpuExecutor");
+        return GpuResult::ErrorInvalidParameter;
+      }
       m_cache2dAnalysis = &cache2dResult; // 保存引用，用於 Depth IR 編譯
       m_depthNoiseOffset = cache2dResult.getNoiseOffset(IRType::Depth);
 
@@ -239,7 +245,7 @@ namespace crust
 
       // Task SSBO (BiomeSectionTask[])
       {
-        size_t size = SectionBatchLimits::MAX_SECTIONS_PER_BATCH * BIOME_SECTION_TASK_SIZE;
+        size_t size = m_layout.biomeTaskBytes;
         result = resources.createReadbackBuffer(size, &m_taskSSBO);
         if (result != GpuResult::Success)
         {
@@ -250,7 +256,7 @@ namespace crust
 
       // PrefixSum SSBO
       {
-        size_t size = (2 + SectionBatchLimits::MAX_SECTIONS_PER_BATCH + 1) * sizeof(uint32_t);
+        size_t size = m_layout.biomePrefixSumBytes;
         result = resources.createReadbackBuffer(size, &m_prefixSumSSBO);
         if (result != GpuResult::Success)
         {
@@ -261,7 +267,7 @@ namespace crust
 
       // ColumnInfo SSBO
       {
-        size_t size = SectionBatchLimits::MAX_COLUMNS_PER_BATCH * sizeof(ColumnInfo);
+        size_t size = m_layout.columnInfoBytes;
         result = resources.createReadbackBuffer(size, &m_columnInfoSSBO);
         if (result != GpuResult::Success)
         {
@@ -282,7 +288,7 @@ namespace crust
 
       // Biome Output SSBO
       {
-        size_t size = SectionBatchLimits::MAX_SECTIONS_PER_BATCH * QUARTS_PER_SECTION * sizeof(uint32_t);
+        size_t size = static_cast<size_t>(m_layout.maxSectionsPerBatch) * m_layout.biomeSamplesPerSection * sizeof(uint32_t);
         result = resources.createReadbackBuffer(size, &m_biomeOutputSSBO);
         if (result != GpuResult::Success)
         {
@@ -319,6 +325,13 @@ namespace crust
       shaderConfig.customNoiseCount = m_config.customNoiseCount;
       shaderConfig.bvhStackSize = m_config.bvhStackSize;
       shaderConfig.depthNoiseOffset = m_depthNoiseOffset;
+      shaderConfig.taskBinding = WorldgenDescriptorBindings::Biome::TASKS;
+      shaderConfig.prefixSumBinding = WorldgenDescriptorBindings::Biome::PREFIX_SUM;
+      shaderConfig.columnInfoBinding = WorldgenDescriptorBindings::Biome::COLUMN_INFO;
+      shaderConfig.regionPoolBinding = WorldgenDescriptorBindings::Biome::REGION_POOL;
+      shaderConfig.outputBinding = WorldgenDescriptorBindings::Biome::OUTPUT;
+      shaderConfig.globalConfigBinding = WorldgenDescriptorBindings::Biome::GLOBAL_CONFIG;
+      shaderConfig.bvhBinding = WorldgenDescriptorBindings::Biome::BVH;
 
       // 生成 Shader 代碼
       std::string glslCode = generateBiomeShader(shaderConfig, m_compiledDepthCode);
@@ -391,13 +404,13 @@ namespace crust
 
       // Descriptor Set Layout
       std::vector<VkDescriptorSetLayoutBinding> bindings = {
-          {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // Task
-          {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // PrefixSum
-          {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // ColumnInfo
-          {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // RegionPool
-          {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // BiomeOutput
-          {5, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // GlobalConfig
-          {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, // BiomeBVH
+          {WorldgenDescriptorBindings::Biome::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          {WorldgenDescriptorBindings::Biome::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          {WorldgenDescriptorBindings::Biome::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          {WorldgenDescriptorBindings::Biome::REGION_POOL, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          {WorldgenDescriptorBindings::Biome::OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          {WorldgenDescriptorBindings::Biome::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+          {WorldgenDescriptorBindings::Biome::BVH, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
       };
 
       VkDescriptorSetLayoutCreateInfo layoutInfo = {};
@@ -490,6 +503,15 @@ namespace crust
           {m_globalConfigUBO.buffer, 0, m_globalConfigUBO.size},
           {m_biomeBVHSSBO.buffer, 0, m_biomeBVHSSBO.size},
       };
+      const uint32_t bindings[] = {
+          WorldgenDescriptorBindings::Biome::TASKS,
+          WorldgenDescriptorBindings::Biome::PREFIX_SUM,
+          WorldgenDescriptorBindings::Biome::COLUMN_INFO,
+          WorldgenDescriptorBindings::Biome::REGION_POOL,
+          WorldgenDescriptorBindings::Biome::OUTPUT,
+          WorldgenDescriptorBindings::Biome::GLOBAL_CONFIG,
+          WorldgenDescriptorBindings::Biome::BVH,
+      };
 
       // RegionPool binding (可能尚未設置)
       if (m_regionPool && m_regionPool->isInitialized())
@@ -507,10 +529,10 @@ namespace crust
         VkWriteDescriptorSet write = {};
         write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         write.dstSet = m_descriptorSet;
-        write.dstBinding = i;
+        write.dstBinding = bindings[i];
         write.dstArrayElement = 0;
         write.descriptorCount = 1;
-        write.descriptorType = (i == 5) ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+        write.descriptorType = (bindings[i] == WorldgenDescriptorBindings::Biome::GLOBAL_CONFIG) ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
                                         : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         write.pBufferInfo = &bufferInfos[i];
         writes.push_back(write);
@@ -545,7 +567,7 @@ namespace crust
         VkWriteDescriptorSet write = {};
         write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         write.dstSet = m_descriptorSet;
-        write.dstBinding = 3;
+        write.dstBinding = WorldgenDescriptorBindings::Biome::REGION_POOL;
         write.dstArrayElement = 0;
         write.descriptorCount = 1;
         write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -686,7 +708,7 @@ namespace crust
           VkWriteDescriptorSet write = {};
           write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
           write.dstSet = m_descriptorSet;
-          write.dstBinding = 3;
+          write.dstBinding = WorldgenDescriptorBindings::Biome::REGION_POOL;
           write.dstArrayElement = 0;
           write.descriptorCount = 1;
           write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;

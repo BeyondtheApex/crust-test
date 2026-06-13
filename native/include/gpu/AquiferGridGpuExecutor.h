@@ -44,6 +44,7 @@
 
 #include "gpu/GpuCommon.h"
 #include "gpu/FlatTaskStructures.h"
+#include "gpu/WorldgenBufferLayout.h"
 #include "gpu/IRCacheAnalyzer.h"
 #include "gpu/ResourceSystem.h" // 需要 GpuBuffer 的完整定義
 
@@ -72,7 +73,7 @@ namespace crust
     /**
      * @brief Aquifer Grid 執行器配置
      *
-     * 注意: 世界參數必須從 WorldGeneratorConfig 顯式設置
+     * 注意: 世界參數必須從 WorldgenPipelineSpec 顯式設置
      */
     struct AquiferGridConfig
     {
@@ -91,6 +92,13 @@ namespace crust
       // 最大批次大小
       uint32_t maxColumnsPerBatch = 256;
       uint32_t maxSectionsPerBatch = 256;
+
+      uint32_t taskSSBOBinding = WorldgenDescriptorBindings::Aquifer::TASKS;
+      uint32_t prefixSumSSBOBinding = WorldgenDescriptorBindings::Aquifer::PREFIX_SUM;
+      uint32_t outputSSBOBinding = WorldgenDescriptorBindings::Aquifer::OUTPUT;
+      uint32_t regionPoolBinding = WorldgenDescriptorBindings::Aquifer::REGION_POOL;
+      uint32_t noiseDataBinding = WorldgenDescriptorBindings::Aquifer::NOISE_DATA;
+      uint32_t columnInfoBinding = WorldgenDescriptorBindings::Aquifer::COLUMN_INFO;
     };
 
     /**

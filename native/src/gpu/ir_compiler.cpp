@@ -6,6 +6,7 @@
 #ifdef CRUST_USE_VULKAN
 
 #include "gpu/ir_compiler.h"
+#include "gpu/WorldgenBufferLayout.h"
 #include "gpu/ir_plugin.h"
 #include "gpu/GpuCommon.h"
 #include "gpu/biome_bvh_glsl.h"
@@ -1244,12 +1245,12 @@ float computeBeardifier(float fx, float fy, float fz) {
       ss << "};\n\n";
 
       ss << "// === Set 0, Binding 0: 任务缓冲区 ===\n";
-      ss << "layout(std430, set = 0, binding = 0) readonly buffer TaskBuffer {\n";
+      ss << "layout(std430, set = 0, binding = " << WorldgenDescriptorBindings::Phase1::TASKS << ") readonly buffer TaskBuffer {\n";
       ss << "    ColumnInterpTask tasks[];\n";
       ss << "} uTasks;\n\n";
 
       ss << "// === Set 0, Binding 1: 前缀和缓冲区 ===\n";
-      ss << "layout(std430, set = 0, binding = 1) readonly buffer PrefixSumBuffer {\n";
+      ss << "layout(std430, set = 0, binding = " << WorldgenDescriptorBindings::Phase1::PREFIX_SUM << ") readonly buffer PrefixSumBuffer {\n";
       ss << "    uint taskCount;\n";
       ss << "    uint totalItems;  // 总空间点数 (用于边界检查)\n";
       ss << "    uint prefixSum[]; // prefixSum[taskCount + 1], 空间点前缀和\n";
@@ -1258,18 +1259,18 @@ float computeBeardifier(float fx, float fy, float fz) {
       ss << "// === Set 0, Binding 2: Interpolated 输出 SSBO (Point-First 布局) ===\n";
       ss << "// 布局: [point0_node0, point0_node1, ..., point1_node0, point1_node1, ...]\n";
       ss << "// 索引: pointIdx * interpNodeCount + nodeIdx\n";
-      ss << "layout(std430, set = 0, binding = 2) buffer InterpOutput {\n";
+      ss << "layout(std430, set = 0, binding = " << WorldgenDescriptorBindings::Phase1::INTERP_OUTPUT << ") buffer InterpOutput {\n";
       ss << "    float interpData[];\n";
       ss << "} uInterpOut;\n\n";
 
       ss << "// === Set 0, Binding 3: Region Cache2D Pool SSBO ===\n";
       ss << "// 使用 uint + uintBitsToFloat 以支持与 Phase 2/3 共享 buffer\n";
-      ss << "layout(std430, set = 0, binding = 3) readonly buffer RegionCache2DPool {\n";
+      ss << "layout(std430, set = 0, binding = " << WorldgenDescriptorBindings::Phase1::REGION_POOL << ") readonly buffer RegionCache2DPool {\n";
       ss << "    uint data[];\n";
       ss << "} uRegionPool;\n\n";
 
       ss << "// === Set 0, Binding 4: 全局配置 UBO ===\n";
-      ss << "layout(std140, set = 0, binding = 4) uniform GlobalConfig {\n";
+      ss << "layout(std140, set = 0, binding = " << WorldgenDescriptorBindings::Phase1::GLOBAL_CONFIG << ") uniform GlobalConfig {\n";
       ss << "    uint cellWidth;          // Cell 宽度 (4, 8, 12, 16)\n";
       ss << "    uint cellHeight;         // Cell 高度 (4, 8, 12, 16)\n";
       ss << "    uint cellCountXZ;        // 16 / cellWidth\n";
@@ -1281,7 +1282,7 @@ float computeBeardifier(float fx, float fy, float fz) {
 
       ss << "// === Set 0, Binding 5: ColumnInfo 缓冲区 ===\n";
       ss << "// Phase 1 通过 columnIdx 访问 ColumnInfo.regionParams\n";
-      ss << "layout(std430, set = 0, binding = 5) readonly buffer ColumnInfoBuffer {\n";
+      ss << "layout(std430, set = 0, binding = " << WorldgenDescriptorBindings::Phase1::COLUMN_INFO << ") readonly buffer ColumnInfoBuffer {\n";
       ss << "    ColumnInfo columns[];\n";
       ss << "} uColumnInfo;\n\n";
 
@@ -1755,13 +1756,13 @@ float computeBeardifier(float fx, float fy, float fz) {
       // =========================================================================
 
       emit("// === Set 0, Binding 0: Section 任务缓冲区 ===");
-      emit("layout(std430, set = 0, binding = 0) readonly buffer SectionTaskBuffer {");
+      emit("layout(std430, set = 0, binding = " + std::to_string(WorldgenDescriptorBindings::Phase2::TASKS) + ") readonly buffer SectionTaskBuffer {");
       emit("    SectionDensityTask tasks[];");
       emit("} uSectionTasks;");
       emit("");
 
       emit("// === Set 0, Binding 1: 前缀和缓冲区 ===");
-      emit("layout(std430, set = 0, binding = 1) readonly buffer PrefixSumBuffer {");
+      emit("layout(std430, set = 0, binding = " + std::to_string(WorldgenDescriptorBindings::Phase2::PREFIX_SUM) + ") readonly buffer PrefixSumBuffer {");
       emit("    uint taskCount;");
       emit("    uint totalItems;  // 总 block 数");
       emit("    uint prefixSum[]; // prefixSum[taskCount + 1]");
@@ -1769,32 +1770,32 @@ float computeBeardifier(float fx, float fy, float fz) {
       emit("");
 
       emit("// === Set 0, Binding 2: ColumnInfo 缓冲区 ===");
-      emit("layout(std430, set = 0, binding = 2) readonly buffer ColumnInfoBuffer {");
+      emit("layout(std430, set = 0, binding = " + std::to_string(WorldgenDescriptorBindings::Phase2::COLUMN_INFO) + ") readonly buffer ColumnInfoBuffer {");
       emit("    ColumnInfo columns[];");
       emit("} uColumnInfo;");
       emit("");
 
       emit("// === Set 0, Binding 3: Interpolated 缓存 (来自 Phase 1) ===");
-      emit("layout(std430, set = 0, binding = 3) readonly buffer InterpCache {");
+      emit("layout(std430, set = 0, binding = " + std::to_string(WorldgenDescriptorBindings::Phase2::INTERP_INPUT) + ") readonly buffer InterpCache {");
       emit("    float interpData[];");
       emit("} uInterpCache;");
       emit("");
 
       emit("// === Set 0, Binding 4: Region Cache2D Pool SSBO ===");
       emit("// 使用 uint + uintBitsToFloat 以支持与 Phase 3 共享 buffer");
-      emit("layout(std430, set = 0, binding = 4) readonly buffer RegionCache2DPool {");
+      emit("layout(std430, set = 0, binding = " + std::to_string(WorldgenDescriptorBindings::Phase2::REGION_POOL) + ") readonly buffer RegionCache2DPool {");
       emit("    uint data[];");
       emit("} uRegionPool;");
       emit("");
 
       emit("// === Set 0, Binding 5: 密度输出 SSBO ===");
-      emit("layout(std430, set = 0, binding = 5) buffer DensityOutput {");
+      emit("layout(std430, set = 0, binding = " + std::to_string(WorldgenDescriptorBindings::Phase2::DENSITY_OUTPUT) + ") buffer DensityOutput {");
       emit("    float density[];");
       emit("} uOutput;");
       emit("");
 
       emit("// === Set 0, Binding 6: 全局配置 UBO (std140 对齐) ===");
-      emit("layout(std140, set = 0, binding = 6) uniform GlobalConfig {");
+      emit("layout(std140, set = 0, binding = " + std::to_string(WorldgenDescriptorBindings::Phase2::GLOBAL_CONFIG) + ") uniform GlobalConfig {");
       emit("    uint cellWidth;           // Cell 宽度 (offset 0)");
       emit("    uint cellHeight;          // Cell 高度 (offset 4)");
       emit("    uint cellCountXZ;         // 16 / cellWidth (offset 8)");
@@ -1814,7 +1815,7 @@ float computeBeardifier(float fx, float fy, float fz) {
       if (hasCacheAllNodes)
       {
         emit("// === Set 0, Binding 7: CacheAllInCell 缓存 ===");
-        emit("layout(std430, set = 0, binding = 7) readonly buffer CacheAllInCellData {");
+        emit("layout(std430, set = 0, binding = " + std::to_string(WorldgenDescriptorBindings::Phase2::CACHE_ALL_IN_CELL) + ") readonly buffer CacheAllInCellData {");
         emit("    float cacheAllData[];");
         emit("} uCacheAllInCell;");
         emit("");
@@ -2119,7 +2120,7 @@ float computeBeardifier(float fx, float fy, float fz) {
         emit("    ");
         emitComment("=== 計算並輸出 veinToggle/veinRidged (Channel 1, 2) ===");
         emit("    // 多通道輸出: density[0..N-1], veinToggle[N..2N-1], veinRidged[2N..3N-1]");
-        emit("    uint channelStride = 4096u * " + std::to_string(SectionBatchLimits::MAX_SECTIONS_PER_BATCH) + "u;");
+        emit("    uint channelStride = 4096u * " + std::to_string(m_config.maxSectionsPerBatch) + "u;");
 
         // 保存當前 IR 狀態
         const DensityIR *savedIR = m_currentIR;

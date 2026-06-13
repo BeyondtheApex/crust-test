@@ -209,9 +209,9 @@ namespace crust
       }
 
       // 準備請求列表和輸出目標
-      const auto &config = w.generator->getConfig();
-      int32_t minSY = config.minY / 16;
-      int32_t sectionsPerCol = config.sectionsPerColumn();
+      const auto &spec = w.generator->getPipelineSpec();
+      int32_t minSY = spec.minSectionY();
+      int32_t sectionsPerCol = spec.sectionsPerColumn();
 
       // 構建 SectionRequest (直接指向 ChunkColumn 的 SectionData)
       std::vector<gpu::WorldGenerator::SectionRequest> sectionReqs;

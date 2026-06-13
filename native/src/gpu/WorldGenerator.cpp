@@ -8,6 +8,7 @@
 #include "gpu/SectionBatchQueue.h"
 #include "memory/SectionData.h"
 #include "Logger.h"
+#include <algorithm>
 #include <atomic>
 #include <future>
 #include <unordered_map>
@@ -35,66 +36,10 @@ namespace crust
     }
 
     // ============================================================================
-    // 配置設置
-    // ============================================================================
-
-    void WorldGenerator::setConfig(const WorldGeneratorConfig &config)
-    {
-      if (m_initialized)
-      {
-        LOG_WARN(LOG_CAT, "Cannot change config after initialization");
-        return;
-      }
-      m_config = config;
-      LOG_INFO(LOG_CAT, "Config set: minY=%d, maxY=%d, height=%d, seaLevel=%d",
-               config.minY, config.maxY, config.height, config.seaLevel);
-    }
-
-    void WorldGenerator::setBlockIds(const WorldGeneratorBlockIds &blockIds)
-    {
-      m_blockIds = blockIds;
-      LOG_INFO(LOG_CAT, "BlockIds set: air=%u, stone=%u, water=%u, lava=%u",
-               blockIds.air, blockIds.stone, blockIds.water, blockIds.lava);
-    }
-
-    bool WorldGenerator::setIR(WorldGeneratorIRType type, const generator::DensityIR *ir)
-    {
-      if (m_initialized)
-      {
-        LOG_WARN(LOG_CAT, "Cannot set IR after initialization");
-        return false;
-      }
-      uint32_t idx = static_cast<uint32_t>(type);
-      if (idx >= static_cast<uint32_t>(WorldGeneratorIRType::Count))
-      {
-        LOG_ERROR(LOG_CAT, "Invalid IR type: %u", idx);
-        return false;
-      }
-      m_irs[idx] = ir;
-      LOG_DEBUG(LOG_CAT, "IR[%u] set: %zu nodes", idx, ir ? ir->nodes.size() : 0);
-      return true;
-    }
-
-    void WorldGenerator::setVEIRs(const generator::DensityIR *veIRs[VE_IR_COUNT])
-    {
-      for (uint32_t i = 0; i < VE_IR_COUNT; ++i)
-      {
-        m_irs[i] = veIRs[i];
-      }
-      LOG_INFO(LOG_CAT, "VE IRs set (count=%u)", VE_IR_COUNT);
-    }
-
-    void WorldGenerator::setBiomeSearchTree(generator::BiomeSearchTree tree)
-    {
-      m_biomeSearchTree = std::move(tree);
-      LOG_INFO(LOG_CAT, "BiomeSearchTree set: %zu entries", m_biomeSearchTree.entries.size());
-    }
-
-    // ============================================================================
     // 初始化
     // ============================================================================
 
-    GpuResult WorldGenerator::initialize()
+    GpuResult WorldGenerator::initialize(WorldgenInitDesc desc)
     {
       if (m_initialized)
       {
@@ -103,6 +48,28 @@ namespace crust
       }
 
       LOG_INFO(LOG_CAT, "Initializing WorldGenerator...");
+
+      std::string specError;
+      if (!desc.spec.validate(&specError))
+      {
+        LOG_ERROR(LOG_CAT, "Invalid WorldgenPipelineSpec: %s", specError.c_str());
+        return GpuResult::ErrorInvalidParameter;
+      }
+
+      m_spec = desc.spec;
+      m_spec.maxSectionsPerBatch =
+          m_spec.maxColumnsPerBatch * static_cast<uint32_t>(m_spec.sectionsPerColumn());
+      m_layout = WorldgenBufferLayout::fromSpec(m_spec);
+      std::string layoutError;
+      if (!m_layout.validate(m_spec, &layoutError))
+      {
+        LOG_ERROR(LOG_CAT, "Invalid WorldgenBufferLayout: %s", layoutError.c_str());
+        return GpuResult::ErrorInvalidParameter;
+      }
+
+      m_blockIds = desc.blockIds;
+      m_irs = desc.irs;
+      m_biomeSearchTree = std::move(desc.biomeSearchTree);
 
       // Step 1: IRCacheAnalyzer
       if (!initCacheAnalyzer())
@@ -223,6 +190,7 @@ namespace crust
 
       LOG_INFO(LOG_CAT, "IRCacheAnalyzer complete: %u custom Cache2D entries",
                m_cacheAnalyzer->getCustomCache2DCount());
+      m_spec.customCache2dCount = m_cacheAnalyzer->getCustomCache2DCount();
       return true;
     }
 
@@ -239,12 +207,12 @@ namespace crust
 
       // 配置
       VerticalExistenceExecutorConfig veConfig;
-      veConfig.minWorldY = m_config.minY;
-      veConfig.maxWorldY = m_config.maxY;
-      veConfig.seaLevel = m_config.seaLevel;
+      veConfig.minWorldY = m_spec.minY;
+      veConfig.maxWorldY = m_spec.maxY;
+      veConfig.seaLevel = m_spec.seaLevel;
       // VE maxBatchSize 足够覆盖一次 chunk batch 所需的所有 regions
       // 最坏情况: chunkBatchSize 个 chunks 各自在不同 region → chunkBatchSize 个 regions
-      veConfig.maxBatchSize = static_cast<int32_t>(m_config.chunkBatchSize);
+      veConfig.maxBatchSize = static_cast<int32_t>(m_spec.maxColumnsPerBatch);
 
       // 構建 VE IR 數組
       const generator::DensityIR *veIRs[VerticalExistenceGpuExecutor::IR_COUNT];
@@ -269,23 +237,24 @@ namespace crust
       LOG_INFO(LOG_CAT, "[Step 3] Initializing Region Pool...");
 
       // 確保 regionPoolCapacity 不小於最壞情況下限:
-      // max(maxChunksPerCall, chunkBatchSize) * MAX_REGIONS_PER_SECTION (每 chunk 最多依賴 6 個 region)
-      uint32_t maxChunks = std::max(m_config.maxChunksPerCall, m_config.chunkBatchSize);
+      // max(maxColumnsPerCall, maxColumnsPerBatch) * MAX_REGIONS_PER_SECTION
+      // 每 chunk 最多依賴 6 個 region，pool 必須覆蓋一次外部調用與一次 GPU batch 的最壞情況。
+      uint32_t maxChunks = std::max(m_spec.maxColumnsPerCall, m_spec.maxColumnsPerBatch);
       uint32_t minCapacity = maxChunks * MAX_REGIONS_PER_SECTION;
-      if (m_config.regionPoolCapacity < minCapacity)
+      if (m_spec.regionPoolCapacity < minCapacity)
       {
         LOG_WARN(LOG_CAT,
                  "regionPoolCapacity (%u) < worst-case minimum (%u = %u chunks * %u regions). "
                  "Clamping to %u to prevent LRU eviction of in-use regions.",
-                 m_config.regionPoolCapacity, minCapacity,
+                 m_spec.regionPoolCapacity, minCapacity,
                  maxChunks, MAX_REGIONS_PER_SECTION, minCapacity);
-        m_config.regionPoolCapacity = minCapacity;
+        m_spec.regionPoolCapacity = minCapacity;
       }
 
-      uint32_t customCache2dCount = m_cacheAnalyzer->getCustomCache2DCount();
+      uint32_t customCache2dCount = m_spec.customCache2dCount;
       m_regionPool = std::make_unique<GpuRegionCache2DPool>();
 
-      if (!m_regionPool->initialize(m_config.regionPoolCapacity, customCache2dCount))
+      if (!m_regionPool->initialize(m_spec.regionPoolCapacity, customCache2dCount))
       {
         LOG_ERROR(LOG_CAT, "Region Pool initialization failed");
         return false;
@@ -295,7 +264,7 @@ namespace crust
       m_veExecutor->setRegionCache2DPool(m_regionPool.get());
 
       LOG_INFO(LOG_CAT, "Region Pool initialized: capacity=%u, customCache2D=%u",
-               m_config.regionPoolCapacity, customCache2dCount);
+               m_spec.regionPoolCapacity, customCache2dCount);
       return true;
     }
 
@@ -304,12 +273,14 @@ namespace crust
       LOG_INFO(LOG_CAT, "[Step 4] Initializing Section Executor...");
 
       // 運行時校驗: chunkBatchSize 不能超過編譯時 SSBO 上限
-      if (m_config.chunkBatchSize > SectionBatchLimits::MAX_COLUMNS_PER_BATCH)
+      if (m_spec.maxColumnsPerBatch > SectionBatchLimits::MAX_COLUMNS_PER_BATCH)
       {
         LOG_WARN(LOG_CAT, "chunkBatchSize (%u) > MAX_COLUMNS_PER_BATCH (%u), clamping",
-                 m_config.chunkBatchSize, SectionBatchLimits::MAX_COLUMNS_PER_BATCH);
-        m_config.chunkBatchSize = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
+                 m_spec.maxColumnsPerBatch, SectionBatchLimits::MAX_COLUMNS_PER_BATCH);
+        m_spec.maxColumnsPerBatch = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
       }
+      m_spec.maxSectionsPerBatch =
+          m_spec.maxColumnsPerBatch * static_cast<uint32_t>(m_spec.sectionsPerColumn());
 
       auto finalDensityIdx = static_cast<uint32_t>(WorldGeneratorIRType::FinalDensity);
       const generator::DensityIR *finalDensityIR = m_irs[finalDensityIdx];
@@ -327,22 +298,41 @@ namespace crust
       m_sectionExecutor->setRegionPool(m_regionPool.get());
 
       // 設置 Aquifer/OreVein IRs
-      bool hasAquifer = m_irs[static_cast<uint32_t>(WorldGeneratorIRType::BarrierNoise)] != nullptr;
-      bool hasOreVein = m_irs[static_cast<uint32_t>(WorldGeneratorIRType::VeinToggle)] != nullptr;
-
-      if (hasAquifer || hasOreVein)
+      const generator::DensityIR *aquiferIRs[4] = {
+          m_irs[static_cast<uint32_t>(WorldGeneratorIRType::BarrierNoise)],
+          m_irs[static_cast<uint32_t>(WorldGeneratorIRType::Floodedness)],
+          m_irs[static_cast<uint32_t>(WorldGeneratorIRType::FluidSpread)],
+          m_irs[static_cast<uint32_t>(WorldGeneratorIRType::LavaNoise)]};
+      const generator::DensityIR *oreVeinIRs[3] = {
+          m_irs[static_cast<uint32_t>(WorldGeneratorIRType::VeinToggle)],
+          m_irs[static_cast<uint32_t>(WorldGeneratorIRType::VeinRidged)],
+          m_irs[static_cast<uint32_t>(WorldGeneratorIRType::VeinGap)]};
+      if (!aquiferIRs[0] || !aquiferIRs[1] || !aquiferIRs[2] || !aquiferIRs[3])
       {
-        const generator::DensityIR *aquiferIRs[4] = {
-            m_irs[static_cast<uint32_t>(WorldGeneratorIRType::BarrierNoise)],
-            m_irs[static_cast<uint32_t>(WorldGeneratorIRType::Floodedness)],
-            m_irs[static_cast<uint32_t>(WorldGeneratorIRType::FluidSpread)],
-            m_irs[static_cast<uint32_t>(WorldGeneratorIRType::LavaNoise)]};
-        const generator::DensityIR *oreVeinIRs[3] = {
-            m_irs[static_cast<uint32_t>(WorldGeneratorIRType::VeinToggle)],
-            m_irs[static_cast<uint32_t>(WorldGeneratorIRType::VeinRidged)],
-            m_irs[static_cast<uint32_t>(WorldGeneratorIRType::VeinGap)]};
-        m_sectionExecutor->setAquiferOreVeinIRs(aquiferIRs, oreVeinIRs);
+        LOG_ERROR(LOG_CAT, "Aquifer is required by the validated GPU worldgen pipeline, but one or more aquifer IRs are missing");
+        return false;
       }
+      if (!oreVeinIRs[0] || !oreVeinIRs[1] || !oreVeinIRs[2])
+      {
+        LOG_ERROR(LOG_CAT, "OreVein is required by the validated GPU worldgen pipeline, but one or more ore vein IRs are missing");
+        return false;
+      }
+      if (m_biomeSearchTree.entries.empty())
+      {
+        LOG_ERROR(LOG_CAT, "Biome output is required by the validated GPU worldgen pipeline, but BiomeSearchTree is empty");
+        return false;
+      }
+
+      m_spec.densityOutputChannelCount = 3u;
+      m_layout = WorldgenBufferLayout::fromSpec(m_spec);
+      std::string layoutError;
+      if (!m_layout.validate(m_spec, &layoutError))
+      {
+        LOG_ERROR(LOG_CAT, "Invalid WorldgenBufferLayout after IR feature detection: %s", layoutError.c_str());
+        return false;
+      }
+
+      m_sectionExecutor->setAquiferOreVeinIRs(aquiferIRs, oreVeinIRs);
 
       // 設置 Climate IR (depth)
       auto depthIdx = static_cast<uint32_t>(WorldGeneratorIRType::Depth);
@@ -361,22 +351,23 @@ namespace crust
 
       // 配置
       SectionGpuExecutorConfig config;
-      config.minWorldY = m_config.minY;
-      config.maxWorldY = m_config.maxY;
-      config.worldHeight = m_config.height;
-      config.seaLevel = m_config.seaLevel;
-      config.maxBatchSize = static_cast<int32_t>(m_config.chunkBatchSize);
-      config.densityCellWidth = static_cast<int32_t>(m_config.cellWidth());
-      config.densityCellHeight = static_cast<int32_t>(m_config.cellHeight());
-      config.noiseSizeHorizontal = m_config.noiseSizeHorizontal;
-      config.noiseSizeVertical = m_config.noiseSizeVertical;
-      config.useTwoPhaseDispatch = true;
-      config.enableBlockGeneration = m_config.enableBlockGeneration;
-      config.enableAquifer = m_config.enableAquifer && hasAquifer;
-      config.enableOreVein = m_config.enableOreVein && hasOreVein;
-      config.enableBiomeOutput = m_config.enableBiomeOutput && !m_biomeSearchTree.entries.empty();
-      config.lavaLevel = m_config.lavaLevel;
-      config.customCache2dCount = m_cacheAnalyzer->getCustomCache2DCount();
+      config.minWorldY = m_spec.minY;
+      config.maxWorldY = m_spec.maxY;
+      config.worldHeight = m_spec.height;
+      config.seaLevel = m_spec.seaLevel;
+      config.maxBatchSize = static_cast<int32_t>(m_spec.maxColumnsPerBatch);
+      config.densityCellWidth = static_cast<int32_t>(m_spec.cellWidth());
+      config.densityCellHeight = static_cast<int32_t>(m_spec.cellHeight());
+      config.noiseSizeHorizontal = m_spec.noiseSizeHorizontal;
+      config.noiseSizeVertical = m_spec.noiseSizeVertical;
+      config.useTwoPhaseDispatch = m_spec.options.useTwoPhaseDispatch;
+      config.enableBlockGeneration = true;
+      config.enableAquifer = true;
+      config.enableOreVein = true;
+      config.enableBiomeOutput = true;
+      config.lavaLevel = m_spec.lavaLevel;
+      config.customCache2dCount = m_spec.customCache2dCount;
+      config.bufferLayout = m_layout;
 
       auto result = m_sectionExecutor->initialize(*finalDensityIR, config);
       if (result != GpuResult::Success)
@@ -420,20 +411,20 @@ namespace crust
       ids.rawIronBlock = m_blockIds.rawIronBlock;
       ids.tuff = m_blockIds.tuff;
 
-      ids.seaLevel = m_config.seaLevel;
-      ids.lavaLevel = m_config.lavaLevel;
-      ids.minWorldY = m_config.minY;
-      ids.worldSeed = m_config.worldSeed;
+      ids.seaLevel = m_spec.seaLevel;
+      ids.lavaLevel = m_spec.lavaLevel;
+      ids.minWorldY = m_spec.minY;
+      ids.worldSeed = m_spec.worldSeed;
 
-      ids.factorySeedLoX = m_config.aquiferSeeds.loX;
-      ids.factorySeedLoY = m_config.aquiferSeeds.loY;
-      ids.factorySeedHiX = m_config.aquiferSeeds.hiX;
-      ids.factorySeedHiY = m_config.aquiferSeeds.hiY;
+      ids.factorySeedLoX = m_spec.aquiferSeeds.loX;
+      ids.factorySeedLoY = m_spec.aquiferSeeds.loY;
+      ids.factorySeedHiX = m_spec.aquiferSeeds.hiX;
+      ids.factorySeedHiY = m_spec.aquiferSeeds.hiY;
 
-      ids.oreFactorySeedLoX = m_config.oreVeinSeeds.loX;
-      ids.oreFactorySeedLoY = m_config.oreVeinSeeds.loY;
-      ids.oreFactorySeedHiX = m_config.oreVeinSeeds.hiX;
-      ids.oreFactorySeedHiY = m_config.oreVeinSeeds.hiY;
+      ids.oreFactorySeedLoX = m_spec.oreVeinSeeds.loX;
+      ids.oreFactorySeedLoY = m_spec.oreVeinSeeds.loY;
+      ids.oreFactorySeedHiX = m_spec.oreVeinSeeds.hiX;
+      ids.oreFactorySeedHiY = m_spec.oreVeinSeeds.hiY;
 
       m_sectionExecutor->setBlockIds(ids);
       m_sectionExecutor->enableBlockGeneration();
@@ -457,9 +448,9 @@ namespace crust
       size_t successCount = 0;
 
       // 批量處理
-      for (size_t i = 0; i < regions.size(); i += m_config.veBatchSize)
+      for (size_t i = 0; i < regions.size(); i += m_spec.veBatchSize)
       {
-        size_t batchEnd = std::min(i + m_config.veBatchSize, regions.size());
+        size_t batchEnd = std::min(i + m_spec.veBatchSize, regions.size());
         size_t batchSize = batchEnd - i;
 
         std::vector<VerticalExistenceRequest> veRequests(batchSize);
@@ -535,7 +526,7 @@ namespace crust
         int32_t chunkX;
         int32_t chunkZ;
         uint32_t sectionMask = 0;
-        std::array<SectionRequest const *, 24> sectionRequests = {};
+        std::array<SectionRequest const *, WorldgenRules::MAX_BACKEND_SECTIONS_PER_COLUMN> sectionRequests = {};
       };
 
       auto chunkKey = [](int32_t cx, int32_t cz) -> int64_t
@@ -552,8 +543,8 @@ namespace crust
         col.chunkZ = req.chunkZ;
 
         // sectionY 轉換為 bit index (Y=-64 -> bit 0)
-        int32_t bitIndex = req.sectionY - (m_config.minY / 16);
-        if (bitIndex >= 0 && bitIndex < 24)
+        int32_t bitIndex = req.sectionY - m_spec.minSectionY();
+        if (bitIndex >= 0 && bitIndex < m_spec.sectionsPerColumn())
         {
           col.sectionMask |= (1u << bitIndex);
           col.sectionRequests[bitIndex] = &req;
@@ -627,9 +618,9 @@ namespace crust
         }
 
         // 批量執行 VE
-        for (size_t i = 0; i < regionsToCompute.size(); i += m_config.veBatchSize)
+        for (size_t i = 0; i < regionsToCompute.size(); i += m_spec.veBatchSize)
         {
-          size_t batchEnd = std::min(i + m_config.veBatchSize, regionsToCompute.size());
+          size_t batchEnd = std::min(i + m_spec.veBatchSize, regionsToCompute.size());
           size_t batchSize = batchEnd - i;
 
           std::vector<VerticalExistenceRequest> veRequests(batchSize);
@@ -669,14 +660,14 @@ namespace crust
       // ========================================================================
       // Step 4: 構建 ChunkColumnTaskGroup 並執行 Section
       // ========================================================================
-      // 使用與 SectionGpuExecutor 相同的輸出佈局 (SectionOutputData = 12416B)
+      // 使用與 SectionGpuExecutor 相同的 SectionData 兼容輸出佈局
       // 佈局: Header(128) + blocks[4096](8192) + block_light(2048) + sky_light(2048)
-      constexpr size_t BLOCK_READBACK_OFFSET = 128; // blocks 在 SectionOutputData 中的偏移
-      constexpr size_t BLOCK_READBACK_SIZE = 4096 * sizeof(uint16_t);
-      constexpr size_t SECTION_STRIDE = 12416; // sizeof(SectionOutputData)
+      const size_t BLOCK_READBACK_OFFSET = m_layout.sectionBlockOffset;
+      const size_t BLOCK_READBACK_SIZE = m_layout.sectionBlockBytes;
+      const size_t SECTION_STRIDE = m_layout.sectionOutputStride;
       // chunkBatchSize 是每批次最大 chunk (column) 數量
-      const size_t maxChunksPerBatch = m_config.chunkBatchSize;
-      std::vector<uint8_t> outputBuffer(SECTION_STRIDE * m_config.chunkBatchSize * 24, 0);
+      const size_t maxChunksPerBatch = m_layout.maxColumnsPerBatch;
+      std::vector<uint8_t> outputBuffer(SECTION_STRIDE * maxChunksPerBatch * m_layout.sectionsPerColumn, 0);
 
       // Biome readback 輔助: 按 dispatch 順序收集 SectionRequest
       // readbackBiomeResults 返回的順序與 dispatch 順序一致
@@ -692,7 +683,7 @@ namespace crust
           if (it == chunkMap.end())
             continue;
           uint32_t readyMask = grp.getReadySectionMask();
-          for (int s = 0; s < 24; ++s)
+          for (int s = 0; s < m_spec.sectionsPerColumn(); ++s)
           {
             if (readyMask & (1u << s))
             {
@@ -736,7 +727,7 @@ namespace crust
       };
 
       std::vector<ChunkColumnTaskGroup> columnBatch;
-      columnBatch.reserve(m_config.chunkBatchSize);
+      columnBatch.reserve(m_spec.maxColumnsPerBatch);
 
       size_t totalSectionsCompleted = 0;
       size_t batchSectionCount = 0; // 累計當前批次的密集 section 索引
@@ -766,7 +757,7 @@ namespace crust
         group.veData.cache2dSlot = static_cast<int32_t>(regionSlot);
 
         // 設置每個 Section 任務 (outputOffset 使用密集佈局，與 SectionGpuExecutor 一致)
-        for (int s = 0; s < 24; ++s)
+        for (int s = 0; s < m_spec.sectionsPerColumn(); ++s)
         {
           if (col.sectionMask & (1u << s))
           {
@@ -798,7 +789,7 @@ namespace crust
               auto it = chunkMap.find(gkey);
 
               uint32_t readyMask = grp.getReadySectionMask();
-              for (int s = 0; s < 24; ++s)
+              for (int s = 0; s < m_spec.sectionsPerColumn(); ++s)
               {
                 if (!(readyMask & (1u << s)))
                   continue;
@@ -808,7 +799,7 @@ namespace crust
                   const SectionRequest *req = it->second.sectionRequests[s];
                   if (req && req->outputBlocks)
                   {
-                    // blocks 在 SectionOutputData 中偏移 128 bytes (Header 之後)
+                    // blocks 在 SectionData 兼容輸出中位於 layout 指定偏移
                     size_t offset = readbackIdx * SECTION_STRIDE + BLOCK_READBACK_OFFSET;
                     std::memcpy(req->outputBlocks, outputBuffer.data() + offset, BLOCK_READBACK_SIZE);
                     totalSectionsCompleted++;
@@ -850,7 +841,7 @@ namespace crust
             auto it = chunkMap.find(gkey);
 
             uint32_t readyMask = grp.getReadySectionMask();
-            for (int s = 0; s < 24; ++s)
+            for (int s = 0; s < m_spec.sectionsPerColumn(); ++s)
             {
               if (!(readyMask & (1u << s)))
                 continue;
@@ -897,6 +888,10 @@ namespace crust
         LOG_ERROR(LOG_CAT, "initTripleBuffering: Not initialized");
         return false;
       }
+      if (frameCount == 0)
+      {
+        frameCount = m_spec.frameCount;
+      }
       GpuResult r = m_sectionExecutor->createFrameContexts(frameCount);
       if (r != GpuResult::Success)
       {
@@ -926,7 +921,7 @@ namespace crust
       {
         int32_t chunkX, chunkZ;
         uint32_t sectionMask = 0;
-        std::array<SectionRequest const *, 24> sectionRequests = {};
+        std::array<SectionRequest const *, WorldgenRules::MAX_BACKEND_SECTIONS_PER_COLUMN> sectionRequests = {};
       };
 
       auto chunkKey = [](int32_t cx, int32_t cz) -> int64_t
@@ -941,8 +936,8 @@ namespace crust
         auto &col = chunkMap[key];
         col.chunkX = req.chunkX;
         col.chunkZ = req.chunkZ;
-        int32_t bitIndex = req.sectionY - (m_config.minY / 16);
-        if (bitIndex >= 0 && bitIndex < 24)
+        int32_t bitIndex = req.sectionY - m_spec.minSectionY();
+        if (bitIndex >= 0 && bitIndex < m_spec.sectionsPerColumn())
         {
           col.sectionMask |= (1u << bitIndex);
           col.sectionRequests[bitIndex] = &req;
@@ -1015,9 +1010,9 @@ namespace crust
           param.regionX = rp.x;
           param.regionZ = rp.z;
           param.regionSlot = static_cast<int32_t>(slot);
-          param.minWorldY = m_config.minY;
-          param.maxWorldY = m_config.maxY;
-          param.seaLevel = m_config.seaLevel;
+          param.minWorldY = m_spec.minY;
+          param.maxWorldY = m_spec.maxY;
+          param.seaLevel = m_spec.seaLevel;
           veParams.push_back(param);
         }
 
@@ -1026,10 +1021,9 @@ namespace crust
       }
 
       // Step 3: 流水線構建 + 提交 + 讀回
-      constexpr size_t BLOCK_READBACK_OFFSET = 128;
-      constexpr size_t BLOCK_READBACK_SIZE = 4096 * sizeof(uint16_t);
-      constexpr size_t SECTION_STRIDE = 12416;
-      const size_t maxChunksPerBatch = m_config.chunkBatchSize;
+      const size_t blockReadbackSize = m_layout.sectionBlockBytes;
+      const size_t SECTION_STRIDE = m_layout.sectionOutputStride;
+      const size_t maxChunksPerBatch = m_layout.maxColumnsPerBatch;
       const uint32_t frameCount = m_sectionExecutor->getFrameCount();
 
       // 構建所有批次
@@ -1069,7 +1063,7 @@ namespace crust
           // CPU 端只需設置 cache2dSlot 讓 Section shader 知道從哪個 slot 讀取
           group.veData.cache2dSlot = static_cast<int32_t>(regionSlot);
 
-          for (int s = 0; s < 24; ++s)
+          for (int s = 0; s < m_spec.sectionsPerColumn(); ++s)
           {
             if (col.sectionMask & (1u << s))
             {
@@ -1120,7 +1114,7 @@ namespace crust
       };
 
       // Helper lambda: 執行 block + biome 的 memcpy 工作 (可在工作線程執行)
-      auto doReadbackMemcpy = [this, &allBatches, &chunkMap, &chunkKey, &totalCompleted](
+      auto doReadbackMemcpy = [this, &allBatches, &chunkMap, &chunkKey, &totalCompleted, blockReadbackSize](
                                   uint32_t readFrame, size_t readBatchIdx)
       {
         // Block data memcpy
@@ -1134,7 +1128,7 @@ namespace crust
             int64_t gkey = chunkKey(grp.chunkX, grp.chunkZ);
             auto it = chunkMap.find(gkey);
             uint32_t readyMask = grp.getReadySectionMask();
-            for (int s = 0; s < 24; s++)
+            for (int s = 0; s < m_spec.sectionsPerColumn(); s++)
             {
               if (!(readyMask & (1u << s)))
                 continue;
@@ -1143,8 +1137,8 @@ namespace crust
                 auto req = it->second.sectionRequests[s];
                 if (req && req->outputBlocks)
                 {
-                  const uint16_t *src = gpuBlocks + readbackIdx * 4096;
-                  std::memcpy(req->outputBlocks, src, BLOCK_READBACK_SIZE);
+                  const uint16_t *src = gpuBlocks + readbackIdx * m_layout.blocksPerSection;
+                  std::memcpy(req->outputBlocks, src, blockReadbackSize);
                   totalCompleted.fetch_add(1, std::memory_order_relaxed);
                 }
               }
@@ -1162,7 +1156,7 @@ namespace crust
             int64_t gkey = chunkKey(grp.chunkX, grp.chunkZ);
             auto it = chunkMap.find(gkey);
             uint32_t readyMask = grp.getReadySectionMask();
-            for (int s = 0; s < 24; ++s)
+            for (int s = 0; s < m_spec.sectionsPerColumn(); ++s)
             {
               if (readyMask & (1u << s))
               {

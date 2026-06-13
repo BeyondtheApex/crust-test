@@ -59,7 +59,7 @@ namespace crust
     /**
      * @brief Aquifer Grid Shader 配置
      *
-     * 注意: 世界參數必須從 WorldGeneratorConfig 顯式設置
+     * 注意: 世界参数必须由 WorldgenPipelineSpec 派生后显式设置
      */
     struct AquiferGridShaderConfig
     {

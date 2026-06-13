@@ -76,7 +76,7 @@ namespace crust
      * @struct VerticalExistenceExecutorConfig
      * @brief 垂直存在性扫描执行器配置
      *
-     * 注意: 所有字段必須從 WorldGeneratorConfig 顯式設置，無默認值
+     * 注意: 所有字段必须由 WorldgenPipelineSpec 派生后显式设置，无默认值
      */
     struct VerticalExistenceExecutorConfig
     {

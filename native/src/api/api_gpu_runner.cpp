@@ -462,38 +462,36 @@ private:
         auto depth        = loadDensityIRFromDir(irDir, "depth");
         auto biomeTree    = loadBiomeSearchTree(irDir + "/biomeSearchTree.bin");
 
-        bool hasAquifer = barrierNoise && floodedness && fluidSpread && lavaNoise;
-        bool hasOreVein = veinToggle && veinRidged && veinGap;
-
         // Step 3: 配置 WorldGenerator
         phase_.store(CRUST_PHASE_CONFIGURING, std::memory_order_relaxed);
         WorldGenerator gen;
-        WorldGeneratorConfig cfg{};
-        cfg.minY = -64; cfg.maxY = 320; cfg.height = 384;
-        cfg.seaLevel = 63; cfg.lavaLevel = -54;
-        cfg.noiseSizeHorizontal = 1; cfg.noiseSizeVertical = 2;
-        cfg.worldSeed = config_.seed;
-        cfg.enableAquifer = hasAquifer;
-        cfg.enableOreVein = hasOreVein;
-        cfg.enableBiomeOutput = !biomeTree.entries.empty();
-        cfg.enableBlockGeneration = true;
-        cfg.chunkBatchSize = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
-        cfg.maxChunksPerCall = cfg.chunkBatchSize;
-        cfg.regionPoolCapacity = cfg.chunkBatchSize * 6;
-        cfg.veBatchSize = 16;
+        WorldgenPipelineSpec spec{};
+        spec.minY = -64; spec.maxY = 320; spec.height = 384;
+        spec.seaLevel = 63; spec.lavaLevel = -54;
+        spec.noiseSizeHorizontal = 1; spec.noiseSizeVertical = 2;
+        spec.worldSeed = config_.seed;
+        spec.options.enableAquifer = true;
+        spec.options.enableOreVein = true;
+        spec.options.enableBiomeOutput = true;
+        spec.options.enableBlockGeneration = true;
+        spec.maxColumnsPerBatch = SectionBatchLimits::MAX_COLUMNS_PER_BATCH;
+        spec.maxColumnsPerCall = spec.maxColumnsPerBatch;
+        spec.regionPoolCapacity = spec.maxColumnsPerBatch * 6;
+        spec.veBatchSize = 16;
 
         if (config_.aquiferSeeds.loaded) {
-            cfg.aquiferSeeds = {config_.aquiferSeeds.seedLoX, config_.aquiferSeeds.seedLoY,
-                                config_.aquiferSeeds.seedHiX, config_.aquiferSeeds.seedHiY};
+            spec.aquiferSeeds = {config_.aquiferSeeds.seedLoX, config_.aquiferSeeds.seedLoY,
+                                 config_.aquiferSeeds.seedHiX, config_.aquiferSeeds.seedHiY};
         } else {
             auto as = computeAquiferSeeds(config_.seed);
-            cfg.aquiferSeeds = {as.loX, as.loY, as.hiX, as.hiY};
+            spec.aquiferSeeds = {as.loX, as.loY, as.hiX, as.hiY};
         }
         if (config_.oreSeeds.loaded) {
-            cfg.oreVeinSeeds = {config_.oreSeeds.seedLoX, config_.oreSeeds.seedLoY,
-                                config_.oreSeeds.seedHiX, config_.oreSeeds.seedHiY};
+            spec.oreVeinSeeds = {config_.oreSeeds.seedLoX, config_.oreSeeds.seedLoY,
+                                 config_.oreSeeds.seedHiX, config_.oreSeeds.seedHiY};
         }
-        gen.setConfig(cfg);
+        WorldgenInitDesc initDesc;
+        initDesc.spec = spec;
 
         // Block IDs
         WorldGeneratorBlockIds blk{};
@@ -512,36 +510,33 @@ private:
         } else {
             blk = {0, 1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0};
         }
-        gen.setBlockIds(blk);
+        initDesc.blockIds = blk;
 
         // IRs
         const DensityIR *veIRs[VE_IR_COUNT];
         for (uint32_t i = 0; i < VE_IR_COUNT; ++i)
             veIRs[i] = veSet.irs[i].get();
-        gen.setVEIRs(veIRs);
-        gen.setIR(WorldGeneratorIRType::FinalDensity, finalDensity.get());
-        if (depth) gen.setIR(WorldGeneratorIRType::Depth, depth.get());
-        if (hasAquifer) {
-            gen.setIR(WorldGeneratorIRType::BarrierNoise, barrierNoise.get());
-            gen.setIR(WorldGeneratorIRType::Floodedness, floodedness.get());
-            gen.setIR(WorldGeneratorIRType::FluidSpread, fluidSpread.get());
-            gen.setIR(WorldGeneratorIRType::LavaNoise, lavaNoise.get());
-        }
-        if (hasOreVein) {
-            gen.setIR(WorldGeneratorIRType::VeinToggle, veinToggle.get());
-            gen.setIR(WorldGeneratorIRType::VeinRidged, veinRidged.get());
-            gen.setIR(WorldGeneratorIRType::VeinGap, veinGap.get());
-        }
-        gen.setBiomeSearchTree(std::move(biomeTree));
+        for (uint32_t i = 0; i < VE_IR_COUNT; ++i)
+            initDesc.irs[i] = veIRs[i];
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::FinalDensity)] = finalDensity.get();
+        if (depth) initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::Depth)] = depth.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::BarrierNoise)] = barrierNoise.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::Floodedness)] = floodedness.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::FluidSpread)] = fluidSpread.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::LavaNoise)] = lavaNoise.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::VeinToggle)] = veinToggle.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::VeinRidged)] = veinRidged.get();
+        initDesc.irs[static_cast<size_t>(WorldGeneratorIRType::VeinGap)] = veinGap.get();
+        initDesc.biomeSearchTree = std::move(biomeTree);
 
         // Initialize
         phase_.store(CRUST_PHASE_COMPILING, std::memory_order_relaxed);
-        if (gen.initialize() != GpuResult::Success) {
+        if (gen.initialize(std::move(initDesc)) != GpuResult::Success) {
             setError("WorldGenerator initialize failed");
             cleanup();
             return;
         }
-        gen.initTripleBuffering(3);
+        gen.initTripleBuffering();
 
         // Step 4: 生成 chunk 列表
         struct ChunkPos { int32_t x, z; };
@@ -556,8 +551,8 @@ private:
 
         totalChunks_.store(static_cast<int32_t>(allChunks.size()), std::memory_order_relaxed);
 
-        const int32_t sectionsPerCol = cfg.sectionsPerColumn();
-        const size_t batchChunks = cfg.chunkBatchSize;
+        const int32_t sectionsPerCol = spec.sectionsPerColumn();
+        const size_t batchChunks = spec.maxColumnsPerBatch;
         const size_t nBatches = (allChunks.size() + batchChunks - 1) / batchChunks;
         totalBatches_.store(static_cast<int32_t>(nBatches), std::memory_order_relaxed);
 
@@ -615,7 +610,7 @@ private:
                 }
 
                 // 确保每个 section 已 inflate（分配 SectionData）
-                const int32_t minSY = cfg.minSectionY();
+                const int32_t minSY = spec.minSectionY();
                 for (size_t ci = 0; ci < bCount; ++ci) {
                     for (int32_t sy = 0; sy < sectionsPerCol; ++sy) {
                         batchColumns[ci]->getOrCreateSection(minSY + sy);
@@ -667,7 +662,7 @@ private:
                 // Count non-air blocks（从 ChunkColumn 的 SectionData 读取）
                 for (size_t ci = 0; ci < bCount; ++ci) {
                     for (int32_t sy = 0; sy < sectionsPerCol; ++sy) {
-                        SectionData *sd = batchColumns[ci]->getSectionData(cfg.minSectionY() + sy);
+                        SectionData *sd = batchColumns[ci]->getSectionData(spec.minSectionY() + sy);
                         if (!sd) continue;
                         for (int b = 0; b < 4096; ++b)
                             if (sd->blocks[b] != 0) nonAir++;
@@ -681,7 +676,7 @@ private:
                         std::vector<uint16_t> blockData(sectionsPerCol * 4096);
                         std::vector<uint16_t> biomeData(sectionsPerCol * 64);
                         for (int32_t sy = 0; sy < sectionsPerCol; ++sy) {
-                            SectionData *sd = batchColumns[ci]->getSectionData(cfg.minSectionY() + sy);
+                            SectionData *sd = batchColumns[ci]->getSectionData(spec.minSectionY() + sy);
                             if (sd) {
                                 std::memcpy(blockData.data() + sy * 4096,
                                             sd->blocks, 4096 * sizeof(uint16_t));

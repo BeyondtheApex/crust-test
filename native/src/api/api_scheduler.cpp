@@ -114,9 +114,9 @@ CRUST_API int crust_gpuGenServiceCreate(
     return 0;
   }
 
-  const auto &config = gen->getConfig();
-  int32_t minSY = config.minY / 16;
-  int32_t maxSY = (config.maxY - 1) / 16;
+  const auto &spec = gen->getPipelineSpec();
+  int32_t minSY = spec.minSectionY();
+  int32_t maxSY = spec.maxSectionY();
 
   // 創建環形緩衝區
   auto ring = std::make_unique<GpuGenRequestRing>(

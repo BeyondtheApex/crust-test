@@ -111,13 +111,13 @@ WorldGenerator
 - 世界参数：`minY`、`maxY`、`height`、`seaLevel`、`lavaLevel`。
 - 噪声参数：`noiseSizeHorizontal`、`noiseSizeVertical`、density cell width/height。
 - seed 参数：world seed、aquifer positional random seed、ore vein positional random seed。
-- 功能开关：Aquifer、OreVein、Biome、Beardifier、BlockGeneration。
+- 功能开关：Aquifer、OreVein、Biome、BlockGeneration 当前为验证管线必开项；Beardifier、transfer queue、timeline semaphore、shader cache 仍是运行时选项。
 - 批处理参数：frame count、max columns per batch、max sections per batch、region pool capacity。
 - shader 变体参数：cache2d 数量、interpolated node 数量、cacheAllInCell 数量、density output channel 数量。
 - buffer layout 参数：每个 buffer 的元素数量、stride、总字节数、set/binding。
 - 验证参数：是否记录中间输出、是否 dump shader、是否要求 bit-exact。
 
-外部配置仍然可以由 `WorldGeneratorConfig` 提供，但进入 GPU 内部后应先归一化为 `WorldgenPipelineSpec`。后续 shader、buffer、descriptor、dispatch 不再直接读取零散配置。
+仓库主路径现在直接构造 `WorldgenPipelineSpec` / `WorldgenInitDesc`，`WorldGeneratorConfig` 兼容层已经删除。后续 shader、buffer、descriptor、dispatch 不应再读取零散配置。
 
 ## 规则常量和可调参数
 
@@ -250,7 +250,7 @@ Phase 3 最适合先迁，因为它现在已经通过 `generateBlockGenShader()`
 
 - case id 和版本。
 - 所有 IR 的序列化二进制或稳定文本表示。
-- `WorldGeneratorConfig`。
+- `WorldgenPipelineSpec`。
 - block id 表。
 - biome search tree。
 - aquifer / ore vein seed。
@@ -543,6 +543,135 @@ native/include/gpu/legacy/
 - 后续如果需要更贴近 Java 调用方式，应新增或替换内部 producer 为 native C API scheduler-ring driver，但保持现有 `WorldgenArtifact` 和断言机制不变。
 - 目前 case 仍主要覆盖 overworld smoke 区域。大坐标、其他维度、巨型生物群系、结构 Beardifier 等极端 case 需要后续补充。
 
+### 已完成进展（2026-06-13，PipelineSpec 主入口）
+
+已建立第一版 canonical 初始化数据源：
+
+```text
+native/include/gpu/WorldgenPipelineSpec.h
+```
+
+新增对象：
+
+- `WorldgenRules`：命名规则常量和当前后端 ABI 限制，例如 chunk 宽度、section 高度、每 section 方块数、biome quart 采样数、默认 frame count。
+- `WorldgenOptions`：输出/运行时功能开关的第一版集合。
+- `WorldgenPipelineSpec`：GPU worldgen 内部配置事实来源，包含世界高度、海平面、岩浆层、噪声尺寸、seed、功能开关、batch、frame、region pool 和 shader/layout 派生计数。
+- `WorldgenInitDesc`：新的 `WorldGenerator` 初始化载荷，一次性提交 `spec`、block ids、IR 指针表和 biome search tree。
+
+当前主调用路径已改为：
+
+```text
+WorldContext / api_gpu_runner / 默认 gpu_tests
+  -> WorldgenInitDesc
+  -> WorldGenerator::initialize(desc)
+  -> m_spec
+  -> VE config / RegionPool / SectionGpuExecutorConfig / block ids
+```
+
+`WorldGenerator` 内部执行阶段不再读取旧的 `m_config`。外层同步和三重缓冲路径中，section 索引、batch size、frame count 和 block readback size 已改为从 `m_spec` / `WorldgenRules` / `WorldgenBufferLayout` 派生。
+
+本次验证：
+
+- `crust_native`、`gpu_validation`、默认 `gpu_tests` 构建成功。
+- `ctest -R gpu_validation` 默认 archive 模式：3/3 pass。
+- `benchmark_20260404_smoke --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`：4225/4225 chunks，pass。
+- `benchmark_20260408_smoke --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`：16641/16641 chunks，pass。
+
+### 已完成进展（2026-06-13，清理 WorldGenerator 兼容层 + BufferLayout 基座）
+
+已完成后续两组工作：
+
+1. `WorldGenerator` 本体不再保留旧 setter/staging API。
+2. 新增第一版 `WorldgenBufferLayout`，作为后续 layout/descriptor/SSBO 接管的基座。
+3. 将 `WorldgenBufferLayout` 接入 flat task、section/biome/aquifer/block executor、shader binding 生成和 validation artifact。
+
+新增文件：
+
+```text
+native/include/gpu/WorldgenBufferLayout.h
+```
+
+`WorldGenerator` 现在只暴露 canonical 初始化入口：
+
+```text
+WorldGenerator::initialize(WorldgenInitDesc)
+```
+
+已从 `WorldGenerator` 删除：
+
+- `setConfig()`
+- `setBlockIds()`
+- `setIR()`
+- `setVEIRs()`
+- `setBiomeSearchTree()`
+- 无参 `initialize()`
+- `m_legacyConfig`
+- `buildLegacyInitDesc()`
+- `makeSpecFromLegacyConfig()`
+
+`WorldgenInitDescBuilder.h` / `WorldGeneratorConfig` 兼容 DTO 已删除。`WorldContext`、`api_gpu_runner` 和默认 `gpu_tests` 现在直接构造 `WorldgenPipelineSpec`，再组成 `WorldgenInitDesc`。
+
+`WorldgenBufferLayout` 当前包含：
+
+- section/blocks/biome 的规则派生尺寸。
+- `SectionData` 兼容输出 stride、block offset、block bytes、light bytes。
+- batch 最大 column/section 数。
+- density channel stride / density output bytes。
+- block output / staging bytes。
+- Phase 1 / Phase 2 / Phase 3 / Biome 的 task、prefix、column info、output buffer 派生大小。
+- Phase 1、Phase 2、Phase 3、Biome、Aquifer 的第一版 descriptor binding 常量。
+- `validate(spec)`、稳定 `hash()` 和 `descriptorHash()`。
+
+`WorldGenerator::initialize(desc)` 现在会：
+
+```text
+validate(spec)
+derive WorldgenBufferLayout::fromSpec(spec)
+validate(layout)
+store m_spec + m_layout
+initialize child executors
+```
+
+外层 `WorldGenerator` 同步/三重缓冲读回路径已经开始使用 `m_layout` 的 section stride、block offset、block bytes、blocks per section 和 max columns per batch。
+
+本轮继续接管的路径：
+
+- `FlatTaskBuilderConfig` 携带 layout，section loop、biome sample count、density/block offsets 从 layout 派生。
+- `SectionGpuExecutorConfig` 携带 layout，Phase 1/2/3 buffer size、density channel stride、block readback、descriptor layout/update 改用 `m_layout` 和 `WorldgenDescriptorBindings`。
+- `BiomeGpuExecutorConfig` 携带 layout，Biome task/prefix/column/output buffer size 和 shader binding 改用 layout/binding 常量。
+- `AquiferGridConfig` 显式携带 Aquifer binding 常量，executor descriptor layout/update 和 shader config 使用同一套 binding。
+- `block_generator_glsl.h`、`biome_glsl.h`、`ir_compiler.cpp` 的 Phase 1/2/3/Biome 主要 shader binding 生成改为读取 binding 常量。
+- `IRCompilerConfig` 新增 `maxSectionsPerBatch`，Phase 2 多通道 density `channelStride` 不再写死为全局最大 section 数。
+- `WorldGenerator::initialize()` 会规范化 `maxSectionsPerBatch = maxColumnsPerBatch * sectionsPerColumn`，并固定验证管线的 `densityOutputChannelCount = 3`。
+- `gpu_validation` artifact 现在写入真实 `bufferLayoutHash` / `descriptorLayoutHash`，golden 已更新。
+- 核心 worldgen 路径的 Aquifer、OreVein、Biome 输出和 BlockGeneration 已改为必开。`WorldgenPipelineSpec::validate()` 会拒绝关闭这些功能，`WorldGenerator` 初始化缺少完整 Aquifer/OreVein IR 或 biome search tree 时直接失败。
+- `SectionGpuExecutor` / `BiomeGpuExecutor` 不再从旧配置临时推导 fallback layout；没有传入 `WorldgenBufferLayout` 会返回 `ErrorInvalidParameter`。
+- Phase 3 descriptor set 已移除 binding 0/4/5 的兼容占位，只保留 shader 实际读取的 binding 1/2/3/6/7/8/9。
+- `SectionBatchSSBO` 的 `GpuSectionOutput` 数组大小已抽到 `SectionBatchABI` 常量，避免裸 `4096/64/16/31` 继续扩散。
+- 旧 `SectionGpuExecutor.h::SectionOutputData` 结构已删除；主路径只通过 `SectionData` offset 和 `WorldgenBufferLayout` 描述读回布局。
+- GPU 主路径注释中的 `WorldGeneratorConfig` 旧说法已清理为 `WorldgenPipelineSpec` / `WorldgenBufferLayout`。
+
+本次验证：
+
+- `crust_native`、`gpu_validation`、默认 `gpu_tests` 构建成功。
+- `ctest -R gpu_validation` 默认 archive 模式：3/3 pass。
+- `benchmark_20260404_smoke --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`：4225/4225 chunks，pass。
+- `benchmark_20260408_smoke --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`：16641/16641 chunks，pass。
+- `gpu_tests.exe` 可执行成功启动；当前两项 `WorldGeneratorTest` 因测试 IR export 目录缺失而 skip。
+
+#### 新增遗留和限制
+
+当前明确遗留：
+
+- `SectionGpuExecutorConfig`、`VerticalExistenceExecutorConfig`、`BiomeGpuExecutorConfig`、`AquiferGrid` / block generation config 仍是子 executor 的旧配置结构。当前由 `WorldgenPipelineSpec` 填充，后续应逐个被 `spec + WorldgenBufferLayout` 或资源视图替代。
+- 关闭 Aquifer/OreVein/Biome/BlockGeneration 的组合当前不再作为支持面存在。如果未来确实需要 feature toggles，必须重新补验证 case、artifact 维度和 shader/layout hash，而不是恢复隐式 fallback。
+- 当前后端 ABI 仍固定 `SECTIONS_PER_COLUMN = 24`，`ChunkColumnTaskGroup` 使用 `uint32_t sectionMask` 和 `sections[24]`。`WorldgenPipelineSpec::validate()` 已显式拒绝超过 24 section/column 的配置，避免继续暗中依赖硬编码。
+- `SectionBatchSSBO` 仍保留 ABI struct 定义。这些是 CPU/GPU 结构布局声明，不应伪装成运行时可变；后续应继续补充 static_assert，使 `SectionBatchABI` 与 `WorldgenRules` / `SectionData` 的关系更明确。
+- `SectionBatchQueue` / `ChunkColumnTaskGroup` 仍是 24-section 后端 ABI。要支持非 384 高度，需要先改 section mask 和 column task ABI。
+- VE executor、legacy executor、Set 1 noise data binding、Beardifier set 2 binding、Aquifer optional EndIsland binding 仍有独立 binding 常量。它们不是本轮 Phase 1/2/3/Biome/Aquifer grid 主链路的 descriptor set，后续迁移 VE/legacy 时再纳入 layout。
+- `gpu_validation` 里的 layout hash 仍是独立实现的 mirror，而不是从 native runtime 直接导出。后续可以增加 native introspection API，让 validator 对比 runtime-reported layout hash。
+- 验证 artifact 里的 `glslHash` / `spirvHash` 仍是占位，尚未接入真实 shader builder/hash 计算。
+
 ### 最小 case 集
 
 初始验证集不需要很大，但要覆盖关键路径。
@@ -563,14 +692,17 @@ native/include/gpu/legacy/
 1. 已完成：建立验证 case/artifact/golden 目录和最小 runner。
 2. 已完成：用当前实现建立第一版 golden，并提供 archive / native-live 两种 producer。
 3. 已完成：隔离 legacy executor 和旧测试链路。
-4. 新增 `WorldgenPipelineSpec`，只接入配置，不改行为。
-5. 新增 `WorldgenBufferLayout`，把 SSBO size 和 descriptor layout 计算集中起来。
-6. 迁移 Phase 3 shader 到外部模板。
-7. 拆分 `SectionGpuExecutor` 的 frame ring、resources、recorder、readback。
-8. 迁移 Biome、Aquifer、VE shader。
-9. 迁移 IR compiler 的 Phase 1 / Phase 2 shader 输出结构。
-10. 删除或彻底 legacy 化同步路径。
-11. 在验证稳定后做性能优化。
+4. 已完成：新增 `WorldgenPipelineSpec` / `WorldgenInitDesc`，让主调用路径通过 spec 初始化，不改输出行为。
+5. 已完成：清理 `WorldGenerator` 兼容层，删除旧 setter API、`m_legacyConfig` 和无参 `initialize()`。
+6. 已完成：新增 `WorldgenBufferLayout`，集中第一版 SSBO/staging/section output/descriptor binding 派生信息。
+7. 已完成：用 `WorldgenBufferLayout` 接管 `FlatTaskBuilder`、`SectionGpuExecutor`、Biome/Aquifer 子路径、Phase 1/2/3/Biome shader binding 和 validation layout hash。
+8. 整理 `SectionBatchSSBO` / `FlatTaskStructures` 中的 ABI 常量注释和 static_assert，将“结构布局常量”和“运行时 layout 派生值”明确分层。
+9. 迁移 Phase 3 shader 到外部模板，并让 `ShaderBuilder` 只读取 `spec + layout + blockIds`。
+10. 拆分 `SectionGpuExecutor` 的 frame ring、resources、recorder、readback。
+11. 迁移 VE shader 和 legacy-only executor，完成剩余 binding/layout 常量归档。
+12. 迁移 IR compiler 的 Phase 1 / Phase 2 shader 输出到 shader builder/template，并输出真实 shader hash。
+13. 删除或彻底 legacy 化同步路径。
+14. 在验证稳定后做性能优化。
 
 ## 完成标准
 

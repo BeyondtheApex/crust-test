@@ -33,6 +33,7 @@
 #include "gpu/IRCacheAnalyzer.h"
 #include "gpu/biome_bvh.h"
 #include "gpu/FlatTaskStructures.h" // BiomeSectionTask, BiomeTaskBuildResult
+#include "gpu/WorldgenBufferLayout.h"
 #include "generator/density_ir.h"
 #include <memory>
 #include <vector>
@@ -54,7 +55,7 @@ namespace crust
     /**
      * @brief Biome 執行器配置
      *
-     * 注意: 世界高度參數必須從 WorldGeneratorConfig 顯式設置
+     * 注意: 世界高度參數必須從 WorldgenPipelineSpec 顯式設置
      */
     struct BiomeGpuExecutorConfig
     {
@@ -70,6 +71,8 @@ namespace crust
 
       /// BVH 搜索棧大小
       uint32_t bvhStackSize = 32;
+
+      WorldgenBufferLayout bufferLayout;
     };
 
     // ============================================================================
@@ -189,6 +192,7 @@ namespace crust
 
       // 配置
       BiomeGpuExecutorConfig m_config;
+      WorldgenBufferLayout m_layout;
       bool m_initialized = false;
 
       // Depth IR 編譯代碼

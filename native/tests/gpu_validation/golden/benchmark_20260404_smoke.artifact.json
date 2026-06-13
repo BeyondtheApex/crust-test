@@ -3,6 +3,7 @@
   "caseId": "benchmark_20260404_smoke",
   "caseVersion": 1,
   "generatorVersion": "current-pre-worldgen-validator",
+  "producer": "archive",
   "caseInputHash": "fnv1a64:fafd83af78557ebd",
   "pipelineSpecHash": "fnv1a64:8c6cf26dc2d3ce87",
   "compatibilityKey": "fnv1a64:99869043d34122aa",
@@ -10,8 +11,8 @@
   "shaderVariantKey": "fnv1a64:618458b7784184aa",
   "glslHash": "pending:worldgen-shader-builder",
   "spirvHash": "pending:worldgen-shader-builder",
-  "bufferLayoutHash": "pending:worldgen-buffer-layout",
-  "descriptorLayoutHash": "pending:worldgen-buffer-layout",
+  "bufferLayoutHash": "fnv1a64:694bedadf64cedee",
+  "descriptorLayoutHash": "fnv1a64:d40cdfe7e0e71556",
   "blocksBytesHash": "fnv1a64:4de241cd93c0422f",
   "biomeOutputHash": "fnv1a64:757cc1afb6c8e664",
   "metadata": {

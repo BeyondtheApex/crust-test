@@ -40,7 +40,7 @@ namespace crust
     /**
      * @brief Aquifer 系统配置
      *
-     * 注意: 世界參數必須從 WorldGeneratorConfig 顯式設置
+     * 注意: 世界参数必须由 WorldgenPipelineSpec 派生后显式设置
      */
     struct AquiferConfig
     {
@@ -99,7 +99,7 @@ const int AQUIFER_Z_RANGE = 10;
 
 )GLSL";
       // 從配置獲取流體參數
-      ss << "// 流体参数 - 从 WorldGeneratorConfig 获取\n";
+      ss << "// 流体参数 - 从 WorldgenPipelineSpec 派生\n";
       ss << "const int SEA_LEVEL = " << config.seaLevel << ";\n";
       ss << "const int LAVA_LEVEL = " << config.lavaLevel << ";\n";
       ss << "// WAY_BELOW_MIN_Y = MIN_Y << 4, where MIN_Y = -2032 (from DimensionType.java)\n";

@@ -38,6 +38,7 @@
 
 #include "SectionBatchQueue.h"
 #include <cstdint>
+#include <cstring>
 
 namespace crust
 {
@@ -56,6 +57,14 @@ namespace crust
       constexpr uint32_t BEARDIFIER = 3;     ///< Beardifier 数据 (可选)
       constexpr uint32_t BIOME_LOOKUP = 4;   ///< Biome 查找表
       constexpr uint32_t NOISE_PARAMS = 5;   ///< 噪声参数
+    }
+
+    namespace SectionBatchABI
+    {
+      constexpr uint32_t BLOCKS_PER_OUTPUT_SECTION = static_cast<uint32_t>(BLOCKS_PER_SECTION);
+      constexpr uint32_t BIOME_SAMPLES_PER_OUTPUT_SECTION = 64;
+      constexpr uint32_t BIOME_PALETTE_CAPACITY = 16;
+      constexpr uint32_t SECTION_OUTPUT_RESERVED_BYTES = 31;
     }
 
     // =============================================================================
@@ -168,21 +177,21 @@ namespace crust
      * @brief GPU 端 Section 输出 (与 SectionData 兼容)
      *
      * 每个 Section 输出约 12KB:
-     * - blocks[4096]: uint16_t = 8KB
-     * - biome_indices[64]: uint8_t = 64 bytes
-     * - biome_palette[16]: uint16_t = 32 bytes
+     * - blocks[SectionBatchABI::BLOCKS_PER_OUTPUT_SECTION]: uint16_t = 8KB
+     * - biome_indices[SectionBatchABI::BIOME_SAMPLES_PER_OUTPUT_SECTION]: uint8_t = 64 bytes
+     * - biome_palette[SectionBatchABI::BIOME_PALETTE_CAPACITY]: uint16_t = 32 bytes
      * - 其余为 padding/metadata
      */
     struct GpuSectionOutput
     {
       // 方块数据 (GPU 主要输出)
-      uint16_t blocks[4096]; ///< 4096 方块 ID
+      uint16_t blocks[SectionBatchABI::BLOCKS_PER_OUTPUT_SECTION];
 
       // Biome 数据 (4×4×4 采样)
-      uint8_t biomeIndices[64];  ///< 64 个 biome 调色板索引
-      uint16_t biomePalette[16]; ///< Biome 调色板 (最多 16 种)
+      uint8_t biomeIndices[SectionBatchABI::BIOME_SAMPLES_PER_OUTPUT_SECTION];
+      uint16_t biomePalette[SectionBatchABI::BIOME_PALETTE_CAPACITY];
       uint8_t biomePaletteSize;  ///< 调色板大小
-      uint8_t reserved[31];      ///< 对齐到 64 字节边界
+      uint8_t reserved[SectionBatchABI::SECTION_OUTPUT_RESERVED_BYTES];
 
       // 状态信息
       uint32_t statusFlags; ///< 完成状态标志

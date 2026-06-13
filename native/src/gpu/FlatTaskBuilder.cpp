@@ -93,6 +93,15 @@ namespace crust
       // 計算派生參數
       const uint32_t cellCountXZ = m_config.cellCountXZ();
       const uint32_t totalSlices = cellCountXZ + 1;
+      const uint32_t sectionsPerColumn =
+          m_config.layout.sectionsPerColumn != 0 ? m_config.layout.sectionsPerColumn
+                                                 : WorldgenRules::MAX_BACKEND_SECTIONS_PER_COLUMN;
+      const uint32_t blocksPerSection =
+          m_config.layout.blocksPerSection != 0 ? m_config.layout.blocksPerSection
+                                                : WorldgenRules::BLOCKS_PER_SECTION;
+      const uint32_t biomeSamplesPerSection =
+          m_config.layout.biomeSamplesPerSection != 0 ? m_config.layout.biomeSamplesPerSection
+                                                      : WorldgenRules::BIOME_SAMPLES_PER_SECTION;
 
       // 預分配空間
       result.interpTasks.reserve(columnCount);
@@ -195,14 +204,12 @@ namespace crust
       result.biomePrefixSum.push_back(0);
 
       uint32_t currentBiomeOffset = 0;
-      constexpr uint32_t QUARTS_PER_SECTION = 64; // 4×4×4
-
       for (size_t i = 0; i < columnCount; i++)
       {
         const auto &col = columns[i];
         uint32_t sectionMask = col.getReadySectionMask();
 
-        for (uint32_t sectionIdx = 0; sectionIdx < 24; sectionIdx++)
+        for (uint32_t sectionIdx = 0; sectionIdx < sectionsPerColumn; sectionIdx++)
         {
           if (!(sectionMask & (1u << sectionIdx)))
             continue;
@@ -218,7 +225,7 @@ namespace crust
           bTask._pad = 0;
 
           result.biomeTasks.push_back(bTask);
-          currentBiomeOffset += QUARTS_PER_SECTION;
+          currentBiomeOffset += biomeSamplesPerSection;
           result.biomePrefixSum.push_back(currentBiomeOffset);
         }
       }
@@ -236,7 +243,7 @@ namespace crust
       result.densityPrefixSum.push_back(0);
 
       // 每個 Section 的採樣點數 = 16×16×16 = 4096 (per-block 精度)
-      uint32_t totalPointsPerSection = BLOCKS_PER_SECTION; // 4096
+      uint32_t totalPointsPerSection = blocksPerSection; // 4096
 
       uint32_t currentDensityOffset = 0;
 
@@ -318,7 +325,7 @@ namespace crust
         result.columnInfos.push_back(info);
 
         // 為每個需要生成的 Section 創建任務
-        for (uint32_t sectionIdx = 0; sectionIdx < 24; sectionIdx++)
+        for (uint32_t sectionIdx = 0; sectionIdx < sectionsPerColumn; sectionIdx++)
         {
           if (!(sectionMask & (1u << sectionIdx)))
             continue;
@@ -381,13 +388,13 @@ namespace crust
 
         // 計算 Section Y 區間
         int minSectionY = -1, maxSectionY = -1;
-        for (int s = 0; s < 24; s++)
+        for (uint32_t s = 0; s < sectionsPerColumn; s++)
         {
           if (sectionMask & (1u << s))
           {
             if (minSectionY < 0)
-              minSectionY = s;
-            maxSectionY = s;
+              minSectionY = static_cast<int>(s);
+            maxSectionY = static_cast<int>(s);
           }
         }
 
@@ -432,7 +439,7 @@ namespace crust
         uint32_t sectionMask = col.getReadySectionMask();
 
         // 為每個需要生成的 Section 創建 Phase 3 任務
-        for (uint32_t sectionIdx = 0; sectionIdx < 24; sectionIdx++)
+        for (uint32_t sectionIdx = 0; sectionIdx < sectionsPerColumn; sectionIdx++)
         {
           if (!(sectionMask & (1u << sectionIdx)))
             continue;
@@ -470,7 +477,7 @@ namespace crust
 
           result.blockGenTasks.push_back(bTask);
 
-          currentBlockOffset += BLOCKS_PER_SECTION;
+          currentBlockOffset += blocksPerSection;
           result.blockGenPrefixSum.push_back(currentBlockOffset);
           phase3TaskIdx++;
         }
