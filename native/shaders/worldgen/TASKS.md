@@ -9,7 +9,7 @@
 | 模块 | 状态 | 说明 |
 |------|------|------|
 | 阶段 0 目录结构 | 🟢 已完成 | 14 个 common/ 子目录已创建 |
-| Phase 3 Block Generation | 🟡 Shell migrated | 模板文件存在但只有壳，实际 GLSL 仍由 C++ 生成 |
+| Phase 3 Block Generation | 🟢 已完成 | 10 个 .glsl 创建，1156 行 C++ 删除，临时桥接已拆除 |
 | IR Compiler GLSL Libraries | 🟢 已完成 | 6 个 .glsl 创建，7 个 C++ 函数删除，8 个调用方更新 |
 | Shared Common Helpers | 🟢 已完成 | 14 个 .glsl 创建，6 个 header 清理，3476 行删除 |
 | Biome Shader | 🔴 Pending | |
