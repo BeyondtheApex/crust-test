@@ -21,7 +21,6 @@
 #include <sstream>
 #include <cstdint>
 #include "gpu/biome_bvh_glsl.h"
-#include "gpu/glsl_task_search.h"
 #include "gpu/WorldgenBufferLayout.h"
 
 namespace crust
@@ -375,16 +374,16 @@ namespace crust
     }
 
     /**
-     * @brief 生成 BVH 搜索代碼 (使用 biome_bvh.h)
+     * @brief 生成 BVH 搜索代碼 (使用 bvh.glsl.in 模板)
      */
     inline std::string generateBiomeBVHCode(uint32_t stackSize, uint32_t bvhBinding)
     {
       std::ostringstream ss;
 
       ss << "// === BVH Biome 搜索 ===\n";
-      ss << getBiomeBVHBindings(static_cast<int>(bvhBinding));
-      ss << getBiomeBVHHelperFunctions();
-      ss << getBiomeBVHMainSearch(static_cast<int>(stackSize));
+      ss << "#define BVH_BINDING_BASE " << bvhBinding << "\n";
+      ss << "#define BVH_MAX_STACK_SIZE " << stackSize << "\n";
+      ss << "#include \"worldgen/common/biome/bvh.glsl.in\"\n";
 
       return ss.str();
     }
@@ -409,7 +408,9 @@ namespace crust
       ss << "shared float s_climate[5][16];\n\n";
 
       // Shared Memory: 任務查找 (固定 64 quarts/section，使用位移優化)
-      ss << glsl::getSharedMemoryFixedTaskSearchGLSL(64);
+      ss << "#define POINTS_PER_TASK 64u\n";
+      ss << "#define POINTS_PER_TASK_SHIFT 6u\n";
+      ss << "#include \"worldgen/common/task_search/fixed_size_group_level.glsl.in\"\n";
 
       // 額外的 Phase 1.5 特定 shared 變量
       ss << "// === Shared Memory: Region 訪問參數預計算 ===\n";
@@ -428,7 +429,9 @@ namespace crust
       ss << "    // ========================================================\n";
       ss << "    // Phase 1: 任務查找 (固定大小位移優化)\n";
       ss << "    // ========================================================\n";
-      ss << glsl::getFixedSizeGroupLevelSearchCodeGLSL(64);
+      ss << "#define POINTS_PER_TASK 64u\n";
+      ss << "#define POINTS_PER_TASK_SHIFT 6u\n";
+      ss << "#include \"worldgen/common/task_search/fixed_size_group_level.glsl.in\"\n";
       ss << "    \n";
       ss << "    // 讀取任務參數\n";
       ss << "    BiomeSectionTask task = uTasks.tasks[taskIdx];\n";

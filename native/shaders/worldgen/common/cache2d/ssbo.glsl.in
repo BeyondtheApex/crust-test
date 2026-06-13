@@ -1,0 +1,25 @@
+// ============================================================================
+// Region Cache2D Pool SSBO 布局
+// ============================================================================
+// 使用方式:
+//   在 include 前通过 #define 设置 REGION_POOL_BINDING (默认 6)
+//   设置 COHERENT_BUFFER (如果定义，使用 coherent 限定符支持原子操作)
+// ============================================================================
+
+#ifndef REGION_POOL_BINDING
+#define REGION_POOL_BINDING 6
+#endif
+
+// 布局: [slotIdx][chunkIdx][noiseType][pointIdx] + surfaceHeights + skipSamplingAboveY
+// slotOffset = slotIdx * CACHE2D_SLOT_SIZE_UINTS
+// cache2dOffset = slotOffset + chunkIdx * REGION_FLOATS_PER_CHUNK
+// surfaceOffset = slotOffset + REGION_FLOATS_PER_REGION (as int16 array)
+// skipSamplingYOffset = slotOffset + REGION_SKIP_SAMPLING_Y_OFFSET_UINTS
+
+#ifdef COHERENT_BUFFER
+layout(set = 0, binding = REGION_POOL_BINDING) coherent buffer RegionCache2DPool {
+#else
+layout(set = 0, binding = REGION_POOL_BINDING) readonly buffer RegionCache2DPool {
+#endif
+    uint data[];  // 混合 float, int16 和 int32 数据
+} uRegionPool;

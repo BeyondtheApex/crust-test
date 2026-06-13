@@ -11,7 +11,7 @@
 | 阶段 0 目录结构 | 🟢 已完成 | 14 个 common/ 子目录已创建 |
 | Phase 3 Block Generation | 🟡 Shell migrated | 模板文件存在但只有壳，实际 GLSL 仍由 C++ 生成 |
 | IR Compiler GLSL Libraries | 🟢 已完成 | 6 个 .glsl 创建，7 个 C++ 函数删除，8 个调用方更新 |
-| Shared Common Helpers | 🔴 Pending | math/task_search/cache2d 等仍在 C++ 头文件 |
+| Shared Common Helpers | 🟢 已完成 | 14 个 .glsl 创建，6 个 header 清理，3476 行删除 |
 | Biome Shader | 🔴 Pending | |
 | Aquifer Grid Shader | 🔴 Pending | |
 | Vertical Existence Shader | 🔴 Pending | |

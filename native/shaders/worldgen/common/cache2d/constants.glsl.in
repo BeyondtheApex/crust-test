@@ -1,0 +1,58 @@
+// ============================================================================
+// Region Cache2D 常量
+// ============================================================================
+// 使用方式: 在 include 前通过 #define 设置以下参数 (都有默认值):
+//   CUSTOM_NOISE_COUNT (默认 0)
+//   REGION_POOL_BINDING (默认 6)
+//   CACHE2D_SLOT_SIZE_UINTS (默认根据 CUSTOM_NOISE_COUNT 计算)
+//   REGION_SKIP_SAMPLING_Y_OFFSET_UINTS (默认根据 CUSTOM_NOISE_COUNT 计算)
+// ============================================================================
+
+#ifndef CUSTOM_NOISE_COUNT
+#define CUSTOM_NOISE_COUNT 0
+#endif
+
+#ifndef REGION_POOL_BINDING
+#define REGION_POOL_BINDING 6
+#endif
+
+const uint REGION_SIZE = 4u;
+const uint CHUNKS_PER_REGION = 16u;
+const uint REGION_STANDARD_NOISE_COUNT = 7u;  // 标准噪声 (0-6)
+const uint REGION_LARGE_NOISE_COUNT = 4u;  // Large Biomes (7-10)
+const uint REGION_BUILTIN_NOISE_COUNT = 11u;
+const uint REGION_CUSTOM_NOISE_COUNT = uint(CUSTOM_NOISE_COUNT);
+const uint REGION_TOTAL_NOISE_COUNT = 11u + uint(CUSTOM_NOISE_COUNT);
+const uint REGION_POINTS_PER_NOISE = 16u;
+const uint REGION_FLOATS_PER_CHUNK = REGION_TOTAL_NOISE_COUNT * 16u;
+const uint REGION_FLOATS_PER_REGION = CHUNKS_PER_REGION * REGION_FLOATS_PER_CHUNK;
+const uint REGION_SURFACE_HEIGHTS_PER_CHUNK = 16u;
+const uint REGION_SKIP_SAMPLING_Y_PER_CHUNK = 1u;
+const int SKIP_SAMPLING_Y_UNCOMPUTED = 0x80000000;  // INT32_MIN 表示未计算
+
+// slot 大小和 skipSamplingY 偏移 (以 uint 为单位)
+// 由 C++ 端计算后通过 define 传入
+#ifndef CACHE2D_SLOT_SIZE_UINTS
+// 默认计算: (floatsPerRegion * 4 + surfaceHeights * 2 + skipSamplingY * 4) / 4
+// = (REGION_FLOATS_PER_REGION + REGION_SURFACE_HEIGHTS_PER_CHUNK * 16 / 2 + 16) / 4 ... too complex
+// 使用 const 表达式:
+#define CACHE2D_SLOT_SIZE_UINTS ((REGION_FLOATS_PER_REGION * 4u + CHUNKS_PER_REGION * 16u * 2u + CHUNKS_PER_REGION * 4u + 3u) / 4u)
+#endif
+
+#ifndef REGION_SKIP_SAMPLING_Y_OFFSET_UINTS
+// 默认: (REGION_FLOATS_PER_REGION * 4 + CHUNKS_PER_REGION * 16 * 2 + 3) / 4
+#define REGION_SKIP_SAMPLING_Y_OFFSET_UINTS ((REGION_FLOATS_PER_REGION * 4u + CHUNKS_PER_REGION * 16u * 2u + 3u) / 4u)
+#endif
+
+// 噪声类型索引
+const uint NOISE_IDX_TEMPERATURE = 0u;
+const uint NOISE_IDX_HUMIDITY = 1u;
+const uint NOISE_IDX_CONTINENTALNESS = 2u;
+const uint NOISE_IDX_EROSION = 3u;
+const uint NOISE_IDX_RIDGES = 4u;
+const uint NOISE_IDX_SHIFT_X = 5u;
+const uint NOISE_IDX_SHIFT_Z = 6u;
+const uint NOISE_IDX_TEMPERATURE_LARGE = 7u;
+const uint NOISE_IDX_HUMIDITY_LARGE = 8u;
+const uint NOISE_IDX_CONTINENTALNESS_LARGE = 9u;
+const uint NOISE_IDX_EROSION_LARGE = 10u;

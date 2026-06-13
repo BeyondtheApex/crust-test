@@ -1,0 +1,26 @@
+// ============================================================================
+// 固定任務大小查找代碼片段 (用於 main 函數內)
+// 不需要 PrefixSum 二分查找，不需要 Shared Memory
+// ============================================================================
+//
+// 使用方式: 在 C++ 端通過 #define 設置 POINTS_PER_TASK 後 #include
+// 當 POINTS_PER_TASK 為 2 的冪時，自動使用位移優化
+// 必須通過 C++ 端提供 POINTS_PER_TASK_SHIFT (如果使用位移)
+// ============================================================================
+
+#ifndef POINTS_PER_TASK
+#define POINTS_PER_TASK 4096u
+#endif
+
+#ifndef POINTS_PER_TASK_SHIFT
+#define POINTS_PER_TASK_SHIFT 12u  // log2(4096)
+#endif
+
+#ifndef GLOBAL_ID_VAR
+#define GLOBAL_ID_VAR globalId
+#endif
+
+// 使用除法計算 taskIdx (常數除法會被 GLSL 編譯器優化為乘法+位移)
+// 當 POINTS_PER_TASK 是編譯時常量時，編譯器會自動生成最優代碼
+    uint taskIdx = GLOBAL_ID_VAR / POINTS_PER_TASK;
+    uint taskStartOffset = taskIdx * POINTS_PER_TASK;

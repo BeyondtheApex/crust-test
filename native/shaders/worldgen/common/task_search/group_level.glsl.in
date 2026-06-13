@@ -1,0 +1,37 @@
+// ============================================================================
+// Group-Level 查找代碼片段 (用於 main 函數內)
+// ============================================================================
+//
+// 假設:
+//   - binarySearchTask() 函數已定義
+//   - s_taskIdx, s_taskStartOffset 已聲明
+//   - globalId 變量已定義
+//
+// @param globalIdVar 全局 ID 變量名 (默認 "globalId")
+// 使用方式: 在 C++ 端通過 #define 設置 GLOBAL_ID_VAR 後 #include
+// ============================================================================
+
+#ifndef GLOBAL_ID_VAR
+#define GLOBAL_ID_VAR globalId
+#endif
+
+#ifndef TASK_IDX_VAR
+#define TASK_IDX_VAR taskIdx
+#endif
+
+    // === Group-Level Binary Search ===
+    // 工作組的第一個線程執行二分查找，結果存入 shared memory
+    uint groupStartGlobalId = gl_WorkGroupID.x * gl_WorkGroupSize.x;
+    if (gl_LocalInvocationID.x == 0u) {
+        s_taskIdx = binarySearchTask(groupStartGlobalId);
+        s_taskStartOffset = uPrefixSum.prefixSum[s_taskIdx];
+    }
+    barrier();
+
+    // === 跨界處理 ===
+    // 大多數線程不會進入循環 (任務 pointCount >> workGroupSize)
+    uint TASK_IDX_VAR = s_taskIdx;
+    while (TASK_IDX_VAR < uPrefixSum.taskCount && GLOBAL_ID_VAR >= uPrefixSum.prefixSum[TASK_IDX_VAR + 1u]) {
+        TASK_IDX_VAR++;
+    }
+    uint taskStartOffset = uPrefixSum.prefixSum[TASK_IDX_VAR];

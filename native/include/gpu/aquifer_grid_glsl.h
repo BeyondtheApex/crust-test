@@ -33,9 +33,7 @@
 #include <string>
 #include <sstream>
 #include <cstdint>
-#include "region_cache2d_glsl.h" // for getRegionSlotParamsStructGLSL
-#include "glsl_math_utils.h"     // for getMathUtilsGLSL
-#include "glsl_task_search.h"    // for getBinarySearchGLSL
+#include "region_cache2d_glsl.h" // for RegionCache2DConfig CPU struct
 #include "ir_compiler.h"         // for DensityIRCompiler types (noise sources now in worldgen/ .glsl files)
 
 namespace crust
@@ -192,7 +190,7 @@ namespace crust
       ss << "const uint LOCAL_SIZE = " << config.localSize << "u;\n\n";
 
       // 注意: Region Pool 相關常量 (CACHE2D_SLOT_SIZE_UINTS, REGION_SKIP_SAMPLING_Y_OFFSET_UINTS)
-      // 已由 getRegionConstantsGLSL() 定義，這裡不再重複定義
+      // 已由 constants.glsl.in 定義，這裡不再重複定義
 
       return ss.str();
     }
@@ -324,7 +322,7 @@ struct FluidStatus {
 // Aquifer 網格坐標轉換函數
 // ============================================================================
 
-// 網格坐標轉換 (依賴 floorDivInt，已由 getMathUtilsGLSL 提供)
+// 網格坐標轉換 (依賴 floorDivInt，已由 common/math/floor_div.glsl 提供)
 int aquiferGridX(int x) { return floorDivInt(x - 5, AQUIFER_X_SPACING); }
 int aquiferGridY(int y) { return floorDivInt(y + 1, AQUIFER_Y_SPACING); }
 int aquiferGridZ(int z) { return floorDivInt(z - 5, AQUIFER_Z_SPACING); }
@@ -1002,7 +1000,7 @@ FluidStatus computeFluid(int x, int y, int z, RegionSlotParams regionParams) {
 
       ss << "layout(local_size_x = " << config.localSize << ", local_size_y = 1, local_size_z = 1) in;\n\n";
 
-      // Shared Memory 已在 generateAquiferGridShader() 中由 getSharedMemoryTaskSearchGLSL() 生成
+      // Shared Memory 已在 generateAquiferGridShader() 中由 shared_memory.glsl + binary_search.glsl 生成
 
       ss << R"GLSL(
 void main() {
@@ -1015,9 +1013,8 @@ void main() {
     
 )GLSL";
 
-      // 使用公共的 Group-Level 查找代碼
-      ss << glsl::getGroupLevelSearchCodeGLSL();
-      ss << glsl::getTaskBoundaryResolveCodeGLSL();
+      // 使用 Group-Level 查找代码 (来自 .glsl 模板, 含跨界处理)
+      ss << "#include \"worldgen/common/task_search/group_level.glsl.in\"\n";
 
       ss << R"GLSL(
     // 讀取任務數據
@@ -1124,14 +1121,19 @@ void main() {
       {
         RegionCache2DConfig regionConfig;
         regionConfig.customNoiseCount = config.regionCustomNoiseCount;
-        ss << getRegionConstantsGLSL(regionConfig);
+        uint32_t slotSizeUints = static_cast<uint32_t>(regionConfig.slotSizeBytes() / sizeof(uint32_t));
+        uint32_t skipSamplingYOffsetUints = static_cast<uint32_t>(regionConfig.skipSamplingYOffsetBytes() / sizeof(uint32_t));
+        ss << "#define CUSTOM_NOISE_COUNT " << regionConfig.customNoiseCount << "\n";
+        ss << "#define CACHE2D_SLOT_SIZE_UINTS " << slotSizeUints << "\n";
+        ss << "#define REGION_SKIP_SAMPLING_Y_OFFSET_UINTS " << skipSamplingYOffsetUints << "\n";
+        ss << "#include \"worldgen/common/cache2d/constants.glsl.in\"\n";
       }
 
       // Aquifer Grid 特有常量
       ss << getAquiferGridConstantsGLSL(config);
 
-      // 添加統一的 RegionSlotParams 結構
-      ss << getRegionSlotParamsStructGLSL();
+      // 添加統一的 RegionSlotParams 結構 (使用 .glsl 模板)
+      ss << "#include \"worldgen/common/cache2d/slot_params.glsl\"\n";
 
       ss << getAquiferGridStructsGLSL();
 
@@ -1139,22 +1141,20 @@ void main() {
       ss << getAquiferGridSSBOLayoutGLSL(config);
       ss << getAquiferGridNoiseSSBOGLSL(config); // NoiseData SSBO
 
-      // 統一的數學輔助函數 (floorDivInt, floorModInt)
-      // 必須在 Region Access 函數之前定義
-      ss << glsl::getMathUtilsGLSL();
+      // 統一的數學輔助函數 (floorDivInt, floorModInt) - 使用 .glsl 模板
+      ss << "#include \"worldgen/common/math/floor_div.glsl\"\n";
+      ss << "#include \"worldgen/common/math/ivec4.glsl\"\n";
 
       // 添加 Region Cache2D 訪問函數 (使用 RegionSlotParams)
-      // 必須在 SSBO 布局之後，因為使用 uRegionPool
-      {
-        RegionCache2DConfig regionConfig;
-        regionConfig.customNoiseCount = config.regionCustomNoiseCount;
-        // Aquifer Grid 有自己的 skipSamplingY 函數 (使用 AquiferGridTask)
-        // 所以這裡設置 includeSkipSamplingY=false 避免重複定義
-        ss << getRegionAccessFunctionsWithParamsGLSL(regionConfig, false);
-      }
+      // 注意: Aquifer Grid 有自己的 uRegionPool SSBO 声明 (getAquiferGridSSBOLayoutGLSL)
+      // 不包含 ssbo.glsl.in 避免重复声明
+      ss << "#include \"worldgen/common/cache2d/access.glsl.in\"\n";
+      // 注意: Aquifer Grid 有自己的 skipSamplingY 函數 (使用 AquiferGridTask)
+      // 不包含 skip_sampling_y.glsl 避免重複定義
 
       // Aquifer 特有輔助函數
-      ss << glsl::getSharedMemoryTaskSearchGLSL(); // Shared Memory + 二分查找
+      ss << "#include \"worldgen/common/task_search/binary_search.glsl\"\n";
+      ss << "#include \"worldgen/common/task_search/shared_memory.glsl\"\n";
       ss << getAquiferGridMathUtilsGLSL();
       ss << getAquiferGridXoroshiroGLSL();
 

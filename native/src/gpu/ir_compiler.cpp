@@ -10,10 +10,7 @@
 #include "gpu/BuiltinIRNodeGenerators.h"
 #include "gpu/ir_plugin.h"
 #include "gpu/GpuCommon.h"
-#include "gpu/biome_bvh_glsl.h"
 #include "gpu/region_cache2d_glsl.h"
-#include "gpu/glsl_math_utils.h"
-#include "gpu/glsl_task_search.h"
 #include "gpu/SectionBatchSSBO.h" // for SectionBatchLimits::MAX_SECTIONS_PER_BATCH
 #include "gpu/ShaderBuilder.h"
 #include "gpu/WorldgenShaderSources.h"
@@ -1025,8 +1022,8 @@ namespace crust
       ss << "// 每个线程处理一个空间位置的所有 interpNodeCount 个噪声值\n";
       ss << "// =========================================================================\n\n";
 
-      // 生成 RegionSlotParams 结构 (使用统一定义)
-      ss << getRegionSlotParamsStructGLSL();
+      // 生成 RegionSlotParams 结构 (使用 .glsl 模板)
+      ss << "#include \"worldgen/common/cache2d/slot_params.glsl\"\n";
 
       // ColumnInterpTask 结构定义 (64 bytes, 与 FlatTaskStructures.h 一致)
       // 优化: RegionSlotParams 通过 columnIdx 从 ColumnInfo SSBO 读取
@@ -1339,18 +1336,26 @@ namespace crust
         m_code << savedCode.str();
       }
 
-      // === Cache2D 读取 Helper 函数 (使用 region_cache2d_glsl.h 统一代码) ===
+      // === Cache2D 读取 Helper 函数 (使用 .glsl 模板) ===
       {
         RegionCache2DConfig cache2dConfig;
         cache2dConfig.customNoiseCount = m_cache2dLayout.customNoiseCount;
         cache2dConfig.regionPoolBinding = 3; // Phase 1 Interp 使用 binding 3
 
-        // 先生成數學輔助函數 (floorDivInt, floorModInt)
-        phase1 << glsl::getMathUtilsGLSL();
-        // 再生成 Region 常量 (REGION_SIZE, SKIP_SAMPLING_Y_UNCOMPUTED 等)
-        phase1 << getRegionConstantsGLSL(cache2dConfig);
-        // 最后生成访问函数 (不包含 skipSamplingY 函数, 因为 Phase 1 使用 readonly buffer)
-        phase1 << getRegionAccessFunctionsWithParamsGLSL(cache2dConfig, false);
+        // 注入编译时常量 (CUSTOM_NOISE_COUNT, CACHE2D_SLOT_SIZE_UINTS 等)
+        uint32_t slotSizeUints = static_cast<uint32_t>(cache2dConfig.slotSizeBytes() / sizeof(uint32_t));
+        uint32_t skipSamplingYOffsetUints = static_cast<uint32_t>(cache2dConfig.skipSamplingYOffsetBytes() / sizeof(uint32_t));
+        phase1 << "#define CUSTOM_NOISE_COUNT " << cache2dConfig.customNoiseCount << "\n";
+        phase1 << "#define REGION_POOL_BINDING 3\n";
+        phase1 << "#define CACHE2D_SLOT_SIZE_UINTS " << slotSizeUints << "\n";
+        phase1 << "#define REGION_SKIP_SAMPLING_Y_OFFSET_UINTS " << skipSamplingYOffsetUints << "\n";
+
+        phase1 << "#include \"worldgen/common/math/floor_div.glsl\"\n";
+        phase1 << "#include \"worldgen/common/math/ivec4.glsl\"\n";
+        phase1 << "#include \"worldgen/common/cache2d/constants.glsl.in\"\n";
+        phase1 << "#include \"worldgen/common/cache2d/slot_params.glsl\"\n";
+        phase1 << "#include \"worldgen/common/cache2d/ssbo.glsl.in\"\n";
+        phase1 << "#include \"worldgen/common/cache2d/access.glsl.in\"\n";
 
         // 全局变量和便捷函数
         phase1 << "// === 全局变量 (由 main 函数设置) ===\n";
@@ -1363,8 +1368,9 @@ namespace crust
         phase1 << "}\n\n";
       }
 
-      // === Shared Memory 和二分查找 (使用公共代碼) ===
-      phase1 << glsl::getSharedMemoryTaskSearchGLSL();
+      // === Shared Memory 和二分查找 (使用 .glsl 模板) ===
+      phase1 << "#include \"worldgen/common/task_search/binary_search.glsl\"\n";
+      phase1 << "#include \"worldgen/common/task_search/shared_memory.glsl\"\n";
 
       // === Main 函数 ===
       phase1 << "void main() {\n";
@@ -1373,9 +1379,8 @@ namespace crust
       phase1 << "    // 边界检查: 如果超出总空间点数，直接返回\n";
       phase1 << "    if (globalId >= uPrefixSum.totalItems) return;\n\n";
 
-      // 使用公共的 Group-Level 查找代碼
-      phase1 << glsl::getGroupLevelSearchCodeGLSL();
-      phase1 << glsl::getTaskBoundaryResolveCodeGLSL();
+      // 使用 Group-Level 查找代码 (来自 .glsl 模板)
+      phase1 << "#include \"worldgen/common/task_search/group_level.glsl.in\"\n";
 
       phase1 << "    // === 读取任务参数 ===\n";
       phase1 << "    ColumnInterpTask task = uTasks.tasks[taskIdx];\n";
@@ -1543,7 +1548,7 @@ namespace crust
       // =========================================================================
       // 首先生成 RegionSlotParams 结构 (被其他结构引用)
       // =========================================================================
-      m_code << getRegionSlotParamsStructGLSL();
+      m_code << "#include \"worldgen/common/cache2d/slot_params.glsl\"\n";
       emit("");
 
       // =========================================================================
@@ -1828,20 +1833,25 @@ namespace crust
       }
 
       // =========================================================================
-      // Cache2D 读取 Helper 函数 (使用 region_cache2d_glsl.h 统一代码)
-      // 注意: 必须在 emitClimateCalculations() 之前生成，否则 readCache2DByGrid 未定义
+      // Cache2D 读取 Helper 函数 (使用 .glsl 模板)
       // =========================================================================
       RegionCache2DConfig cache2dConfig;
       cache2dConfig.customNoiseCount = m_cache2dLayout.customNoiseCount;
       cache2dConfig.regionPoolBinding = 4; // Phase 2 使用 binding 4
 
-      // 先生成數學輔助函數 (floorDivInt, floorModInt)
-      m_code << glsl::getMathUtilsGLSL();
-      // 生成 Region 常量 (REGION_SIZE, SKIP_SAMPLING_Y_UNCOMPUTED 等)
-      m_code << getRegionConstantsGLSL(cache2dConfig);
-      // 生成访问函数 (RegionSlotParams 已在 emitBindingsPhase2 开头定义)
-      // Phase 2 使用 readonly buffer，不需要 skipSamplingY 函数
-      m_code << getRegionAccessFunctionsWithParamsGLSL(cache2dConfig, false);
+      // 注入编译时常量
+      uint32_t slotSizeUints = static_cast<uint32_t>(cache2dConfig.slotSizeBytes() / sizeof(uint32_t));
+      uint32_t skipSamplingYOffsetUints = static_cast<uint32_t>(cache2dConfig.skipSamplingYOffsetBytes() / sizeof(uint32_t));
+      m_code << "#define CUSTOM_NOISE_COUNT " << cache2dConfig.customNoiseCount << "\n";
+      m_code << "#define REGION_POOL_BINDING 4\n";
+      m_code << "#define CACHE2D_SLOT_SIZE_UINTS " << slotSizeUints << "\n";
+      m_code << "#define REGION_SKIP_SAMPLING_Y_OFFSET_UINTS " << skipSamplingYOffsetUints << "\n";
+
+      m_code << "#include \"worldgen/common/math/floor_div.glsl\"\n";
+      m_code << "#include \"worldgen/common/math/ivec4.glsl\"\n";
+      m_code << "#include \"worldgen/common/cache2d/constants.glsl.in\"\n";
+      m_code << "#include \"worldgen/common/cache2d/ssbo.glsl.in\"\n";
+      m_code << "#include \"worldgen/common/cache2d/access.glsl.in\"\n";
 
       // 全局变量: 当前 RegionSlotParams 和 Cache2D 网格坐标
       emit("// === 全局变量 (由 main 函数设置) ===");
@@ -1871,7 +1881,9 @@ namespace crust
       // =========================================================================
 
       // 使用固定任務大小 (4096 blocks/section = 2^12, 位移優化)
-      m_code << glsl::getSharedMemoryFixedTaskSearchGLSL(4096);
+      m_code << "#define POINTS_PER_TASK 4096u\n";
+      m_code << "#define POINTS_PER_TASK_SHIFT 12u\n";
+      m_code << "#include \"worldgen/common/task_search/fixed_size_group_level.glsl.in\"\n";
 
       // 注意: Cache2D 相关函数已在 emitBindingsPhase2() 中生成
 
@@ -1886,8 +1898,8 @@ namespace crust
       emit("    if (globalId >= uPrefixSum.totalItems) return;");
       emit("    ");
 
-      // 使用固定大小位移優化的查找
-      m_code << glsl::getFixedSizeGroupLevelSearchCodeGLSL(4096);
+      // 使用固定大小位移優化的查找 (来自 .glsl 模板)
+      m_code << "#include \"worldgen/common/task_search/fixed_size_group_level.glsl.in\"\n";
 
       emitComment("=== 读取任务参数 ===");
       emit("    SectionDensityTask task = uSectionTasks.tasks[taskIdx];");

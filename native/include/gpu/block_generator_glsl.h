@@ -40,8 +40,6 @@
 #include "aquifer_glsl.h"
 #include "ore_vein_glsl.h"
 #include "region_cache2d_glsl.h"
-#include "glsl_math_utils.h"  // for getMathUtilsGLSL (floorDivInt, floorModInt)
-#include "glsl_task_search.h" // for getSharedMemoryDeclGLSL, getGroupLevelSearchCodeGLSL, etc.
 #include "ir_compiler.h"      // for DensityIRCompiler types (noise source now in worldgen/ .glsl files)
 
 namespace crust
@@ -1174,8 +1172,8 @@ uint computeAquiferFromGrid(
      */
     inline std::string getBlockGenSharedMemoryGLSL()
     {
-      // 使用公共的 shared memory 聲明
-      return glsl::getSharedMemoryDeclGLSL();
+      // 使用 .glsl 模板的 shared memory 聲明
+      return "#include \"worldgen/common/task_search/shared_memory.glsl\"\n";
     }
 
     /**
@@ -1219,8 +1217,15 @@ void main() {
     
 )GLSL";
 
-      // 使用固定大小位移優化的查找 (4096 = 2^12)
-      ss << glsl::getFixedSizeGroupLevelSearchCodeGLSL(config.blocksPerSection);
+      // 使用固定大小位移優化的查找
+      {
+        uint32_t pts = config.blocksPerSection;
+        uint32_t shift = 0;
+        while (pts > 1) { pts >>= 1; shift++; }
+        ss << "#define POINTS_PER_TASK " << config.blocksPerSection << "u\n";
+        ss << "#define POINTS_PER_TASK_SHIFT " << shift << "u\n";
+        ss << "#include \"worldgen/common/task_search/fixed_size_group_level.glsl.in\"\n";
+      }
 
       ss << R"GLSL(
     // ========================================================================
@@ -1314,13 +1319,21 @@ void main() {
       // 採樣配置常量
       ss << getBlockGenConfigConstantsGLSL(config);
 
-      // 數學工具函數 (floorDivInt, floorModInt 等)
-      // 必須在 RegionAccessFunctions 之前，因為它們依賴這些函數
-      ss << glsl::getMathUtilsGLSL();
+      // 數學工具函數 (使用 .glsl 模板)
+      ss << "#include \"worldgen/common/math/floor_div.glsl\"\n";
+      ss << "#include \"worldgen/common/math/ivec4.glsl\"\n";
 
       // Region 常量和 RegionSlotParams 結構體定義 (必須在 SectionBlockTask 之前)
-      ss << getRegionConstantsGLSL(config.toRegionConfig());
-      ss << getRegionSlotParamsStructGLSL();
+      {
+        RegionCache2DConfig rc = config.toRegionConfig();
+        uint32_t slotSizeUints = static_cast<uint32_t>(rc.slotSizeBytes() / sizeof(uint32_t));
+        uint32_t skipSamplingYOffsetUints = static_cast<uint32_t>(rc.skipSamplingYOffsetBytes() / sizeof(uint32_t));
+        ss << "#define CUSTOM_NOISE_COUNT " << rc.customNoiseCount << "\n";
+        ss << "#define CACHE2D_SLOT_SIZE_UINTS " << slotSizeUints << "\n";
+        ss << "#define REGION_SKIP_SAMPLING_Y_OFFSET_UINTS " << skipSamplingYOffsetUints << "\n";
+        ss << "#include \"worldgen/common/cache2d/constants.glsl.in\"\n";
+      }
+      ss << "#include \"worldgen/common/cache2d/slot_params.glsl\"\n";
 
       // SectionBlockTask 結構體 (包含 RegionSlotParams)
       ss << getBlockTaskStructGLSL();
@@ -1336,12 +1349,15 @@ void main() {
       // Set 0 SSBO 布局 (Density, BlockOutput, Caches)
       ss << getBlockGenSSBOLayouts(config);
 
-      // Region Pool SSBO (只讀版本，用於讀取 skipSamplingAboveY)
+      // Region Pool SSBO 和访问函数 (只读版本)
       if (config.enableAquifer)
       {
-        ss << getRegionSSBOLayoutReadonlyGLSL(config.toRegionConfig());
-        ss << getRegionAccessFunctionsWithParamsGLSL(config.toRegionConfig(), false); // 不包含原子操作函數
-        ss << getSkipSamplingYReadOnlyFunctionsGLSL();                                // 只讀版本的 skipSamplingAboveY 函數
+        RegionCache2DConfig rc = config.toRegionConfig();
+        ss << "#define REGION_POOL_BINDING " << rc.regionPoolBinding << "\n";
+        // 只读版本 (Phase 3 只读取已计算的 skipSamplingAboveY)
+        ss << "#include \"worldgen/common/cache2d/ssbo.glsl.in\"\n";
+        ss << "#include \"worldgen/common/cache2d/access.glsl.in\"\n";
+        ss << "#include \"worldgen/common/cache2d/skip_sampling_y.glsl\"\n";
       }
 
       // Task SSBO 和 PrefixSum SSBO (扁平化架構)
@@ -1371,16 +1387,23 @@ void main() {
         ss << "\n";
       }
 
-      // 固定任務大小 (4096 blocks/section = 2^12, 位移優化)
-      ss << glsl::getSharedMemoryFixedTaskSearchGLSL(config.blocksPerSection);
+      // 固定任務大小常量和輔助代碼 (使用 .glsl 模板)
+      {
+        uint32_t pts = config.blocksPerSection;
+        uint32_t shift = 0;
+        while (pts > 1) { pts >>= 1; shift++; }
+        ss << "#define POINTS_PER_TASK " << config.blocksPerSection << "u\n";
+        ss << "#define POINTS_PER_TASK_SHIFT " << shift << "u\n";
+        ss << "#include \"worldgen/common/task_search/fixed_size_group_level.glsl.in\"\n";
+      }
 
       // OreVein 庫和包裝函數 (如果啟用)
       if (config.enableOreVein)
       {
         ss << "// ============================================================================\n";
-        ss << "// 完整 OreVein 庫 (來自 ore_vein_glsl.h)\n";
+        ss << "// 完整 OreVein 庫 (來自 .glsl 模板)\n";
         ss << "// ============================================================================\n\n";
-        ss << getOreVeinLibraryGLSL();
+        ss << "#include \"worldgen/common/ore_vein/core.glsl\"\n";
         ss << "\n";
         ss << getBlockGenOreVeinWrapperGLSL(config);
       }

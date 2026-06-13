@@ -29,7 +29,9 @@ layout(set = 0, binding = 1) writeonly buffer OutputData {
     uint biomeIds[];
 } uOutput;
 
-)GLSL") + getBiomeBVHFullGLSL(2, maxStackSize) + R"GLSL(
+#define BVH_BINDING_BASE 2
+#define BVH_MAX_STACK_SIZE )GLSL") + std::to_string(maxStackSize) + R"GLSL(
+#include "worldgen/common/biome/bvh.glsl.in"
 
 void main() {
     uint idx = gl_GlobalInvocationID.x;
