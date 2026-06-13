@@ -7,6 +7,7 @@
 
 #include "gpu/ir_compiler.h"
 #include "gpu/WorldgenBufferLayout.h"
+#include "gpu/BuiltinIRNodeGenerators.h"
 #include "gpu/ir_plugin.h"
 #include "gpu/GpuCommon.h"
 #include "gpu/biome_bvh_glsl.h"
@@ -607,6 +608,8 @@ namespace crust
 
     std::string DensityIRCompiler::visitNode(uint32_t nodeIdx)
     {
+      registerDefaultIRNodeGenerators();
+
       // 检查是否已经访问过（DAG 共享）
       auto it = m_nodeVarMap.find(nodeIdx);
       if (it != m_nodeVarMap.end())

@@ -453,11 +453,36 @@ set(CRUST_SOURCES
 # GPU 计算模块 (条件编译)
 # ============================================================================
 if(USE_VULKAN AND Vulkan_FOUND)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+
+    file(GLOB_RECURSE WORLDGEN_SHADER_TEMPLATE_FILES CONFIGURE_DEPENDS
+        "${CMAKE_SOURCE_DIR}/shaders/worldgen/*.glsl"
+        "${CMAKE_SOURCE_DIR}/shaders/worldgen/*.glsl.in"
+    )
+    set(WORLDGEN_SHADER_SOURCES_GENERATED
+        "${CMAKE_BINARY_DIR}/generated/gpu/WorldgenShaderSources.cpp"
+    )
+    add_custom_command(
+        OUTPUT "${WORLDGEN_SHADER_SOURCES_GENERATED}"
+        COMMAND ${Python3_EXECUTABLE}
+            "${CMAKE_SOURCE_DIR}/tools/embed_worldgen_shaders.py"
+            --root "${CMAKE_SOURCE_DIR}/shaders/worldgen"
+            --out "${WORLDGEN_SHADER_SOURCES_GENERATED}"
+        DEPENDS
+            "${CMAKE_SOURCE_DIR}/tools/embed_worldgen_shaders.py"
+            ${WORLDGEN_SHADER_TEMPLATE_FILES}
+        COMMENT "Embedding worldgen shader sources"
+        VERBATIM
+    )
+
     set(GPU_SOURCES
         src/gpu/VmaImpl.cpp
         src/gpu/VulkanCore.cpp
         src/gpu/ResourceSystem.cpp
         src/gpu/PipelineSystem.cpp
+        src/gpu/ShaderBuilder.cpp
+        "${WORLDGEN_SHADER_SOURCES_GENERATED}"
+        src/gpu/BuiltinIRNodeGenerators.cpp
         src/gpu/SyncBridge.cpp
         src/gpu/ir_compiler.cpp
         src/gpu/ir_compiler_visitors.cpp

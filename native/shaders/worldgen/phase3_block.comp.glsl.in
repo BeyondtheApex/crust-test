@@ -1,0 +1,3 @@
+#version 450
+
+#include "worldgen/generated/phase3_legacy_body.glsl"

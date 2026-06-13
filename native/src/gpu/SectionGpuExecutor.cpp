@@ -22,6 +22,8 @@
 #include "gpu/VulkanCore.h"
 #include "gpu/ResourceSystem.h"
 #include "gpu/PipelineSystem.h"
+#include "gpu/ShaderBuilder.h"
+#include "gpu/WorldgenShaderSources.h"
 #include "gpu/ir_compiler.h"
 #include "gpu/gpu_data_layout.h"
 #include "gpu/biome_bvh.h"
@@ -3678,42 +3680,58 @@ namespace crust
       // 生成 Phase 3 Shader 代码
       // ========================================================================
 
-      std::string phase3GlslCode = generateBlockGenShader(m_blockIds, m_blockGenConfig);
-
-      GPU_LOG_DEBUG("[SectionGpuExecutor] Phase 3 shader code (%zu bytes):\n%s",
-                    phase3GlslCode.size(), phase3GlslCode.substr(0, 500).c_str());
-
-      // Dump Phase 3 shader to file for debugging
+      auto stripVersionDirective = [](std::string shader)
       {
-        std::ofstream shaderFile("phase3_block_gen_shader.glsl");
-        if (shaderFile.is_open())
-        {
-          shaderFile << phase3GlslCode;
-          shaderFile.close();
-          GPU_LOG_INFO("[SectionGpuExecutor] Dumped Phase 3 shader to phase3_block_gen_shader.glsl (%zu bytes)",
-                       phase3GlslCode.size());
-        }
-      }
+        if (!shader.starts_with("#version"))
+          return shader;
+        const size_t lineEnd = shader.find('\n');
+        if (lineEnd == std::string::npos)
+          return std::string{};
+        size_t bodyStart = lineEnd + 1;
+        if (bodyStart < shader.size() && shader[bodyStart] == '\r')
+          ++bodyStart;
+        if (bodyStart < shader.size() && shader[bodyStart] == '\n')
+          ++bodyStart;
+        return shader.substr(bodyStart);
+      };
 
-      // ========================================================================
-      // 编译 Shader
-      // ========================================================================
+      std::string legacyPhase3Body = stripVersionDirective(generateBlockGenShader(m_blockIds, m_blockGenConfig));
 
-      ShaderCompiler shaderCompiler;
-      auto spirvResult = shaderCompiler.compile(phase3GlslCode, ShaderType::Compute);
+      ShaderBuildRequest phase3Request;
+      phase3Request.shaderName = "worldgen.phase3.block";
+      phase3Request.rootSourceName = "worldgen/phase3_block.comp.glsl.in";
+      phase3Request.shaderType = ShaderType::Compute;
+      phase3Request.entryPoint = "main";
+      phase3Request.dumpGlsl = true;
+      phase3Request.dumpGlslPath = "phase3_block_gen_shader.glsl";
+      phase3Request.preprocessOptions.emitLineMarkers = false;
+      registerEmbeddedWorldgenShaderSources(phase3Request.sources);
+      phase3Request.sources.registerSource(
+          "worldgen/generated/phase3_legacy_body.glsl",
+          std::move(legacyPhase3Body),
+          "generated:block_generator_glsl.h");
 
-      if (!spirvResult.success)
+      ShaderBuilder shaderBuilder;
+      ShaderBuildResult phase3Build = shaderBuilder.build(phase3Request);
+      if (!phase3Build.success)
       {
-        GPU_LOG_ERROR("[SectionGpuExecutor] Phase 3 shader compilation failed: {}",
-                      spirvResult.errorMessage.c_str());
+        GPU_LOG_ERROR("[SectionGpuExecutor] Phase 3 shader build failed: {}",
+                      phase3Build.errorMessage.c_str());
         return GpuResult::ErrorShaderCompileFailed;
       }
+
+      GPU_LOG_DEBUG("[SectionGpuExecutor] Phase 3 shader code (%zu bytes):\n%s",
+                    phase3Build.glslCode.size(), phase3Build.glslCode.substr(0, 500).c_str());
+      GPU_LOG_INFO("[SectionGpuExecutor] Phase 3 shader built: glslHash={}, spirvHash={}, spirvBytes={}",
+                   phase3Build.glslHash.c_str(),
+                   phase3Build.spirvHash.c_str(),
+                   phase3Build.spirvCode.size() * sizeof(uint32_t));
 
       // 创建 Shader Module
       VkShaderModuleCreateInfo moduleInfo = {};
       moduleInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-      moduleInfo.codeSize = spirvResult.spirvCode.size() * sizeof(uint32_t);
-      moduleInfo.pCode = spirvResult.spirvCode.data();
+      moduleInfo.codeSize = phase3Build.spirvCode.size() * sizeof(uint32_t);
+      moduleInfo.pCode = phase3Build.spirvCode.data();
 
       if (vkCreateShaderModule(device, &moduleInfo, nullptr, &m_phase3ShaderModule) != VK_SUCCESS)
       {
