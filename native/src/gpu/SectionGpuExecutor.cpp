@@ -3692,11 +3692,6 @@ namespace crust
       // 注册嵌入式世界生成着色器源
       registerEmbeddedWorldgenShaderSources(phase3Request.sources);
 
-      // 注册 Set 1 噪声绑定 (动态生成)
-      phase3Request.sources.registerSource(
-          "worldgen/generated/set1_noise_bindings.glsl",
-          getBlockGenSet1NoiseBindingsGLSL(),
-          "generated:set1_bindings");
 
       // 注册 BarrierNoise IR (动态编译)
       if (m_blockGenConfig.enableAquifer && !m_blockGenConfig.compiledBarrierNoiseIR.empty())

@@ -52,7 +52,7 @@
 #include "worldgen/common/block/tasks.glsl"
 
 // Set 1 NoiseData SSBO 和訪問函數
-#include "worldgen/generated/set1_noise_bindings.glsl"
+#include "worldgen/common/noise/set1_bindings.glsl"
 
 // 噪聲採樣函數庫
 #include "worldgen/common/noise/normal.glsl"
