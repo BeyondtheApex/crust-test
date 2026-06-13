@@ -19,6 +19,7 @@
 #include "gpu/GpuCommon.h"
 #include "gpu/IRCacheAnalyzer.h"
 #include "gpu/SectionBatchSSBO.h"
+#include "gpu/ShaderBuilder.h"
 #include <string>
 #include <sstream>
 #include <vector>
@@ -538,8 +539,14 @@ namespace crust
     {
       bool success = false;             // 是否成功
       std::string glslCode;             // 生成的 GLSL 代码 (Phase 2: 密度计算)
+      std::vector<uint32_t> spirvCode;   // Phase 2 SPIR-V
+      std::string glslHash;              // Phase 2 normalized GLSL hash
+      std::string spirvHash;             // Phase 2 SPIR-V hash
       std::string phase1GlslCode;       // Phase 1 GLSL 代码 (2D 缓存预计算)
       std::string phase1InterpGlslCode; // Phase 1 Interpolated GLSL (3D 角点预计算)
+      std::vector<uint32_t> phase1InterpSpirvCode; // Phase 1 Interpolated SPIR-V
+      std::string phase1InterpGlslHash;
+      std::string phase1InterpSpirvHash;
       std::string errorMessage;         // 错误信息
 
       // 资源需求
@@ -571,6 +578,9 @@ namespace crust
       // Beardifier (结构地形平滑)
       bool hasBeardifier = false;                // IR 中是否包含 Beardifier 节点 (需要 Set 2 SSBO)
       std::string phase2BeardifierCode; // Beardifier 变体 Phase 2 GLSL (含 set 2 SSBO + 完整算法)
+      std::vector<uint32_t> phase2BeardifierSpirvCode;
+      std::string phase2BeardifierGlslHash;
+      std::string phase2BeardifierSpirvHash;
 
       // 统计信息
       uint32_t nodeCount = 0;    // 处理的节点数量
@@ -705,21 +715,6 @@ namespace crust
        * @return 编译结果
        */
       IRCompileResult compile(const generator::DensityIR &ir);
-
-      /**
-       * @brief 编译 DensityIR 到可调用的密度函数
-       *
-       * 生成 `float computeDensity(float x, float y, float z)` 函数，
-       * 可以嵌入到其他 Shader 中 (如 VE Shader)。
-       *
-       * 注意：调用者需要提供噪声数据的 binding 定义。
-       * 注意：包含噪声函数库，如果需要编译多个 IR 到同一 shader，
-       *       请使用 compileDensityFunctionBody() 并手动添加一次噪声库。
-       *
-       * @param ir DensityIR 对象
-       * @return 编译结果 (glslCode 只包含函数定义，无 main)
-       */
-      IRCompileResult compileDensityFunction(const generator::DensityIR &ir);
 
       /**
        * @brief 编译 DensityIR 到可调用的密度函数 (只生成函数体，不包含噪声库)
@@ -914,24 +909,13 @@ namespace crust
       // 代码生成
       void emitHeader();
       void emitBindings();
-      std::string emitBindingsPhase1Interp(); // Phase 1 Interp 专用 bindings (返回字符串)
-      void emitBindingsPhase2();              // Phase 2 专用 bindings
       void emitNoiseLibrary();
       bool needsNoiseLibrary() const; // 检查 IR 是否需要噪声库
-      void emitMainFunctionPhase2();  // Phase 2 main 函数
       void emitFooter();
 
       // 两阶段编译
-      void compilePhase1InterpShader(); // 编译 Phase 1 Interpolated Shader (3D 角点)
-      void compilePhase2Shader();       // 编译 Phase 2 Shader (密度计算)
-
-      /**
-       * @brief 解析生成的 GLSL 中的 #include 指令
-       *
-       * 使用 ShaderPreprocessor 和嵌入式世界生成着色器源来解析 #include
-       * 指令。返回预处理后的完整 GLSL 代码。
-       */
-      std::string resolveShaderIncludes(const std::string &glslCode) const;
+      ShaderBuildResult compilePhase1InterpShader(); // 编译 Phase 1 Interpolated Shader (3D 角点)
+      ShaderBuildResult compilePhase2Shader();       // 编译 Phase 2 Shader (密度计算)
 
       // 3D 缓存代码生成辅助
       std::string emitInterpTrilinearLookup(const InterpolatedNodeInfo &info); // 从 InterpCache 直接读取 (采样点对齐)
@@ -951,28 +935,6 @@ namespace crust
        */
       std::string visitNode(uint32_t nodeIdx);
 
-      // 各类型节点的访问者
-      std::string visitConstant(const generator::IRNode &node);
-      std::string visitYClampedGradient(const generator::IRNode &node);
-      std::string visitUnaryOp(const generator::IRNode &node);
-      std::string visitBinaryOp(const generator::IRNode &node);
-      std::string visitClamp(const generator::IRNode &node);
-      std::string visitNoise(const generator::IRNode &node);
-      std::string visitRangeChoice(const generator::IRNode &node);
-      std::string visitSpline(const generator::IRNode &node);
-      std::string visitCache(const generator::IRNode &node);
-
-      // 新增访问者
-      std::string visitBlendAlpha(const generator::IRNode &node);
-      std::string visitBlendOffset(const generator::IRNode &node);
-      std::string visitShift(const generator::IRNode &node);
-      std::string visitWeirdScaled(const generator::IRNode &node);
-      std::string visitEndIsland(const generator::IRNode &node);
-      std::string visitReference(const generator::IRNode &node);
-      std::string visitBlendDensity(const generator::IRNode &node);
-      std::string visitBeardifier(const generator::IRNode &node);                       // Beardifier 支持
-      std::string visitFindTopSurface(const generator::IRNode &node, uint32_t nodeIdx); // 表面搜索 (MC 1.21.11+)
-
       // 辅助方法
       std::string newTempVar();
       void emit(const std::string &line);
@@ -982,20 +944,5 @@ namespace crust
 
   } // namespace gpu
 } // namespace crust
-
-#ifdef CRUST_USE_VULKAN
-namespace crust { namespace gpu {
-
-/**
- * @brief 解析世界生成着色器源中的 #include 指令
- *
- * 注册嵌入式世界生成着色器源并使用 ShaderPreprocessor 解析
- * 所有 #include 指令。如果代码不包含任何 #include 指令，
- * 则直接返回原始代码。
- */
-std::string resolveWorldgenShaderIncludes(const std::string &glslCode);
-
-}} // namespace crust::gpu
-#endif
 
 #endif // CRUST_USE_VULKAN

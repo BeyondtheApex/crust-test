@@ -1061,38 +1061,48 @@ namespace crust
                               customConstantsCode, customDispatchCode);
 
       // ========================================================================
-      // 构建 ShaderBuildRequest
+      // 构建 Shader 描述
       // ========================================================================
-      ShaderBuildRequest req;
-      req.shaderName = "worldgen.vertical_existence";
-      req.rootSourceName = "worldgen/vertical_existence.comp.glsl.in";
-      req.shaderType = ShaderType::Compute;
-      req.entryPoint = "main";
-      req.dumpGlsl = true;
-      req.dumpGlslPath = "ve_classify_shader.glsl";
-      req.preprocessOptions.emitLineMarkers = false;
+      WorldgenShaderBuildDescriptor desc;
+      desc.shaderName = "worldgen.vertical_existence";
+      desc.rootSourceName = "worldgen/vertical_existence.comp.glsl.in";
+      desc.shaderType = ShaderType::Compute;
+      desc.entryPoint = "main";
+      desc.dumpGlsl = true;
+      desc.dumpGlslPath = "ve_classify_shader.glsl";
+      desc.preprocessOptions.emitLineMarkers = false;
 
-      // 注册嵌入式 shader 模板源
-      registerEmbeddedWorldgenShaderSources(req.sources);
-
-      // 注册动态生成的 IR 代码为虚拟源文件
-      req.sources.registerSource(
+      desc.virtualSource(
           "worldgen/generated/ve_standard_noises.glsl",
           standardNoisesCode, "generated:ve_standard_noises");
-      req.sources.registerSource(
+      desc.virtualSource(
           "worldgen/generated/ve_surface_level.glsl",
           surfaceLevelCode, "generated:ve_surface_level");
       if (customCount > 0)
       {
-        req.sources.registerSource(
+        desc.virtualSource(
             "worldgen/generated/ve_custom_noises.glsl",
             customNoisesCode, "generated:ve_custom_noises");
-        req.sources.registerSource(
+        desc.virtualSource(
             "worldgen/generated/ve_custom_constants.glsl",
             customConstantsCode, "generated:ve_custom_constants");
-        req.sources.registerSource(
+        desc.virtualSource(
             "worldgen/generated/ve_custom_dispatch.glsl",
             customDispatchCode, "generated:ve_custom_dispatch");
+      }
+      else
+      {
+        // ShaderPreprocessor resolves includes before shaderc evaluates #if blocks.
+        // Register empty virtual sources so guarded custom-noise includes remain valid.
+        desc.virtualSource(
+            "worldgen/generated/ve_custom_noises.glsl",
+            "", "generated:ve_custom_noises_empty");
+        desc.virtualSource(
+            "worldgen/generated/ve_custom_constants.glsl",
+            "", "generated:ve_custom_constants_empty");
+        desc.virtualSource(
+            "worldgen/generated/ve_custom_dispatch.glsl",
+            "", "generated:ve_custom_dispatch_empty");
       }
 
       // 设置模板变量 (${VAR} 注入)
@@ -1102,24 +1112,23 @@ namespace crust
       uint32_t veSurfaceHeightsRegion = VE_SURFACE_HEIGHTS_PER_CHUNK * VE_CHUNKS_PER_REGION;
       uint32_t regionSlotFloats = floatsPerRegion + (veSurfaceHeightsRegion + 1) / 2 + 16;
 
-      auto &defs = req.preprocessOptions.defines;
-      defs["CUSTOM_NOISE_COUNT"] = std::to_string(customCount);
-      defs["TOTAL_NOISE_COUNT"] = std::to_string(totalNoiseCount);
-      defs["CACHE2D_FLOATS_PER_CHUNK"] = std::to_string(floatsPerChunk);
-      defs["CACHE2D_FLOATS_PER_REGION"] = std::to_string(floatsPerRegion);
-      defs["SURFACE_HEIGHTS_PER_REGION"] = std::to_string(veSurfaceHeightsRegion);
-      defs["REGION_SLOT_FLOATS"] = std::to_string(regionSlotFloats);
-      defs["HAS_CUSTOM_NOISES"] = customCount > 0 ? "1" : "0";
-      defs["NEEDS_SPLINE"] = primaryIR->splines.empty() ? "0" : "1";
-      defs["NEEDS_END_ISLAND"] = primaryIR->endIslandData.empty() ? "0" : "1";
-      defs["NEEDS_PERLIN_SIMPLEX"] = primaryIR->perlinSimplexData.empty() ? "0" : "1";
-      defs["NEEDS_BLENDED"] = primaryIR->blendedNoiseData.empty() ? "0" : "1";
+      desc.define("CUSTOM_NOISE_COUNT", std::to_string(customCount));
+      desc.define("TOTAL_NOISE_COUNT", std::to_string(totalNoiseCount));
+      desc.define("CACHE2D_FLOATS_PER_CHUNK", std::to_string(floatsPerChunk));
+      desc.define("CACHE2D_FLOATS_PER_REGION", std::to_string(floatsPerRegion));
+      desc.define("SURFACE_HEIGHTS_PER_REGION", std::to_string(veSurfaceHeightsRegion));
+      desc.define("REGION_SLOT_FLOATS", std::to_string(regionSlotFloats));
+      desc.define("HAS_CUSTOM_NOISES", customCount > 0 ? "1" : "0");
+      desc.define("NEEDS_SPLINE", primaryIR->splines.empty() ? "0" : "1");
+      desc.define("NEEDS_END_ISLAND", primaryIR->endIslandData.empty() ? "0" : "1");
+      desc.define("NEEDS_PERLIN_SIMPLEX", primaryIR->perlinSimplexData.empty() ? "0" : "1");
+      desc.define("NEEDS_BLENDED", primaryIR->blendedNoiseData.empty() ? "0" : "1");
 
       // ========================================================================
       // 构建 Shader (预处理 + 编译 GLSL → SPIR-V)
       // ========================================================================
       ShaderBuilder shaderBuilder;
-      ShaderBuildResult buildResult = shaderBuilder.build(req);
+      ShaderBuildResult buildResult = shaderBuilder.build(makeWorldgenShaderBuildRequest(desc));
       if (!buildResult.success)
       {
         GPU_LOG_ERROR("[VerticalExistenceGpuExecutor] Shader build failed: {}",

@@ -23,9 +23,11 @@
  *   - 非线性操作 (Abs, Max 等) 在 Phase 2 per-block 执行
  *   - Phase 3 直接读取 Phase 2 的 per-block 输出值，不再做插值
  *
- * 完整实现:
- *   - Aquifer: 使用 aquifer_glsl.h 的 computeAquiferBlock()
- *   - OreVein: 使用 ore_vein_glsl.h 的 computeOreVein()
+ * GLSL 实现已迁移到:
+ *   - worldgen/phase3_block.comp.glsl.in
+ *   - worldgen/common/block/*
+ *
+ * 本文件仅保留 Phase 3 CPU 配置结构。
  */
 
 #pragma once
@@ -33,14 +35,9 @@
 #ifdef CRUST_USE_VULKAN
 
 #include <string>
-#include <sstream>
 #include <cstdint>
 
-// 导入完整的 Aquifer 和 OreVein GLSL 实现
-#include "aquifer_glsl.h"
-#include "ore_vein_glsl.h"
 #include "region_cache2d_glsl.h"
-#include "ir_compiler.h"      // for DensityIRCompiler types (noise source now in worldgen/ .glsl files)
 
 namespace crust
 {

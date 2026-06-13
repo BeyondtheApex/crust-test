@@ -276,7 +276,7 @@ TEST_F(IRCompilerTest, GeneratedCodeCompilesWithShaderc) {
 // ============================================================================
 
 #include "gpu/ir_plugin.h"
-#include "gpu/builtin_generators.h"
+#include "gpu/BuiltinIRNodeGenerators.h"
 
 class IRPluginTest : public ::testing::Test {
 protected:
@@ -297,10 +297,25 @@ protected:
     std::unique_ptr<DensityIRCompiler> compiler;
 };
 
+class TestAddGenerator : public INodeCodeGenerator {
+public:
+    std::string generate(const IRNode& node, CodeGenContext& ctx) override {
+        std::string leftVar = ctx.visitChild(node.child1);
+        std::string rightVar = ctx.visitChild(node.child2);
+        std::string var = ctx.newTempVar();
+        ctx.emit("    float " + var + " = " + leftVar + " + " + rightVar + ";");
+        return var;
+    }
+
+    std::string getName() const override {
+        return "TestAddGenerator";
+    }
+};
+
 // 测试：使用插件生成器处理 Add 节点
 TEST_F(IRPluginTest, AddGeneratorPlugin) {
-    // 注册 Add 生成器
-    builtin::registerBuiltinGenerators({IRNodeType::Add});
+    // 使用生产默认注册入口，覆盖 Constant/Add 等默认节点。
+    registerDefaultIRNodeGenerators();
     
     // 创建简单 IR: Add(10, 20)
     auto ir = std::make_unique<DensityIR>();
@@ -379,14 +394,14 @@ TEST_F(IRPluginTest, GeneratorRegistration) {
     
     // 注册
     reg.registerGenerator(static_cast<uint8_t>(IRNodeType::Add), 
-        std::make_shared<builtin::AddGenerator>());
+        std::make_shared<TestAddGenerator>());
     
     EXPECT_TRUE(reg.hasGenerator(static_cast<uint8_t>(IRNodeType::Add)));
     
     // 获取生成器
     auto gen = reg.getGenerator(static_cast<uint8_t>(IRNodeType::Add));
     EXPECT_NE(gen, nullptr);
-    EXPECT_EQ(gen->getName(), "AddGenerator");
+    EXPECT_EQ(gen->getName(), "TestAddGenerator");
 }
 
 // ============================================================================

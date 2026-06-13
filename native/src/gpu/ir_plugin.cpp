@@ -8,6 +8,7 @@
 #include "gpu/ir_plugin.h"
 #include "gpu/ir_compiler.h"
 #include <set>
+#include <utility>
 
 namespace crust {
 namespace gpu {
@@ -40,6 +41,99 @@ const generator::DensityIR& CodeGenContext::getIR() const {
 
 const generator::IRNode& CodeGenContext::getNode(uint32_t idx) const {
     return m_compiler->getNode(idx);
+}
+
+bool CodeGenContext::isInPhase2() const {
+    return m_compiler->m_inPhase2;
+}
+
+bool CodeGenContext::isInPhase1Interp() const {
+    return m_compiler->m_inPhase1Interp;
+}
+
+bool CodeGenContext::isInBiomePhase() const {
+    return m_compiler->m_inBiomePhase;
+}
+
+bool CodeGenContext::isStandaloneBody() const {
+    return m_compiler->m_isStandaloneBody;
+}
+
+bool CodeGenContext::isBeardifierEnabled() const {
+    return m_compiler->m_beardifierEnabled;
+}
+
+uint32_t CodeGenContext::noiseIndexOffset() const {
+    return m_compiler->m_noiseIndexOffset;
+}
+
+std::string CodeGenContext::emitCache2DNode(const generator::IRNode& node) {
+    if (m_compiler->m_config.disableCache2D) {
+        return visitChild(node.child1);
+    }
+
+    if (m_compiler->m_cache2dAnalysis != nullptr) {
+        int slot = m_compiler->m_cache2dAnalysis->findSlot(
+            m_compiler->m_currentIRType, m_nodeIndex, node.noiseTypeHint);
+        if (slot >= 0 && (m_compiler->m_inPhase2 || m_compiler->m_inPhase1Interp || m_compiler->m_inBiomePhase)) {
+            std::string var = newTempVar();
+            emitComment("从 Region Pool Cache2D 读取 (slot=" + std::to_string(slot) + ")");
+            emit("    float " + var + " = readCache2DFromPool(" + std::to_string(slot) + "u);");
+            return var;
+        }
+    }
+
+    return visitChild(node.child1);
+}
+
+std::string CodeGenContext::emitInterpolatedNode(const generator::IRNode& node) {
+    if (m_compiler->m_config.disableInterpolatedCache || !m_compiler->m_inPhase2) {
+        return visitChild(node.child1);
+    }
+
+    if (m_compiler->m_cache3dAnalysis != nullptr) {
+        int slot = m_compiler->m_cache3dAnalysis->findInterpSlot(
+            m_compiler->m_currentIRType, m_nodeIndex);
+        if (slot >= 0) {
+            InterpolatedNodeInfo info;
+            info.nodeIndex = m_nodeIndex;
+            info.slotIndex = static_cast<uint32_t>(slot);
+            return m_compiler->emitInterpTrilinearLookup(info);
+        }
+    }
+
+    return visitChild(node.child1);
+}
+
+std::string CodeGenContext::emitCacheAllInCellNode(const generator::IRNode& node) {
+    if (m_compiler->m_inPhase2 && m_compiler->m_cache3dAnalysis != nullptr) {
+        int slot = m_compiler->m_cache3dAnalysis->findCacheAllSlot(
+            m_compiler->m_currentIRType, m_nodeIndex);
+        if (slot >= 0) {
+            CacheAllInCellNodeInfo info;
+            info.nodeIndex = m_nodeIndex;
+            info.slotIndex = static_cast<uint32_t>(slot);
+            return m_compiler->emitCacheAllLookup(info);
+        }
+    }
+
+    return visitChild(node.child1);
+}
+
+std::string CodeGenContext::emitCacheOnceNode(const generator::IRNode& node) {
+    return visitChild(node.child1);
+}
+
+CodeGenContext::NodeVarMapSnapshot CodeGenContext::snapshotNodeCache() const {
+    return m_compiler->m_nodeVarMap;
+}
+
+void CodeGenContext::clearNodeCache() {
+    m_compiler->m_nodeVarMap.clear();
+}
+
+void CodeGenContext::restoreNodeCache(NodeVarMapSnapshot snapshot) {
+    m_compiler->m_nodeVarMap = std::move(snapshot);
 }
 
 // ============================================================================

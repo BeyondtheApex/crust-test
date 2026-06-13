@@ -5,13 +5,12 @@
 
 #ifdef CRUST_USE_VULKAN
 
+#include "gpu/BuiltinIRNodeEmitters.h"
 #include "gpu/BuiltinIRNodeGenerators.h"
 #include "gpu/ir_plugin.h"
 #include "generator/density_ir.h"
-#include <iomanip>
 #include <memory>
 #include <mutex>
-#include <sstream>
 
 namespace crust
 {
@@ -22,171 +21,30 @@ namespace crust
       using generator::IRNode;
       using generator::IRNodeType;
 
-      class ConstantGenerator final : public INodeCodeGenerator
+      class BuiltinDispatchGenerator final : public INodeCodeGenerator
       {
       public:
+        using Fn = std::string (*)(const IRNode &, CodeGenContext &);
+
+        BuiltinDispatchGenerator(const char *name, Fn fn) : m_name(name), m_fn(fn) {}
+
         std::string generate(const IRNode &node, CodeGenContext &ctx) override
         {
-          std::string var = ctx.newTempVar();
-          std::ostringstream oss;
-          oss << std::fixed << std::setprecision(8) << node.data.constant.value;
-          ctx.emit("    float " + var + " = " + oss.str() + ";");
-          return var;
+          return m_fn(node, ctx);
         }
 
-        std::string getName() const override { return "builtin.Constant"; }
+        std::string getName() const override { return m_name; }
+
+      private:
+        std::string m_name;
+        Fn m_fn;
       };
 
-      class YClampedGradientGenerator final : public INodeCodeGenerator
-      {
-      public:
-        std::string generate(const IRNode &node, CodeGenContext &ctx) override
-        {
-          std::string var = ctx.newTempVar();
-          const float fromY = static_cast<float>(node.data.yGradient.fromY);
-          const float toY = static_cast<float>(node.data.yGradient.toY);
-          const float fromVal = static_cast<float>(node.data.yGradient.fromValue);
-          const float toVal = static_cast<float>(node.data.yGradient.toValue);
-
-          std::ostringstream oss;
-          oss << std::fixed << std::setprecision(6);
-          oss << "    float " << var << " = mix("
-              << fromVal << ", " << toVal << ", "
-              << "clamp((y - " << fromY << ") / " << (toY - fromY) << ", 0.0, 1.0));";
-          ctx.emit(oss.str());
-          return var;
-        }
-
-        std::string getName() const override { return "builtin.YClampedGradient"; }
-      };
-
-      class UnaryGenerator final : public INodeCodeGenerator
-      {
-      public:
-        std::string generate(const IRNode &node, CodeGenContext &ctx) override
-        {
-          std::string inputVar = ctx.visitChild(node.child1);
-          std::string var = ctx.newTempVar();
-
-          std::string op;
-          switch (node.type)
-          {
-          case IRNodeType::Abs:
-            op = "abs(" + inputVar + ")";
-            break;
-          case IRNodeType::Square:
-            op = inputVar + " * " + inputVar;
-            break;
-          case IRNodeType::Cube:
-            op = inputVar + " * " + inputVar + " * " + inputVar;
-            break;
-          case IRNodeType::HalfNegative:
-            op = "(" + inputVar + " < 0.0 ? " + inputVar + " * 0.5 : " + inputVar + ")";
-            break;
-          case IRNodeType::QuarterNegative:
-            op = "(" + inputVar + " < 0.0 ? " + inputVar + " * 0.25 : " + inputVar + ")";
-            break;
-          case IRNodeType::Squeeze:
-          {
-            std::string d = "clamp(" + inputVar + ", -1.0, 1.0)";
-            op = "(" + d + " * 0.5 - " + d + " * " + d + " * " + d + " / 24.0)";
-            break;
-          }
-          default:
-            op = inputVar;
-            break;
-          }
-
-          ctx.emit("    float " + var + " = " + op + ";");
-          return var;
-        }
-
-        std::string getName() const override { return "builtin.Unary"; }
-      };
-
-      class BinaryGenerator final : public INodeCodeGenerator
-      {
-      public:
-        std::string generate(const IRNode &node, CodeGenContext &ctx) override
-        {
-          std::string leftVar = ctx.visitChild(node.child1);
-          std::string rightVar = ctx.visitChild(node.child2);
-          std::string var = ctx.newTempVar();
-
-          std::string op;
-          switch (node.type)
-          {
-          case IRNodeType::Add:
-            op = leftVar + " + " + rightVar;
-            break;
-          case IRNodeType::Mul:
-            op = leftVar + " * " + rightVar;
-            break;
-          case IRNodeType::Min:
-            op = "min(" + leftVar + ", " + rightVar + ")";
-            break;
-          case IRNodeType::Max:
-            op = "max(" + leftVar + ", " + rightVar + ")";
-            break;
-          default:
-            op = leftVar;
-            break;
-          }
-
-          ctx.emit("    float " + var + " = " + op + ";");
-          return var;
-        }
-
-        std::string getName() const override { return "builtin.Binary"; }
-      };
-
-      class ClampGenerator final : public INodeCodeGenerator
-      {
-      public:
-        std::string generate(const IRNode &node, CodeGenContext &ctx) override
-        {
-          std::string inputVar = ctx.visitChild(node.child1);
-          std::string var = ctx.newTempVar();
-          std::ostringstream oss;
-          oss << std::fixed << std::setprecision(8);
-          oss << "    float " << var << " = clamp(" << inputVar
-              << ", " << node.data.clamp.minValue
-              << ", " << node.data.clamp.maxValue << ");";
-          ctx.emit(oss.str());
-          return var;
-        }
-
-        std::string getName() const override { return "builtin.Clamp"; }
-      };
-
-      class RangeChoiceGenerator final : public INodeCodeGenerator
-      {
-      public:
-        std::string generate(const IRNode &node, CodeGenContext &ctx) override
-        {
-          std::string inputVar = ctx.visitChild(node.child1);
-          std::string inRangeVar = ctx.visitChild(node.child2);
-          std::string outRangeVar = ctx.visitChild(node.child3);
-          std::string var = ctx.newTempVar();
-
-          std::ostringstream oss;
-          oss << std::fixed << std::setprecision(8);
-          oss << "    float " << var << " = (" << inputVar
-              << " >= " << node.data.rangeChoice.minInclusive
-              << " && " << inputVar << " < " << node.data.rangeChoice.maxExclusive
-              << ") ? " << inRangeVar << " : " << outRangeVar << ";";
-          ctx.emit(oss.str());
-          return var;
-        }
-
-        std::string getName() const override { return "builtin.RangeChoice"; }
-      };
-
-      void registerOne(IRNodeType type, std::shared_ptr<INodeCodeGenerator> generator)
+      void registerOne(IRNodeType type, const char *name, BuiltinDispatchGenerator::Fn fn)
       {
         NodeGeneratorRegistry::instance().registerGenerator(
             static_cast<uint8_t>(type),
-            std::move(generator),
+            std::make_shared<BuiltinDispatchGenerator>(name, fn),
             false);
       }
     } // namespace
@@ -196,38 +54,47 @@ namespace crust
       static std::mutex mutex;
       std::lock_guard<std::mutex> lock(mutex);
 
-      auto &registry = NodeGeneratorRegistry::instance();
-      if (registry.hasGenerator(static_cast<uint8_t>(IRNodeType::Constant)) &&
-          registry.hasGenerator(static_cast<uint8_t>(IRNodeType::YClampedGradient)) &&
-          registry.hasGenerator(static_cast<uint8_t>(IRNodeType::Squeeze)) &&
-          registry.hasGenerator(static_cast<uint8_t>(IRNodeType::Max)) &&
-          registry.hasGenerator(static_cast<uint8_t>(IRNodeType::RangeChoice)))
-      {
-        return;
-      }
+      registerOne(IRNodeType::Constant, "builtin.Constant", emitConstantNode);
+      registerOne(IRNodeType::YClampedGradient, "builtin.YClampedGradient", emitYClampedGradientNode);
 
-      {
-        auto unary = std::make_shared<UnaryGenerator>();
-        auto binary = std::make_shared<BinaryGenerator>();
+      registerOne(IRNodeType::Noise, "builtin.Noise", emitNoiseNode);
+      registerOne(IRNodeType::ShiftedNoise, "builtin.ShiftedNoise", emitNoiseNode);
+      registerOne(IRNodeType::BlendedNoise, "builtin.BlendedNoise", emitNoiseNode);
 
-        registerOne(IRNodeType::Constant, std::make_shared<ConstantGenerator>());
-        registerOne(IRNodeType::YClampedGradient, std::make_shared<YClampedGradientGenerator>());
+      registerOne(IRNodeType::BlendAlpha, "builtin.BlendAlpha", emitBlendAlphaNode);
+      registerOne(IRNodeType::BlendOffset, "builtin.BlendOffset", emitBlendOffsetNode);
+      registerOne(IRNodeType::EndIsland, "builtin.EndIsland", emitEndIslandNode);
 
-        registerOne(IRNodeType::Abs, unary);
-        registerOne(IRNodeType::Square, unary);
-        registerOne(IRNodeType::Cube, unary);
-        registerOne(IRNodeType::HalfNegative, unary);
-        registerOne(IRNodeType::QuarterNegative, unary);
-        registerOne(IRNodeType::Squeeze, unary);
+      registerOne(IRNodeType::Abs, "builtin.Abs", emitUnaryNode);
+      registerOne(IRNodeType::Square, "builtin.Square", emitUnaryNode);
+      registerOne(IRNodeType::Cube, "builtin.Cube", emitUnaryNode);
+      registerOne(IRNodeType::HalfNegative, "builtin.HalfNegative", emitUnaryNode);
+      registerOne(IRNodeType::QuarterNegative, "builtin.QuarterNegative", emitUnaryNode);
+      registerOne(IRNodeType::Squeeze, "builtin.Squeeze", emitUnaryNode);
+      registerOne(IRNodeType::Clamp, "builtin.Clamp", emitClampNode);
 
-        registerOne(IRNodeType::Add, binary);
-        registerOne(IRNodeType::Mul, binary);
-        registerOne(IRNodeType::Min, binary);
-        registerOne(IRNodeType::Max, binary);
+      registerOne(IRNodeType::Add, "builtin.Add", emitBinaryNode);
+      registerOne(IRNodeType::Mul, "builtin.Mul", emitBinaryNode);
+      registerOne(IRNodeType::Min, "builtin.Min", emitBinaryNode);
+      registerOne(IRNodeType::Max, "builtin.Max", emitBinaryNode);
 
-        registerOne(IRNodeType::Clamp, std::make_shared<ClampGenerator>());
-        registerOne(IRNodeType::RangeChoice, std::make_shared<RangeChoiceGenerator>());
-      }
+      registerOne(IRNodeType::RangeChoice, "builtin.RangeChoice", emitRangeChoiceNode);
+      registerOne(IRNodeType::Spline, "builtin.Spline", emitSplineNode);
+      registerOne(IRNodeType::Shift, "builtin.Shift", emitShiftNode);
+      registerOne(IRNodeType::ShiftA, "builtin.ShiftA", emitShiftNode);
+      registerOne(IRNodeType::ShiftB, "builtin.ShiftB", emitShiftNode);
+      registerOne(IRNodeType::WeirdScaled, "builtin.WeirdScaled", emitWeirdScaledNode);
+      registerOne(IRNodeType::BlendDensity, "builtin.BlendDensity", emitBlendDensityNode);
+
+      registerOne(IRNodeType::Interpolated, "builtin.Interpolated", emitInterpolatedNode);
+      registerOne(IRNodeType::FlatCache, "builtin.FlatCache", emitCache2DNode);
+      registerOne(IRNodeType::Cache2D, "builtin.Cache2D", emitCache2DNode);
+      registerOne(IRNodeType::CacheOnce, "builtin.CacheOnce", emitCacheOnceNode);
+      registerOne(IRNodeType::CacheAllInCell, "builtin.CacheAllInCell", emitCacheAllInCellNode);
+
+      registerOne(IRNodeType::Beardifier, "builtin.Beardifier", emitBeardifierNode);
+      registerOne(IRNodeType::Reference, "builtin.Reference", emitReferenceNode);
+      registerOne(IRNodeType::FindTopSurface, "builtin.FindTopSurface", emitFindTopSurfaceNode);
     }
 
   } // namespace gpu

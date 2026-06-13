@@ -163,7 +163,7 @@ namespace crust
       auto &core = VulkanCore::instance();
       VkDevice device = core.getDevice();
 
-      // --- Set 0: Phase 2 布局 (匹配 emitBindingsPhase2) ---
+      // --- Set 0: Phase 2 布局 (匹配 worldgen/common/phase2/bindings.glsl.in) ---
       // Binding 0: DensityConfig (UBO)
       // Binding 2: DensityOutput (SSBO)
       // Binding 3: Cache2D (SSBO) - 空占位
@@ -381,7 +381,7 @@ namespace crust
       // 获取默认采样配置
       m_samplingConfig = DensitySamplingConfig{}; // 默认 5x3x5
 
-      // === Set 0 Buffers (匹配 emitBindingsPhase2 布局) ===
+      // === Set 0 Buffers (匹配 worldgen/common/phase2/bindings.glsl.in 布局) ===
 
       // Binding 0: DensityConfig UBO (32 bytes, 对齐到 64 bytes)
       result = resourceSystem.createBuffer(
@@ -703,7 +703,7 @@ namespace crust
       VkDescriptorBufferInfo bufferInfos[11] = {};
       VkWriteDescriptorSet writes[11] = {};
 
-      // === Set 0 (匹配 emitBindingsPhase2 布局) ===
+      // === Set 0 (匹配 worldgen/common/phase2/bindings.glsl.in 布局) ===
 
       // Set 0, Binding 0: DensityConfig UBO
       bufferInfos[0].buffer = m_densityConfigUBO.buffer;
@@ -1088,7 +1088,7 @@ namespace crust
         m_commandBuffer = VK_NULL_HANDLE;
       }
 
-      // 销毁 Buffers (匹配 emitBindingsPhase2 布局)
+      // 销毁 Buffers (匹配 worldgen/common/phase2/bindings.glsl.in 布局)
       auto &resourceSystem = ResourceSystem::instance();
       // Set 0 buffers
       resourceSystem.destroyBuffer(m_densityConfigUBO);

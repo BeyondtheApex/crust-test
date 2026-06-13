@@ -151,7 +151,7 @@ namespace crust
       VkPipeline m_pipeline = VK_NULL_HANDLE;
       VkShaderModule m_shaderModule = VK_NULL_HANDLE;
 
-      // === Buffers (匹配 emitBindingsPhase2 布局) ===
+      // === Buffers (匹配 worldgen/common/phase2/bindings.glsl.in 布局) ===
       // Set 0 bindings:
       GpuBuffer m_densityConfigUBO; // Set 0, Binding 0 (UBO) - 采样配置
       GpuBuffer m_interpLayoutUBO;  // Set 0, Binding 1 (UBO) - InterpLayout (预留)

@@ -503,7 +503,7 @@ native/include/gpu/legacy/
 - `BiomeBVHGpuExecutor`
 - `VERequestQueue`
 
-同时将 `biome_bvh_glsl.h` 中 legacy-only 的 standalone BVH 测试 shader 移入 `native/include/gpu/legacy/biome_bvh_test_glsl.h`，主路径只保留 Biome GPU shader 仍需使用的 BVH binding/helper/search GLSL 片段。
+同时将 legacy-only 的 standalone BVH 测试 shader 移入 `native/include/gpu/legacy/biome_bvh_test_glsl.h`，主路径只保留 Biome GPU shader 使用的 `native/shaders/worldgen/common/biome/bvh.glsl.in` 片段。
 
 如需临时构建旧调试链路，必须显式开启：
 
@@ -640,7 +640,7 @@ initialize child executors
 - `SectionGpuExecutorConfig` 携带 layout，Phase 1/2/3 buffer size、density channel stride、block readback、descriptor layout/update 改用 `m_layout` 和 `WorldgenDescriptorBindings`。
 - `BiomeGpuExecutorConfig` 携带 layout，Biome task/prefix/column/output buffer size 和 shader binding 改用 layout/binding 常量。
 - `AquiferGridConfig` 显式携带 Aquifer binding 常量，executor descriptor layout/update 和 shader config 使用同一套 binding。
-- `block_generator_glsl.h`、`biome_glsl.h`、`ir_compiler.cpp` 的 Phase 1/2/3/Biome 主要 shader binding 生成改为读取 binding 常量。
+- `block_generator_glsl.h`、`ir_compiler.cpp` 的 Phase 1/2/3/Biome 主要 shader binding 生成改为读取 binding 常量；`biome_glsl.h` 已删除，Biome shader 使用模板源。
 - `IRCompilerConfig` 新增 `maxSectionsPerBatch`，Phase 2 多通道 density `channelStride` 不再写死为全局最大 section 数。
 - `WorldGenerator::initialize()` 会规范化 `maxSectionsPerBatch = maxColumnsPerBatch * sectionsPerColumn`，并固定验证管线的 `densityOutputChannelCount = 3`。
 - `gpu_validation` artifact 现在写入真实 `bufferLayoutHash` / `descriptorLayoutHash`，golden 已更新。

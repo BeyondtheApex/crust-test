@@ -16,6 +16,7 @@
 #include "gpu/WorldgenShaderSources.h"
 #include <iomanip>
 #include <algorithm>
+#include <stdexcept>
 
 namespace crust
 {
@@ -48,6 +49,11 @@ namespace crust
       m_mainIR = &ir;         // 保存主 IR 引用
       m_noiseIndexOffset = 0; // 重置噪声索引偏移 (单独编译时不需要偏移)
 
+      auto clearCompileState = [this]() {
+        m_currentIR = nullptr;
+        m_mainIR = nullptr;
+      };
+
       // 从 NoiseSettings 初始化 interpLayout (用于 Phase 1 Interp shader workgroup 大小)
       m_interpLayout.recalculate(m_config.noiseSettings);
 
@@ -56,6 +62,7 @@ namespace crust
       {
         result.success = false;
         result.errorMessage = "Empty IR: no nodes to compile";
+        clearCompileState();
         return result;
       }
 
@@ -74,6 +81,7 @@ namespace crust
           result.success = false;
           result.errorMessage = "Cache analysis not set. Call setCacheAnalysis() before compile().";
           GPU_LOG_ERROR("[IRCompiler] {}", result.errorMessage.c_str());
+          clearCompileState();
           return result;
         }
 
@@ -101,8 +109,19 @@ namespace crust
         // Phase 1 Interp: 3D Interpolated 角点预计算 (如果有 Interpolated 节点)
         if (interpNodeCount > 0)
         {
-          compilePhase1InterpShader();
-          result.phase1InterpGlslCode = m_phase1InterpCode;
+          ShaderBuildResult phase1Build = compilePhase1InterpShader();
+          if (!phase1Build.success)
+          {
+            result.success = false;
+            result.errorMessage = "Phase 1 Interp shader build failed: " + phase1Build.errorMessage;
+            clearCompileState();
+            return result;
+          }
+          result.phase1InterpGlslCode = phase1Build.glslCode;
+          result.phase1InterpSpirvCode = std::move(phase1Build.spirvCode);
+          result.phase1InterpGlslHash = phase1Build.glslHash;
+          result.phase1InterpSpirvHash = phase1Build.spirvHash;
+          m_phase1InterpCode = result.phase1InterpGlslCode;
         }
 
         // Phase 2: 密度计算 (常规变体 — Beardifier = 0)
@@ -112,8 +131,18 @@ namespace crust
         m_nodeVarMap.clear();
         m_beardifierEnabled = false;
 
-        compilePhase2Shader();
-        result.glslCode = resolveShaderIncludes(m_code.str());
+        ShaderBuildResult phase2Build = compilePhase2Shader();
+        if (!phase2Build.success)
+        {
+          result.success = false;
+          result.errorMessage = "Phase 2 shader build failed: " + phase2Build.errorMessage;
+          clearCompileState();
+          return result;
+        }
+        result.glslCode = phase2Build.glslCode;
+        result.spirvCode = std::move(phase2Build.spirvCode);
+        result.glslHash = phase2Build.glslHash;
+        result.spirvHash = phase2Build.spirvHash;
 
         // 填充结果
         result.success = true;
@@ -130,8 +159,18 @@ namespace crust
           m_nodeVarMap.clear();
           m_beardifierEnabled = true;
 
-          compilePhase2Shader();
-          result.phase2BeardifierCode = resolveShaderIncludes(m_code.str());
+          ShaderBuildResult beardifierBuild = compilePhase2Shader();
+          if (!beardifierBuild.success)
+          {
+            result.success = false;
+            result.errorMessage = "Phase 2 Beardifier shader build failed: " + beardifierBuild.errorMessage;
+            clearCompileState();
+            return result;
+          }
+          result.phase2BeardifierCode = beardifierBuild.glslCode;
+          result.phase2BeardifierSpirvCode = std::move(beardifierBuild.spirvCode);
+          result.phase2BeardifierGlslHash = beardifierBuild.glslHash;
+          result.phase2BeardifierSpirvHash = beardifierBuild.spirvHash;
           m_beardifierEnabled = false;
 
           GPU_LOG_INFO("[IRCompiler] Beardifier variant compiled ({} bytes GLSL)",
@@ -148,8 +187,7 @@ namespace crust
         GPU_LOG_ERROR("[IRCompiler] {}", result.errorMessage.c_str());
       }
 
-      m_currentIR = nullptr;
-      m_mainIR = nullptr;
+      clearCompileState();
       return result;
     }
 
@@ -558,11 +596,6 @@ namespace crust
       // 空的，如果需要可以添加后缀
     }
 
-    std::string DensityIRCompiler::resolveShaderIncludes(const std::string &glslCode) const
-    {
-      return resolveWorldgenShaderIncludes(glslCode);
-    }
-
     // ============================================================================
     // 节点访问 - 分发
     // ============================================================================
@@ -591,228 +624,15 @@ namespace crust
         auto generator = registry.getGenerator(static_cast<uint8_t>(node.type));
         if (generator)
         {
-          CodeGenContext ctx(this);
+          CodeGenContext ctx(this, nodeIdx);
           resultVar = generator->generate(node, ctx);
           m_nodeVarMap[nodeIdx] = resultVar;
           return resultVar;
         }
       }
 
-      // === 内置节点处理 ===
-      switch (node.type)
-      {
-      // === 常量和基础 ===
-      case IRNodeType::Constant:
-        resultVar = visitConstant(node);
-        break;
-
-      case IRNodeType::YClampedGradient:
-        resultVar = visitYClampedGradient(node);
-        break;
-
-      // === 一元运算 ===
-      case IRNodeType::Abs:
-      case IRNodeType::Square:
-      case IRNodeType::Cube:
-      case IRNodeType::HalfNegative:
-      case IRNodeType::QuarterNegative:
-      case IRNodeType::Squeeze:
-        resultVar = visitUnaryOp(node);
-        break;
-
-      // === 二元运算 ===
-      case IRNodeType::Add:
-      case IRNodeType::Mul:
-      case IRNodeType::Min:
-      case IRNodeType::Max:
-        resultVar = visitBinaryOp(node);
-        break;
-
-      // === 范围操作 ===
-      case IRNodeType::Clamp:
-        resultVar = visitClamp(node);
-        break;
-
-      // === 噪声 ===
-      case IRNodeType::Noise:
-      case IRNodeType::ShiftedNoise:
-      case IRNodeType::BlendedNoise:
-        resultVar = visitNoise(node);
-        break;
-
-      // === Y-Invariant 缓存节点 (FlatCache/Cache2D) ===
-      case IRNodeType::FlatCache:
-      case IRNodeType::Cache2D:
-        // 如果禁用 Cache2D，直接透传子节点
-        if (m_config.disableCache2D)
-        {
-          resultVar = visitNode(node.child1);
-          break;
-        }
-
-        // 使用全局缓存分析结果 (必须由 setCacheAnalysis 设置)
-        if (m_cache2dAnalysis != nullptr)
-        {
-          int slot = m_cache2dAnalysis->findSlot(m_currentIRType, nodeIdx, node.noiseTypeHint);
-          if (slot >= 0 && (m_inPhase2 || m_inPhase1Interp || m_inBiomePhase))
-          {
-            // 从 VE 预计算的 Region Pool Cache2D 读取
-            // 4×4 网格布局，每 Chunk 16 个采样点
-            // 使用绝对 Chunk 坐标 + findRegionSlotIndex 查找正确的 Region Slot
-            std::string var = newTempVar();
-            emitComment("从 Region Pool Cache2D 读取 (slot=" + std::to_string(slot) + ")");
-
-            emit("    float " + var + " = readCache2DFromPool(" + std::to_string(slot) + "u);");
-            resultVar = var;
-            break;
-          }
-          else if (slot < 0)
-          {
-            // 全局分析中未找到，直接计算
-            resultVar = visitNode(node.child1);
-            break;
-          }
-        }
-        // 无全局分析或非 Phase2/Phase1Interp/BiomePhase: 直接透传子节点
-        resultVar = visitNode(node.child1);
-        break;
-
-      // === Interpolated 缓存 (3D 三线性插值) ===
-      case IRNodeType::Interpolated:
-        // 如果禁用 Interpolated 缓存，直接透传子节点
-        if (m_config.disableInterpolatedCache)
-        {
-          resultVar = visitNode(node.child1);
-          break;
-        }
-        if (m_inPhase2)
-        {
-          // Phase 2: 从 SSBO 读取角点并进行三线性插值
-          // 使用全局缓存分析结果 (必须由 setCacheAnalysis 设置)
-          if (m_cache3dAnalysis != nullptr)
-          {
-            int slot = m_cache3dAnalysis->findInterpSlot(m_currentIRType, nodeIdx);
-            if (slot >= 0)
-            {
-              InterpolatedNodeInfo info;
-              info.nodeIndex = nodeIdx;
-              info.slotIndex = static_cast<uint32_t>(slot);
-              resultVar = emitInterpTrilinearLookup(info);
-              break;
-            }
-          }
-          // 无缓存命中，透传
-          resultVar = visitNode(node.child1);
-        }
-        else
-        {
-          // Phase 1: 直接透传
-          resultVar = visitNode(node.child1);
-        }
-        break;
-
-      // === CacheAllInCell 缓存 (3D 查表) ===
-      case IRNodeType::CacheAllInCell:
-        if (m_inPhase2)
-        {
-          // Phase 2: 从 SSBO 直接读取预计算值
-          // 使用全局缓存分析结果 (必须由 setCacheAnalysis 设置)
-          if (m_cache3dAnalysis != nullptr)
-          {
-            int slot = m_cache3dAnalysis->findCacheAllSlot(m_currentIRType, nodeIdx);
-            if (slot >= 0)
-            {
-              CacheAllInCellNodeInfo info;
-              info.nodeIndex = nodeIdx;
-              info.slotIndex = static_cast<uint32_t>(slot);
-              resultVar = emitCacheAllLookup(info);
-              break;
-            }
-          }
-          // 无缓存命中，透传
-          resultVar = visitNode(node.child1);
-        }
-        else
-        {
-          // Phase 1: 直接透传
-          resultVar = visitNode(node.child1);
-        }
-        break;
-
-      // === CacheOnce (在 GPU 上直接透传) ===
-      case IRNodeType::CacheOnce:
-        resultVar = visitNode(node.child1);
-        break;
-
-      // === 条件 ===
-      case IRNodeType::RangeChoice:
-        resultVar = visitRangeChoice(node);
-        break;
-
-      // === 样条 ===
-      case IRNodeType::Spline:
-        resultVar = visitSpline(node);
-        break;
-
-      // === 常量节点 ===
-      case IRNodeType::BlendAlpha:
-        resultVar = visitBlendAlpha(node);
-        break;
-
-      case IRNodeType::BlendOffset:
-        resultVar = visitBlendOffset(node);
-        break;
-
-      // === 偏移噪声 ===
-      case IRNodeType::Shift:
-      case IRNodeType::ShiftA:
-      case IRNodeType::ShiftB:
-        resultVar = visitShift(node);
-        break;
-
-      // === 洞穴变形 ===
-      case IRNodeType::WeirdScaled:
-        resultVar = visitWeirdScaled(node);
-        break;
-
-      // === 末地岛屿 ===
-      case IRNodeType::EndIsland:
-        resultVar = visitEndIsland(node);
-        break;
-
-      // === 引用 ===
-      case IRNodeType::Reference:
-        resultVar = visitReference(node);
-        break;
-
-      // === 混合 ===
-      case IRNodeType::BlendDensity:
-        resultVar = visitBlendDensity(node);
-        break;
-
-      // === Beardifier (结构地形平滑) ===
-      case IRNodeType::Beardifier:
-        resultVar = visitBeardifier(node);
-        break;
-
-      // === FindTopSurface (MC 1.21.11+ 表面高度搜索) ===
-      case IRNodeType::FindTopSurface:
-        resultVar = visitFindTopSurface(node, nodeIdx);
-        break;
-
-      default:
-        // 未实现的类型，生成警告并返回 0
-        emitComment("WARNING: Unimplemented node type: " +
-                    nodeTypeToString(node.type));
-        resultVar = newTempVar();
-        emit("    float " + resultVar + " = 0.0; // TODO: " +
-             nodeTypeToString(node.type));
-        break;
-      }
-
-      // 缓存结果
-      m_nodeVarMap[nodeIdx] = resultVar;
-      return resultVar;
+      throw std::runtime_error("No IR node generator registered for " +
+                               nodeTypeToString(node.type));
     }
 
     // ============================================================================
@@ -895,352 +715,14 @@ namespace crust
     }
 
     // ============================================================================
-    // 节点访问 - 特殊类型
+    // 两阶段编译 - Phase 1 Interpolated Shader (3D 角点预计算)
     // ============================================================================
-
-    std::string DensityIRCompiler::visitBeardifier(const generator::IRNode &node)
-    {
-      // Phase 1 Interp: Beardifier 不在 Interpolated 子树中 (vanilla)
-      // 但 data pack 理论上可以放入，此时返回 0.0 (优雅降级)
-      if (m_inPhase1Interp)
-      {
-        return "0.0";
-      }
-
-      // 着色器变体: 仅在 Beardifier 变体中生成真正的计算代码
-      if (!m_beardifierEnabled)
-      {
-        std::string resultVar = newTempVar();
-        emitComment("Beardifier: 常规变体 (= 0.0)");
-        emit("    float " + resultVar + " = 0.0;");
-        return resultVar;
-      }
-
-      std::string resultVar = newTempVar();
-      emitComment("Beardifier: 结构地形平滑");
-      emit("    float " + resultVar + " = computeBeardifier(x, y, z);");
-      return resultVar;
-    }
-
-    // ============================================================================
-    // FindTopSurface: 表面高度搜索 (MC 1.21.11+)
-    // ============================================================================
-
-    std::string DensityIRCompiler::visitFindTopSurface(const generator::IRNode &node, uint32_t nodeIdx)
-    {
-      // FindTopSurface 算法 (与原版和 C2ME OpenCL 一致):
-      // 1. 计算 upperBound (child2)
-      // 2. 将 upperBound 对齐到 cellHeight 边界: floor(upperBound / cellHeight) * cellHeight
-      // 3. 从对齐后的起始 Y 向下搜索到 lowerBound
-      // 4. 返回第一个 density > 0 的 Y 值，如果未找到返回 lowerBound
-      //
-      // GPU 实现策略:
-      // 直接在循环内重新访问 child1 子树，让编译器生成独立的变量名
-      // 每次循环迭代需要使用不同的 y 坐标，通过保存/恢复全局 y 值实现
-
-      std::string resultVar = newTempVar();
-      int32_t lowerBound = node.data.findTopSurface.lowerBound;
-      int32_t cellHeight = node.data.findTopSurface.cellHeight;
-
-      emitComment("FindTopSurface: 从 upperBound 向下搜索 density > 0 的 Y");
-      emitComment("  lowerBound = " + std::to_string(lowerBound) +
-                  ", cellHeight = " + std::to_string(cellHeight));
-
-      // ========================================================================
-      // Step 1: 计算 upperBound (child2)
-      // ========================================================================
-      std::string upperBoundVar = visitNode(node.child2);
-
-      // ========================================================================
-      // Step 2: 生成搜索循环
-      // ========================================================================
-      std::string startYVar = "fts_startY_" + std::to_string(nodeIdx);
-      std::string searchYVar = "fts_searchY_" + std::to_string(nodeIdx);
-      std::string foundVar = "fts_found_" + std::to_string(nodeIdx);
-      std::string savedYVar = "fts_savedY_" + std::to_string(nodeIdx);
-
-      // 计算起始 Y: floor(upperBound / cellHeight) * cellHeight
-      emit("    int " + startYVar + " = (int(floor(" + upperBoundVar +
-           " / " + std::to_string(cellHeight) + ".0)) * " + std::to_string(cellHeight) + ");");
-
-      // 初始化结果为 lowerBound
-      emit("    float " + resultVar + " = " + std::to_string(lowerBound) + ".0;");
-      emit("    bool " + foundVar + " = false;");
-
-      // 保存原始 y 坐标
-      emit("    float " + savedYVar + " = y;");
-
-      // 搜索循环 (从高到低)
-      // 注意: 只有当 startY > lowerBound 时才进入循环
-      emit("    for (int " + searchYVar + " = " + startYVar + "; " +
-           searchYVar + " >= " + std::to_string(lowerBound) + " && !" + foundVar + "; " +
-           searchYVar + " -= " + std::to_string(cellHeight) + ") {");
-
-      // 更新 y 坐标为当前搜索位置
-      emit("        y = float(" + searchYVar + ");");
-
-      // 清空节点映射，让子树针对新的 y 值重新生成代码
-      auto savedNodeVarMap = m_nodeVarMap;
-      m_nodeVarMap.clear();
-
-      // 在循环内评估 density (child1)
-      emit("        // 评估 density 子树 @ y = " + searchYVar);
-      emit("        {");
-      std::string densityVar = visitNode(node.child1);
-      emit("            if (" + densityVar + " > 0.0) {");
-      emit("                " + resultVar + " = float(" + searchYVar + ");");
-      emit("                " + foundVar + " = true;");
-      emit("            }");
-      emit("        }");
-
-      // 恢复节点映射
-      m_nodeVarMap = savedNodeVarMap;
-
-      emit("    }");
-
-      // 恢复原始 y 坐标
-      emit("    y = " + savedYVar + ";");
-
-      return resultVar;
-    }
 
     // ============================================================================
     // 两阶段编译 - Phase 1 Interpolated Shader (3D 角点预计算)
     // ============================================================================
 
-    std::string DensityIRCompiler::emitBindingsPhase1Interp()
-    {
-      std::ostringstream ss;
-
-      // =========================================================================
-      // Set 0: Phase 1 Interp 扁平化任务绑定 (Point-First 布局优化)
-      // 每个线程处理一个空间位置的所有 interpNodeCount 个噪声值
-      // =========================================================================
-
-      ss << "// =========================================================================\n";
-      ss << "// Set 0: Phase 1 Interp 扁平化任务绑定 (Point-First 布局)\n";
-      ss << "// 每个线程处理一个空间位置的所有 interpNodeCount 个噪声值\n";
-      ss << "// =========================================================================\n\n";
-
-      // 生成 RegionSlotParams 结构 (使用 .glsl 模板)
-      ss << "#include \"worldgen/common/cache2d/slot_params.glsl\"\n";
-
-      // ColumnInterpTask 结构定义 (64 bytes, 与 FlatTaskStructures.h 一致)
-      // 优化: RegionSlotParams 通过 columnIdx 从 ColumnInfo SSBO 读取
-      ss << "// === ColumnInterpTask 结构 (64 bytes) ===\n";
-      ss << "// 与 C++ FlatTaskStructures.h::ColumnInterpTask 一致\n";
-      ss << "// RegionSlotParams 通过 columnIdx 从 ColumnInfo SSBO 读取\n";
-      ss << "struct ColumnInterpTask {\n";
-      ss << "    // Group 1: 身份和 Y 区间 (16 bytes)\n";
-      ss << "    uint columnIdx;         // Column 索引 (用于访问 ColumnInfo.regionParams)\n";
-      ss << "    uint sectionMask;\n";
-      ss << "    uint minCellY;\n";
-      ss << "    uint activeCellCountY;\n";
-      ss << "    // Group 2: Slice 参数 (16 bytes)\n";
-      ss << "    uint sliceSize;\n";
-      ss << "    uint totalSlices;\n";
-      ss << "    uint cornerOutputOffset;  // 在 Interp SSBO 的起始偏移\n";
-      ss << "    uint pointCount;          // 空间点数\n";
-      ss << "    // Group 3: 节点信息 (16 bytes)\n";
-      ss << "    uint interpNodeCount;     // 节点数量\n";
-      ss << "    uint _reserved0;\n";
-      ss << "    uint _reserved1;\n";
-      ss << "    uint _reserved2;\n";
-      ss << "    // Group 4: 高精度坐标 - 整数部分 (16 bytes)\n";
-      ss << "    int absIntX;\n";
-      ss << "    int absIntY;\n";
-      ss << "    int absIntZ;\n";
-      ss << "    int _padInt;\n";
-      ss << "};\n\n";
-
-      // ColumnInfo 结构定义 (144 bytes, 与 FlatTaskStructures.h 一致)
-      ss << "// === ColumnInfo 结构 (144 bytes) ===\n";
-      ss << "// 与 C++ FlatTaskStructures.h::ColumnInfo 一致\n";
-      ss << "struct ColumnInfo {\n";
-      ss << "    // Interp 布局信息 (32 bytes)\n";
-      ss << "    uint cornerOutputOffset;\n";
-      ss << "    uint minCellY;\n";
-      ss << "    uint activeCellCountY;\n";
-      ss << "    uint sliceSize;\n";
-      ss << "    uint totalSlices;\n";
-      ss << "    uint interpNodeCount;\n";
-      ss << "    uint cellWidth;\n";
-      ss << "    uint cellHeight;\n";
-      ss << "    // Region Slot 访问参数 (112 bytes)\n";
-      ss << "    RegionSlotParams regionParams;\n";
-      ss << "};\n\n";
-
-      ss << "// === Set 0, Binding 0: 任务缓冲区 ===\n";
-      ss << "layout(std430, set = 0, binding = " << WorldgenDescriptorBindings::Phase1::TASKS << ") readonly buffer TaskBuffer {\n";
-      ss << "    ColumnInterpTask tasks[];\n";
-      ss << "} uTasks;\n\n";
-
-      ss << "// === Set 0, Binding 1: 前缀和缓冲区 ===\n";
-      ss << "layout(std430, set = 0, binding = " << WorldgenDescriptorBindings::Phase1::PREFIX_SUM << ") readonly buffer PrefixSumBuffer {\n";
-      ss << "    uint taskCount;\n";
-      ss << "    uint totalItems;  // 总空间点数 (用于边界检查)\n";
-      ss << "    uint prefixSum[]; // prefixSum[taskCount + 1], 空间点前缀和\n";
-      ss << "} uPrefixSum;\n\n";
-
-      ss << "// === Set 0, Binding 2: Interpolated 输出 SSBO (Point-First 布局) ===\n";
-      ss << "// 布局: [point0_node0, point0_node1, ..., point1_node0, point1_node1, ...]\n";
-      ss << "// 索引: pointIdx * interpNodeCount + nodeIdx\n";
-      ss << "layout(std430, set = 0, binding = " << WorldgenDescriptorBindings::Phase1::INTERP_OUTPUT << ") buffer InterpOutput {\n";
-      ss << "    float interpData[];\n";
-      ss << "} uInterpOut;\n\n";
-
-      ss << "// === Set 0, Binding 3: Region Cache2D Pool SSBO ===\n";
-      ss << "// 使用 uint + uintBitsToFloat 以支持与 Phase 2/3 共享 buffer\n";
-      ss << "layout(std430, set = 0, binding = " << WorldgenDescriptorBindings::Phase1::REGION_POOL << ") readonly buffer RegionCache2DPool {\n";
-      ss << "    uint data[];\n";
-      ss << "} uRegionPool;\n\n";
-
-      ss << "// === Set 0, Binding 4: 全局配置 UBO ===\n";
-      ss << "layout(std140, set = 0, binding = " << WorldgenDescriptorBindings::Phase1::GLOBAL_CONFIG << ") uniform GlobalConfig {\n";
-      ss << "    uint cellWidth;          // Cell 宽度 (4, 8, 12, 16)\n";
-      ss << "    uint cellHeight;         // Cell 高度 (4, 8, 12, 16)\n";
-      ss << "    uint cellCountXZ;        // 16 / cellWidth\n";
-      ss << "    uint interpNodeCount;    // Interpolated 节点数量\n";
-      ss << "    uint totalFloatsPerSlot; // Cache2D: (fixedCount + customCount) * 16\n";
-      ss << "    uint fixedNoiseCount;    // Cache2D 固定噪声数量 (11)\n";
-      ss << "    uint _pad0, _pad1;\n";
-      ss << "} uGlobalConfig;\n\n";
-
-      ss << "// === Set 0, Binding 5: ColumnInfo 缓冲区 ===\n";
-      ss << "// Phase 1 通过 columnIdx 访问 ColumnInfo.regionParams\n";
-      ss << "layout(std430, set = 0, binding = " << WorldgenDescriptorBindings::Phase1::COLUMN_INFO << ") readonly buffer ColumnInfoBuffer {\n";
-      ss << "    ColumnInfo columns[];\n";
-      ss << "} uColumnInfo;\n\n";
-
-      // =========================================================================
-      // Set 1: 共享噪声数据
-      // =========================================================================
-
-      ss << "// =========================================================================\n";
-      ss << "// Set 1: 共享噪声数据\n";
-      ss << "// =========================================================================\n\n";
-
-      // PerlinNoise 定义结构
-      ss << "// PerlinNoise 定义结构 (32 bytes)\n";
-      ss << "struct PerlinNoiseDef {\n";
-      ss << "    uint octaveOffset;\n";
-      ss << "    uint octaveCount;\n";
-      ss << "    int firstOctave;\n";
-      ss << "    float lowestFreqInputFactor;\n";
-      ss << "    float lowestFreqValueFactor;\n";
-      ss << "    uint _pad0, _pad1, _pad2;\n";
-      ss << "};\n\n";
-
-      // NormalNoise 定义结构 (80 bytes)
-      ss << "// NormalNoise 定义结构 (80 bytes)\n";
-      ss << "struct NormalNoiseDef {\n";
-      ss << "    PerlinNoiseDef first;\n";
-      ss << "    PerlinNoiseDef second;\n";
-      ss << "    float valueFactor;\n";
-      ss << "    uint _pad0, _pad1, _pad2;\n";
-      ss << "};\n\n";
-
-      // 噪声数据 SSBO
-      ss << "// === Set 1, Binding 0: 噪声数据 SSBO ===\n";
-      ss << "layout(std430, set = 1, binding = 0) buffer NoiseData {\n";
-      ss << "    uint normalNoiseCount;\n";
-      ss << "    uint octaveCount;\n";
-      ss << "    uint defArrayOffset;\n";
-      ss << "    uint metaArrayOffset;\n";
-      ss << "    uint permArrayOffset;\n";
-      ss << "    uint _pad[3];\n";
-      ss << "    uint rawData[];\n";
-      ss << "} uNoiseData;\n\n";
-
-      // 噪声数据访问器函数 (使用 .glsl 模板)
-      ss << "#include \"worldgen/common/noise/access.glsl\"\n";
-      ss << "\n";
-
-      // 检查是否需要 BlendedNoise 数据
-      const DensityIR &ir = *m_currentIR;
-      if (!ir.blendedNoiseData.empty())
-      {
-        ss << "// --- Set 1, Binding 2: BlendedNoise 数据 ---\n";
-        ss << "struct BlendedNoiseOctave {\n";
-        ss << "    int perm[512];\n";
-        ss << "    float xo, yo, zo;\n";
-        ss << "    float amplitude;\n";
-        ss << "};\n\n";
-
-        ss << "struct BlendedNoiseHeader {\n";
-        ss << "    float xzMultiplier;\n";
-        ss << "    float yMultiplier;\n";
-        ss << "    float xzFactor;\n";
-        ss << "    float yFactor;\n";
-        ss << "    float smearScaleMultiplier;\n";
-        ss << "    float maxValue;\n";
-        ss << "    uint minLimitOctaves;\n";
-        ss << "    uint maxLimitOctaves;\n";
-        ss << "    uint mainOctaves;\n";
-        ss << "    uint pad[3];\n";
-        ss << "};\n\n";
-
-        ss << "layout(set = 1, binding = 2) buffer BlendedNoiseData {\n";
-        ss << "    BlendedNoiseHeader header;\n";
-        ss << "    BlendedNoiseOctave octaves[];\n";
-        ss << "} uBlendedNoise;\n\n";
-      }
-
-      // 检查是否需要 EndIsland 数据
-      if (!ir.endIslandData.empty())
-      {
-        ss << "// --- Set 1, Binding 3: EndIsland 数据 ---\n";
-        ss << "struct EndIslandNoiseData {\n";
-        ss << "    int perm[256];\n";
-        ss << "    float xo, yo, zo;\n";
-        ss << "    float _pad;\n";
-        ss << "};\n\n";
-
-        ss << "layout(set = 1, binding = 3) buffer EndIslandData {\n";
-        ss << "    uint endIslandCount;\n";
-        ss << "    uint dataOffset;\n";
-        ss << "    uint reserved[2];\n";
-        ss << "    EndIslandNoiseData islands[];\n";
-        ss << "} uEndIsland;\n\n";
-      }
-
-      // 检查是否需要 PerlinSimplexNoise 数据
-      if (!ir.perlinSimplexData.empty())
-      {
-        ss << "// --- Set 1, Binding 4: PerlinSimplexNoise 数据 ---\n";
-        ss << "struct SimplexOctave {\n";
-        ss << "    int perm[256];\n";
-        ss << "    float xo, yo;\n";
-        ss << "    float _pad[2];\n";
-        ss << "};\n\n";
-
-        ss << "struct PerlinSimplexHeader {\n";
-        ss << "    float highestFreqInputFactor;\n";
-        ss << "    float highestFreqValueFactor;\n";
-        ss << "    uint octaveCount;\n";
-        ss << "    uint octaveValidMask;\n";
-        ss << "    uint octaveArrayOffset;\n";
-        ss << "    uint _pad[3];\n";
-        ss << "};\n\n";
-
-        ss << "layout(set = 1, binding = 4) buffer PerlinSimplexData {\n";
-        ss << "    uint instanceCount;\n";
-        ss << "    uint totalOctaveCount;\n";
-        ss << "    uint headerArrayOffset;\n";
-        ss << "    uint octaveArrayOffset;\n";
-        ss << "    uint _pad[4];\n";
-        ss << "    uint rawData[];\n";
-        ss << "} uPerlinSimplex;\n\n";
-      }
-
-      return ss.str();
-    }
-
-    // ============================================================================
-    // 两阶段编译 - Phase 1 Interpolated Shader (3D 角点预计算)
-    // ============================================================================
-
-    void DensityIRCompiler::compilePhase1InterpShader()
+    ShaderBuildResult DensityIRCompiler::compilePhase1InterpShader()
     {
       // ========================================================================
       // Phase 1 Interpolated: 预计算 3D 噪声的角点值 (模板化版本)
@@ -1253,7 +735,9 @@ namespace crust
       if (!m_cache3dAnalysis || m_cache3dAnalysis->interpEntries.empty())
       {
         m_phase1InterpCode.clear();
-        return;
+        ShaderBuildResult empty;
+        empty.success = true;
+        return empty;
       }
 
       size_t interpCount = m_cache3dAnalysis->interpEntries.size();
@@ -1357,69 +841,70 @@ namespace crust
       bool hasEndIsland = !ir.endIslandData.empty();
       bool hasPerlinSimplex = !ir.perlinSimplexData.empty();
 
-      ShaderSourceRegistry registry;
-      registerEmbeddedWorldgenShaderSources(registry);
+      WorldgenShaderBuildDescriptor desc;
+      desc.shaderName = "worldgen.phase1.interp";
+      desc.rootSourceName = "worldgen/phase1_interp.comp.glsl.in";
+      desc.shaderType = ShaderType::Compute;
+      desc.entryPoint = "main";
+      desc.dumpGlsl = true;
+      desc.dumpGlslPath = "phase1_interp_shader.glsl";
+      desc.preprocessOptions.emitLineMarkers = false;
 
-      // 注册动态生成源
-      registry.registerSource(
+      desc.virtualSource(
           "worldgen/generated/phase1_noise_library.glsl",
           noiseLibrarySrc,
           "generated:phase1_noise_library");
-      registry.registerSource(
+      desc.virtualSource(
           "worldgen/generated/phase1_node_loop.glsl",
           nodeLoopSrc,
           "generated:phase1_node_loop");
 
-      ShaderPreprocessOptions options;
-      options.emitLineMarkers = false;
-      auto &defs = options.defines;
-
       // Cache2D 参数
-      defs["CUSTOM_NOISE_COUNT"] = std::to_string(cache2dConfig.customNoiseCount);
-      defs["REGION_POOL_BINDING"] = std::to_string(cache2dConfig.regionPoolBinding);
-      defs["CACHE2D_SLOT_SIZE_UINTS"] = std::to_string(slotSizeUints);
-      defs["REGION_SKIP_SAMPLING_Y_OFFSET_UINTS"] = std::to_string(skipSamplingYOffsetUints);
+      desc.define("CUSTOM_NOISE_COUNT", std::to_string(cache2dConfig.customNoiseCount));
+      desc.define("REGION_POOL_BINDING", std::to_string(cache2dConfig.regionPoolBinding));
+      desc.define("CACHE2D_SLOT_SIZE_UINTS", std::to_string(slotSizeUints));
+      desc.define("REGION_SKIP_SAMPLING_Y_OFFSET_UINTS", std::to_string(skipSamplingYOffsetUints));
 
       // Set 0 绑定索引
-      defs["PHASE1_TASK_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase1::TASKS);
-      defs["PHASE1_PREFIX_SUM_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase1::PREFIX_SUM);
-      defs["PHASE1_INTERP_OUT_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase1::INTERP_OUTPUT);
-      defs["PHASE1_REGION_POOL_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase1::REGION_POOL);
-      defs["PHASE1_GLOBAL_CONFIG_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase1::GLOBAL_CONFIG);
-      defs["PHASE1_COLUMN_INFO_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase1::COLUMN_INFO);
+      desc.define("PHASE1_TASK_BINDING", std::to_string(WorldgenDescriptorBindings::Phase1::TASKS));
+      desc.define("PHASE1_PREFIX_SUM_BINDING", std::to_string(WorldgenDescriptorBindings::Phase1::PREFIX_SUM));
+      desc.define("PHASE1_INTERP_OUT_BINDING", std::to_string(WorldgenDescriptorBindings::Phase1::INTERP_OUTPUT));
+      desc.define("PHASE1_REGION_POOL_BINDING", std::to_string(WorldgenDescriptorBindings::Phase1::REGION_POOL));
+      desc.define("PHASE1_GLOBAL_CONFIG_BINDING", std::to_string(WorldgenDescriptorBindings::Phase1::GLOBAL_CONFIG));
+      desc.define("PHASE1_COLUMN_INFO_BINDING", std::to_string(WorldgenDescriptorBindings::Phase1::COLUMN_INFO));
 
       // Set 1 条件绑定标志
-      defs["HAS_BLENDED_NOISE"] = hasBlendedNoise ? "1" : "0";
-      defs["HAS_END_ISLAND"] = hasEndIsland ? "1" : "0";
-      defs["HAS_PERLIN_SIMPLEX"] = hasPerlinSimplex ? "1" : "0";
+      desc.define("HAS_BLENDED_NOISE", hasBlendedNoise ? "1" : "0");
+      desc.define("HAS_END_ISLAND", hasEndIsland ? "1" : "0");
+      desc.define("HAS_PERLIN_SIMPLEX", hasPerlinSimplex ? "1" : "0");
 
       // 节点计数
-      defs["INTERP_NODE_COUNT"] = std::to_string(interpCount);
+      desc.define("INTERP_NODE_COUNT", std::to_string(interpCount));
 
       // ========================================================================
-      // 4. 预处理模板 (${VAR} 替换 + #include 解析)
+      // 4. 构建模板 (${VAR} 替换 + #include 解析 + GLSL 编译)
       // ========================================================================
 
-      ShaderPreprocessor preprocessor;
-      auto result = preprocessor.preprocessSource(
-          registry, "worldgen/phase1_interp.comp.glsl.in", options);
+      ShaderBuilder shaderBuilder;
+      ShaderBuildResult result = shaderBuilder.build(makeWorldgenShaderBuildRequest(desc));
 
       if (!result.success)
       {
-        GPU_LOG_ERROR("[IRCompiler] Phase 1 Interp shader preprocess failed: {}",
-                      result.errorMessage);
+        GPU_LOG_ERROR("[IRCompiler] Phase 1 Interp shader build failed: {}",
+                      result.errorMessage.c_str());
         m_phase1InterpCode.clear();
-        return;
+        return result;
       }
 
-      m_phase1InterpCode = result.text;
+      m_phase1InterpCode = result.glslCode;
+      return result;
     }
 
     // ============================================================================
     // 两阶段编译 - Phase 2 Shader (扁平化架构)
     // ============================================================================
 
-    void DensityIRCompiler::compilePhase2Shader()
+    ShaderBuildResult DensityIRCompiler::compilePhase2Shader()
     {
       // ========================================================================
       // Phase 2 Density: per-block density evaluation (模板化版本)
@@ -1551,541 +1036,80 @@ namespace crust
       uint32_t ptsShift = 12;    // POINTS_PER_TASK_SHIFT = log2(4096)
 
       // ========================================================================
-      // 5. 设置 ShaderPreprocessor 参数
+      // 5. 设置 ShaderBuilder 描述
       // ========================================================================
-      ShaderSourceRegistry registry;
-      registerEmbeddedWorldgenShaderSources(registry);
+      WorldgenShaderBuildDescriptor desc;
+      desc.shaderName = m_beardifierEnabled ? "worldgen.phase2.density.beardifier" : "worldgen.phase2.density";
+      desc.rootSourceName = "worldgen/phase2_density.comp.glsl.in";
+      desc.shaderType = ShaderType::Compute;
+      desc.entryPoint = "main";
+      desc.dumpGlsl = true;
+      desc.dumpGlslPath = m_beardifierEnabled ? "phase2_density_beardifier_shader.glsl" : "phase2_density_shader.glsl";
+      desc.preprocessOptions.emitLineMarkers = false;
 
-      // 注册动态生成源
-      registry.registerSource(
+      desc.virtualSource(
           "worldgen/generated/phase2_noise_library.glsl",
           noiseLibrarySrc,
           "generated:phase2_noise_library");
 
-      ShaderPreprocessOptions options;
-      options.emitLineMarkers = false;
-      auto &defs = options.defines;
-
       // Cache2D 参数
-      defs["CUSTOM_NOISE_COUNT"] = std::to_string(cache2dConfig.customNoiseCount);
-      defs["REGION_POOL_BINDING"] = std::to_string(cache2dConfig.regionPoolBinding);
-      defs["CACHE2D_SLOT_SIZE_UINTS"] = std::to_string(slotSizeUints);
-      defs["REGION_SKIP_SAMPLING_Y_OFFSET_UINTS"] = std::to_string(skipSamplingYOffsetUints);
+      desc.define("CUSTOM_NOISE_COUNT", std::to_string(cache2dConfig.customNoiseCount));
+      desc.define("REGION_POOL_BINDING", std::to_string(cache2dConfig.regionPoolBinding));
+      desc.define("CACHE2D_SLOT_SIZE_UINTS", std::to_string(slotSizeUints));
+      desc.define("REGION_SKIP_SAMPLING_Y_OFFSET_UINTS", std::to_string(skipSamplingYOffsetUints));
 
       // Set 0 绑定索引
-      defs["PHASE2_TASK_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase2::TASKS);
-      defs["PHASE2_PREFIX_SUM_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase2::PREFIX_SUM);
-      defs["PHASE2_COLUMN_INFO_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase2::COLUMN_INFO);
-      defs["PHASE2_INTERP_INPUT_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase2::INTERP_INPUT);
-      defs["PHASE2_REGION_POOL_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase2::REGION_POOL);
-      defs["PHASE2_DENSITY_OUTPUT_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase2::DENSITY_OUTPUT);
-      defs["PHASE2_GLOBAL_CONFIG_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase2::GLOBAL_CONFIG);
-      defs["PHASE2_CACHE_ALL_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase2::CACHE_ALL_IN_CELL);
+      desc.define("PHASE2_TASK_BINDING", std::to_string(WorldgenDescriptorBindings::Phase2::TASKS));
+      desc.define("PHASE2_PREFIX_SUM_BINDING", std::to_string(WorldgenDescriptorBindings::Phase2::PREFIX_SUM));
+      desc.define("PHASE2_COLUMN_INFO_BINDING", std::to_string(WorldgenDescriptorBindings::Phase2::COLUMN_INFO));
+      desc.define("PHASE2_INTERP_INPUT_BINDING", std::to_string(WorldgenDescriptorBindings::Phase2::INTERP_INPUT));
+      desc.define("PHASE2_REGION_POOL_BINDING", std::to_string(WorldgenDescriptorBindings::Phase2::REGION_POOL));
+      desc.define("PHASE2_DENSITY_OUTPUT_BINDING", std::to_string(WorldgenDescriptorBindings::Phase2::DENSITY_OUTPUT));
+      desc.define("PHASE2_GLOBAL_CONFIG_BINDING", std::to_string(WorldgenDescriptorBindings::Phase2::GLOBAL_CONFIG));
+      desc.define("PHASE2_CACHE_ALL_BINDING", std::to_string(WorldgenDescriptorBindings::Phase2::CACHE_ALL_IN_CELL));
 
       // 条件标志
-      defs["HAS_CACHE_ALL"] = hasCacheAll ? "1" : "0";
-      defs["HAS_SET1_BINDINGS"] = needSet1Bindings ? "1" : "0";
-      defs["HAS_BLENDED_NOISE"] = hasBlendedNoise ? "1" : "0";
-      defs["HAS_END_ISLAND"] = hasEndIsland ? "1" : "0";
-      defs["HAS_PERLIN_SIMPLEX"] = hasPerlinSimplex ? "1" : "0";
+      desc.define("HAS_CACHE_ALL", hasCacheAll ? "1" : "0");
+      desc.define("HAS_SET1_BINDINGS", needSet1Bindings ? "1" : "0");
+      desc.define("HAS_BLENDED_NOISE", hasBlendedNoise ? "1" : "0");
+      desc.define("HAS_END_ISLAND", hasEndIsland ? "1" : "0");
+      desc.define("HAS_PERLIN_SIMPLEX", hasPerlinSimplex ? "1" : "0");
 
       // 任务大小
-      defs["POINTS_PER_TASK"] = std::to_string(pts);
-      defs["POINTS_PER_TASK_SHIFT"] = std::to_string(ptsShift);
+      desc.define("POINTS_PER_TASK", std::to_string(pts));
+      desc.define("POINTS_PER_TASK_SHIFT", std::to_string(ptsShift));
 
       // Vein 输出
-      defs["ENABLE_VEIN_OUTPUT"] = m_config.enableVeinOutputChannels ? "1" : "0";
-      defs["MAX_SECTIONS"] = std::to_string(m_config.maxSectionsPerBatch);
-      defs["HAS_VEIN_TOGGLE"] = hasVeinToggle ? "1" : "0";
-      defs["HAS_VEIN_RIDGED"] = hasVeinRidged ? "1" : "0";
+      desc.define("ENABLE_VEIN_OUTPUT", m_config.enableVeinOutputChannels ? "1" : "0");
+      desc.define("MAX_SECTIONS", std::to_string(m_config.maxSectionsPerBatch));
+      desc.define("HAS_VEIN_TOGGLE", hasVeinToggle ? "1" : "0");
+      desc.define("HAS_VEIN_RIDGED", hasVeinRidged ? "1" : "0");
 
       // SSA body
-      defs["FINAL_DENSITY_BODY"] = finalDensityBody;
-      defs["FINAL_DENSITY_VAR"] = finalDensityVar;
-      defs["VEIN_TOGGLE_BODY"] = hasVeinToggle ? veinToggleBody : "";
-      defs["VEIN_TOGGLE_VAR"] = hasVeinToggle ? veinToggleVar : "0.0";
-      defs["VEIN_RIDGED_BODY"] = hasVeinRidged ? veinRidgedBody : "";
-      defs["VEIN_RIDGED_VAR"] = hasVeinRidged ? veinRidgedVar : "0.0";
+      desc.define("FINAL_DENSITY_BODY", finalDensityBody);
+      desc.define("FINAL_DENSITY_VAR", finalDensityVar);
+      desc.define("VEIN_TOGGLE_BODY", hasVeinToggle ? veinToggleBody : "");
+      desc.define("VEIN_TOGGLE_VAR", hasVeinToggle ? veinToggleVar : "0.0");
+      desc.define("VEIN_RIDGED_BODY", hasVeinRidged ? veinRidgedBody : "");
+      desc.define("VEIN_RIDGED_VAR", hasVeinRidged ? veinRidgedVar : "0.0");
 
       // ========================================================================
-      // 6. 预处理模板 (${VAR} 替换 + #include 解析)
+      // 6. 构建模板 (${VAR} 替换 + #include 解析 + GLSL 编译)
       // ========================================================================
-      ShaderPreprocessor preprocessor;
-      auto result = preprocessor.preprocessSource(
-          registry, "worldgen/phase2_density.comp.glsl.in", options);
+      ShaderBuilder shaderBuilder;
+      ShaderBuildResult result = shaderBuilder.build(makeWorldgenShaderBuildRequest(desc));
 
       if (!result.success)
       {
-        GPU_LOG_ERROR("[IRCompiler] Phase 2 shader preprocess failed: {}",
-                      result.errorMessage);
-        // 回退: 生成基本空着色器
-        m_code.str("");
-        m_code.clear();
-        emit("#version 450");
-        emit("layout(local_size_x = 64) in;");
-        emit("void main() {}");
-        return;
+        GPU_LOG_ERROR("[IRCompiler] Phase 2 shader build failed: {}",
+                      result.errorMessage.c_str());
+        return result;
       }
 
       m_code.str("");
       m_code.clear();
-      m_code << result.text;
-    }
-
-    // [DEPRECATED] Replaced by phase2_density.comp.glsl.in template.
-    // Kept for reference only. Will be removed after Normal + Beardifier variant validation.
-    void DensityIRCompiler::emitBindingsPhase2()
-    {
-      emitComment("============================================");
-      emitComment("资源绑定 (Phase 2 - 扁平化架构)");
-      emitComment("============================================");
-      emit("");
-
-      // =========================================================================
-      // 首先生成 RegionSlotParams 结构 (被其他结构引用)
-      // =========================================================================
-      m_code << "#include \"worldgen/common/cache2d/slot_params.glsl\"\n";
-      emit("");
-
-      // =========================================================================
-      // 扁平化任务结构定义
-      // =========================================================================
-
-      emit("// === SectionDensityTask 结构 (32 bytes) ===");
-      emit("struct SectionDensityTask {");
-      emit("    uint columnIdx;           // 对应的 Column 索引");
-      emit("    uint sectionY;            // Section Y 索引 (0-23)");
-      emit("    uint densityOutputOffset; // 在 Density SSBO 的偏移");
-      emit("    uint blockCount;          // 该 Section 的 block 数 (通常 4096)");
-      emit("    int sectionWorldX;        // Section 世界坐标 X");
-      emit("    int sectionWorldY;        // Section 世界坐标 Y");
-      emit("    int sectionWorldZ;        // Section 世界坐标 Z");
-      emit("    uint _reserved;           // 保留");
-      emit("};");
-      emit("");
-
-      emit("// === ColumnInfo 结构 (144 bytes) ===");
-      emit("// 与 C++ FlatTaskStructures.h::ColumnInfo 一致");
-      emit("struct ColumnInfo {");
-      emit("    // Interp 布局信息 (32 bytes)");
-      emit("    uint cornerOutputOffset;  // Interp SSBO 中的偏移");
-      emit("    uint minCellY;            // 最小 cell Y");
-      emit("    uint activeCellCountY;    // Y 区间 cell 数");
-      emit("    uint sliceSize;           // 单 slice 角点数");
-      emit("    uint totalSlices;         // X 方向 slice 数");
-      emit("    uint interpNodeCount;     // Interpolated 节点数量");
-      emit("    uint cellWidth;           // cell 宽度");
-      emit("    uint cellHeight;          // cell 高度");
-      emit("    // RegionSlotParams (112 bytes)");
-      emit("    RegionSlotParams regionParams;  // 统一的 Region Slot 参数");
-      emit("};");
-      emit("");
-
-      // =========================================================================
-      // Set 0: Phase 2 扁平化任务绑定
-      // =========================================================================
-
-      emit("// === Set 0, Binding 0: Section 任务缓冲区 ===");
-      emit("layout(std430, set = 0, binding = " + std::to_string(WorldgenDescriptorBindings::Phase2::TASKS) + ") readonly buffer SectionTaskBuffer {");
-      emit("    SectionDensityTask tasks[];");
-      emit("} uSectionTasks;");
-      emit("");
-
-      emit("// === Set 0, Binding 1: 前缀和缓冲区 ===");
-      emit("layout(std430, set = 0, binding = " + std::to_string(WorldgenDescriptorBindings::Phase2::PREFIX_SUM) + ") readonly buffer PrefixSumBuffer {");
-      emit("    uint taskCount;");
-      emit("    uint totalItems;  // 总 block 数");
-      emit("    uint prefixSum[]; // prefixSum[taskCount + 1]");
-      emit("} uPrefixSum;");
-      emit("");
-
-      emit("// === Set 0, Binding 2: ColumnInfo 缓冲区 ===");
-      emit("layout(std430, set = 0, binding = " + std::to_string(WorldgenDescriptorBindings::Phase2::COLUMN_INFO) + ") readonly buffer ColumnInfoBuffer {");
-      emit("    ColumnInfo columns[];");
-      emit("} uColumnInfo;");
-      emit("");
-
-      emit("// === Set 0, Binding 3: Interpolated 缓存 (来自 Phase 1) ===");
-      emit("layout(std430, set = 0, binding = " + std::to_string(WorldgenDescriptorBindings::Phase2::INTERP_INPUT) + ") readonly buffer InterpCache {");
-      emit("    float interpData[];");
-      emit("} uInterpCache;");
-      emit("");
-
-      emit("// === Set 0, Binding 4: Region Cache2D Pool SSBO ===");
-      emit("// 使用 uint + uintBitsToFloat 以支持与 Phase 3 共享 buffer");
-      emit("layout(std430, set = 0, binding = " + std::to_string(WorldgenDescriptorBindings::Phase2::REGION_POOL) + ") readonly buffer RegionCache2DPool {");
-      emit("    uint data[];");
-      emit("} uRegionPool;");
-      emit("");
-
-      emit("// === Set 0, Binding 5: 密度输出 SSBO ===");
-      emit("layout(std430, set = 0, binding = " + std::to_string(WorldgenDescriptorBindings::Phase2::DENSITY_OUTPUT) + ") buffer DensityOutput {");
-      emit("    float density[];");
-      emit("} uOutput;");
-      emit("");
-
-      emit("// === Set 0, Binding 6: 全局配置 UBO (std140 对齐) ===");
-      emit("layout(std140, set = 0, binding = " + std::to_string(WorldgenDescriptorBindings::Phase2::GLOBAL_CONFIG) + ") uniform GlobalConfig {");
-      emit("    uint cellWidth;           // Cell 宽度 (offset 0)");
-      emit("    uint cellHeight;          // Cell 高度 (offset 4)");
-      emit("    uint cellCountXZ;         // 16 / cellWidth (offset 8)");
-      emit("    uint interpNodeCount;     // Interpolated 节点数量 (offset 12)");
-      emit("    uint pointsX;             // 16 (per-block 模式, 保留用於佈局對齊) (offset 16)");
-      emit("    uint pointsY;             // 16 (offset 20)");
-      emit("    uint pointsZ;             // 16 (offset 24)");
-      emit("    uint totalPoints;         // 4096 (offset 28)");
-      emit("    uint totalFloatsPerSlot;  // Cache2D slot 大小 (offset 32)");
-      emit("    uint fixedNoiseCount;     // Cache2D 固定噪声数量 (offset 36)");
-      emit("    uint _pad0, _pad1;        // padding (offset 40, 44)");
-      emit("} uGlobalConfig;");
-      emit("");
-
-      // CacheAllInCell 缓存 SSBO (如果有) - 使用全局分析结果
-      bool hasCacheAllNodes = m_cache3dAnalysis && !m_cache3dAnalysis->cacheAllEntries.empty();
-      if (hasCacheAllNodes)
-      {
-        emit("// === Set 0, Binding 7: CacheAllInCell 缓存 ===");
-        emit("layout(std430, set = 0, binding = " + std::to_string(WorldgenDescriptorBindings::Phase2::CACHE_ALL_IN_CELL) + ") readonly buffer CacheAllInCellData {");
-        emit("    float cacheAllData[];");
-        emit("} uCacheAllInCell;");
-        emit("");
-      }
-
-      // ========================================================================
-      // Set 1: 静态噪声数据
-      // 条件: IR 中有噪声相关数据
-      // ========================================================================
-      const DensityIR &ir = *m_currentIR;
-      bool hasNoiseData = !ir.noiseData.empty();
-      bool hasBlendedNoise = !ir.blendedNoiseData.empty();
-      bool hasEndIsland = !ir.endIslandData.empty();
-      bool hasPerlinSimplex = !ir.perlinSimplexData.empty();
-      bool needSet1Bindings = hasNoiseData || hasBlendedNoise || hasEndIsland || hasPerlinSimplex;
-
-      if (needSet1Bindings)
-      {
-        emitComment("============================================");
-        emitComment("Set 1: 静态噪声数据");
-        emitComment("============================================");
-        emit("");
-
-        // 噪声数据结构定义
-        emit("// PerlinNoise 定义结构 (32 bytes)");
-        emit("struct PerlinNoiseDef {");
-        emit("    uint octaveOffset;");
-        emit("    uint octaveCount;");
-        emit("    int firstOctave;");
-        emit("    float lowestFreqInputFactor;");
-        emit("    float lowestFreqValueFactor;");
-        emit("    uint _pad0, _pad1, _pad2;");
-        emit("};");
-        emit("");
-
-        emit("// NormalNoise 定义结构 (80 bytes)");
-        emit("struct NormalNoiseDef {");
-        emit("    PerlinNoiseDef first;");
-        emit("    PerlinNoiseDef second;");
-        emit("    float valueFactor;");
-        emit("    uint _pad0, _pad1, _pad2;");
-        emit("};");
-        emit("");
-
-        // 噪声数据缓冲区 (Set 1)
-        emit("// === Set 1: 噪声数据缓冲区 ===");
-        emit("layout(std430, set = 1, binding = 0) buffer NoiseData {");
-        emit("    uint normalNoiseCount;");
-        emit("    uint octaveCount;");
-        emit("    uint defArrayOffset;");
-        emit("    uint metaArrayOffset;");
-        emit("    uint permArrayOffset;");
-        emit("    uint _pad[3];");
-        emit("    uint rawData[];");
-        emit("} uNoiseData;");
-        emit("");
-
-        // 噪声数据访问函数 (从 uNoiseData SSBO 读取, 使用 .glsl 模板)
-        emit("#include \"worldgen/common/noise/access.glsl\"");
-        emit("");
-
-        // BlendedNoise SSBO (Set 1, Binding 2)
-        if (hasBlendedNoise)
-        {
-          emitComment("--- Set 1, Binding 2: BlendedNoise 多八度数据 (SSBO) ---");
-          emit("struct BlendedNoiseOctave {");
-          emit("    int perm[512];");
-          emit("    float xo, yo, zo;");
-          emit("    float amplitude;");
-          emit("};");
-          emit("");
-          emit("struct BlendedNoiseHeader {");
-          emit("    float xzMultiplier;");
-          emit("    float yMultiplier;");
-          emit("    float xzFactor;");
-          emit("    float yFactor;");
-          emit("    float smearScaleMultiplier;");
-          emit("    float maxValue;");
-          emit("    uint minLimitOctaves;");
-          emit("    uint maxLimitOctaves;");
-          emit("    uint mainOctaves;");
-          emit("    uint pad[3];");
-          emit("};");
-          emit("");
-          emit("layout(set = 1, binding = 2) buffer BlendedNoiseData {");
-          emit("    BlendedNoiseHeader header;");
-          emit("    BlendedNoiseOctave octaves[];");
-          emit("} uBlendedNoise;");
-          emit("");
-        }
-
-        // EndIsland SSBO (Set 1, Binding 3)
-        if (hasEndIsland)
-        {
-          emitComment("--- Set 1, Binding 3: EndIsland 数据 (SSBO) ---");
-          emit("struct EndIslandNoiseData {");
-          emit("    int perm[256];");
-          emit("    float xo, yo, zo;");
-          emit("    float _pad;");
-          emit("};");
-          emit("");
-          emit("layout(set = 1, binding = 3) buffer EndIslandData {");
-          emit("    uint endIslandCount;");
-          emit("    uint dataOffset;");
-          emit("    uint reserved[2];");
-          emit("    EndIslandNoiseData islands[];");
-          emit("} uEndIsland;");
-          emit("");
-        }
-
-        // PerlinSimplexNoise SSBO (Set 1, Binding 4)
-        if (hasPerlinSimplex)
-        {
-          emitComment("--- Set 1, Binding 4: PerlinSimplexNoise 数据 (SSBO) ---");
-          emit("struct SimplexOctave {");
-          emit("    int perm[256];       // Permutation 表");
-          emit("    float xo, yo;        // 原点偏移");
-          emit("    float _pad[2];");
-          emit("};");
-          emit("");
-          emit("struct PerlinSimplexHeader {");
-          emit("    float highestFreqInputFactor;   // pow(2, lastOctave)");
-          emit("    float highestFreqValueFactor;   // 归一化因子");
-          emit("    uint octaveCount;");
-          emit("    uint octaveValidMask;           // 有效八度位掩码");
-          emit("    uint octaveArrayOffset;         // 八度数据偏移");
-          emit("    uint _pad[3];");
-          emit("};");
-          emit("");
-          emit("layout(set = 1, binding = 4) buffer PerlinSimplexData {");
-          emit("    uint instanceCount;");
-          emit("    uint totalOctaveCount;");
-          emit("    uint headerArrayOffset;");
-          emit("    uint octaveArrayOffset;");
-          emit("    uint _pad[4];");
-          emit("    uint rawData[];");
-          emit("} uPerlinSimplex;");
-          emit("");
-        }
-      }
-
-      // =========================================================================
-      // Cache2D 读取 Helper 函数 (使用 .glsl 模板)
-      // =========================================================================
-      RegionCache2DConfig cache2dConfig;
-      cache2dConfig.customNoiseCount = m_cache2dLayout.customNoiseCount;
-      cache2dConfig.regionPoolBinding = 4; // Phase 2 使用 binding 4
-
-      // 注入编译时常量
-      uint32_t slotSizeUints = static_cast<uint32_t>(cache2dConfig.slotSizeBytes() / sizeof(uint32_t));
-      uint32_t skipSamplingYOffsetUints = static_cast<uint32_t>(cache2dConfig.skipSamplingYOffsetBytes() / sizeof(uint32_t));
-      m_code << "#define CUSTOM_NOISE_COUNT " << cache2dConfig.customNoiseCount << "\n";
-      m_code << "#define REGION_POOL_BINDING 4\n";
-      m_code << "#define CACHE2D_SLOT_SIZE_UINTS " << slotSizeUints << "\n";
-      m_code << "#define REGION_SKIP_SAMPLING_Y_OFFSET_UINTS " << skipSamplingYOffsetUints << "\n";
-
-      m_code << "#include \"worldgen/common/math/floor_div.glsl\"\n";
-      m_code << "#include \"worldgen/common/math/ivec4.glsl\"\n";
-      m_code << "#include \"worldgen/common/cache2d/constants.glsl.in\"\n";
-      m_code << "#include \"worldgen/common/cache2d/ssbo.glsl.in\"\n";
-      m_code << "#include \"worldgen/common/cache2d/access.glsl.in\"\n";
-
-      // 全局变量: 当前 RegionSlotParams 和 Cache2D 网格坐标
-      emit("// === 全局变量 (由 main 函数设置) ===");
-      emit("RegionSlotParams g_regionAccess;  // 当前 Region 访问参数");
-      emit("uvec3 g_gridPos;                  // Cache2D 网格坐标 (localPos / cellWidth, 0-3)");
-      emit("");
-
-      // 便捷函数: 从全局变量读取 Cache2D
-      emit("// 便捷函数: 使用全局变量读取 Cache2D");
-      emit("float readCache2DFromPool(uint noiseSlot) {");
-      emit("    return readCache2DByGrid(g_gridPos.x, g_gridPos.z, noiseSlot, g_regionAccess);");
-      emit("}");
-      emit("");
-    }
-
-    // [DEPRECATED] Replaced by phase2_density.comp.glsl.in template.
-    // Kept for reference only. Will be removed after Normal + Beardifier variant validation.
-    void DensityIRCompiler::emitMainFunctionPhase2()
-    {
-      // =========================================================================
-      // Phase 2 per-block 密度求值 (4096 invocations per Section)
-      //
-      // 每個 invocation 對應一個方塊位置，Interpolated 節點從 InterpCache
-      // 做三線性插值得到精確值，外層非線性操作 (Abs, Max, Add 等) 在 per-block
-      // 精度下執行，確保與 Java 版行為一致。
-      //
-      // 輸出佈局: X-Z-Y 順序 (與 Phase 3 localBlockIdx 一致)
-      // idx = localX + localZ * 16 + localY * 256
-      // =========================================================================
-
-      // 使用固定任務大小 (4096 blocks/section = 2^12, 位移優化)
-      m_code << "#define POINTS_PER_TASK 4096u\n";
-      m_code << "#define POINTS_PER_TASK_SHIFT 12u\n";
-      m_code << "#include \"worldgen/common/task_search/fixed_size_group_level.glsl.in\"\n";
-
-      // 注意: Cache2D 相关函数已在 emitBindingsPhase2() 中生成
-
-      // =========================================================================
-      // Main 函数
-      // =========================================================================
-      emit("void main() {");
-      emit("    uint globalId = gl_GlobalInvocationID.x;");
-      emit("    ");
-
-      emitComment("=== 边界检查 ===");
-      emit("    if (globalId >= uPrefixSum.totalItems) return;");
-      emit("    ");
-
-      // 使用固定大小位移優化的查找 (来自 .glsl 模板)
-      m_code << "#include \"worldgen/common/task_search/fixed_size_group_level.glsl.in\"\n";
-
-      emitComment("=== 读取任务参数 ===");
-      emit("    SectionDensityTask task = uSectionTasks.tasks[taskIdx];");
-      emit("    ColumnInfo colInfo = uColumnInfo.columns[task.columnIdx];");
-      emit("    ");
-      emit("    // 直接使用 ColumnInfo 中的 RegionSlotParams");
-      emit("    g_regionAccess = colInfo.regionParams;");
-      emit("    ");
-
-      emitComment("=== 计算方塊局部坐標 (X-Z-Y order, 0-15) ===");
-      emit("    uint localSampleIdx = globalId - taskStartOffset;");
-      emit("    ");
-      emit("    // Per-block 佈局: X-Z-Y 順序 (與 Phase 3 localBlockIdx 一致)");
-      emit("    uint localX = localSampleIdx & 15u;");
-      emit("    uint localZ = (localSampleIdx >> 4u) & 15u;");
-      emit("    uint localY = (localSampleIdx >> 8u) & 15u;");
-      emit("    uvec3 localPos = uvec3(localX, localY, localZ);");
-      emit("    ");
-      emit("    // Cache2D 網格坐標 (block pos / cellWidth, 0-3)");
-      emit("    g_gridPos = uvec3(localX / uGlobalConfig.cellWidth, 0u, localZ / uGlobalConfig.cellWidth);");
-      emit("    ");
-
-      emitComment("=== 计算方塊世界坐標 ===");
-      emit("    float x = float(task.sectionWorldX) + float(localX);");
-      emit("    float y = float(task.sectionWorldY) + float(localY);");
-      emit("    float z = float(task.sectionWorldZ) + float(localZ);");
-      emit("    ");
-
-      emitComment("=== Section 索引 (供 InterpCache 查找使用) ===");
-      emit("    uint sectionIdx = task.sectionY;");
-      emit("    ");
-
-      emitComment("=== 计算密度函数 ===");
-
-      // 标记 Phase 2 模式
-      m_inPhase2 = true;
-      m_nodeVarMap.clear();
-
-      // 设置 FinalDensity 的噪声索引偏移量 (从 Cache2D 分析结果获取)
-      if (m_cache2dAnalysis)
-      {
-        m_noiseIndexOffset = m_cache2dAnalysis->getNoiseOffset(IRType::FinalDensity);
-      }
-
-      const DensityIR &ir = *m_currentIR;
-      uint32_t rootIdx = ir.rootIndex;
-      std::string resultVar = visitNode(rootIdx);
-
-      emit("    ");
-      emitComment("=== 输出 per-block 密度 (Channel 0) ===");
-      emit("    uint outIdx = task.densityOutputOffset + localSampleIdx;");
-      emit("    uOutput.density[outIdx] = " + resultVar + ";");
-
-      // ========================================================================
-      // Phase 2 多通道輸出: veinToggle 和 veinRidged
-      // ========================================================================
-      if (m_config.enableVeinOutputChannels)
-      {
-        emit("    ");
-        emitComment("=== 計算並輸出 veinToggle/veinRidged (Channel 1, 2) ===");
-        emit("    // 多通道輸出: density[0..N-1], veinToggle[N..2N-1], veinRidged[2N..3N-1]");
-        emit("    uint channelStride = 4096u * " + std::to_string(m_config.maxSectionsPerBatch) + "u;");
-
-        // 保存當前 IR 狀態
-        const DensityIR *savedIR = m_currentIR;
-        IRType savedIRType = m_currentIRType;
-        uint32_t savedNoiseOffset = m_noiseIndexOffset;
-
-        // === 計算 veinToggle ===
-        if (m_config.veinToggleIR)
-        {
-          emit("    ");
-          emitComment("--- veinToggle (Channel 1) ---");
-
-          // 切換到 veinToggle IR
-          m_nodeVarMap.clear();
-          m_currentIR = m_config.veinToggleIR;
-          m_currentIRType = IRType::VeinToggle;
-          if (m_cache2dAnalysis)
-          {
-            m_noiseIndexOffset = m_cache2dAnalysis->getNoiseOffset(IRType::VeinToggle);
-          }
-
-          // 編譯 veinToggle IR
-          uint32_t veinToggleRoot = m_config.veinToggleIR->rootIndex;
-          std::string veinToggleVar = visitNode(veinToggleRoot);
-
-          emit("    uOutput.density[channelStride + outIdx] = " + veinToggleVar + ";");
-        }
-        else
-        {
-          emit("    // veinToggle IR not set, output 0.0");
-          emit("    uOutput.density[channelStride + outIdx] = 0.0;");
-        }
-
-        // === 計算 veinRidged ===
-        if (m_config.veinRidgedIR)
-        {
-          emit("    ");
-          emitComment("--- veinRidged (Channel 2) ---");
-
-          // 切換到 veinRidged IR
-          m_nodeVarMap.clear();
-          m_currentIR = m_config.veinRidgedIR;
-          m_currentIRType = IRType::VeinRidged;
-          if (m_cache2dAnalysis)
-          {
-            m_noiseIndexOffset = m_cache2dAnalysis->getNoiseOffset(IRType::VeinRidged);
-          }
-
-          // 編譯 veinRidged IR
-          uint32_t veinRidgedRoot = m_config.veinRidgedIR->rootIndex;
-          std::string veinRidgedVar = visitNode(veinRidgedRoot);
-
-          emit("    uOutput.density[channelStride * 2u + outIdx] = " + veinRidgedVar + ";");
-        }
-        else
-        {
-          emit("    // veinRidged IR not set, output 0.0");
-          emit("    uOutput.density[channelStride * 2u + outIdx] = 0.0;");
-        }
-
-        // 恢復原始 IR 狀態
-        m_currentIR = savedIR;
-        m_currentIRType = savedIRType;
-        m_noiseIndexOffset = savedNoiseOffset;
-      }
-
-      emit("}");
+      m_code << result.glslCode;
+      return result;
     }
 
     // ============================================================================
@@ -2213,65 +1237,6 @@ namespace crust
     // ============================================================================
     // 密度函数编译 (供 VE Shader 等外部使用)
     // ============================================================================
-
-    IRCompileResult DensityIRCompiler::compileDensityFunction(const DensityIR &ir)
-    {
-      IRCompileResult result;
-
-      // 重置状态
-      m_code.str("");
-      m_code.clear();
-      m_tempVarCounter = 0;
-      m_nodeVarMap.clear();
-      m_inPhase2 = false;
-      m_hasBeardifier = false;
-      m_currentIR = &ir;
-
-      if (ir.nodes.empty())
-      {
-        result.success = false;
-        result.errorMessage = "Empty IR: no nodes to compile";
-        return result;
-      }
-
-      try
-      {
-        // 生成噪声库 (不包含 binding 声明，由调用者提供)
-        emitNoiseLibrary();
-
-        // 生成密度计算函数
-        emit("");
-        emitComment("============================================");
-        emitComment("computeDensity - IR 生成的密度计算函数");
-        emitComment("============================================");
-        emit("float computeDensity(float x, float y, float z) {");
-
-        // 访问 IR 根节点生成计算代码
-        m_inPhase2 = false; // 不使用 Cache2D 优化
-        uint32_t rootIdx = ir.rootIndex;
-        std::string resultVar = visitNode(rootIdx);
-
-        emit("    return " + resultVar + ";");
-        emit("}");
-
-        result.success = true;
-        result.glslCode = resolveShaderIncludes(m_code.str());
-        result.nodeCount = static_cast<uint32_t>(ir.nodes.size());
-        result.tempVarCount = m_tempVarCounter;
-
-        GPU_LOG_INFO("[IRCompiler] Successfully compiled density function: {} nodes → {} temp vars",
-                     result.nodeCount, result.tempVarCount);
-      }
-      catch (const std::exception &e)
-      {
-        result.success = false;
-        result.errorMessage = std::string("Compilation failed: ") + e.what();
-        GPU_LOG_ERROR("[IRCompiler] {}", result.errorMessage.c_str());
-      }
-
-      m_currentIR = nullptr;
-      return result;
-    }
 
     IRCompileResult DensityIRCompiler::compileDensityFunctionBody(const DensityIR &ir,
                                                                   uint32_t noiseIndexOffset)
@@ -2719,34 +1684,6 @@ namespace crust
     // ============================================================================
     // 注意: Climate 和 Biome 代碼生成已移至獨立的 Phase 1.5 BiomeGpuExecutor
     // 原有的 emitClimateCalculations(), emitBiomeBVHSearch(), emitBiomeOutput() 函數已廢棄
-
-    std::string resolveWorldgenShaderIncludes(const std::string &glslCode)
-    {
-      if (glslCode.find("#include") == std::string::npos)
-      {
-        return glslCode;
-      }
-
-      ShaderSourceRegistry registry;
-      registerEmbeddedWorldgenShaderSources(registry);
-
-      ShaderPreprocessor preprocessor;
-      ShaderPreprocessOptions options;
-      options.includeOnce = true;
-      options.emitLineMarkers = false;
-
-      auto result = preprocessor.preprocessText(
-          registry, "worldgen_shader", glslCode, options);
-
-      if (!result.success)
-      {
-        GPU_LOG_ERROR("[resolveWorldgenShaderIncludes] 无法解析 #include: {}",
-                      result.errorMessage.c_str());
-        return glslCode;
-      }
-
-      return result.text;
-    }
 
   } // namespace gpu
 } // namespace crust

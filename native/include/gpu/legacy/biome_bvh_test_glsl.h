@@ -7,7 +7,6 @@
 
 #ifdef CRUST_USE_VULKAN
 
-#include "gpu/biome_bvh_glsl.h"
 #include <string>
 
 namespace crust

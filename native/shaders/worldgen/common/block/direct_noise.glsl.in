@@ -5,7 +5,7 @@
 // BarrierNoise IR 編譯結果 (yScale 已嵌入 IR 中) - 從 Java 端編譯
 // 由 SectionGpuExecutor 強制編譯，注入為動態虛擬源:
 //   worldgen/generated/barrier_noise.glsl
-// 通過 generateBlockGenShader() 或 phase3_block.comp.glsl.in 中的 #include 引入
+// 通过 phase3_block.comp.glsl.in 的模板 include 引入
 
 // veinGap 直接計算 (沒有 Interpolated 節點)
 // veinToggle 和 veinRidged: Phase 2 已計算 per-block 值，Phase 3 直接讀取

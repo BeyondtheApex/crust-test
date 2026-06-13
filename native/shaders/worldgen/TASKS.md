@@ -12,13 +12,13 @@
 | Phase 3 Block Generation | 🟢 已完成 | 10 个 .glsl 创建，1156 行 C++ 删除，临时桥接已拆除 |
 | IR Compiler GLSL Libraries | 🟢 已完成 | 6 个 .glsl 创建，7 个 C++ 函数删除，8 个调用方更新 |
 | Shared Common Helpers | 🟢 已完成 | 14 个 .glsl 创建，6 个 header 清理，3476 行删除 |
-| Biome Shader | 🔴 Pending | |
-| Aquifer Grid Shader | 🔴 Pending | |
-| Vertical Existence Shader | 🔴 Pending | |
-| Phase 1 Interp Shader | 🔴 Pending | |
-| Phase 2 Density Shader | 🔴 Pending | |
-| Executor Cleanup | 🔴 Pending | 各处还有冗余 dump/compile 代码 |
-| IR Node Generator | 🟡 Partial | 14 个简单节点已迁移，21 个复杂节点仍用 fallback |
+| Biome Shader | 🟢 已完成 | 已使用 `ShaderBuilder` + 嵌入模板路径 |
+| Aquifer Grid Shader | 🟢 已完成 | 已使用 `ShaderBuilder` + 嵌入模板路径 |
+| Vertical Existence Shader | 🟢 已完成 | 已使用 `ShaderBuilder` + 嵌入模板路径；动态 IR 作为虚拟源注册 |
+| Phase 1 Interp Shader | 🟢 已完成 | 已使用嵌入模板 + `ShaderBuilder::build()` 管理预处理/编译/hash |
+| Phase 2 Density Shader | 🟢 已完成 | 已使用嵌入模板 + `ShaderBuilder::build()` 管理预处理/编译/hash |
+| Executor Cleanup | 🟢 已完成 | Phase1/2/3、Biome、Aquifer、VE 统一走 `ShaderBuilder`；executor 只保留 Vulkan module/pipeline 创建 |
+| IR Node Generator | 🟢 已完成 | 默认 IR 节点全部通过 `BuiltinIRNodeGenerators` 注册；`visitNode()` fallback switch 已删除 |
 
 ---
 
@@ -62,11 +62,11 @@
 |------|---------|
 | `ir_compiler.cpp::emitBindings()` | 内联代码 → `#include` 指令 |
 | `ir_compiler.cpp::emitNoiseLibrary()` | 5 处 C++ 函数调用 → 5 个 `#include` 指令 |
-| `ir_compiler.cpp` | 新增 `resolveShaderIncludes()` + `resolveWorldgenShaderIncludes()`；编译结果增加 include 解析 |
-| `ir_compiler.h` | 删除 7 个声明；新增 `resolveWorldgenShaderIncludes()` 自由函数声明 |
+| `ir_compiler.cpp` | 已删除 `resolveShaderIncludes()` + `resolveWorldgenShaderIncludes()`；主线统一走 `ShaderBuilder` |
+| `ir_compiler.h` | 已删除旧 include-resolve 兼容声明 |
 | `block_generator_glsl.h` | `getNoiseLibraryGLSL()` → `#include` 指令 |
 | `aquifer_grid_glsl.h` | 5 处 C++ 调用 → `#include` 指令 |
-| `AquiferGridGpuExecutor.cpp` | 编译前增加 `resolveWorldgenShaderIncludes()` 调用 |
+| `AquiferGridGpuExecutor.cpp` | 已走 `ShaderBuilder`，不再需要独立 include-resolve 调用 |
 | `VerticalExistenceGpuExecutor.cpp` | 5 处 C++ 调用 → `#include`；编译前增加 include 解析 |
 | `PerlinSimplexGpuExecutor.cpp` | 调用 → `#include`；编译前增加 include 解析 |
 
@@ -81,18 +81,18 @@
 | `perlin_simplex.glsl` | ✅ 逐字节一致 | `#ifndef` 守卫正确保留 |
 | `core.glsl` (beardifier) | ✅ 逐字节一致 | |
 
-### 审查发现（待后续阶段处理）
+### 审查发现（已复核）
 
 | # | 发现 | 严重度 | 处理计划 |
 |---|------|--------|---------|
-| F1 | `emitBindingsPhase2()` 仍含内联噪声访问代码 | ⚠️ 低 | 阶段 5（Phase 2）处理 |
-| F2 | `emitBindingsPhase1Interp()` 仍含内联噪声访问代码 | ⚠️ 低 | 阶段 4（Phase 1）处理 |
+| F1 | `emitBindingsPhase2()` 旧实现残留 | ✅ 已处理 | 已删除死代码，静态内容归 `common/phase2/*` |
+| F2 | `emitBindingsPhase1Interp()` 旧实现残留 | ✅ 已处理 | 已删除死代码，静态内容归 `common/phase1/*` |
 | F3 | 新 `.glsl` 需 CMake 重跑后 `embed_worldgen_shaders.py` 才能嵌入 | ⚠️ 中 | 构建系统依赖，非代码问题 |
 | F4 | `ShaderPreprocessor` include 解析可能改变 GLSL 文本格式，需 SPIR-V byte-exact 验证 | ⚠️ 中 | 需在 CMake 重跑后进行归档验证 |
 
 ### 审查结论
 
-✅ **通过**。所有旧函数已删除零残留。新文件内容逐字节一致。F1/F2 为预存重复代码（阶段 4/5 范围），F3/F4 为构建/验证依赖。
+✅ **通过**。所有旧 GLSL 库函数和 Phase 1/2 静态 binding/main 生成死代码已删除零残留。F3/F4 为构建/验证依赖。
 
 ---
 
@@ -104,7 +104,7 @@
 |------|------|
 | 2.1.1 | 从 `glsl_math_utils.h` 提取 GLSL 字符串 → `common/math/floor_div.glsl`、`common/math/ivec4.glsl` |
 | 2.1.2 | 所有调用方改用 include |
-| 2.1.3 | 删除 `glsl_math_utils.h`（如果只包含 GLSL 字符串） |
+| 2.1.3 | 删除 `glsl_math_utils.h` ✅ |
 
 ### 任务 2.2 — Task Search
 
@@ -112,7 +112,7 @@
 |------|------|
 | 2.2.1 | 从 `glsl_task_search.h` 提取 → `common/task_search/binary_search.glsl`、`shared_memory.glsl`、`group_level.glsl.in`、`fixed_size_group_level.glsl.in` |
 | 2.2.2 | 调用方改用 include |
-| 2.2.3 | 删除 `glsl_task_search.h` |
+| 2.2.3 | 删除 `glsl_task_search.h` ✅ |
 
 ### 任务 2.3 — Cache2D
 
@@ -128,8 +128,8 @@
 | 步骤 | 内容 |
 |------|------|
 | 2.4.1 | 从 `biome_bvh_glsl.h` 提取 → `common/biome/bvh.glsl.in` |
-| 2.4.2 | CPU BVH 代码保留在别处 |
-| 2.4.3 | 删除 GLSL 构建器 |
+| 2.4.2 | Legacy standalone 测试 shader 保留在 `include/gpu/legacy/biome_bvh_test_glsl.h` |
+| 2.4.3 | 删除 `biome_bvh_glsl.h` ✅ |
 
 ### 任务 2.5 — Aquifer Core
 
@@ -137,7 +137,7 @@
 |------|------|
 | 2.5.1 | 从 `aquifer_glsl.h` 提取 → `common/aquifer/core.glsl` |
 | 2.5.2 | 调用方改用 include |
-| 2.5.3 | 删除 GLSL 构建器 |
+| 2.5.3 | 删除 `aquifer_glsl.h` ✅ |
 
 ### 任务 2.6 — Ore Vein Core
 
@@ -145,13 +145,20 @@
 |------|------|
 | 2.6.1 | 从 `ore_vein_glsl.h` 提取 → `common/ore_vein/core.glsl` |
 | 2.6.2 | 调用方改用 include |
-| 2.6.3 | 删除 GLSL 构建器 |
+| 2.6.3 | 删除 `ore_vein_glsl.h` ✅ |
 
 ---
 
-## 阶段 3：Phase 3 Block Generation（已有 Shell，需完成内容迁移）
+## 阶段 3：Phase 3 Block Generation ✅ 已完成
 
-**当前状态**：`phase3_block.comp.glsl.in` 只有壳，通过临时桥接 `#include "worldgen/generated/phase3_legacy_body.glsl"` 引用 C++ 生成的 GLSL。
+**当前状态**：`phase3_block.comp.glsl.in` 已直接 include `common/block/*` 组件；`SectionGpuExecutor` 只注册 BarrierNoise / VeinGap 动态 IR 虚拟源，不再注册 legacy body。
+
+**迁移规范**：
+
+- 固定任务查找片段 `common/task_search/fixed_size_group_level.glsl.in` 只能在 `main()` 内 include，因为它声明局部变量 `taskIdx` / `taskStartOffset`。
+- `POINTS_PER_TASK` / `POINTS_PER_TASK_SHIFT` 当前由 C++ 传完整 GLSL literal，模板使用 `${NAME}`，不再追加 `u`。
+- 新增模板变量优先使用裸数字，并在模板侧明确追加 `u`；如果沿用完整 GLSL literal，必须在清单或模板注释里写明。
+- 完成迁移后不得再保留 `worldgen/generated/phase3_legacy_body.glsl` 或第二套 Phase 3 C++ 字符串源码。
 
 **迁移顺序**（按 MIGRATION.md 定义）：
 
@@ -260,9 +267,9 @@
 
 | 步骤 | 内容 |
 |------|------|
-| 5.2.1 | 改造 `emitBindingsPhase2()` 为模板 define 数据准备 |
-| 5.2.2 | 改造 `emitMainFunctionPhase2()` 为 body-source 准备 + 模板调用 |
-| 5.2.3 | 用 `ShaderBuilder` 替换 |
+| 5.2.1 | 静态 bindings 已由 `common/phase2/bindings.glsl.in` 接管，旧 `emitBindingsPhase2()` 已删除 |
+| 5.2.2 | 静态 main shell 已由 `common/phase2/main.glsl.in` 接管，旧 `emitMainFunctionPhase2()` 已删除 |
+| 5.2.3 | 已使用嵌入模板预处理；完整 `ShaderBuilder::build()` 编译/hash 接管属于后续阶段 12 |
 | 5.2.4 | 保留动态注入：final density IR、vein IR、Beardifier variant、cache lookup |
 
 ### 任务 5.3 — 验证
@@ -270,7 +277,7 @@
 | 步骤 | 内容 |
 |------|------|
 | 5.3.1 | Normal + Beardifier 变体验证通过 |
-| 5.3.2 | 删除旧的 `emitBindingsPhase2()` / `emitMainFunctionPhase2()` |
+| 5.3.2 | 删除旧的 `emitBindingsPhase2()` / `emitMainFunctionPhase2()` ✅ |
 
 ---
 
@@ -292,27 +299,27 @@
 
 | 步骤 | 内容 |
 |------|------|
-| 7.1.1 | 创建 `biome.comp.glsl.in` |
-| 7.1.2 | 提取 `generateBiomeShaderHeader()` → `common/biome/header.glsl.in` |
-| 7.1.3 | 提取 `generateBiomeShaderStructs()` → `common/biome/structs.glsl` |
-| 7.1.4 | 提取 `generateBiomeShaderBindings()` → `common/biome/bindings.glsl.in` |
-| 7.1.5 | 提取 climate/depth/BVH 辅助 → `common/biome/read_cache2d.glsl` |
-| 7.1.6 | 提取 main → `common/biome/main.glsl.in` |
+| 7.1.1 | 已创建 `biome.comp.glsl.in` ✅ |
+| 7.1.2 | 已提取 `generateBiomeShaderHeader()` → `common/biome/header.glsl.in` ✅ |
+| 7.1.3 | 已提取 `generateBiomeShaderStructs()` → `common/biome/structs.glsl` ✅ |
+| 7.1.4 | 已提取 `generateBiomeShaderBindings()` → `common/biome/bindings.glsl.in` ✅ |
+| 7.1.5 | 已提取 climate/depth/BVH 辅助 → `common/biome/read_cache2d.glsl` ✅ |
+| 7.1.6 | 已提取 main → `common/biome/main.glsl.in` ✅ |
 
 ### 任务 7.2 — 替换调用方
 
 | 步骤 | 内容 |
 |------|------|
-| 7.2.1 | 改造 `generateBiomeShader()` 为 `ShaderBuilder` 调用 |
-| 7.2.2 | `m_compiledDepthCode` 保持为注入的虚拟源 |
-| 7.2.3 | 清理 `BiomeGpuExecutor.cpp` 中的直接 dump/compile |
+| 7.2.1 | 已改为 `BiomeGpuExecutor.cpp` + `ShaderBuilder` 嵌入模板路径 ✅ |
+| 7.2.2 | `m_compiledDepthCode` 已保持为注入的虚拟源 ✅ |
+| 7.2.3 | `BiomeGpuExecutor.cpp` 已走 `ShaderBuilder` dump/compile ✅ |
 
 ### 任务 7.3 — 删除旧代码
 
 | 步骤 | 内容 |
 |------|------|
-| 7.3.1 | 删除 `generateBiomeShader*()` 函数 |
-| 7.3.2 | 删除 `biome_glsl.h` 中的 GLSL 字符串函数 |
+| 7.3.1 | 已删除 `generateBiomeShader*()` 函数 ✅ |
+| 7.3.2 | 已删除 `biome_glsl.h` ✅ |
 
 ---
 
@@ -322,30 +329,30 @@
 
 | 步骤 | 内容 |
 |------|------|
-| 8.1.1 | 创建 `aquifer_grid.comp.glsl.in` |
-| 8.1.2 | 提取常量 → `common/aquifer_grid/constants.glsl.in` |
-| 8.1.3 | 提取结构体 → `common/aquifer_grid/structs.glsl` |
-| 8.1.4 | 提取 bindings → `common/aquifer_grid/bindings.glsl.in` |
-| 8.1.5 | 提取随机数 → `common/aquifer_grid/random.glsl` |
-| 8.1.6 | 提取 fluid status → `common/aquifer_grid/fluid_status.glsl` |
-| 8.1.7 | 提取 surface level → `common/aquifer_grid/surface_level.glsl` |
-| 8.1.8 | 提取 compute fluid → `common/aquifer_grid/compute_fluid.glsl` |
-| 8.1.9 | 提取 main → `common/aquifer_grid/main.glsl.in` |
+| 8.1.1 | 已创建 `aquifer_grid.comp.glsl.in` ✅ |
+| 8.1.2 | 已提取常量 → `common/aquifer_grid/constants.glsl.in` ✅ |
+| 8.1.3 | 已提取结构体 → `common/aquifer_grid/structs.glsl` ✅ |
+| 8.1.4 | 已提取 bindings → `common/aquifer_grid/bindings.glsl.in` ✅ |
+| 8.1.5 | 已提取随机数 → `common/aquifer_grid/random.glsl` ✅ |
+| 8.1.6 | 已提取 fluid status → `common/aquifer_grid/fluid_status.glsl` ✅ |
+| 8.1.7 | 已提取 surface level → `common/aquifer_grid/surface_level.glsl` ✅ |
+| 8.1.8 | 已提取 compute fluid → `common/aquifer_grid/compute_fluid.glsl` ✅ |
+| 8.1.9 | 已提取 main → `common/aquifer_grid/main.glsl.in` ✅ |
 
 ### 任务 8.2 — 替换调用方
 
 | 步骤 | 内容 |
 |------|------|
-| 8.2.1 | 改造 `generateAquiferGridShader()` 为 `ShaderBuilder` 调用 |
-| 8.2.2 | 保留动态注入：compiled barrier/floodedness/spread/lava IR bodies |
-| 8.2.3 | 清理 `AquiferGridGpuExecutor.cpp` 中的直接 dump/compile |
+| 8.2.1 | 已改为 `AquiferGridGpuExecutor.cpp` + `ShaderBuilder` 嵌入模板路径 ✅ |
+| 8.2.2 | 已保留动态注入：compiled barrier/floodedness/spread/lava IR bodies ✅ |
+| 8.2.3 | `AquiferGridGpuExecutor.cpp` 已走 `ShaderBuilder` dump/compile ✅ |
 
 ### 任务 8.3 — 删除旧代码
 
 | 步骤 | 内容 |
 |------|------|
-| 8.3.1 | 删除 `generateAquiferGridShader()` 和所有 helper |
-| 8.3.2 | 删除 `aquifer_grid_glsl.h` 中的 GLSL 字符串函数 |
+| 8.3.1 | 已删除 `generateAquiferGridShader()` 和所有 helper ✅ |
+| 8.3.2 | 已删除 `aquifer_grid_glsl.h` ✅ |
 
 ---
 
@@ -364,15 +371,15 @@
 
 | 步骤 | 内容 |
 |------|------|
-| 9.2.1 | 改造 `generateClassifyShader()` 为 `ShaderBuilder` 调用 |
-| 9.2.2 | 保留动态注入：compiled standard 2D noise、Cache2D subtrees、preliminary surface level、noise switch table |
+| 9.2.1 | 已改为 `compileClassifyShader()` + `ShaderBuilder` 嵌入模板路径 ✅ |
+| 9.2.2 | 已保留动态注入：compiled standard 2D noise、Cache2D subtrees、preliminary surface level、noise switch table ✅ |
 
 ### 任务 9.3 — 清理
 
 | 步骤 | 内容 |
 |------|------|
-| 9.3.1 | 删除 `generateClassifyShader()` 中静态 GLSL 拼接 |
-| 9.3.2 | 清理 `VerticalExistenceGpuExecutor.cpp` 中的 dump/compile |
+| 9.3.1 | 已删除 `generateClassifyShader()` 静态 GLSL 拼接 ✅ |
+| 9.3.2 | `VerticalExistenceGpuExecutor.cpp` 已走 `ShaderBuilder` dump/compile ✅ |
 
 ---
 
@@ -381,24 +388,26 @@
 | 任务 | 内容 |
 |------|------|
 | 10.1 | 清理 `SectionGpuExecutor.cpp`：Phase 1/2 dump/compile、Beardifier compile path |
-| 10.2 | 清理 `BiomeGpuExecutor.cpp`：直接 shader 生成/dump/compile |
-| 10.3 | 清理 `AquiferGridGpuExecutor.cpp`：直接 shader 生成/dump/compile |
-| 10.4 | 清理 `VerticalExistenceGpuExecutor.cpp`：直接 shader 生成/dump/compile |
+| 10.2 | `BiomeGpuExecutor.cpp` 已走 `ShaderBuilder`，仅保留 shader module 创建 |
+| 10.3 | `AquiferGridGpuExecutor.cpp` 已走 `ShaderBuilder`，仅保留 shader module 创建 |
+| 10.4 | `VerticalExistenceGpuExecutor.cpp` 已走 `ShaderBuilder`，仅保留 shader module 创建 |
 | 10.5 | Vulkan shader module 创建保留在 executor 中（暂不迁移到 `SectionPipelineResources`） |
 
 ---
 
-## 阶段 11：IR Node Generator 迁移
+## 阶段 11：IR Node Generator 迁移 ✅ 已完成
 
-当前 14/35 个节点已迁移到 `NodeGeneratorRegistry`。
+当前所有默认节点已迁移到 `NodeGeneratorRegistry`。`DensityIRCompiler::visitNode()`
+只负责节点结果缓存、查找注册生成器、调用生成器；未注册节点会显式报错，不再
+静默生成 `0.0` fallback。
 
 | 任务 | 内容 |
 |------|------|
-| 11.1 | 逐个注册剩余 21 个 fallback-only 节点 |
-| 11.2 | 每注册一个节点后运行验证 |
-| 11.3 | 全部注册完成后，删除 `visitNode()` 中的 fallback switch |
-| 11.4 | 替换为显式 "unregistered node" 错误 |
-| 11.5 | 删除不再被调用的旧 `visitXxx()` 方法 |
+| 11.1 | 已注册所有默认 IR 节点 ✅ |
+| 11.2 | 已通过 `crust_native` 构建验证 ✅ |
+| 11.3 | 已删除 `visitNode()` 中的 fallback switch ✅ |
+| 11.4 | 已替换为显式 "unregistered node" 错误 ✅ |
+| 11.5 | `visitXxx()` 已移出 `DensityIRCompiler`；默认语义由 `BuiltinIRNodeEmitters` 提供并由注册表绑定 ✅ |
 
 ---
 

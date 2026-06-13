@@ -696,78 +696,72 @@ namespace crust
 
       GPU_LOG_INFO("[AquiferGridGpuExecutor] Region Pool customNoiseCount: %u", customNoiseCount);
 
-      // 配置 ShaderBuildRequest
-      ShaderBuildRequest req;
-      req.shaderName = "worldgen.aquifer_grid";
-      req.rootSourceName = "worldgen/aquifer_grid.comp.glsl.in";
-      req.shaderType = ShaderType::Compute;
-      req.entryPoint = "main";
-      req.dumpGlsl = true;
-      req.dumpGlslPath = "aquifer_grid_shader.glsl";
-      req.preprocessOptions.emitLineMarkers = false;
+      WorldgenShaderBuildDescriptor desc;
+      desc.shaderName = "worldgen.aquifer_grid";
+      desc.rootSourceName = "worldgen/aquifer_grid.comp.glsl.in";
+      desc.shaderType = ShaderType::Compute;
+      desc.entryPoint = "main";
+      desc.dumpGlsl = true;
+      desc.dumpGlslPath = "aquifer_grid_shader.glsl";
+      desc.preprocessOptions.emitLineMarkers = false;
 
-      // 註冊嵌入式世界生成着色器源
-      registerEmbeddedWorldgenShaderSources(req.sources);
-
-      // 註冊編譯好的 IR 函數作為虛擬生成源
-      req.sources.registerSource(
+      desc.virtualSource(
           "worldgen/generated/aquifer_lava_noise.glsl",
           m_compiledLavaNoise,
           "generated:aquifer_lava_noise_ir");
-      req.sources.registerSource(
+      desc.virtualSource(
           "worldgen/generated/aquifer_floodedness.glsl",
           m_compiledFloodedness,
           "generated:aquifer_floodedness_ir");
-      req.sources.registerSource(
+      desc.virtualSource(
           "worldgen/generated/aquifer_barrier_noise.glsl",
           m_compiledBarrierNoise,
           "generated:aquifer_barrier_noise_ir");
-      req.sources.registerSource(
+      desc.virtualSource(
           "worldgen/generated/aquifer_fluid_spread.glsl",
           m_compiledFluidSpread,
           "generated:aquifer_fluid_spread_ir");
-      req.sources.registerSource(
+      desc.virtualSource(
           "worldgen/generated/aquifer_erosion.glsl",
           m_compiledErosion,
           "generated:aquifer_erosion_ir");
-      req.sources.registerSource(
+      desc.virtualSource(
           "worldgen/generated/aquifer_depth.glsl",
           m_compiledDepth,
           "generated:aquifer_depth_ir");
 
       // 設置模板變量 (通過 ${VAR} 注入)
-      auto &defs = req.preprocessOptions.defines;
-      defs["CUSTOM_NOISE_COUNT"] = std::to_string(customNoiseCount);
-      defs["CACHE2D_SLOT_SIZE_UINTS"] = std::to_string(slotSizeUints);
-      defs["REGION_SKIP_SAMPLING_Y_OFFSET_UINTS"] = std::to_string(skipSamplingYOffsetUints);
+      desc.define("CUSTOM_NOISE_COUNT", std::to_string(customNoiseCount));
+      desc.define("CACHE2D_SLOT_SIZE_UINTS", std::to_string(slotSizeUints));
+      desc.define("REGION_SKIP_SAMPLING_Y_OFFSET_UINTS", std::to_string(skipSamplingYOffsetUints));
       // 世界參數
-      defs["WORLD_MIN_Y"] = std::to_string(m_config.minWorldY);
-      defs["WORLD_MAX_Y"] = std::to_string(m_config.maxWorldY);
-      defs["SEA_LEVEL"] = std::to_string(m_config.seaLevel);
-      defs["LAVA_LEVEL"] = std::to_string(m_config.lavaLevel);
+      desc.define("WORLD_MIN_Y", std::to_string(m_config.minWorldY));
+      desc.define("WORLD_MAX_Y", std::to_string(m_config.maxWorldY));
+      desc.define("SEA_LEVEL", std::to_string(m_config.seaLevel));
+      desc.define("LAVA_LEVEL", std::to_string(m_config.lavaLevel));
       // 工廠種子
-      defs["AQUIFER_FACTORY_SEED_LO_X"] = std::to_string(m_config.factorySeedLoX) + "u";
-      defs["AQUIFER_FACTORY_SEED_LO_Y"] = std::to_string(m_config.factorySeedLoY) + "u";
-      defs["AQUIFER_FACTORY_SEED_HI_X"] = std::to_string(m_config.factorySeedHiX) + "u";
-      defs["AQUIFER_FACTORY_SEED_HI_Y"] = std::to_string(m_config.factorySeedHiY) + "u";
+      desc.define("AQUIFER_FACTORY_SEED_LO_X", std::to_string(m_config.factorySeedLoX));
+      desc.define("AQUIFER_FACTORY_SEED_LO_Y", std::to_string(m_config.factorySeedLoY));
+      desc.define("AQUIFER_FACTORY_SEED_HI_X", std::to_string(m_config.factorySeedHiX));
+      desc.define("AQUIFER_FACTORY_SEED_HI_Y", std::to_string(m_config.factorySeedHiY));
       // 工作組大小
-      defs["LOCAL_SIZE"] = "64u";
+      desc.define("LOCAL_SIZE", "64");
       // Bindings
-      defs["TASK_BINDING"] = std::to_string(m_config.taskSSBOBinding);
-      defs["PREFIX_SUM_BINDING"] = std::to_string(m_config.prefixSumSSBOBinding);
-      defs["OUTPUT_BINDING"] = std::to_string(m_config.outputSSBOBinding);
-      defs["REGION_POOL_BINDING"] = std::to_string(m_config.regionPoolBinding);
-      defs["NOISE_DATA_BINDING"] = std::to_string(m_config.noiseDataBinding);
-      defs["COLUMN_INFO_BINDING"] = std::to_string(m_config.columnInfoBinding);
-      defs["END_ISLAND_BINDING"] = "6";
+      desc.define("TASK_BINDING", std::to_string(m_config.taskSSBOBinding));
+      desc.define("PREFIX_SUM_BINDING", std::to_string(m_config.prefixSumSSBOBinding));
+      desc.define("OUTPUT_BINDING", std::to_string(m_config.outputSSBOBinding));
+      desc.define("REGION_POOL_BINDING", std::to_string(m_config.regionPoolBinding));
+      desc.define("NOISE_DATA_BINDING", std::to_string(m_config.noiseDataBinding));
+      desc.define("COLUMN_INFO_BINDING", std::to_string(m_config.columnInfoBinding));
+      desc.define("END_ISLAND_BINDING", "6");
       // 條件性依賴
-      defs["NEEDS_END_ISLAND"] = m_needsEndIsland ? "1" : "0";
-      defs["NEEDS_BLENDED"] = m_needsBlended ? "1" : "0";
-      defs["NEEDS_PERLIN_SIMPLEX"] = m_needsPerlinSimplex ? "1" : "0";
+      desc.define("NEEDS_END_ISLAND", m_needsEndIsland ? "1" : "0");
+      desc.define("NEEDS_BLENDED", m_needsBlended ? "1" : "0");
+      desc.define("NEEDS_PERLIN_SIMPLEX", m_needsPerlinSimplex ? "1" : "0");
 
       // 構建 Shader
       ShaderBuilder shaderBuilder;
-      ShaderBuildResult buildResult = shaderBuilder.build(req);
+      ShaderBuildResult buildResult = shaderBuilder.build(makeWorldgenShaderBuildRequest(desc));
       if (!buildResult.success)
       {
         GPU_LOG_ERROR("[AquiferGridGpuExecutor] Shader build failed: {}", buildResult.errorMessage);

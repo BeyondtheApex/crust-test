@@ -17,7 +17,9 @@ void main() {
     uint globalId = gl_GlobalInvocationID.x;  // 使用統一命名
 
     // Step 2: Binary search para taskIdx + taskStartOffset (fixed-size)
+#ifndef POINTS_PER_TASK
 #define POINTS_PER_TASK BLOCKS_PER_SECTION
+#endif
 #include "worldgen/common/task_search/fixed_size_group_level.glsl.in"
 
     // ========================================================================

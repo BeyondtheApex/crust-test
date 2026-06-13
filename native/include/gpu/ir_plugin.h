@@ -45,7 +45,8 @@ class DensityIRCompiler;
  */
 class CodeGenContext {
 public:
-    explicit CodeGenContext(DensityIRCompiler* compiler) : m_compiler(compiler) {}
+    explicit CodeGenContext(DensityIRCompiler* compiler, uint32_t nodeIndex)
+        : m_compiler(compiler), m_nodeIndex(nodeIndex) {}
     
     /**
      * @brief 生成唯一临时变量名 (v0, v1, v2...)
@@ -78,9 +79,41 @@ public:
      * @brief 获取节点
      */
     const generator::IRNode& getNode(uint32_t idx) const;
+
+    /**
+     * @brief 当前正在生成的节点索引
+     */
+    uint32_t currentNodeIndex() const { return m_nodeIndex; }
+
+    /**
+     * @brief 访问底层编译器服务。
+     *
+     * 内置生成器用它复用经过验证的复杂节点生成逻辑；外部插件通常只
+     * 需要 newTempVar/emit/visitChild/getIR。
+     */
+    DensityIRCompiler& compiler() { return *m_compiler; }
+    const DensityIRCompiler& compiler() const { return *m_compiler; }
+
+    bool isInPhase2() const;
+    bool isInPhase1Interp() const;
+    bool isInBiomePhase() const;
+    bool isStandaloneBody() const;
+    bool isBeardifierEnabled() const;
+    uint32_t noiseIndexOffset() const;
+
+    std::string emitCache2DNode(const generator::IRNode& node);
+    std::string emitInterpolatedNode(const generator::IRNode& node);
+    std::string emitCacheAllInCellNode(const generator::IRNode& node);
+    std::string emitCacheOnceNode(const generator::IRNode& node);
+
+    using NodeVarMapSnapshot = std::unordered_map<uint32_t, std::string>;
+    NodeVarMapSnapshot snapshotNodeCache() const;
+    void clearNodeCache();
+    void restoreNodeCache(NodeVarMapSnapshot snapshot);
     
 private:
     DensityIRCompiler* m_compiler;
+    uint32_t m_nodeIndex;
 };
 
 // ============================================================================

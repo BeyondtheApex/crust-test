@@ -8,8 +8,8 @@
 #ifdef CRUST_USE_VULKAN
 
 #include "gpu/GpuModule.h"
-#include "gpu/PipelineSystem.h" // ShaderCompiler
-#include "gpu/ir_compiler.h"    // for DensityIRCompiler types (PerlinSimplex source now in worldgen/ .glsl)
+#include "gpu/ShaderBuilder.h"
+#include "gpu/WorldgenShaderSources.h"
 #include <cstring>
 #include <sstream>
 
@@ -416,27 +416,33 @@ namespace crust
       auto &core = VulkanCore::instance();
       VkDevice device = core.getDevice();
 
-      // 生成着色器代码
-      m_generatedGLSL = generateShaderCode();
+      WorldgenShaderBuildDescriptor desc;
+      desc.shaderName = "legacy.perlin_simplex";
+      desc.rootSourceName = "legacy/perlin_simplex.comp.glsl";
+      desc.rootSourceText = generateShaderCode();
+      desc.shaderType = ShaderType::Compute;
+      desc.entryPoint = "main";
+      desc.preprocessOptions.emitLineMarkers = false;
 
-      // 解析 #include 指令（嵌入的 worldgen shader 源）
-      m_generatedGLSL = resolveWorldgenShaderIncludes(m_generatedGLSL);
-
-      // 编译着色器
-      ShaderCompiler compiler;
-      auto compileResult = compiler.compile(m_generatedGLSL, ShaderType::Compute, "main");
-
-      if (!compileResult.success)
+      ShaderBuilder shaderBuilder;
+      ShaderBuildResult buildResult = shaderBuilder.build(makeWorldgenShaderBuildRequest(desc));
+      if (!buildResult.success)
       {
-        GPU_LOG_ERROR("[PerlinSimplexGpuExecutor] Shader 编译失败: {}", compileResult.errorMessage.c_str());
+        GPU_LOG_ERROR("[PerlinSimplexGpuExecutor] Shader 编译失败: {}", buildResult.errorMessage.c_str());
         return GpuResult::ErrorShaderCompileFailed;
       }
 
+      m_generatedGLSL = buildResult.glslCode;
+
       // 创建 shader module
-      GpuResult result = compiler.createShaderModule(compileResult.spirvCode, &m_shaderModule);
-      if (result != GpuResult::Success)
+      VkShaderModuleCreateInfo moduleInfo = {};
+      moduleInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+      moduleInfo.codeSize = buildResult.spirvCode.size() * sizeof(uint32_t);
+      moduleInfo.pCode = buildResult.spirvCode.data();
+
+      if (vkCreateShaderModule(device, &moduleInfo, nullptr, &m_shaderModule) != VK_SUCCESS)
       {
-        return result;
+        return GpuResult::ErrorShaderCompileFailed;
       }
 
       // 创建 pipeline

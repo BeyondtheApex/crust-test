@@ -35,6 +35,7 @@
 #define NOISE_MIN_Y ${NOISE_MIN_Y}
 #define NOISE_HEIGHT ${NOISE_HEIGHT}
 #define NOISE_CELL_HEIGHT ${NOISE_CELL_HEIGHT}
+#define REGION_POOL_BINDING ${REGION_POOL_BINDING}
 #include "worldgen/common/block/constants.glsl.in"
 
 // 数学工具函数
@@ -66,7 +67,6 @@
 
 // Region Pool SSBO (只读版本 - 仅在 aquifer 启用时)
 #if ${ENABLE_AQUIFER}
-#define REGION_POOL_BINDING ${REGION_POOL_BINDING}
 #include "worldgen/common/cache2d/ssbo.glsl.in"
 #include "worldgen/common/cache2d/access.glsl.in"
 #include "worldgen/common/cache2d/skip_sampling_y.glsl"
@@ -75,6 +75,12 @@
 // ColumnInfo SSBO
 #define COLUMN_INFO_BINDING ${COLUMN_INFO_BINDING}
 #include "worldgen/common/tasks/column_info.glsl"
+
+// 直接噪声计算 (BarrierNoise IR)
+#include "worldgen/common/block/direct_noise.glsl.in"
+#if ${ENABLE_AQUIFER}
+#include "worldgen/generated/barrier_noise.glsl"
+#endif
 
 // Aquifer Grid SSBO (从 Phase 2.5 读取)
 #if ${ENABLE_AQUIFER}
@@ -85,16 +91,9 @@
 // Per-block 密度读取
 #include "worldgen/common/block/density_read.glsl"
 
-// 直接噪声计算 (BarrierNoise IR)
-#include "worldgen/common/block/direct_noise.glsl.in"
-#if ${ENABLE_AQUIFER}
-#include "worldgen/generated/barrier_noise.glsl"
-#endif
-
-// 固定任务大小查找
-#define POINTS_PER_TASK ${POINTS_PER_TASK}u
-#define POINTS_PER_TASK_SHIFT ${POINTS_PER_TASK_SHIFT}u
-#include "worldgen/common/task_search/fixed_size_group_level.glsl.in"
+// 固定任务大小查找参数 (片段必须在 main() 内 include)
+#define POINTS_PER_TASK ${POINTS_PER_TASK}
+#define POINTS_PER_TASK_SHIFT ${POINTS_PER_TASK_SHIFT}
 
 // OreVein 库和包装函数
 #if ${ENABLE_ORE_VEIN}

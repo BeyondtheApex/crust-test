@@ -37,10 +37,9 @@ bodies and constants, but it must not keep duplicate GLSL library/source copies.
   - Output is ordinary portable C++; no Windows resources, `objcopy`, `xxd`, or
     platform-specific asset pipeline.
   - CMake writes the generated file under `native/build/generated/`.
-- `SectionGpuExecutor` Phase 3 currently uses a temporary bridge:
-  - template source: `worldgen/phase3_block.comp.glsl.in`
-  - generated include: `worldgen/generated/phase3_legacy_body.glsl`
-  - old source: `native/include/gpu/block_generator_glsl.h`
+- `SectionGpuExecutor` Phase 3 now builds from
+  `worldgen/phase3_block.comp.glsl.in` and dynamically registers only the
+  BarrierNoise / VeinGap IR includes.
 
 ## General Migration Procedure
 
@@ -71,25 +70,20 @@ Use these rules to decide what belongs in templates versus C++:
 - Reusable structs/functions shared by multiple stages belong in `common/*`.
 - Descriptor binding numbers should keep coming from C++ layout/spec objects
   until there is a generated layout include sourced from `WorldgenBufferLayout`.
+- Template define values must use one suffix convention per variable:
+  - If the template writes `${NAME}u`, C++ must pass a bare decimal value.
+  - If C++ passes a full GLSL literal such as `123u`, the template must use
+    `${NAME}` without adding another suffix.
+  - Prefer bare numeric values plus suffixes in the template for new migration
+    work; record exceptions in the stage section.
 - C++ helper functions that only concatenate migrated GLSL should be deleted.
 - C++ data structures/config objects used by CPU logic should stay.
 
-## Current Temporary Bridge To Remove
+## Removed Temporary Bridge
 
-These are intentionally temporary and must be gone after Phase 3 is fully
-template-owned:
-
-- `SectionGpuExecutor.cpp`
-  - `stripVersionDirective` local lambda.
-  - registration of `worldgen/generated/phase3_legacy_body.glsl`.
-  - call to `generateBlockGenShader(m_blockIds, m_blockGenConfig)`.
-- `native/shaders/worldgen/phase3_block.comp.glsl.in`
-  - include of `worldgen/generated/phase3_legacy_body.glsl`.
-- `native/include/gpu/block_generator_glsl.h`
-  - every GLSL-producing function listed in the Phase 3 section below.
-
-Do not remove these yet. They are the compatibility bridge until the listed
-Phase 3 pieces are moved to templates.
+Phase 3 no longer uses `worldgen/generated/phase3_legacy_body.glsl`,
+`stripVersionDirective`, or `generateBlockGenShader(...)`. Do not reintroduce a
+second Phase 3 GLSL source path while migrating the remaining headers.
 
 ## Phase 3 Block Generation
 
@@ -174,7 +168,7 @@ Phase 3 migration order:
 
 ## Biome Shader
 
-Current C++ source: `native/include/gpu/biome_glsl.h`
+Current C++ source: `BiomeGpuExecutor.cpp` with `ShaderBuilder`.
 
 Canonical template target:
 
@@ -185,28 +179,28 @@ Canonical template target:
 - `common/biome/read_cache2d.glsl`
 - `common/biome/main.glsl.in`
 
-Move and then delete:
+Already moved/deleted:
 
 - `generateBiomeShaderHeader()`
 - `generateBiomeShaderStructs()`
 - `generateBiomeShaderBindings()`
 - helper functions in this file that build climate/depth/BVH GLSL text.
 - `generateBiomeShader()`
+- `native/include/gpu/biome_glsl.h`
 
 Keep as dynamic injection:
 
 - `m_compiledDepthCode` from `compileDensityFunctionBodyForBiome()`.
 
-Update `BiomeGpuExecutor.cpp`:
+Current `BiomeGpuExecutor.cpp` responsibilities:
 
-- Replace `generateBiomeShader(shaderConfig, m_compiledDepthCode)` with
-  `ShaderBuilder`.
+- Build `worldgen/biome.comp.glsl.in` through `ShaderBuilder`.
 - Register compiled depth code as a virtual generated source.
-- Delete direct dump/compile duplication once `ShaderBuilder` handles it.
+- Keep shader module creation and descriptor/pipeline ownership in the executor.
 
 ## Aquifer Grid Shader
 
-Current C++ source: `native/include/gpu/aquifer_grid_glsl.h`
+Current C++ source: `AquiferGridGpuExecutor.cpp` with `ShaderBuilder`.
 
 Canonical template target:
 
@@ -220,7 +214,7 @@ Canonical template target:
 - `common/aquifer_grid/compute_fluid.glsl`
 - `common/aquifer_grid/main.glsl.in`
 
-Move and then delete:
+Already moved/deleted:
 
 - `getAquiferGridConstantsGLSL()`
 - `getAquiferGridStructsGLSL()`
@@ -234,21 +228,22 @@ Move and then delete:
 - `getAquiferGridComputeFluidGLSL()`
 - `getAquiferGridMainGLSL()`
 - `generateAquiferGridShader()`
+- `native/include/gpu/aquifer_grid_glsl.h`
 
 Keep as dynamic injection:
 
 - compiled barrier/floodedness/spread/lava IR bodies.
 - compiled preliminary surface level IR body.
 
-Update `AquiferGridGpuExecutor.cpp`:
+Current `AquiferGridGpuExecutor.cpp` responsibilities:
 
-- Replace `generateAquiferGridShader(...)` with `ShaderBuilder`.
+- Build `worldgen/aquifer_grid.comp.glsl.in` through `ShaderBuilder`.
 - Register each compiled IR body as a named virtual generated source.
-- Let `ShaderBuilder` own dump/compile/hash.
+- Keep shader module creation and descriptor/pipeline ownership in the executor.
 
 ## Vertical Existence Shader
 
-Current C++ source: `VerticalExistenceGpuExecutor.cpp::generateClassifyShader()`
+Current C++ source: `VerticalExistenceGpuExecutor.cpp::compileClassifyShader()`
 
 Canonical template target:
 
@@ -257,11 +252,11 @@ Canonical template target:
 - `common/vertical_existence/noise_dispatch.glsl.in`
 - `common/vertical_existence/main.glsl.in`
 
-Move and then delete:
+Already moved/deleted:
 
-- Static shader shell text in `generateClassifyShader()`.
+- Static shader shell text formerly in `generateClassifyShader()`.
 - Set/binding GLSL declarations duplicated from IR compiler.
-- manually generated standard/custom noise switch blocks, after represented by
+- manually generated standard/custom noise switch blocks, now represented by
   template plus generated function-list include.
 
 Keep as dynamic injection:
@@ -271,12 +266,13 @@ Keep as dynamic injection:
 - compiled preliminary surface level function.
 - generated switch table mapping noise IDs to functions.
 
-Update `VerticalExistenceGpuExecutor.cpp`:
+Current `VerticalExistenceGpuExecutor.cpp` responsibilities:
 
-- Replace `generateClassifyShader()` body with `ShaderBuilder` request.
-- Keep CPU function that prepares generated virtual sources if useful.
-- Delete `generateClassifyShader()` once template construction is fully moved to
-  a builder helper.
+- `compileClassifyShader()` builds `worldgen/vertical_existence.comp.glsl.in`
+  through `ShaderBuilder`.
+- CPU helper code prepares generated virtual sources for standard/custom noise
+  functions, constants, dispatch, and preliminary surface level code.
+- There is no remaining `generateClassifyShader()` C++ string assembly path.
 
 ## Phase 1 Interp Shader
 
@@ -313,8 +309,7 @@ string assembly.
 
 ## Phase 2 Density Shader
 
-Current C++ source: `ir_compiler.cpp::compilePhase2Shader()`,
-`emitBindingsPhase2()`, and `emitMainFunctionPhase2()`
+Current C++ source: `ir_compiler.cpp::compilePhase2Shader()`
 
 Canonical template target:
 
@@ -323,12 +318,15 @@ Canonical template target:
 - `common/phase2/main.glsl.in`
 - `common/noise/set1_bindings.glsl`
 
-Move and then delete:
+Already moved and deleted:
 
 - Static header/local size/comments from `compilePhase2Shader()`.
 - Static task/column/global config structs and bindings from
   `emitBindingsPhase2()`.
 - Static main shell and task decode from `emitMainFunctionPhase2()`.
+
+Still to replace:
+
 - hardcoded `channelStride = 4096u * ...` after layout-derived injection exists.
 
 Keep as dynamic injection:
@@ -338,12 +336,10 @@ Keep as dynamic injection:
 - optional Beardifier variant body.
 - cache lookup expressions until cache-sensitive node generators own them.
 
-Convert first; delete later:
-
-- `emitBindingsPhase2()` should become data preparation for template defines.
-- `emitMainFunctionPhase2()` should become body-source preparation plus template
-  invocation.
-- Do not remove until Phase 2 normal and Beardifier variants pass validation.
+The old `emitBindingsPhase2()` and `emitMainFunctionPhase2()` functions have
+been removed. `compilePhase2Shader()` still prepares dynamic SSA bodies, then
+builds `worldgen/phase2_density.comp.glsl.in` through `ShaderBuilder::build()`.
+SPIR-V compilation/hash ownership now lives in `ShaderBuilder`.
 
 ## IR Compiler GLSL Libraries
 
@@ -415,9 +411,17 @@ Delete rule:
 Expected CPU structs/config to keep or split:
 
 - `RegionCache2DConfig`: keep in a CPU config/layout header.
-- `AquiferConfig`, `AquiferGridShaderConfig`, `BiomeShaderConfig`,
-  `BlockGenConfig`, `BlockGenBlockIds`: keep as CPU-side input objects or move
+- `BlockGenConfig`, `BlockGenBlockIds`: keep as CPU-side input objects or move
   into shader builder request types.
+
+Current retention/deletion:
+
+- Deleted pure GLSL/stub headers: `glsl_math_utils.h`,
+  `glsl_task_search.h`, `biome_bvh_glsl.h`, `aquifer_glsl.h`,
+  `ore_vein_glsl.h`, `biome_glsl.h`, `aquifer_grid_glsl.h`.
+- Retained CPU config headers: `region_cache2d_glsl.h` and
+  `block_generator_glsl.h` because active code still uses
+  `RegionCache2DConfig`, `BlockGenBlockIds`, and `BlockGenConfig`.
 
 ## Executor Compile/Dump Cleanup
 
@@ -428,32 +432,35 @@ from the executor:
   - Phase 1 dump/compile for `phase1_interp_shader.glsl`.
   - Phase 2 dump/compile for `density_shader.glsl`.
   - Beardifier compile path.
-  - Phase 3 already uses `ShaderBuilder`, but still has temporary legacy body
-    generation.
+  - Phase 3 already uses `ShaderBuilder`.
 - `BiomeGpuExecutor.cpp`
-  - direct `generateBiomeShader()` call.
-  - direct `std::ofstream("biome_shader_phase15.glsl")`.
-  - direct `ShaderCompiler::compile()` call.
+  - already uses `ShaderBuilder`; only shader module creation remains here.
 - `AquiferGridGpuExecutor.cpp`
-  - direct `generateAquiferGridShader()` call.
-  - direct failed/success dump code.
-  - direct `ShaderCompiler::compile()` call.
+  - already uses `ShaderBuilder`; only shader module creation remains here.
 - `VerticalExistenceGpuExecutor.cpp`
-  - direct `generateClassifyShader()` full-string assembly.
-  - direct dump/compile/module code where `ShaderBuilder` can own it.
+  - already uses `ShaderBuilder`; only shader module creation remains here.
 
 Keep Vulkan shader module creation in executors or pipeline resource classes
 until `SectionPipelineResources` owns module lifetimes.
 
 ## IR Node Generator Migration
 
-The IR compiler is moving from `DensityIRCompiler::visitNode()` switch dispatch
-to `NodeGeneratorRegistry`.
+The IR compiler now dispatches default nodes through `NodeGeneratorRegistry`.
+`DensityIRCompiler::visitNode()` only caches node results, resolves the
+registered generator, and throws an explicit error for unregistered node types.
 
-Already migrated to default generators:
+Registered default generators:
 
 - `Constant`
 - `YClampedGradient`
+- `Noise`
+- `ShiftedNoise`
+- `BlendedNoise`
+- `FlatCache`
+- `Cache2D`
+- `Interpolated`
+- `CacheAllInCell`
+- `CacheOnce`
 - `Abs`
 - `Square`
 - `Cube`
@@ -466,17 +473,6 @@ Already migrated to default generators:
 - `Max`
 - `Clamp`
 - `RangeChoice`
-
-Still fallback-only:
-
-- `Noise`
-- `ShiftedNoise`
-- `BlendedNoise`
-- `FlatCache`
-- `Cache2D`
-- `Interpolated`
-- `CacheAllInCell`
-- `CacheOnce`
 - `Spline`
 - `BlendAlpha`
 - `BlendOffset`
@@ -490,31 +486,32 @@ Still fallback-only:
 - `Beardifier`
 - `FindTopSurface`
 
-Delete rule:
+Delete/keep rule:
 
-- After every builtin node is registered and validated, remove the long fallback
-  switch from `visitNode()`.
-- Replace fallback behavior with an explicit unregistered-node error.
-- Delete old `visitXxx()` methods only after no generator calls them and no
-  dynamic builder still depends on them.
+- The long fallback switch in `visitNode()` has been removed.
+- `visitXxx()` methods have been moved out of `DensityIRCompiler`. Default
+  node semantics now live in `BuiltinIRNodeEmitters.h` / `ir_compiler_visitors.cpp`
+  and are bound by `BuiltinIRNodeGenerators.cpp`.
+- Do not reintroduce a default `0.0` fallback for unknown node types.
 
 ## Migration Ledger
 
 | Current source | Target | Status | Delete when done |
 | --- | --- | --- | --- |
-| `block_generator_glsl.h` | `phase3_block.comp.glsl.in`, `common/block/*` | Shell migrated | Delete all Phase 3 GLSL builders and temporary legacy include bridge. |
-| `biome_glsl.h` | `biome.comp.glsl.in`, `common/biome/*` | Pending | Delete `generateBiomeShader*` and direct executor shader assembly. |
-| `aquifer_grid_glsl.h` | `aquifer_grid.comp.glsl.in`, `common/aquifer_grid/*` | Pending | Delete `generateAquiferGridShader()` and helpers. |
-| `VerticalExistenceGpuExecutor.cpp::generateClassifyShader()` | `vertical_existence.comp.glsl.in`, `common/vertical_existence/*` | Pending | Delete full-string assembly; keep only generated IR source prep. |
-| `ir_compiler.cpp::compilePhase1InterpShader()` | `phase1_interp.comp.glsl.in`, `common/phase1/*` | Pending shell migration | Delete static GLSL assembly; keep dynamic node body generation. |
-| `ir_compiler.cpp::compilePhase2Shader()` | `phase2_density.comp.glsl.in`, `common/phase2/*` | Pending shell migration | Delete static GLSL assembly; keep dynamic IR body generation. |
-| `ir_compiler_visitors.cpp` noise libraries | `common/noise/*` | Pending | Delete `get*Noise*GLSL()` functions after all callers include templates. |
-| `ir_compiler.cpp::getBeardifierLibraryGLSL()` | `common/beardifier/core.glsl` | Pending | Delete C++ beardifier GLSL library function. |
-| `region_cache2d_glsl.h` | `common/cache2d/*` | Pending | Delete GLSL functions after all active callers move; keep/split CPU config. |
-| `glsl_math_utils.h` | `common/math/*` | Pending | Delete header after callers use includes. |
-| `glsl_task_search.h` | `common/task_search/*` | Pending | Delete header after callers use includes. |
-| `biome_bvh_glsl.h` | `common/biome/bvh.glsl.in` | Pending | Delete GLSL builders after Biome uses template; keep CPU BVH code elsewhere. |
-| `aquifer_glsl.h` | `common/aquifer/core.glsl` | Pending | Delete GLSL builders after Phase 3/Aquifer Grid use template. |
-| `ore_vein_glsl.h` | `common/ore_vein/core.glsl` | Pending | Delete GLSL builders after Phase 3 uses template. |
-| `DensityIRCompiler::visitNode()` switch | `BuiltinIRNodeGenerators.cpp` + plugin registry | Partial | Delete fallback switch after all builtin nodes are registered. |
+| `block_generator_glsl.h` | `phase3_block.comp.glsl.in`, `common/block/*` | Template migrated | Delete any remaining Phase 3-only GLSL helpers from the header after confirming no non-GLSL CPU config is coupled to them. |
+| `biome_glsl.h` | `biome.comp.glsl.in`, `common/biome/*` | Deleted | No remaining active callers. |
+| `aquifer_grid_glsl.h` | `aquifer_grid.comp.glsl.in`, `common/aquifer_grid/*` | Deleted | No remaining active callers. |
+| `VerticalExistenceGpuExecutor.cpp::compileClassifyShader()` | `vertical_existence.comp.glsl.in`, `common/vertical_existence/*` | Template migrated | Static GLSL assembly deleted; keep generated IR source prep. |
+| `ir_compiler.cpp::compilePhase1InterpShader()` | `phase1_interp.comp.glsl.in`, `common/phase1/*` | Builder migrated | Dynamic node loop/noise virtual sources remain generated; Builder owns preprocess/compile/hash/dump. |
+| `ir_compiler.cpp::compilePhase2Shader()` | `phase2_density.comp.glsl.in`, `common/phase2/*` | Builder migrated | Dynamic IR body/noise virtual sources remain generated; Builder owns preprocess/compile/hash/dump. |
+| `ir_compiler_visitors.cpp` noise libraries | `common/noise/*` | Deleted | C++ GLSL library functions removed. |
+| `ir_compiler.cpp::getBeardifierLibraryGLSL()` | `common/beardifier/core.glsl` | Deleted | C++ GLSL library function removed. |
+| `region_cache2d_glsl.h` | `common/cache2d/*` | CPU config retained | Keep until `RegionCache2DConfig` moves to a non-GLSL config header. |
+| `glsl_math_utils.h` | `common/math/*` | Deleted | No remaining active callers. |
+| `glsl_task_search.h` | `common/task_search/*` | Deleted | No remaining active callers. |
+| `biome_bvh_glsl.h` | `common/biome/bvh.glsl.in` | Deleted | Legacy test shader includes template directly. |
+| `aquifer_glsl.h` | `common/aquifer/core.glsl` | Deleted | No remaining active callers. |
+| `ore_vein_glsl.h` | `common/ore_vein/core.glsl` | Deleted | No remaining active callers. |
+| `DensityIRCompiler::visitNode()` switch | `BuiltinIRNodeGenerators.cpp` + plugin registry | Completed | Fallback switch deleted; all default nodes registered. |
+| `DensityIRCompiler::visitXxx()` node emitters | `BuiltinIRNodeEmitters.h`, `ir_compiler_visitors.cpp` | Completed | `DensityIRCompiler` keeps traversal/state helpers only; no node semantic wrappers remain. |
 

@@ -16,8 +16,7 @@ namespace crust
      * Register default generators for builtin IR nodes.
      *
      * This function is idempotent and intentionally uses the same registry as
-     * external plugins. The long legacy switch in DensityIRCompiler remains as a
-     * fallback while nodes are migrated.
+     * external plugins. All builtin node dispatch goes through this registry.
      */
     void registerDefaultIRNodeGenerators();
 

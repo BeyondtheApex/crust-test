@@ -317,37 +317,32 @@ namespace crust
       // 配置 Biome Shader 构建 (使用模板 + define 注入)
       // ========================================================================
 
-      ShaderBuildRequest request;
-      request.shaderName = "worldgen.biome";
-      request.rootSourceName = "worldgen/biome.comp.glsl.in";
-      request.shaderType = ShaderType::Compute;
-      request.entryPoint = "main";
-      request.dumpGlsl = true;
-      request.dumpGlslPath = "biome_shader_phase15.glsl";
-      request.preprocessOptions.emitLineMarkers = false;
+      WorldgenShaderBuildDescriptor desc;
+      desc.shaderName = "worldgen.biome";
+      desc.rootSourceName = "worldgen/biome.comp.glsl.in";
+      desc.shaderType = ShaderType::Compute;
+      desc.entryPoint = "main";
+      desc.dumpGlsl = true;
+      desc.dumpGlslPath = "biome_shader_phase15.glsl";
+      desc.preprocessOptions.emitLineMarkers = false;
 
-      // 注册嵌入式世界生成着色器源
-      registerEmbeddedWorldgenShaderSources(request.sources);
-
-      // 注册编译的 Depth IR 代码 (动态注入)
-      request.sources.registerSource(
+      desc.virtualSource(
           "worldgen/generated/biome_depth.glsl",
           m_compiledDepthCode,
           "generated:biome_depth_ir");
 
       // 设置模板参数 (通过 ${VAR} 注入)
-      auto &defs = request.preprocessOptions.defines;
-      defs["MIN_WORLD_Y"] = std::to_string(m_config.minWorldY);
-      defs["MAX_WORLD_Y"] = std::to_string(m_config.maxWorldY);
-      defs["CUSTOM_NOISE_COUNT"] = std::to_string(m_config.customNoiseCount);
-      defs["TASK_BINDING"] = std::to_string(WorldgenDescriptorBindings::Biome::TASKS);
-      defs["PREFIX_SUM_BINDING"] = std::to_string(WorldgenDescriptorBindings::Biome::PREFIX_SUM);
-      defs["COLUMN_INFO_BINDING"] = std::to_string(WorldgenDescriptorBindings::Biome::COLUMN_INFO);
-      defs["REGION_POOL_BINDING"] = std::to_string(WorldgenDescriptorBindings::Biome::REGION_POOL);
-      defs["OUTPUT_BINDING"] = std::to_string(WorldgenDescriptorBindings::Biome::OUTPUT);
-      defs["GLOBAL_CONFIG_BINDING"] = std::to_string(WorldgenDescriptorBindings::Biome::GLOBAL_CONFIG);
-      defs["BVH_BINDING"] = std::to_string(WorldgenDescriptorBindings::Biome::BVH);
-      defs["BVH_MAX_STACK_SIZE"] = std::to_string(m_config.bvhStackSize);
+      desc.define("MIN_WORLD_Y", std::to_string(m_config.minWorldY));
+      desc.define("MAX_WORLD_Y", std::to_string(m_config.maxWorldY));
+      desc.define("CUSTOM_NOISE_COUNT", std::to_string(m_config.customNoiseCount));
+      desc.define("TASK_BINDING", std::to_string(WorldgenDescriptorBindings::Biome::TASKS));
+      desc.define("PREFIX_SUM_BINDING", std::to_string(WorldgenDescriptorBindings::Biome::PREFIX_SUM));
+      desc.define("COLUMN_INFO_BINDING", std::to_string(WorldgenDescriptorBindings::Biome::COLUMN_INFO));
+      desc.define("REGION_POOL_BINDING", std::to_string(WorldgenDescriptorBindings::Biome::REGION_POOL));
+      desc.define("OUTPUT_BINDING", std::to_string(WorldgenDescriptorBindings::Biome::OUTPUT));
+      desc.define("GLOBAL_CONFIG_BINDING", std::to_string(WorldgenDescriptorBindings::Biome::GLOBAL_CONFIG));
+      desc.define("BVH_BINDING", std::to_string(WorldgenDescriptorBindings::Biome::BVH));
+      desc.define("BVH_MAX_STACK_SIZE", std::to_string(m_config.bvhStackSize));
       // Cache2D slot size
       {
         uint32_t floatsPerChunk = (11 + m_config.customNoiseCount) * 16;
@@ -357,12 +352,12 @@ namespace crust
         uint32_t cache2dBytes = floatsPerRegion * sizeof(float);
         uint32_t slotSizeBytes = ((cache2dBytes + surfaceBytes + skipYBytes + 3) / 4) * 4;
         uint32_t slotSizeUints = slotSizeBytes / sizeof(uint32_t);
-        defs["CACHE2D_SLOT_SIZE_UINTS"] = std::to_string(slotSizeUints);
+        desc.define("CACHE2D_SLOT_SIZE_UINTS", std::to_string(slotSizeUints));
       }
 
       // 构建 Shader
       ShaderBuilder shaderBuilder;
-      ShaderBuildResult buildResult = shaderBuilder.build(request);
+      ShaderBuildResult buildResult = shaderBuilder.build(makeWorldgenShaderBuildRequest(desc));
       if (!buildResult.success)
       {
         GPU_LOG_ERROR("[BiomeGpuExecutor] Biome shader build failed: {}",

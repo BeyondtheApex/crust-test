@@ -581,7 +581,7 @@ namespace crust
       VkDevice device = core.getDevice();
 
       // Set 0: 每帧变化的数据 (Phase 2 Shader bindings)
-      // 与 ir_compiler.cpp emitBindingsPhase2() 生成的 Shader 绑定一致:
+      // 与 worldgen/common/phase2/bindings.glsl.in 中的 Shader 绑定一致:
       // binding 0: DensityConfig (UBO) - 采样配置
       // Set 1: 静态噪声数据 + BVH 数据
       // binding 0-4: 噪声数据 (与 VEGpuExecutor 共享)
@@ -612,7 +612,7 @@ namespace crust
 
       // ========================================================================
       // Phase 1 Interp 专用 Descriptor Set Layout (扁平化架构)
-      // 与 ir_compiler.cpp compilePhase1InterpShader() 生成的 Shader 绑定一致:
+      // 与 worldgen/common/phase1/bindings.glsl.in 中的 Shader 绑定一致:
       //   binding 0: TaskBuffer SSBO (ColumnInterpTask[])
       //   binding 1: PrefixSumBuffer SSBO (uint32_t[])
       //   binding 2: InterpOutput SSBO (float[] 角点输出)
@@ -1561,39 +1561,27 @@ namespace crust
 
       if (!compileResult.phase1InterpGlslCode.empty() && compileResult.hasInterpolatedCache)
       {
-        // [DEBUG] 导出 Phase 1 Interp shader 代码
-#ifdef DEBUG_DUMP_DENSITY_SHADER
+        if (compileResult.phase1InterpSpirvCode.empty())
         {
-          std::ofstream dumpFile("phase1_interp_shader.glsl");
-          if (dumpFile.is_open())
-          {
-            dumpFile << compileResult.phase1InterpGlslCode;
-            dumpFile.close();
-            GPU_LOG_INFO("[SectionGpuExecutor] Dumped Phase 1 Interp shader to phase1_interp_shader.glsl ({} bytes)",
-                         compileResult.phase1InterpGlslCode.size());
-          }
-        }
-#endif
-
-        ShaderCompiler shaderCompiler;
-        auto spirvResult = shaderCompiler.compile(compileResult.phase1InterpGlslCode, ShaderType::Compute);
-        if (!spirvResult.success)
-        {
-          GPU_LOG_ERROR("[SectionGpuExecutor] Phase 1 (Interp) shader compilation failed: {}",
-                        spirvResult.errorMessage.c_str());
+          GPU_LOG_ERROR("[SectionGpuExecutor] Phase 1 (Interp) SPIR-V missing from IR compiler result");
           return GpuResult::ErrorShaderCompileFailed;
         }
 
         VkShaderModuleCreateInfo moduleInfo = {};
         moduleInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-        moduleInfo.codeSize = spirvResult.spirvCode.size() * sizeof(uint32_t);
-        moduleInfo.pCode = spirvResult.spirvCode.data();
+        moduleInfo.codeSize = compileResult.phase1InterpSpirvCode.size() * sizeof(uint32_t);
+        moduleInfo.pCode = compileResult.phase1InterpSpirvCode.data();
 
         if (vkCreateShaderModule(device, &moduleInfo, nullptr, &m_phase1InterpShaderModule) != VK_SUCCESS)
         {
           GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Phase 1 (Interp) shader module");
           return GpuResult::ErrorShaderCompileFailed;
         }
+
+        GPU_LOG_INFO("[SectionGpuExecutor] Phase 1 Interp shader ready: glslHash={}, spirvHash={}, spirvBytes={}",
+                     compileResult.phase1InterpGlslHash.c_str(),
+                     compileResult.phase1InterpSpirvHash.c_str(),
+                     compileResult.phase1InterpSpirvCode.size() * sizeof(uint32_t));
 
         VkComputePipelineCreateInfo pipelineInfo = {};
         pipelineInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
@@ -1834,33 +1822,16 @@ namespace crust
 
       if (!compileResult.glslCode.empty())
       {
-        // [DEBUG] 导出 Density shader 代码
-#ifdef DEBUG_DUMP_DENSITY_SHADER
+        if (compileResult.spirvCode.empty())
         {
-          std::ofstream dumpFile("density_shader.glsl");
-          if (dumpFile.is_open())
-          {
-            dumpFile << compileResult.glslCode;
-            dumpFile.close();
-            GPU_LOG_INFO("[SectionGpuExecutor] Dumped Density shader to density_shader.glsl ({} bytes)",
-                         compileResult.glslCode.size());
-          }
-        }
-#endif
-
-        ShaderCompiler shaderCompiler;
-        auto spirvResult = shaderCompiler.compile(compileResult.glslCode, ShaderType::Compute);
-        if (!spirvResult.success)
-        {
-          GPU_LOG_ERROR("[SectionGpuExecutor] Phase 2 shader compilation failed: {}",
-                        spirvResult.errorMessage.c_str());
+          GPU_LOG_ERROR("[SectionGpuExecutor] Phase 2 SPIR-V missing from IR compiler result");
           return GpuResult::ErrorShaderCompileFailed;
         }
 
         VkShaderModuleCreateInfo moduleInfo = {};
         moduleInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-        moduleInfo.codeSize = spirvResult.spirvCode.size() * sizeof(uint32_t);
-        moduleInfo.pCode = spirvResult.spirvCode.data();
+        moduleInfo.codeSize = compileResult.spirvCode.size() * sizeof(uint32_t);
+        moduleInfo.pCode = compileResult.spirvCode.data();
 
         if (vkCreateShaderModule(device, &moduleInfo, nullptr, &m_phase2ShaderModule) != VK_SUCCESS)
         {
@@ -1868,12 +1839,14 @@ namespace crust
           return GpuResult::ErrorShaderCompileFailed;
         }
 
-        GPU_LOG_INFO("[SectionGpuExecutor] Phase 2 shader compiled ({} bytes SPIR-V)",
-                     spirvResult.spirvCode.size() * 4);
+        GPU_LOG_INFO("[SectionGpuExecutor] Phase 2 shader ready: glslHash={}, spirvHash={}, spirvBytes={}",
+                     compileResult.glslHash.c_str(),
+                     compileResult.spirvHash.c_str(),
+                     compileResult.spirvCode.size() * sizeof(uint32_t));
 
         // ====================================================================
         // Phase 2 扁平化架构 Descriptor Set Layout
-        // 与 ir_compiler.cpp emitBindingsPhase2() 生成的 Shader 绑定一致:
+        // 与 worldgen/common/phase2/bindings.glsl.in 中的 Shader 绑定一致:
         //   binding 0: SectionTaskBuffer SSBO (SectionDensityTask[])
         //   binding 1: PrefixSumBuffer SSBO ({taskCount, totalItems, prefixSum[]})
         //   binding 2: ColumnInfoBuffer SSBO (ColumnInfo[])
@@ -1963,20 +1936,16 @@ namespace crust
 
         if (m_hasBeardifier && !compileResult.phase2BeardifierCode.empty())
         {
-          // 编译 Beardifier variant shader
-          ShaderCompiler beardShaderCompiler;
-          auto beardSpirv = beardShaderCompiler.compile(compileResult.phase2BeardifierCode, ShaderType::Compute);
-          if (!beardSpirv.success)
+          if (compileResult.phase2BeardifierSpirvCode.empty())
           {
-            GPU_LOG_ERROR("[SectionGpuExecutor] Beardifier shader compilation failed: {}",
-                          beardSpirv.errorMessage.c_str());
+            GPU_LOG_ERROR("[SectionGpuExecutor] Beardifier SPIR-V missing from IR compiler result");
             return GpuResult::ErrorShaderCompileFailed;
           }
 
           VkShaderModuleCreateInfo beardModuleInfo = {};
           beardModuleInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-          beardModuleInfo.codeSize = beardSpirv.spirvCode.size() * sizeof(uint32_t);
-          beardModuleInfo.pCode = beardSpirv.spirvCode.data();
+          beardModuleInfo.codeSize = compileResult.phase2BeardifierSpirvCode.size() * sizeof(uint32_t);
+          beardModuleInfo.pCode = compileResult.phase2BeardifierSpirvCode.data();
 
           if (vkCreateShaderModule(device, &beardModuleInfo, nullptr, &m_phase2BeardifierShaderModule) != VK_SUCCESS)
           {
@@ -2048,8 +2017,11 @@ namespace crust
             return GpuResult::ErrorBufferAllocationFailed;
           }
 
-          GPU_LOG_INFO("[SectionGpuExecutor] Beardifier variant created ({} bytes SPIR-V, SSBO {} bytes)",
-                       beardSpirv.spirvCode.size() * 4, BEARD_SSBO_MAX_SIZE);
+          GPU_LOG_INFO("[SectionGpuExecutor] Beardifier variant created: glslHash={}, spirvHash={}, spirvBytes={}, SSBO {} bytes",
+                       compileResult.phase2BeardifierGlslHash.c_str(),
+                       compileResult.phase2BeardifierSpirvHash.c_str(),
+                       compileResult.phase2BeardifierSpirvCode.size() * sizeof(uint32_t),
+                       BEARD_SSBO_MAX_SIZE);
         }
 
         // ====================================================================
@@ -2106,7 +2078,7 @@ namespace crust
 
         // GlobalConfig UBO: 存储 Phase 2 全局配置
         {
-          // 結構与 shader emitBindingsPhase2() 中的 GlobalConfig 定義一致:
+          // 結構与 worldgen/common/phase2/bindings.glsl.in 中的 GlobalConfig 定義一致:
           // layout(std140, set = 0, binding = 6) uniform GlobalConfig {
           //     uint cellWidth;          // Cell 宽度 (4, 8, 12, 16)
           //     uint cellHeight;         // Cell 高度 (4, 8, 12, 16)
@@ -2136,7 +2108,7 @@ namespace crust
 
       // ========================================================================
       // Phase 2 扁平化架构 Descriptor Set 分配和更新
-      // 与 ir_compiler.cpp emitBindingsPhase2() 生成的 Shader 绑定一致:
+      // 与 worldgen/common/phase2/bindings.glsl.in 中的 Shader 绑定一致:
       //   binding 0: SectionTaskBuffer SSBO (SectionDensityTask[])
       //   binding 1: PrefixSumBuffer SSBO ({taskCount, totalItems, prefixSum[]})
       //   binding 2: ColumnInfoBuffer SSBO (ColumnInfo[])
@@ -2536,7 +2508,7 @@ namespace crust
             void *mapped = ResourceSystem::instance().mapBuffer(m_res->phase1GlobalConfigUBO);
             if (mapped)
             {
-              // 結構與 shader emitBindingsPhase1Interp() 中的定義一致:
+              // 結構與 worldgen/common/phase1/bindings.glsl.in 中的定義一致:
               // layout(std140, set = 0, binding = 4) uniform GlobalConfig {
               //     uint cellWidth;          // Cell 宽度 (4, 8, 12, 16)
               //     uint cellHeight;         // Cell 高度 (4, 8, 12, 16)
@@ -2934,7 +2906,7 @@ namespace crust
           void *mapped = ResourceSystem::instance().mapBuffer(m_res->phase2GlobalConfigUBO);
           if (mapped)
           {
-            // 結構與 shader emitBindingsPhase2() 中的 GlobalConfig 定義一致
+            // 結構與 worldgen/common/phase2/bindings.glsl.in 中的 GlobalConfig 定義一致
             struct Phase2GlobalConfigUBO
             {
               uint32_t cellWidth;
@@ -3680,49 +3652,45 @@ namespace crust
       // 配置 Phase 3 Shader 构建 (使用模板 + define 注入)
       // ========================================================================
 
-      ShaderBuildRequest phase3Request;
-      phase3Request.shaderName = "worldgen.phase3.block";
-      phase3Request.rootSourceName = "worldgen/phase3_block.comp.glsl.in";
-      phase3Request.shaderType = ShaderType::Compute;
-      phase3Request.entryPoint = "main";
-      phase3Request.dumpGlsl = true;
-      phase3Request.dumpGlslPath = "phase3_block_gen_shader.glsl";
-      phase3Request.preprocessOptions.emitLineMarkers = false;
-
-      // 注册嵌入式世界生成着色器源
-      registerEmbeddedWorldgenShaderSources(phase3Request.sources);
-
+      WorldgenShaderBuildDescriptor phase3Desc;
+      phase3Desc.shaderName = "worldgen.phase3.block";
+      phase3Desc.rootSourceName = "worldgen/phase3_block.comp.glsl.in";
+      phase3Desc.shaderType = ShaderType::Compute;
+      phase3Desc.entryPoint = "main";
+      phase3Desc.dumpGlsl = true;
+      phase3Desc.dumpGlslPath = "phase3_block_gen_shader.glsl";
+      phase3Desc.preprocessOptions.emitLineMarkers = false;
 
       // 注册 BarrierNoise IR (动态编译)
       if (m_blockGenConfig.enableAquifer && !m_blockGenConfig.compiledBarrierNoiseIR.empty())
       {
-        phase3Request.sources.registerSource(
+        phase3Desc.virtualSource(
             "worldgen/generated/barrier_noise.glsl",
             m_blockGenConfig.compiledBarrierNoiseIR,
             "generated:barrier_noise_ir");
       }
       else
       {
-        phase3Request.sources.registerSource(
+        phase3Desc.virtualSource(
             "worldgen/generated/barrier_noise.glsl", "", "generated:barrier_noise_empty");
       }
 
       // 注册 VeinGap IR (动态编译)
       if (m_blockGenConfig.enableOreVein && !m_blockGenConfig.compiledVeinGapIR.empty())
       {
-        phase3Request.sources.registerSource(
+        phase3Desc.virtualSource(
             "worldgen/generated/vein_gap.glsl",
             m_blockGenConfig.compiledVeinGapIR,
             "generated:vein_gap_ir");
       }
       else
       {
-        phase3Request.sources.registerSource(
+        phase3Desc.virtualSource(
             "worldgen/generated/vein_gap.glsl", "", "generated:vein_gap_empty");
       }
 
       // 设置模板参数 (通过 ${VAR} 注入)
-      auto &defs = phase3Request.preprocessOptions.defines;
+      auto &defs = phase3Desc.preprocessOptions.defines;
       // Block IDs
       defs["BLOCK_ID_AIR"] = std::to_string(m_blockIds.air) + "u";
       defs["BLOCK_ID_STONE"] = std::to_string(m_blockIds.stone) + "u";
@@ -3786,7 +3754,7 @@ namespace crust
       }
 
       ShaderBuilder shaderBuilder;
-      ShaderBuildResult phase3Build = shaderBuilder.build(phase3Request);
+      ShaderBuildResult phase3Build = shaderBuilder.build(makeWorldgenShaderBuildRequest(phase3Desc));
       if (!phase3Build.success)
       {
         GPU_LOG_ERROR("[SectionGpuExecutor] Phase 3 shader build failed: {}",

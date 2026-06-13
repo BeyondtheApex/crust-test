@@ -1,7 +1,7 @@
 # ============================================================================
 # GPU 测试 (链接 crust_core OBJECT 库)
 # ============================================================================
-# 本测试直接链接主项目的 crust_core OBJECT 库，不再重复编译源文件
+# 本测试链接主项目的 crust_core OBJECT 库，不再重复编译源文件
 # 需要通过父项目构建：cd native && cmake -B build -DBUILD_TESTS=ON && cmake --build build
 # ============================================================================
 cmake_minimum_required(VERSION 3.15)
@@ -35,11 +35,18 @@ set(TEST_SOURCES
 add_executable(gpu_tests ${TEST_SOURCES})
 
 # 链接 crust_core OBJECT 库和依赖
-target_link_libraries(gpu_tests
-    $<TARGET_OBJECTS:crust_core>
+target_link_libraries(gpu_tests PRIVATE
+    crust_core
     crust_deps
     GTest::gtest
     GTest::gtest_main
+)
+
+# MSVC expands object-library dependencies into an explicit .obj list for this
+# test target. Link the generated object-library archive as well so newly added
+# objects are available without duplicating source compilation in tests.
+target_link_options(gpu_tests PRIVATE
+    "$<$<CXX_COMPILER_ID:MSVC>:${CMAKE_BINARY_DIR}/crust_core.dir/$<CONFIG>/crust_core.lib>"
 )
 
 # 继承 crust_core 的编译设置
