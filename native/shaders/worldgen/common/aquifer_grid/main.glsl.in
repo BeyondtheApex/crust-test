@@ -1,0 +1,83 @@
+// ============================================================================
+// Main 函數 (Shared Memory 優化版)
+// Template variable:
+//   ${LOCAL_SIZE} — 工作组大小
+// ============================================================================
+
+layout(local_size_x = ${LOCAL_SIZE}, local_size_y = 1, local_size_z = 1) in;
+
+void main() {
+    uint globalId = gl_GlobalInvocationID.x;
+
+    // 超出範圍檢查
+    if (globalId >= uPrefixSum.totalItems) {
+        return;
+    }
+
+    // 使用 Group-Level 查找代码 (含跨界处理)
+#define GLOBAL_ID_VAR globalId
+#define TASK_IDX_VAR taskIdx
+#include "worldgen/common/task_search/group_level.glsl.in"
+
+    // 讀取任務數據
+    AquiferGridTask task = uTasks.tasks[taskIdx];
+
+    // 計算任務內的本地索引
+    uint localIdx = globalId - taskStartOffset;
+
+    // 計算網格坐標
+    // gridPointCount = (maxGridY - minGridY + 1) * gridSizeX * gridSizeZ
+    // 其中 gridSizeX = 3, gridSizeZ = 3 (覆蓋 chunk 及其鄰居)
+    int gridSizeX = 3;
+    int gridSizeZ = 3;
+    int gridSizeY = task.maxGridY - task.minGridY + 1;
+
+    int localY = int(localIdx) / (gridSizeX * gridSizeZ);
+    int remainder = int(localIdx) % (gridSizeX * gridSizeZ);
+    int localZ = remainder / gridSizeX;
+    int localX = remainder % gridSizeX;
+
+    // 從 ColumnInfo SSBO 獲取 currentChunkX/Z
+    RegionSlotParams regionParams = uColumnInfo.columns[task.columnIdx].regionParams;
+    int currentChunkX = regionParams.currentChunkX;
+    int currentChunkZ = regionParams.currentChunkZ;
+
+    // 計算實際網格索引
+    // 原版 Aquifer.java 構造函數:
+    //   minGridX = gridX(chunkPos.getMinBlockX() - 5) = gridX(chunkX * 16 - 5)
+    //   maxGridX = gridX(chunkPos.getMaxBlockX() - 5) + 1 = gridX(chunkX * 16 + 15 - 5) + 1
+    //   gridSizeX = maxGridX - minGridX + 1 = 3 (對於單個 chunk)
+    int baseGridX = aquiferGridX(currentChunkX * 16);
+    int baseGridZ = aquiferGridZ(currentChunkZ * 16);
+
+    int gridX = baseGridX + localX;
+    int gridY = task.minGridY + localY;
+    int gridZ = baseGridZ + localZ;
+
+    // 生成水體中心點
+    ivec3 center = getAquiferCenter(gridX, gridY, gridZ);
+
+    // ========================================================================
+    // 計算 skipSamplingAboveY 並寫入 Region Pool (供 Phase 3 per-block 使用)
+    // 注意: 不在此處使用 skipY 跳過 computeFluid()。
+    // 原版 Java Aquifer.java 中，skipSamplingAboveY 僅在 computeSubstance()
+    // (per-block 級別) 使用，而 getAquiferStatus() → computeFluid()
+    // (per-grid-point 級別) 始終執行完整計算 (見 Aquifer.java L412-414)。
+    // 之前的 GPU 實現錯誤地在 grid-point 級別跳過了 computeFluid()，
+    // 導致相鄰 chunk 的重疊 grid point 因使用不同的 skipY 閾值
+    // 而產生不同的 FluidStatus，造成區塊邊界水量不一致。
+    // ========================================================================
+    getOrComputeSkipSamplingAboveY(currentChunkX, currentChunkZ, regionParams);
+    FluidStatus status = computeFluid(center.x, center.y, center.z, regionParams);
+
+    // 寫入輸出
+    uint outputIdx = task.gridOutputOffset + localIdx;
+    uOutput.gridPoints[outputIdx].centerX = center.x;
+    uOutput.gridPoints[outputIdx].centerY = center.y;
+    uOutput.gridPoints[outputIdx].centerZ = center.z;
+    uOutput.gridPoints[outputIdx].fluidLevel = status.fluidLevel;
+    uOutput.gridPoints[outputIdx].fluidType = status.fluidType;
+    uOutput.gridPoints[outputIdx].gridX = gridX;
+    uOutput.gridPoints[outputIdx].gridY = gridY;
+    uOutput.gridPoints[outputIdx].gridZ = gridZ;
+}

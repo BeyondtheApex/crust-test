@@ -33,15 +33,14 @@
 #include "gpu/AquiferGridGpuExecutor.h"
 #include "gpu/GpuRegionCache2DPool.h"
 #include "gpu/GpuCommon.h" // GPU_LOG_ERROR 等
-#include "gpu/aquifer_grid_glsl.h"
 #include "gpu/ir_compiler.h"
+#include "gpu/ShaderBuilder.h"
+#include "gpu/WorldgenShaderSources.h"
 #include "gpu/SectionBatchQueue.h" // for ChunkColumnTaskGroup
 #include "gpu/VulkanCore.h"
 #include "gpu/ResourceSystem.h"
-#include "gpu/PipelineSystem.h"
 #include "generator/density_ir.h"
 #include <cstring>
-#include <fstream>
 
 #ifdef CRUST_USE_VULKAN
 
@@ -219,16 +218,22 @@ namespace crust
         return GpuResult::ErrorInvalidParameter;
       }
 
-      // 檢測編譯後的 IR 是否引用 EndIsland (End 維度的 Depth 函數)
+      // 檢測編譯後的 IR 是否引用 EndIsland / BlendedNoise / PerlinSimplex
       {
         auto allIR = m_compiledLavaNoise + m_compiledFloodedness + m_compiledBarrierNoise
                    + m_compiledFluidSpread + m_compiledErosion + m_compiledDepth;
         m_needsEndIsland = (allIR.find("computeEndIsland") != std::string::npos);
+        m_needsBlended = (allIR.find("sampleBlendedNoise") != std::string::npos);
+        m_needsPerlinSimplex = (allIR.find("samplePerlinSimplex") != std::string::npos);
         if (m_needsEndIsland)
         {
           GPU_LOG_INFO("[AquiferGridGpuExecutor] EndIsland SSBO required (End dimension detected)");
           m_endIslandSSBORef = endIslandSSBO;
         }
+        if (m_needsBlended)
+          GPU_LOG_INFO("[AquiferGridGpuExecutor] BlendedNoise required (detected in IR)");
+        if (m_needsPerlinSimplex)
+          GPU_LOG_INFO("[AquiferGridGpuExecutor] PerlinSimplex required (detected in IR)");
       }
 
       // 創建 Vulkan 資源
@@ -674,87 +679,118 @@ namespace crust
 
     GpuResult AquiferGridGpuExecutor::createShader()
     {
-      // 配置 Shader
-      AquiferGridShaderConfig shaderConfig;
-      shaderConfig.minWorldY = m_config.minWorldY;
-      shaderConfig.maxWorldY = m_config.maxWorldY;
-      shaderConfig.seaLevel = m_config.seaLevel;
-      shaderConfig.lavaLevel = m_config.lavaLevel;
-      shaderConfig.factorySeedLoX = m_config.factorySeedLoX;
-      shaderConfig.factorySeedLoY = m_config.factorySeedLoY;
-      shaderConfig.factorySeedHiX = m_config.factorySeedHiX;
-      shaderConfig.factorySeedHiY = m_config.factorySeedHiY;
-      shaderConfig.taskSSBOBinding = m_config.taskSSBOBinding;
-      shaderConfig.prefixSumSSBOBinding = m_config.prefixSumSSBOBinding;
-      shaderConfig.outputSSBOBinding = m_config.outputSSBOBinding;
-      shaderConfig.regionPoolBinding = m_config.regionPoolBinding;
-      shaderConfig.noiseDataBinding = m_config.noiseDataBinding;
-      shaderConfig.columnInfoBinding = m_config.columnInfoBinding;
-
-      // 從 Region Pool 獲取自定義噪聲數量 (必須與 Phase 3 一致)
+      // 計算 Region Pool 衍生值
+      uint32_t customNoiseCount = m_regionPool ? m_regionPool->getCustomNoiseCount() : 0;
+      uint32_t slotSizeUints = 0;
+      uint32_t skipSamplingYOffsetUints = 0;
       if (m_regionPool)
       {
-        shaderConfig.regionCustomNoiseCount = m_regionPool->getCustomNoiseCount();
-        GPU_LOG_INFO("[AquiferGridGpuExecutor] Region Pool customNoiseCount: %u",
-                     shaderConfig.regionCustomNoiseCount);
+        slotSizeUints = static_cast<uint32_t>(m_regionPool->getSlotSize() / sizeof(uint32_t));
+        skipSamplingYOffsetUints = static_cast<uint32_t>(m_regionPool->getSkipSamplingYOffset() / sizeof(uint32_t));
+      }
+      else
+      {
+        slotSizeUints = static_cast<uint32_t>(calcRegionSlotSize(0) / sizeof(uint32_t));
+        skipSamplingYOffsetUints = static_cast<uint32_t>(calcSkipSamplingYOffset(0) / sizeof(uint32_t));
       }
 
-      // 生成完整 Shader (包含編譯好的所有 Aquifer IR 代碼)
-      std::string glslCode = generateAquiferGridShader(
-          shaderConfig,
+      GPU_LOG_INFO("[AquiferGridGpuExecutor] Region Pool customNoiseCount: %u", customNoiseCount);
+
+      // 配置 ShaderBuildRequest
+      ShaderBuildRequest req;
+      req.shaderName = "worldgen.aquifer_grid";
+      req.rootSourceName = "worldgen/aquifer_grid.comp.glsl.in";
+      req.shaderType = ShaderType::Compute;
+      req.entryPoint = "main";
+      req.dumpGlsl = true;
+      req.dumpGlslPath = "aquifer_grid_shader.glsl";
+      req.preprocessOptions.emitLineMarkers = false;
+
+      // 註冊嵌入式世界生成着色器源
+      registerEmbeddedWorldgenShaderSources(req.sources);
+
+      // 註冊編譯好的 IR 函數作為虛擬生成源
+      req.sources.registerSource(
+          "worldgen/generated/aquifer_lava_noise.glsl",
           m_compiledLavaNoise,
+          "generated:aquifer_lava_noise_ir");
+      req.sources.registerSource(
+          "worldgen/generated/aquifer_floodedness.glsl",
           m_compiledFloodedness,
+          "generated:aquifer_floodedness_ir");
+      req.sources.registerSource(
+          "worldgen/generated/aquifer_barrier_noise.glsl",
           m_compiledBarrierNoise,
+          "generated:aquifer_barrier_noise_ir");
+      req.sources.registerSource(
+          "worldgen/generated/aquifer_fluid_spread.glsl",
           m_compiledFluidSpread,
+          "generated:aquifer_fluid_spread_ir");
+      req.sources.registerSource(
+          "worldgen/generated/aquifer_erosion.glsl",
           m_compiledErosion,
-          m_compiledDepth);
+          "generated:aquifer_erosion_ir");
+      req.sources.registerSource(
+          "worldgen/generated/aquifer_depth.glsl",
+          m_compiledDepth,
+          "generated:aquifer_depth_ir");
 
-      GPU_LOG_INFO("[AquiferGridGpuExecutor] Generated shader: %zu bytes", glslCode.size());
+      // 設置模板變量 (通過 ${VAR} 注入)
+      auto &defs = req.preprocessOptions.defines;
+      defs["CUSTOM_NOISE_COUNT"] = std::to_string(customNoiseCount);
+      defs["CACHE2D_SLOT_SIZE_UINTS"] = std::to_string(slotSizeUints);
+      defs["REGION_SKIP_SAMPLING_Y_OFFSET_UINTS"] = std::to_string(skipSamplingYOffsetUints);
+      // 世界參數
+      defs["WORLD_MIN_Y"] = std::to_string(m_config.minWorldY);
+      defs["WORLD_MAX_Y"] = std::to_string(m_config.maxWorldY);
+      defs["SEA_LEVEL"] = std::to_string(m_config.seaLevel);
+      defs["LAVA_LEVEL"] = std::to_string(m_config.lavaLevel);
+      // 工廠種子
+      defs["AQUIFER_FACTORY_SEED_LO_X"] = std::to_string(m_config.factorySeedLoX) + "u";
+      defs["AQUIFER_FACTORY_SEED_LO_Y"] = std::to_string(m_config.factorySeedLoY) + "u";
+      defs["AQUIFER_FACTORY_SEED_HI_X"] = std::to_string(m_config.factorySeedHiX) + "u";
+      defs["AQUIFER_FACTORY_SEED_HI_Y"] = std::to_string(m_config.factorySeedHiY) + "u";
+      // 工作組大小
+      defs["LOCAL_SIZE"] = "64u";
+      // Bindings
+      defs["TASK_BINDING"] = std::to_string(m_config.taskSSBOBinding);
+      defs["PREFIX_SUM_BINDING"] = std::to_string(m_config.prefixSumSSBOBinding);
+      defs["OUTPUT_BINDING"] = std::to_string(m_config.outputSSBOBinding);
+      defs["REGION_POOL_BINDING"] = std::to_string(m_config.regionPoolBinding);
+      defs["NOISE_DATA_BINDING"] = std::to_string(m_config.noiseDataBinding);
+      defs["COLUMN_INFO_BINDING"] = std::to_string(m_config.columnInfoBinding);
+      defs["END_ISLAND_BINDING"] = "6";
+      // 條件性依賴
+      defs["NEEDS_END_ISLAND"] = m_needsEndIsland ? "1" : "0";
+      defs["NEEDS_BLENDED"] = m_needsBlended ? "1" : "0";
+      defs["NEEDS_PERLIN_SIMPLEX"] = m_needsPerlinSimplex ? "1" : "0";
 
-      // 解析 #include 指令（嵌入的 worldgen shader 源）
-      glslCode = resolveWorldgenShaderIncludes(glslCode);
-
-      // 編譯 GLSL -> SPIR-V
-      auto &pipelineSystem = PipelineSystem::instance();
-      auto &compiler = pipelineSystem.getShaderCompiler();
-
-      ShaderCompileResult compileResult = compiler.compile(glslCode, ShaderType::Compute, "main");
-      if (!compileResult.success)
+      // 構建 Shader
+      ShaderBuilder shaderBuilder;
+      ShaderBuildResult buildResult = shaderBuilder.build(req);
+      if (!buildResult.success)
       {
-        GPU_LOG_ERROR("[AquiferGridGpuExecutor] Shader compilation failed: {}", compileResult.errorMessage);
-        // Dump shader for debugging
-        {
-          std::string dumpPath = "aquifer_grid_shader_failed.glsl";
-          std::ofstream dump(dumpPath);
-          if (dump.is_open()) {
-            dump << glslCode;
-            dump.close();
-            GPU_LOG_ERROR("[AquiferGridGpuExecutor] Failed shader dumped to: {}", dumpPath);
-          }
-        }
-        return GpuResult::ErrorUnknown;
+        GPU_LOG_ERROR("[AquiferGridGpuExecutor] Shader build failed: {}", buildResult.errorMessage);
+        return GpuResult::ErrorShaderCompileFailed;
       }
 
-      GPU_LOG_INFO("[AquiferGridGpuExecutor] Shader compiled: %zu SPIR-V words",
-                   compileResult.spirvCode.size());
-
-      // Dump shader for debugging (成功時也輸出)
-      {
-        std::ofstream dumpFile("aquifer_grid_shader.glsl");
-        if (dumpFile.is_open()) {
-          dumpFile << glslCode;
-          dumpFile.close();
-          GPU_LOG_INFO("[AquiferGridGpuExecutor] Dumped Aquifer Grid shader to aquifer_grid_shader.glsl (%zu bytes)",
-                       glslCode.size());
-        }
-      }
+      GPU_LOG_INFO("[AquiferGridGpuExecutor] Shader built: glslHash={}, spirvHash={}, spirvBytes={}",
+                   buildResult.glslHash.c_str(),
+                   buildResult.spirvHash.c_str(),
+                   buildResult.spirvCode.size() * sizeof(uint32_t));
 
       // 創建 Shader Module
-      GpuResult result = compiler.createShaderModule(compileResult.spirvCode, &m_shaderModule);
-      if (result != GpuResult::Success)
+      auto &core = VulkanCore::instance();
+      VkDevice device = core.getDevice();
+      VkShaderModuleCreateInfo moduleInfo = {};
+      moduleInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+      moduleInfo.codeSize = buildResult.spirvCode.size() * sizeof(uint32_t);
+      moduleInfo.pCode = buildResult.spirvCode.data();
+
+      if (vkCreateShaderModule(device, &moduleInfo, nullptr, &m_shaderModule) != VK_SUCCESS)
       {
-        GPU_LOG_ERROR("[AquiferGridGpuExecutor] Failed to create Shader Module");
-        return result;
+        GPU_LOG_ERROR("[AquiferGridGpuExecutor] Failed to create shader module");
+        return GpuResult::ErrorShaderCompileFailed;
       }
 
       GPU_LOG_INFO("[AquiferGridGpuExecutor] Shader module created successfully");

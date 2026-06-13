@@ -1,0 +1,89 @@
+#version 450
+
+// ============================================================================
+// Aquifer Grid 计算 Shader (Phase 2.5)
+// 所有 C++ 端参数通过 ${VAR} 注入到 GLSL，然后 #include 组件文件
+// ============================================================================
+
+// === Region Cache2D 常量 (必须先于其他常量) ===
+#define CUSTOM_NOISE_COUNT ${CUSTOM_NOISE_COUNT}
+#define CACHE2D_SLOT_SIZE_UINTS ${CACHE2D_SLOT_SIZE_UINTS}
+#define REGION_SKIP_SAMPLING_Y_OFFSET_UINTS ${REGION_SKIP_SAMPLING_Y_OFFSET_UINTS}
+#include "worldgen/common/cache2d/constants.glsl.in"
+
+// === Aquifer Grid 常量 ===
+#define WORLD_MIN_Y ${WORLD_MIN_Y}
+#define WORLD_MAX_Y ${WORLD_MAX_Y}
+#define SEA_LEVEL ${SEA_LEVEL}
+#define LAVA_LEVEL ${LAVA_LEVEL}
+#define AQUIFER_FACTORY_SEED_LO_X ${AQUIFER_FACTORY_SEED_LO_X}
+#define AQUIFER_FACTORY_SEED_LO_Y ${AQUIFER_FACTORY_SEED_LO_Y}
+#define AQUIFER_FACTORY_SEED_HI_X ${AQUIFER_FACTORY_SEED_HI_X}
+#define AQUIFER_FACTORY_SEED_HI_Y ${AQUIFER_FACTORY_SEED_HI_Y}
+#define LOCAL_SIZE ${LOCAL_SIZE}
+#include "worldgen/common/aquifer_grid/constants.glsl.in"
+
+// === RegionSlotParams + AquiferGrid 结构体 ===
+#include "worldgen/common/cache2d/slot_params.glsl"
+#include "worldgen/common/aquifer_grid/structs.glsl"
+
+// === SSBO 布局 + NoiseData ===
+#define TASK_BINDING ${TASK_BINDING}
+#define PREFIX_SUM_BINDING ${PREFIX_SUM_BINDING}
+#define OUTPUT_BINDING ${OUTPUT_BINDING}
+#define REGION_POOL_BINDING ${REGION_POOL_BINDING}
+#define NOISE_DATA_BINDING ${NOISE_DATA_BINDING}
+#define COLUMN_INFO_BINDING ${COLUMN_INFO_BINDING}
+#define END_ISLAND_BINDING ${END_ISLAND_BINDING}
+#include "worldgen/common/aquifer_grid/bindings.glsl.in"
+
+// === 数学工具 ===
+#include "worldgen/common/math/floor_div.glsl"
+#include "worldgen/common/math/ivec4.glsl"
+
+// === Region Cache2D 访问函数 ===
+#include "worldgen/common/cache2d/access.glsl.in"
+
+// === Task Search (二分查找 + Shared Memory) ===
+#include "worldgen/common/task_search/binary_search.glsl"
+#include "worldgen/common/task_search/shared_memory.glsl"
+
+// === 噪声采样函数库 ===
+#include "worldgen/common/noise/access.glsl"
+#include "worldgen/common/noise/normal.glsl"
+
+// === EndIsland (条件性) ===
+#if ${NEEDS_END_ISLAND}
+#include "worldgen/common/noise/end_island.glsl"
+#endif
+
+// === BlendedNoise (条件性) ===
+#if ${NEEDS_BLENDED}
+#include "worldgen/common/noise/blended.glsl"
+#endif
+
+// === PerlinSimplex (条件性) ===
+#if ${NEEDS_PERLIN_SIMPLEX}
+#include "worldgen/common/noise/perlin_simplex.glsl"
+#endif
+
+// === Aquifer 随机数生成 ===
+#include "worldgen/common/aquifer_grid/random.glsl"
+
+// === Aquifer IR 评估函数 (动态生成) ===
+#include "worldgen/generated/aquifer_lava_noise.glsl"
+#include "worldgen/generated/aquifer_floodedness.glsl"
+#include "worldgen/generated/aquifer_barrier_noise.glsl"
+#include "worldgen/generated/aquifer_fluid_spread.glsl"
+#include "worldgen/generated/aquifer_erosion.glsl"
+#include "worldgen/generated/aquifer_depth.glsl"
+
+// === 流体状态和表面高度 ===
+#include "worldgen/common/aquifer_grid/fluid_status.glsl"
+#include "worldgen/common/aquifer_grid/surface_level.glsl"
+
+// === 核心计算 ===
+#include "worldgen/common/aquifer_grid/compute_fluid.glsl"
+
+// === 主函数 ===
+#include "worldgen/common/aquifer_grid/main.glsl.in"

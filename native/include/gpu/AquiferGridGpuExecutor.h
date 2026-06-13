@@ -228,6 +228,8 @@ namespace crust
       std::string m_compiledDepth;        ///< IRType::Depth
 
       bool m_needsEndIsland = false;  ///< 編譯後的 IR 是否引用 EndIsland
+      bool m_needsBlended = false;     ///< 編譯後的 IR 是否引用 BlendedNoise
+      bool m_needsPerlinSimplex = false; ///< 編譯後的 IR 是否引用 PerlinSimplex
       bool m_initialized = false;
 
 #ifdef CRUST_USE_VULKAN

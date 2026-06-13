@@ -1,0 +1,73 @@
+// ============================================================================
+// Aquifer Grid SSBO 布局 + NoiseData SSBO
+// Template variables (injected by ShaderBuilder):
+//   ${TASK_BINDING}            — Task SSBO binding
+//   ${PREFIX_SUM_BINDING}      — PrefixSum SSBO binding
+//   ${OUTPUT_BINDING}          — Output SSBO binding
+//   ${REGION_POOL_BINDING}     — Region Pool SSBO binding
+//   ${NOISE_DATA_BINDING}      — NoiseData SSBO binding
+//   ${COLUMN_INFO_BINDING}     — ColumnInfo SSBO binding
+//   ${END_ISLAND_BINDING}      — EndIsland SSBO binding
+// ============================================================================
+
+// Task SSBO
+layout(set = 0, binding = ${TASK_BINDING}) readonly buffer TaskSSBO {
+    AquiferGridTask tasks[];
+} uTasks;
+
+// PrefixSum SSBO
+layout(set = 0, binding = ${PREFIX_SUM_BINDING}) readonly buffer PrefixSumSSBO {
+    uint taskCount;
+    uint totalItems;
+    uint prefixSum[];
+} uPrefixSum;
+
+// Output SSBO
+layout(set = 0, binding = ${OUTPUT_BINDING}) buffer OutputSSBO {
+    AquiferGridPoint gridPoints[];
+} uOutput;
+
+// Region Pool SSBO (with coherent for atomic operations)
+#define COHERENT_BUFFER
+layout(set = 0, binding = ${REGION_POOL_BINDING}) coherent buffer RegionCache2DPool {
+    uint data[];
+} uRegionPool;
+
+// ColumnInfo SSBO (用于通过 columnIdx 访问 regionParams)
+layout(set = 0, binding = ${COLUMN_INFO_BINDING}) readonly buffer ColumnInfoBuffer {
+    ColumnInfo columns[];
+} uColumnInfo;
+
+// ============================================================================
+// NoiseData 結構定義 (與 set1_bindings.glsl 一致)
+// ============================================================================
+
+// PerlinNoise 定義結構
+struct PerlinNoiseDef {
+    uint octaveOffset;
+    uint octaveCount;
+    int firstOctave;
+    float lowestFreqInputFactor;
+    float lowestFreqValueFactor;
+};
+
+// NormalNoise 定義結構
+struct NormalNoiseDef {
+    PerlinNoiseDef first;
+    PerlinNoiseDef second;
+    float valueFactor;
+};
+
+// NoiseData SSBO (AquiferGrid 使用 Set 0，所有 binding 都在 Set 0)
+layout(std430, set = 0, binding = ${NOISE_DATA_BINDING}) buffer NoiseDataSSBO {
+    uint normalNoiseCount;
+    uint octaveCount;
+    uint defArrayOffset;
+    uint metaArrayOffset;
+    uint permArrayOffset;
+    uint _pad[3];
+    uint rawData[];
+} uNoiseData;
+
+// 直接採樣噪聲偏移量 (獨立複製)
+// 注意: erosion/depth 通過 IR 編譯函數評估，偏移量由編譯器內部處理

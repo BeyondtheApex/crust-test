@@ -1,0 +1,44 @@
+// ============================================================================
+// Aquifer Grid 常量
+// Template variables (injected by ShaderBuilder):
+//   ${WORLD_MIN_Y}            — 世界最小 Y 坐标
+//   ${WORLD_MAX_Y}            — 世界最大 Y 坐标
+//   ${SEA_LEVEL}              — 海平面
+//   ${LAVA_LEVEL}             — 岩浆层
+//   ${AQUIFER_FACTORY_SEED_LO_X} / _LO_Y / _HI_X / _HI_Y — 位置随机种子
+//   ${LOCAL_SIZE}             — 工作组大小
+// ============================================================================
+
+// 網格參數 (與 Minecraft Aquifer.java 一致)
+const int AQUIFER_X_SPACING = 16;
+const int AQUIFER_Y_SPACING = 12;
+const int AQUIFER_Z_SPACING = 16;
+const int AQUIFER_X_RANGE = 10;
+const int AQUIFER_Y_RANGE = 9;
+const int AQUIFER_Z_RANGE = 10;
+
+// 世界參數
+const int WORLD_MIN_Y = ${WORLD_MIN_Y};
+const int WORLD_MAX_Y = ${WORLD_MAX_Y};
+const int SEA_LEVEL = ${SEA_LEVEL};
+const int LAVA_LEVEL = ${LAVA_LEVEL};
+// WAY_BELOW_MIN_Y = MIN_Y << 4, where MIN_Y = -2032 (from DimensionType.java)
+// = -2032 * 16 = -32512
+const int WAY_BELOW_MIN_Y = -32512;
+
+// 流體類型
+const uint FLUID_WATER = 0u;
+const uint FLUID_LAVA = 1u;
+const uint FLUID_AIR = 2u;
+const uint FLUID_NONE = 3u;
+
+// Aquifer positionalRandomFactory 種子
+const uvec2 AQUIFER_FACTORY_SEED_LO = uvec2(${AQUIFER_FACTORY_SEED_LO_X}u, ${AQUIFER_FACTORY_SEED_LO_Y}u);
+const uvec2 AQUIFER_FACTORY_SEED_HI = uvec2(${AQUIFER_FACTORY_SEED_HI_X}u, ${AQUIFER_FACTORY_SEED_HI_Y}u);
+
+// 所有 Aquifer 噪聲通過 IR 編譯函數評估:
+// computeLavaNoise(), computeFloodedness(), computeBarrierNoise(),
+// computeFluidSpread(), computeErosion(), computeDepth()
+
+// 工作組大小
+const uint LOCAL_SIZE = ${LOCAL_SIZE}u;
