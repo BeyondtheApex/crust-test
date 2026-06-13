@@ -20,7 +20,6 @@
 #include <string>
 #include <sstream>
 #include <cstdint>
-#include "gpu/biome_bvh_glsl.h"
 #include "gpu/WorldgenBufferLayout.h"
 
 namespace crust

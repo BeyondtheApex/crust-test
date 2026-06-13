@@ -1152,44 +1152,9 @@ namespace crust
       ss << "    uint rawData[];\n";
       ss << "} uNoiseData;\n\n";
 
-      // 噪声数据访问器函数
-      ss << "// === 噪声数据访问器函数 ===\n\n";
-
-      ss << "PerlinNoiseDef getPerlinNoiseDef(uint baseIdx) {\n";
-      ss << "    PerlinNoiseDef def;\n";
-      ss << "    def.octaveOffset = uNoiseData.rawData[baseIdx + 0u];\n";
-      ss << "    def.octaveCount = uNoiseData.rawData[baseIdx + 1u];\n";
-      ss << "    def.firstOctave = int(uNoiseData.rawData[baseIdx + 2u]);\n";
-      ss << "    def.lowestFreqInputFactor = uintBitsToFloat(uNoiseData.rawData[baseIdx + 3u]);\n";
-      ss << "    def.lowestFreqValueFactor = uintBitsToFloat(uNoiseData.rawData[baseIdx + 4u]);\n";
-      ss << "    return def;\n";
-      ss << "}\n\n";
-
-      ss << "NormalNoiseDef getNormalNoiseDef(uint noiseIdx) {\n";
-      ss << "    uint baseOffset = (uNoiseData.defArrayOffset / 4u) - 8u;\n";
-      ss << "    uint idx = baseOffset + noiseIdx * 20u;\n";
-      ss << "    NormalNoiseDef def;\n";
-      ss << "    def.first = getPerlinNoiseDef(idx);\n";
-      ss << "    def.second = getPerlinNoiseDef(idx + 8u);\n";
-      ss << "    def.valueFactor = uintBitsToFloat(uNoiseData.rawData[idx + 16u]);\n";
-      ss << "    return def;\n";
-      ss << "}\n\n";
-
-      ss << "int getOctavePerm(uint octaveIdx, int permIdx) {\n";
-      ss << "    uint baseOffset = (uNoiseData.permArrayOffset / 4u) - 8u;\n";
-      ss << "    uint octaveBase = baseOffset + octaveIdx * 256u;\n";
-      ss << "    return int(uNoiseData.rawData[octaveBase + uint(permIdx & 0xFF)]);\n";
-      ss << "}\n\n";
-
-      ss << "vec4 getOctaveData(uint octaveIdx) {\n";
-      ss << "    uint baseOffset = (uNoiseData.metaArrayOffset / 4u) - 8u;\n";
-      ss << "    uint metaBase = baseOffset + octaveIdx * 4u;\n";
-      ss << "    float xo = uintBitsToFloat(uNoiseData.rawData[metaBase + 0u]);\n";
-      ss << "    float yo = uintBitsToFloat(uNoiseData.rawData[metaBase + 1u]);\n";
-      ss << "    float zo = uintBitsToFloat(uNoiseData.rawData[metaBase + 2u]);\n";
-      ss << "    float amplitude = uintBitsToFloat(uNoiseData.rawData[metaBase + 3u]);\n";
-      ss << "    return vec4(xo, yo, zo, amplitude);\n";
-      ss << "}\n\n";
+      // 噪声数据访问器函数 (使用 .glsl 模板)
+      ss << "#include \"worldgen/common/noise/access.glsl\"\n";
+      ss << "\n";
 
       // 检查是否需要 BlendedNoise 数据
       const DensityIR &ir = *m_currentIR;
@@ -1707,49 +1672,8 @@ namespace crust
         emit("} uNoiseData;");
         emit("");
 
-        // 辅助函数
-        emit("// 获取 PerlinNoise 定义");
-        emit("PerlinNoiseDef getPerlinNoiseDef(uint baseIdx) {");
-        emit("    PerlinNoiseDef def;");
-        emit("    def.octaveOffset = uNoiseData.rawData[baseIdx + 0u];");
-        emit("    def.octaveCount = uNoiseData.rawData[baseIdx + 1u];");
-        emit("    def.firstOctave = int(uNoiseData.rawData[baseIdx + 2u]);");
-        emit("    def.lowestFreqInputFactor = uintBitsToFloat(uNoiseData.rawData[baseIdx + 3u]);");
-        emit("    def.lowestFreqValueFactor = uintBitsToFloat(uNoiseData.rawData[baseIdx + 4u]);");
-        emit("    return def;");
-        emit("}");
-        emit("");
-
-        emit("// 获取 NormalNoise 定义");
-        emit("NormalNoiseDef getNormalNoiseDef(uint noiseIdx) {");
-        emit("    uint baseOffset = (uNoiseData.defArrayOffset / 4u) - 8u;");
-        emit("    uint idx = baseOffset + noiseIdx * 20u;");
-        emit("    NormalNoiseDef def;");
-        emit("    def.first = getPerlinNoiseDef(idx);");
-        emit("    def.second = getPerlinNoiseDef(idx + 8u);");
-        emit("    def.valueFactor = uintBitsToFloat(uNoiseData.rawData[idx + 16u]);");
-        emit("    return def;");
-        emit("}");
-        emit("");
-
-        emit("// 获取八度 permutation 表");
-        emit("int getOctavePerm(uint octaveIdx, int permIdx) {");
-        emit("    uint baseOffset = (uNoiseData.permArrayOffset / 4u) - 8u;");
-        emit("    uint octaveBase = baseOffset + octaveIdx * 256u;");
-        emit("    return int(uNoiseData.rawData[octaveBase + uint(permIdx & 0xFF)]);");
-        emit("}");
-        emit("");
-
-        emit("// 获取八度原点偏移和振幅");
-        emit("vec4 getOctaveData(uint octaveIdx) {");
-        emit("    uint baseOffset = (uNoiseData.metaArrayOffset / 4u) - 8u;");
-        emit("    uint metaBase = baseOffset + octaveIdx * 4u;");
-        emit("    float xo = uintBitsToFloat(uNoiseData.rawData[metaBase + 0u]);");
-        emit("    float yo = uintBitsToFloat(uNoiseData.rawData[metaBase + 1u]);");
-        emit("    float zo = uintBitsToFloat(uNoiseData.rawData[metaBase + 2u]);");
-        emit("    float amplitude = uintBitsToFloat(uNoiseData.rawData[metaBase + 3u]);");
-        emit("    return vec4(xo, yo, zo, amplitude);");
-        emit("}");
+        // 噪声数据访问函数 (从 uNoiseData SSBO 读取, 使用 .glsl 模板)
+        emit("#include \"worldgen/common/noise/access.glsl\"");
         emit("");
 
         // BlendedNoise SSBO (Set 1, Binding 2)
