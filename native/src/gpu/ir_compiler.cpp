@@ -1243,22 +1243,13 @@ namespace crust
     void DensityIRCompiler::compilePhase1InterpShader()
     {
       // ========================================================================
-      // Phase 1 Interpolated: 预计算 3D 噪声的角点值 (扁平化重构版)
-      // ========================================================================
+      // Phase 1 Interpolated: 预计算 3D 噪声的角点值 (模板化版本)
       //
-      // 核心思想：扁平化 + Group-Level Search
-      // - 所有 Column 的角点扁平化为一维任务流
-      // - 固定工作组大小 (64 线程)
-      // - 工作组级别二分查找任务，线程级别微调
-      // - 每个 Column 可独立计算和返回结果
-      // - 动态 Y 区间：每个 Column 按 sectionMask 计算最小需要的高度范围
-      //
-      // GPU Dispatch: vkCmdDispatchIndirect(indirectBuffer, 0)
-      // - groupCountX = ceil(totalSpatialPoints / 64)
-      // - 每个线程计算一个空间位置的所有 interpNodeCount 个噪声值
+      // 使用 ShaderPreprocessor + ${VAR} 注入替代原始 GLSL 字符串拼接。
+      // 静态 GLSL 部分位于 phase1_interp.comp.glsl.in 及其包含的模板文件中。
+      // 动态生成部分 (噪声库、per-node SSA body) 注册为虚拟源。
       // ========================================================================
 
-      // 使用全局分析结果 (必须在 compile() 之前设置)
       if (!m_cache3dAnalysis || m_cache3dAnalysis->interpEntries.empty())
       {
         m_phase1InterpCode.clear();
@@ -1267,26 +1258,10 @@ namespace crust
 
       size_t interpCount = m_cache3dAnalysis->interpEntries.size();
 
-      std::ostringstream phase1;
-
-      phase1 << "#version 450\n\n";
-
-      phase1 << "// ==========================================\n";
-      phase1 << "// Phase 1 Interpolated Shader (Point-First 优化版)\n";
-      phase1 << "// 核心特性:\n";
-      phase1 << "//   - 每个线程处理一个空间位置的所有 node\n";
-      phase1 << "//   - 无条件分支，编译期展开所有 node\n";
-      phase1 << "//   - Point-First 内存布局，连续写入\n";
-      phase1 << "//   - 固定工作组大小 (64 线程)\n";
-      phase1 << "// ==========================================\n\n";
-
-      // 固定工作组大小: 64 线程
-      phase1 << "layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;\n\n";
-
-      // === Phase 1 Interp Bindings (扁平化版本) ===
-      phase1 << emitBindingsPhase1Interp();
-
-      // 生成噪声库代码
+      // ========================================================================
+      // 1. 准备噪声库生成源 (基于主 IR)
+      // ========================================================================
+      std::string noiseLibrarySrc;
       {
         std::ostringstream savedCode;
         savedCode << m_code.str();
@@ -1294,181 +1269,150 @@ namespace crust
         m_code.clear();
 
         emitNoiseLibrary();
-        phase1 << m_code.str();
+        noiseLibrarySrc = m_code.str();
 
         m_code.str("");
         m_code.clear();
         m_code << savedCode.str();
       }
 
-      // === Cache2D 读取 Helper 函数 (使用 .glsl 模板) ===
+      // ========================================================================
+      // 2. 准备 per-node unrolled SSA body 生成源
+      // ========================================================================
+      std::string nodeLoopSrc;
       {
-        RegionCache2DConfig cache2dConfig;
-        cache2dConfig.customNoiseCount = m_cache2dLayout.customNoiseCount;
-        cache2dConfig.regionPoolBinding = 3; // Phase 1 Interp 使用 binding 3
+        m_nodeVarMap.clear();
+        m_inPhase2 = false;
+        m_inPhase1Interp = true;
 
-        // 注入编译时常量 (CUSTOM_NOISE_COUNT, CACHE2D_SLOT_SIZE_UINTS 等)
-        uint32_t slotSizeUints = static_cast<uint32_t>(cache2dConfig.slotSizeBytes() / sizeof(uint32_t));
-        uint32_t skipSamplingYOffsetUints = static_cast<uint32_t>(cache2dConfig.skipSamplingYOffsetBytes() / sizeof(uint32_t));
-        phase1 << "#define CUSTOM_NOISE_COUNT " << cache2dConfig.customNoiseCount << "\n";
-        phase1 << "#define REGION_POOL_BINDING 3\n";
-        phase1 << "#define CACHE2D_SLOT_SIZE_UINTS " << slotSizeUints << "\n";
-        phase1 << "#define REGION_SKIP_SAMPLING_Y_OFFSET_UINTS " << skipSamplingYOffsetUints << "\n";
-
-        phase1 << "#include \"worldgen/common/math/floor_div.glsl\"\n";
-        phase1 << "#include \"worldgen/common/math/ivec4.glsl\"\n";
-        phase1 << "#include \"worldgen/common/cache2d/constants.glsl.in\"\n";
-        phase1 << "#include \"worldgen/common/cache2d/slot_params.glsl\"\n";
-        phase1 << "#include \"worldgen/common/cache2d/ssbo.glsl.in\"\n";
-        phase1 << "#include \"worldgen/common/cache2d/access.glsl.in\"\n";
-
-        // 全局变量和便捷函数
-        phase1 << "// === 全局变量 (由 main 函数设置) ===\n";
-        phase1 << "RegionSlotParams g_regionAccess;  // 当前 Region 访问参数\n";
-        phase1 << "uvec3 g_gridPos;                  // 当前采样点网格坐标 (0-4)\n\n";
-
-        phase1 << "// 便捷函数: 使用全局变量读取 Cache2D\n";
-        phase1 << "float readCache2DFromPool(uint noiseSlot) {\n";
-        phase1 << "    return readCache2DByGrid(g_gridPos.x, g_gridPos.z, noiseSlot, g_regionAccess);\n";
-        phase1 << "}\n\n";
-      }
-
-      // === Shared Memory 和二分查找 (使用 .glsl 模板) ===
-      phase1 << "#include \"worldgen/common/task_search/binary_search.glsl\"\n";
-      phase1 << "#include \"worldgen/common/task_search/shared_memory.glsl\"\n";
-
-      // === Main 函数 ===
-      phase1 << "void main() {\n";
-      phase1 << "    uint globalId = gl_GlobalInvocationID.x;\n\n";
-
-      phase1 << "    // 边界检查: 如果超出总空间点数，直接返回\n";
-      phase1 << "    if (globalId >= uPrefixSum.totalItems) return;\n\n";
-
-      // 使用 Group-Level 查找代码 (来自 .glsl 模板)
-      phase1 << "#include \"worldgen/common/task_search/group_level.glsl.in\"\n";
-
-      phase1 << "    // === 读取任务参数 ===\n";
-      phase1 << "    ColumnInterpTask task = uTasks.tasks[taskIdx];\n";
-      phase1 << "    uint localPointIdx = globalId - taskStartOffset;\n\n";
-
-      phase1 << "    // 跳过空任务 (pointCount == 0)\n";
-      phase1 << "    if (task.pointCount == 0u) return;\n\n";
-
-      phase1 << "    // 设置 Region 访问参数 (从 ColumnInfo SSBO 读取 regionParams)\n";
-      phase1 << "    g_regionAccess = uColumnInfo.columns[task.columnIdx].regionParams;\n\n";
-
-      phase1 << "    // === Step 4: 解码空间位置坐标 (无 nodeIdx 维度) ===\n";
-      phase1 << "    // localPointIdx 直接是空间索引: [sliceX, cz, cy] 展开\n";
-      phase1 << "    uint sliceX = localPointIdx / task.sliceSize;\n";
-      phase1 << "    uint sliceLocalIdx = localPointIdx % task.sliceSize;\n";
-      phase1 << "    uint cz = sliceLocalIdx / (task.activeCellCountY + 1u);\n";
-      phase1 << "    uint cy = sliceLocalIdx % (task.activeCellCountY + 1u);\n";
-      phase1 << "    uint cyAbsolute = task.minCellY + cy;  // 绝对 cell Y\n\n";
-
-      phase1 << "    // 设置网格坐标供 Cache2D 读取使用\n";
-      phase1 << "    // sliceX/cz 是 cell 索引，需要转换为 grid 坐标 (block/4)\n";
-      phase1 << "    // 例如 cellWidth=8: cell 1 * 8 / 4 = grid 2\n";
-      phase1 << "    g_gridPos = uvec3(sliceX * uGlobalConfig.cellWidth / 4u, cyAbsolute, cz * uGlobalConfig.cellWidth / 4u);\n\n";
-
-      phase1 << "    // === Step 5: 计算世界坐标 (高精度分割) ===\n";
-      phase1 << "    // 所有 node 共用同一个坐标，只计算一次\n";
-      phase1 << "    // 定义与 Phase 2 兼容的坐标结构\n";
-      phase1 << "    struct { ivec4 absInt; vec4 absFrac; } uCoord;\n";
-      phase1 << "    uCoord.absInt = ivec4(task.absIntX, task.absIntY, task.absIntZ, 0);\n";
-      phase1 << "    uCoord.absFrac = vec4(0.0);  // Phase 1 不使用小数部分\n\n";
-
-      phase1 << "    float localOffsetX = float(sliceX * uGlobalConfig.cellWidth);\n";
-      phase1 << "    float localOffsetY = float(cyAbsolute * uGlobalConfig.cellHeight);\n";
-      phase1 << "    float localOffsetZ = float(cz * uGlobalConfig.cellWidth);\n";
-      phase1 << "    float x = float(uCoord.absInt.x) + localOffsetX;\n";
-      phase1 << "    float y = float(uCoord.absInt.y) + localOffsetY;\n";
-      phase1 << "    float z = float(uCoord.absInt.z) + localOffsetZ;\n\n";
-
-      phase1 << "    // localPos 供噪声采样使用\n";
-      phase1 << "    uvec3 localPos = uvec3(sliceX * uGlobalConfig.cellWidth, cyAbsolute * uGlobalConfig.cellHeight, cz * uGlobalConfig.cellWidth);\n\n";
-
-      // === Step 6: 编译期展开，计算所有 node ===
-      // Point-First 输出布局: interpData[pointIdx * interpNodeCount + nodeSlotIdx]
-      phase1 << "    // === Step 6: 编译期展开，计算所有 " << interpCount << " 个 Interpolated 节点 ===\n";
-      phase1 << "    // Point-First 内存布局: 相邻线程写入相邻的点组\n";
-      phase1 << "    uint baseOutIdx = task.cornerOutputOffset + localPointIdx * " << interpCount << "u;\n\n";
-
-      m_code.str("");
-      m_code.clear();
-      m_nodeVarMap.clear();
-      m_inPhase2 = false;
-      m_inPhase1Interp = true; // 启用 Phase 1 Interp 模式，允许使用 Cache2D 缓存
-
-      // 保存当前 IR 指针
-      const DensityIR *savedIR = m_currentIR;
-      IRType savedIRType = m_currentIRType;
-
-      // 使用全局分析结果 (必须由 setCacheAnalysis 设置)
-      if (m_cache3dAnalysis && !m_cache3dAnalysis->interpEntries.empty())
-      {
-        // 保存原始噪声偏移
+        const DensityIR *savedIR = m_currentIR;
+        IRType savedIRType = m_currentIRType;
         uint32_t savedNoiseOffset = m_noiseIndexOffset;
 
-        // 编译期展开: 为每个 Interpolated 节点生成顺序计算代码
-        // 每个线程按顺序计算所有 node，完全没有条件分支
+        std::ostringstream nodeLoop;
+        nodeLoop << "    // === 编译期展开，计算所有 " << interpCount
+                 << " 个 Interpolated 节点 ===\n";
+        nodeLoop << "    // Point-First 内存布局: 相邻线程写入相邻的点组\n\n";
+
         for (size_t idx = 0; idx < m_cache3dAnalysis->interpEntries.size(); idx++)
         {
           const auto &entry = m_cache3dAnalysis->interpEntries[idx];
 
-          // 通过 IRType 获取 IR
           const DensityIR *targetIR = getIRForIRType(entry.irType);
           if (!targetIR || entry.nodeIndex >= targetIR->nodes.size())
           {
-            phase1 << "\n    // [ERROR] Invalid IR type or node index for slot "
-                   << entry.slotIndex << "\n";
+            nodeLoop << "\n    // [ERROR] Invalid IR type or node index for slot "
+                     << entry.slotIndex << "\n";
             continue;
           }
           m_currentIR = targetIR;
           m_currentIRType = entry.irType;
-
-          // 设置噪声索引偏移
           m_noiseIndexOffset = getPhase1InterpNoiseOffset(entry.irType);
 
           const IRNode &interpNode = targetIR->nodes[entry.nodeIndex];
 
-          // 无条件顺序计算 (编译期展开)
-          phase1 << "    // Node slot " << entry.slotIndex
-                 << " (IRType=" << static_cast<int>(entry.irType) << ")\n";
-          phase1 << "    {\n";
+          nodeLoop << "    // Node slot " << entry.slotIndex
+                   << " (IRType=" << static_cast<int>(entry.irType) << ")\n";
+          nodeLoop << "    {\n";
 
-          // 递归生成子节点代码
           m_code.str("");
           m_code.clear();
           std::string childVar = visitNode(interpNode.child1);
 
-          // 缩进子节点代码
           std::string childCode = m_code.str();
           std::istringstream iss(childCode);
           std::string line;
           while (std::getline(iss, line))
           {
-            phase1 << "        " << line << "\n";
+            nodeLoop << "        " << line << "\n";
           }
 
-          // Point-First 输出: baseOutIdx + slotIndex
-          phase1 << "        uInterpOut.interpData[baseOutIdx + " << entry.slotIndex << "u] = " << childVar << ";\n";
-          phase1 << "    }\n";
+          nodeLoop << "        uInterpOut.interpData[baseOutIdx + "
+                   << entry.slotIndex << "u] = " << childVar << ";\n";
+          nodeLoop << "    }\n";
 
           m_nodeVarMap.clear();
         }
 
-        // 恢复噪声偏移
         m_noiseIndexOffset = savedNoiseOffset;
+        m_currentIR = savedIR;
+        m_currentIRType = savedIRType;
+        m_inPhase1Interp = false;
+
+        nodeLoopSrc = nodeLoop.str();
       }
 
-      // 恢复原来的 IR
-      m_currentIR = savedIR;
-      m_currentIRType = savedIRType;
-      m_inPhase1Interp = false;
+      // ========================================================================
+      // 3. 准备 ShaderPreprocessor 参数
+      // ========================================================================
 
-      phase1 << "}\n";
+      RegionCache2DConfig cache2dConfig;
+      cache2dConfig.customNoiseCount = m_cache2dLayout.customNoiseCount;
+      cache2dConfig.regionPoolBinding = 3;
+      uint32_t slotSizeUints = static_cast<uint32_t>(cache2dConfig.slotSizeBytes() / sizeof(uint32_t));
+      uint32_t skipSamplingYOffsetUints = static_cast<uint32_t>(cache2dConfig.skipSamplingYOffsetBytes() / sizeof(uint32_t));
 
-      m_phase1InterpCode = phase1.str();
+      const DensityIR &ir = *m_currentIR;
+      bool hasBlendedNoise = !ir.blendedNoiseData.empty();
+      bool hasEndIsland = !ir.endIslandData.empty();
+      bool hasPerlinSimplex = !ir.perlinSimplexData.empty();
+
+      ShaderSourceRegistry registry;
+      registerEmbeddedWorldgenShaderSources(registry);
+
+      // 注册动态生成源
+      registry.registerSource(
+          "worldgen/generated/phase1_noise_library.glsl",
+          noiseLibrarySrc,
+          "generated:phase1_noise_library");
+      registry.registerSource(
+          "worldgen/generated/phase1_node_loop.glsl",
+          nodeLoopSrc,
+          "generated:phase1_node_loop");
+
+      ShaderPreprocessOptions options;
+      options.emitLineMarkers = false;
+      auto &defs = options.defines;
+
+      // Cache2D 参数
+      defs["CUSTOM_NOISE_COUNT"] = std::to_string(cache2dConfig.customNoiseCount);
+      defs["REGION_POOL_BINDING"] = std::to_string(cache2dConfig.regionPoolBinding);
+      defs["CACHE2D_SLOT_SIZE_UINTS"] = std::to_string(slotSizeUints);
+      defs["REGION_SKIP_SAMPLING_Y_OFFSET_UINTS"] = std::to_string(skipSamplingYOffsetUints);
+
+      // Set 0 绑定索引
+      defs["PHASE1_TASK_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase1::TASKS);
+      defs["PHASE1_PREFIX_SUM_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase1::PREFIX_SUM);
+      defs["PHASE1_INTERP_OUT_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase1::INTERP_OUTPUT);
+      defs["PHASE1_REGION_POOL_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase1::REGION_POOL);
+      defs["PHASE1_GLOBAL_CONFIG_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase1::GLOBAL_CONFIG);
+      defs["PHASE1_COLUMN_INFO_BINDING"] = std::to_string(WorldgenDescriptorBindings::Phase1::COLUMN_INFO);
+
+      // Set 1 条件绑定标志
+      defs["HAS_BLENDED_NOISE"] = hasBlendedNoise ? "1" : "0";
+      defs["HAS_END_ISLAND"] = hasEndIsland ? "1" : "0";
+      defs["HAS_PERLIN_SIMPLEX"] = hasPerlinSimplex ? "1" : "0";
+
+      // 节点计数
+      defs["INTERP_NODE_COUNT"] = std::to_string(interpCount);
+
+      // ========================================================================
+      // 4. 预处理模板 (${VAR} 替换 + #include 解析)
+      // ========================================================================
+
+      ShaderPreprocessor preprocessor;
+      auto result = preprocessor.preprocessSource(
+          registry, "worldgen/phase1_interp.comp.glsl.in", options);
+
+      if (!result.success)
+      {
+        GPU_LOG_ERROR("[IRCompiler] Phase 1 Interp shader preprocess failed: {}",
+                      result.errorMessage);
+        m_phase1InterpCode.clear();
+        return;
+      }
+
+      m_phase1InterpCode = result.text;
     }
 
     // ============================================================================

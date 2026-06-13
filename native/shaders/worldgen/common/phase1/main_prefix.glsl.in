@@ -1,0 +1,49 @@
+void main() {
+    uint globalId = gl_GlobalInvocationID.x;
+
+    // 边界检查: 如果超出总空间点数，直接返回
+    if (globalId >= uPrefixSum.totalItems) return;
+
+    // Group-Level 二分查找任务 (shared memory 变量在文件作用域声明)
+#define GLOBAL_ID_VAR globalId
+#include "worldgen/common/task_search/group_level.glsl.in"
+
+    // 读取任务参数
+    ColumnInterpTask task = uTasks.tasks[taskIdx];
+    uint localPointIdx = globalId - taskStartOffset;
+
+    // 跳过空任务 (pointCount == 0)
+    if (task.pointCount == 0u) return;
+
+    // 设置 Region 访问参数 (从 ColumnInfo SSBO 读取 regionParams)
+    g_regionAccess = uColumnInfo.columns[task.columnIdx].regionParams;
+
+    // === 解码空间位置坐标 (无 nodeIdx 维度) ===
+    // localPointIdx 直接是空间索引: [sliceX, cz, cy] 展开
+    uint sliceX = localPointIdx / task.sliceSize;
+    uint sliceLocalIdx = localPointIdx % task.sliceSize;
+    uint cz = sliceLocalIdx / (task.activeCellCountY + 1u);
+    uint cy = sliceLocalIdx % (task.activeCellCountY + 1u);
+    uint cyAbsolute = task.minCellY + cy;  // 绝对 cell Y
+
+    // 设置网格坐标供 Cache2D 读取使用
+    g_gridPos = uvec3(sliceX * uGlobalConfig.cellWidth / 4u, cyAbsolute, cz * uGlobalConfig.cellWidth / 4u);
+
+    // === 计算世界坐标 (高精度分割) ===
+    struct { ivec4 absInt; vec4 absFrac; } uCoord;
+    uCoord.absInt = ivec4(task.absIntX, task.absIntY, task.absIntZ, 0);
+    uCoord.absFrac = vec4(0.0);  // Phase 1 不使用小数部分
+
+    float localOffsetX = float(sliceX * uGlobalConfig.cellWidth);
+    float localOffsetY = float(cyAbsolute * uGlobalConfig.cellHeight);
+    float localOffsetZ = float(cz * uGlobalConfig.cellWidth);
+    float x = float(uCoord.absInt.x) + localOffsetX;
+    float y = float(uCoord.absInt.y) + localOffsetY;
+    float z = float(uCoord.absInt.z) + localOffsetZ;
+
+    // localPos 供噪声采样使用
+    uvec3 localPos = uvec3(sliceX * uGlobalConfig.cellWidth, cyAbsolute * uGlobalConfig.cellHeight, cz * uGlobalConfig.cellWidth);
+
+    // === 编译期展开，计算所有 Interpolated 节点 ===
+    // Point-First 输出布局: interpData[pointIdx * interpNodeCount + nodeSlotIdx]
+    uint baseOutIdx = task.cornerOutputOffset + localPointIdx * ${INTERP_NODE_COUNT}u;

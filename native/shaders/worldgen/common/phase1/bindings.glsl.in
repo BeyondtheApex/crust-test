@@ -1,0 +1,193 @@
+// =========================================================================
+// Set 0: Phase 1 Interp 扁平化任务绑定 (Point-First 布局)
+// 每个线程处理一个空间位置的所有 interpNodeCount 个噪声值
+// =========================================================================
+
+// RegionSlotParams structure
+#include "worldgen/common/cache2d/slot_params.glsl"
+
+// ColumnInterpTask structure (64 bytes, 与 C++ FlatTaskStructures.h 一致)
+// RegionSlotParams 通过 columnIdx 从 ColumnInfo SSBO 读取
+struct ColumnInterpTask {
+    // Group 1: 身份和 Y 区间 (16 bytes)
+    uint columnIdx;         // Column 索引 (用于访问 ColumnInfo.regionParams)
+    uint sectionMask;
+    uint minCellY;
+    uint activeCellCountY;
+    // Group 2: Slice 参数 (16 bytes)
+    uint sliceSize;
+    uint totalSlices;
+    uint cornerOutputOffset;  // 在 Interp SSBO 的起始偏移
+    uint pointCount;          // 空间点数
+    // Group 3: 节点信息 (16 bytes)
+    uint interpNodeCount;     // 节点数量
+    uint _reserved0;
+    uint _reserved1;
+    uint _reserved2;
+    // Group 4: 高精度坐标 - 整数部分 (16 bytes)
+    int absIntX;
+    int absIntY;
+    int absIntZ;
+    int _padInt;
+};
+
+// ColumnInfo structure (144 bytes, 与 C++ FlatTaskStructures.h 一致)
+struct ColumnInfo {
+    // Interp 布局信息 (32 bytes)
+    uint cornerOutputOffset;
+    uint minCellY;
+    uint activeCellCountY;
+    uint sliceSize;
+    uint totalSlices;
+    uint interpNodeCount;
+    uint cellWidth;
+    uint cellHeight;
+    // Region Slot 访问参数 (112 bytes)
+    RegionSlotParams regionParams;
+};
+
+// === Set 0, Binding 0: 任务缓冲区 ===
+layout(std430, set = 0, binding = ${PHASE1_TASK_BINDING}) readonly buffer TaskBuffer {
+    ColumnInterpTask tasks[];
+} uTasks;
+
+// === Set 0, Binding 1: 前缀和缓冲区 ===
+layout(std430, set = 0, binding = ${PHASE1_PREFIX_SUM_BINDING}) readonly buffer PrefixSumBuffer {
+    uint taskCount;
+    uint totalItems;  // 总空间点数 (用于边界检查)
+    uint prefixSum[]; // prefixSum[taskCount + 1], 空间点前缀和
+} uPrefixSum;
+
+// === Set 0, Binding 2: Interpolated 输出 SSBO (Point-First 布局) ===
+// 布局: [point0_node0, point0_node1, ..., point1_node0, point1_node1, ...]
+// 索引: pointIdx * interpNodeCount + nodeIdx
+layout(std430, set = 0, binding = ${PHASE1_INTERP_OUT_BINDING}) buffer InterpOutput {
+    float interpData[];
+} uInterpOut;
+
+// === Set 0, Binding 3: Region Cache2D Pool SSBO ===
+layout(std430, set = 0, binding = ${PHASE1_REGION_POOL_BINDING}) readonly buffer RegionCache2DPool {
+    uint data[];
+} uRegionPool;
+
+// === Set 0, Binding 4: 全局配置 UBO (std140 对齐) ===
+layout(std140, set = 0, binding = ${PHASE1_GLOBAL_CONFIG_BINDING}) uniform GlobalConfig {
+    uint cellWidth;           // Cell 宽度 (4, 8, 12, 16)
+    uint cellHeight;          // Cell 高度 (4, 8, 12, 16)
+    uint cellCountXZ;        // 16 / cellWidth
+    uint interpNodeCount;    // Interpolated 节点数量
+    uint totalFloatsPerSlot; // Cache2D: (fixedCount + customCount) * 16
+    uint fixedNoiseCount;    // Cache2D 固定噪声数量 (11)
+    uint _pad0, _pad1;
+} uGlobalConfig;
+
+// === Set 0, Binding 5: ColumnInfo 缓冲区 ===
+layout(std430, set = 0, binding = ${PHASE1_COLUMN_INFO_BINDING}) readonly buffer ColumnInfoBuffer {
+    ColumnInfo columns[];
+} uColumnInfo;
+
+// =========================================================================
+// Set 1: 共享噪声数据
+// =========================================================================
+
+// PerlinNoise 定义结构 (32 bytes)
+struct PerlinNoiseDef {
+    uint octaveOffset;
+    uint octaveCount;
+    int firstOctave;
+    float lowestFreqInputFactor;
+    float lowestFreqValueFactor;
+    uint _pad0, _pad1, _pad2;
+};
+
+// NormalNoise 定义结构 (80 bytes)
+struct NormalNoiseDef {
+    PerlinNoiseDef first;
+    PerlinNoiseDef second;
+    float valueFactor;
+    uint _pad0, _pad1, _pad2;
+};
+
+// Set 1, Binding 0: 噪声数据 SSBO
+layout(std430, set = 1, binding = 0) buffer NoiseData {
+    uint normalNoiseCount;
+    uint octaveCount;
+    uint defArrayOffset;
+    uint metaArrayOffset;
+    uint permArrayOffset;
+    uint _pad[3];
+    uint rawData[];
+} uNoiseData;
+
+// 噪声数据访问器函数
+#include "worldgen/common/noise/access.glsl"
+
+#if ${HAS_BLENDED_NOISE}
+// --- Set 1, Binding 2: BlendedNoise 数据 ---
+struct BlendedNoiseOctave {
+    int perm[512];
+    float xo, yo, zo;
+    float amplitude;
+};
+
+struct BlendedNoiseHeader {
+    float xzMultiplier;
+    float yMultiplier;
+    float xzFactor;
+    float yFactor;
+    float smearScaleMultiplier;
+    float maxValue;
+    uint minLimitOctaves;
+    uint maxLimitOctaves;
+    uint mainOctaves;
+    uint pad[3];
+};
+
+layout(set = 1, binding = 2) buffer BlendedNoiseData {
+    BlendedNoiseHeader header;
+    BlendedNoiseOctave octaves[];
+} uBlendedNoise;
+#endif
+
+#if ${HAS_END_ISLAND}
+// --- Set 1, Binding 3: EndIsland 数据 ---
+struct EndIslandNoiseData {
+    int perm[256];
+    float xo, yo, zo;
+    float _pad;
+};
+
+layout(set = 1, binding = 3) buffer EndIslandData {
+    uint endIslandCount;
+    uint dataOffset;
+    uint reserved[2];
+    EndIslandNoiseData islands[];
+} uEndIsland;
+#endif
+
+#if ${HAS_PERLIN_SIMPLEX}
+// --- Set 1, Binding 4: PerlinSimplexNoise 数据 ---
+struct SimplexOctave {
+    int perm[256];
+    float xo, yo;
+    float _pad[2];
+};
+
+struct PerlinSimplexHeader {
+    float highestFreqInputFactor;
+    float highestFreqValueFactor;
+    uint octaveCount;
+    uint octaveValidMask;
+    uint octaveArrayOffset;
+    uint _pad[3];
+};
+
+layout(set = 1, binding = 4) buffer PerlinSimplexData {
+    uint instanceCount;
+    uint totalOctaveCount;
+    uint headerArrayOffset;
+    uint octaveArrayOffset;
+    uint _pad[4];
+    uint rawData[];
+} uPerlinSimplex;
+#endif
