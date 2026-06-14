@@ -220,15 +220,15 @@ Phase 3 最适合先迁，因为它现在已经通过 `generateBlockGenShader()`
 | 3. SectionCommandRecorder → 独立类 | ✅ 已完成 | 方法移入独立类，通过 friend + m_exec 引用访问 |
 | 4. SectionReadback → 独立类 | ✅ 已完成 | 方法移入独立类，保留 delegate 兼容 |
 | 5. SectionPipelineResources → 独立类 | ✅ 已完成 | 静态资源创建方法移入独立类 |
-| 6. 消除 friend class SectionGpuExecutor | ⬜ | 当前 Aquifer/Biome 各有 3 个 friend |
-| 7. 消除 MutableGpuResources 桥接 | ⬜ | |
+| 6. 消除 friend class | ✅ 已完成 | Aquifer/Biome 全部 friend 已移除，替换为 public getter/setter |
+| 7. 消除 MutableGpuResources 桥接 | ⬜ | m_res 指针 swap 仍在 recordFrameCommands 中 |
 
-当前遗留（Step 1 之后）：
+当前遗留（Step 6 之后）：
 
-- `AquiferGridGpuExecutor` / `BiomeGpuExecutor` 仍有 `friend class SectionFrameRing`
-- 方法仍在 SectionGpuExecutor 上，直接访问 m_res、m_regionCache2dPool 等 private 成员
-- `submitBatchAsync` 直接耦合 SectionGpuExecutor 成员
+- `SectionGpuExecutor` 仍有 3 个 friend（SectionCommandRecorder/Readback/PipelineResources），用于 m_exec 引用访问共享状态
+- `MutableGpuResources` 桥接仍在：`m_res = &frame.res` 在命令录制时 swap
 - per-frame 资源清理未整合到 `shutdown()`
+- `submitBatchAsync` 仍在 `SectionFrameRing.cpp` 中，直接访问 SectionGpuExecutor 成员
 
 拆分重点：
 
