@@ -112,6 +112,70 @@ namespace crust
                                           const GpuBuffer &blended, const GpuBuffer &endIsland,
                                           const GpuBuffer &perlin);
 
+    class DescriptorWriteBuilder
+    {
+    public:
+      explicit DescriptorWriteBuilder(VkDescriptorSet set)
+          : m_set(set)
+      {
+      }
+
+      void reserve(size_t count)
+      {
+        m_entries.reserve(count);
+      }
+
+      void addBuffer(uint32_t binding, VkDescriptorType type, const GpuBuffer &buffer)
+      {
+        if (!buffer.isValid())
+          return;
+        addBuffer(binding, type, buffer.buffer, buffer.size);
+      }
+
+      void addBuffer(uint32_t binding, VkDescriptorType type, VkBuffer buffer, VkDeviceSize size)
+      {
+        if (buffer == VK_NULL_HANDLE || size == 0)
+          return;
+        Entry entry = {};
+        entry.binding = binding;
+        entry.type = type;
+        entry.info = {buffer, 0, size};
+        m_entries.push_back(entry);
+      }
+
+      void update(VkDevice device) const
+      {
+        if (m_entries.empty())
+          return;
+
+        std::vector<VkWriteDescriptorSet> writes;
+        writes.reserve(m_entries.size());
+        for (const auto &entry : m_entries)
+        {
+          VkWriteDescriptorSet write = {};
+          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+          write.dstSet = m_set;
+          write.dstBinding = entry.binding;
+          write.descriptorCount = 1;
+          write.descriptorType = entry.type;
+          write.pBufferInfo = &entry.info;
+          writes.push_back(write);
+        }
+        vkUpdateDescriptorSets(device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+      }
+
+    private:
+      struct Entry
+      {
+        uint32_t binding = 0;
+        VkDescriptorType type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        VkDescriptorBufferInfo info = {};
+      };
+
+      VkDescriptorSet m_set = VK_NULL_HANDLE;
+      std::vector<Entry> m_entries;
+    };
+
     // ============================================================================
     // 析构与资源释放
     // ============================================================================
@@ -4397,53 +4461,21 @@ namespace crust
         if (vkAllocateDescriptorSets(device, &allocInfo, &frame.res.phase1InterpDescriptor) != VK_SUCCESS)
           return GpuResult::ErrorDescriptorPoolExhausted;
 
-        // 更新 bindings: task(0), prefixSum(1), interpOutput(2), cache2dPool(3), globalConfig(4)
-        std::vector<VkWriteDescriptorSet> writes;
-        std::vector<VkDescriptorBufferInfo> infos;
-        infos.reserve(5);
-
-        auto addBinding = [&](uint32_t binding, VkDescriptorType type, const GpuBuffer &buf)
-        {
-          if (!buf.isValid())
-            return;
-          infos.push_back({buf.buffer, 0, buf.size});
-          VkWriteDescriptorSet w = {};
-          w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          w.dstSet = frame.res.phase1InterpDescriptor;
-          w.dstBinding = binding;
-          w.descriptorCount = 1;
-          w.descriptorType = type;
-          w.pBufferInfo = &infos.back();
-          writes.push_back(w);
-        };
-
-        addBinding(WorldgenDescriptorBindings::Phase1::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase1TaskSSBO);
-        addBinding(WorldgenDescriptorBindings::Phase1::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase1PrefixSumSSBO);
-        addBinding(WorldgenDescriptorBindings::Phase1::INTERP_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.interpCacheSSBO);
-        // binding 3: Cache2D Pool (共享)
+        DescriptorWriteBuilder writer(frame.res.phase1InterpDescriptor);
+        writer.reserve(6);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase1::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase1TaskSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase1::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase1PrefixSumSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase1::INTERP_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.interpCacheSSBO);
         if (m_regionCache2dPool)
         {
-          VkBuffer poolBuf = m_regionCache2dPool->getBuffer();
-          VkDeviceSize poolSize = m_regionCache2dPool->getBufferSize();
-          if (poolBuf != VK_NULL_HANDLE)
-          {
-            infos.push_back({poolBuf, 0, poolSize});
-            VkWriteDescriptorSet w = {};
-            w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            w.dstSet = frame.res.phase1InterpDescriptor;
-            w.dstBinding = WorldgenDescriptorBindings::Phase1::REGION_POOL;
-            w.descriptorCount = 1;
-            w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            w.pBufferInfo = &infos.back();
-            writes.push_back(w);
-          }
+          writer.addBuffer(WorldgenDescriptorBindings::Phase1::REGION_POOL,
+                           VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                           m_regionCache2dPool->getBuffer(),
+                           static_cast<VkDeviceSize>(m_regionCache2dPool->getBufferSize()));
         }
-        addBinding(WorldgenDescriptorBindings::Phase1::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame.res.phase1GlobalConfigUBO);
-        // binding 5: ColumnInfoBuffer SSBO (用于访问 regionParams)
-        addBinding(WorldgenDescriptorBindings::Phase1::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
-
-        if (!writes.empty())
-          vkUpdateDescriptorSets(device, (uint32_t)writes.size(), writes.data(), 0, nullptr);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase1::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame.res.phase1GlobalConfigUBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase1::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
+        writer.update(device);
       }
 
       // 分配 Phase 3 Descriptor Set
@@ -4457,57 +4489,22 @@ namespace crust
         if (vkAllocateDescriptorSets(device, &allocInfo, &frame.res.phase3Descriptor) != VK_SUCCESS)
           return GpuResult::ErrorDescriptorPoolExhausted;
 
-        std::vector<VkWriteDescriptorSet> writes;
-        std::vector<VkDescriptorBufferInfo> infos;
-        infos.reserve(10);
-
-        auto addBinding = [&](uint32_t binding, VkDescriptorType type, const GpuBuffer &buf)
-        {
-          if (!buf.isValid())
-            return;
-          infos.push_back({buf.buffer, 0, buf.size});
-          VkWriteDescriptorSet w = {};
-          w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          w.dstSet = frame.res.phase3Descriptor;
-          w.dstBinding = binding;
-          w.descriptorCount = 1;
-          w.descriptorType = type;
-          w.pBufferInfo = &infos.back();
-          writes.push_back(w);
-        };
-
-        // binding 1: DensityBuffer (Phase 2 output)
-        addBinding(WorldgenDescriptorBindings::Phase3::DENSITY_INPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.densityOutputSSBO);
-        // binding 2: BlockOutputBuffer
-        addBinding(WorldgenDescriptorBindings::Phase3::BLOCK_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.blockOutputSSBO);
-        // binding 3: RegionPool (共享)
+        DescriptorWriteBuilder writer(frame.res.phase3Descriptor);
+        writer.reserve(7);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase3::DENSITY_INPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.densityOutputSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase3::BLOCK_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.blockOutputSSBO);
         if (m_regionPool)
         {
-          VkBuffer rpBuf = m_regionPool->getBuffer();
-          if (rpBuf != VK_NULL_HANDLE)
-          {
-            infos.push_back({rpBuf, 0, m_regionPool->getBufferSize()});
-            VkWriteDescriptorSet w = {};
-            w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            w.dstSet = frame.res.phase3Descriptor;
-            w.dstBinding = WorldgenDescriptorBindings::Phase3::REGION_POOL;
-            w.descriptorCount = 1;
-            w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            w.pBufferInfo = &infos.back();
-            writes.push_back(w);
-          }
+          writer.addBuffer(WorldgenDescriptorBindings::Phase3::REGION_POOL,
+                           VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                           m_regionPool->getBuffer(),
+                           static_cast<VkDeviceSize>(m_regionPool->getBufferSize()));
         }
-        // binding 6: TaskBuffer
-        addBinding(WorldgenDescriptorBindings::Phase3::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase3TaskSSBO);
-        // binding 7: PrefixSum
-        addBinding(WorldgenDescriptorBindings::Phase3::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase3PrefixSumSSBO);
-        // binding 8: AquiferGrid
-        addBinding(WorldgenDescriptorBindings::Phase3::AQUIFER_GRID, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferOutputSSBO);
-        // binding 9: ColumnInfo
-        addBinding(WorldgenDescriptorBindings::Phase3::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
-
-        if (!writes.empty())
-          vkUpdateDescriptorSets(device, (uint32_t)writes.size(), writes.data(), 0, nullptr);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase3::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase3TaskSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase3::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase3PrefixSumSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase3::AQUIFER_GRID, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferOutputSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase3::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
+        writer.update(device);
       }
 
       // 分配 Phase 2 Descriptor Set
@@ -4521,49 +4518,23 @@ namespace crust
         if (vkAllocateDescriptorSets(device, &allocInfo, &frame.res.phase2Descriptor) != VK_SUCCESS)
           return GpuResult::ErrorDescriptorPoolExhausted;
 
-        std::vector<VkWriteDescriptorSet> writes;
-        std::vector<VkDescriptorBufferInfo> infos;
-        infos.reserve(10);
-
-        auto addBinding = [&](uint32_t binding, VkDescriptorType type, const GpuBuffer &buf)
-        {
-          if (!buf.isValid())
-            return;
-          infos.push_back({buf.buffer, 0, buf.size});
-          VkWriteDescriptorSet w = {};
-          w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          w.dstSet = frame.res.phase2Descriptor;
-          w.dstBinding = binding;
-          w.descriptorCount = 1;
-          w.descriptorType = type;
-          w.pBufferInfo = &infos.back();
-          writes.push_back(w);
-        };
-
-        addBinding(WorldgenDescriptorBindings::Phase2::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase2TaskSSBO);
-        addBinding(WorldgenDescriptorBindings::Phase2::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase2PrefixSumSSBO);
-        addBinding(WorldgenDescriptorBindings::Phase2::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
-        addBinding(WorldgenDescriptorBindings::Phase2::INTERP_INPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.interpCacheSSBO);
-        // binding 4: Cache2DPool (共享)
+        DescriptorWriteBuilder writer(frame.res.phase2Descriptor);
+        writer.reserve(8);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase2::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase2TaskSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase2::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase2PrefixSumSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase2::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase2::INTERP_INPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.interpCacheSSBO);
         if (m_regionCache2dPool && m_regionCache2dPool->isInitialized())
         {
-          infos.push_back({m_regionCache2dPool->getBuffer(), 0,
-                           static_cast<VkDeviceSize>(m_regionCache2dPool->getBufferSize())});
-          VkWriteDescriptorSet w = {};
-          w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          w.dstSet = frame.res.phase2Descriptor;
-          w.dstBinding = WorldgenDescriptorBindings::Phase2::REGION_POOL;
-          w.descriptorCount = 1;
-          w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-          w.pBufferInfo = &infos.back();
-          writes.push_back(w);
+          writer.addBuffer(WorldgenDescriptorBindings::Phase2::REGION_POOL,
+                           VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                           m_regionCache2dPool->getBuffer(),
+                           static_cast<VkDeviceSize>(m_regionCache2dPool->getBufferSize()));
         }
-        addBinding(WorldgenDescriptorBindings::Phase2::DENSITY_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.densityOutputSSBO);
-        addBinding(WorldgenDescriptorBindings::Phase2::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame.res.phase2GlobalConfigUBO);
-        addBinding(WorldgenDescriptorBindings::Phase2::CACHE_ALL_IN_CELL, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.cacheAllInCellSSBO);
-
-        if (!writes.empty())
-          vkUpdateDescriptorSets(device, (uint32_t)writes.size(), writes.data(), 0, nullptr);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase2::DENSITY_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.densityOutputSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase2::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame.res.phase2GlobalConfigUBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase2::CACHE_ALL_IN_CELL, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.cacheAllInCellSSBO);
+        writer.update(device);
       }
 
       // 分配 Beardifier (Set 2) Descriptor Set
@@ -4577,15 +4548,9 @@ namespace crust
         if (vkAllocateDescriptorSets(device, &allocInfo, &frame.res.beardifierDescriptor) != VK_SUCCESS)
           return GpuResult::ErrorDescriptorPoolExhausted;
 
-        VkDescriptorBufferInfo beardInfo = {frame.res.beardifierSSBO.buffer, 0, frame.res.beardifierSSBO.size};
-        VkWriteDescriptorSet beardWrite = {};
-        beardWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        beardWrite.dstSet = frame.res.beardifierDescriptor;
-        beardWrite.dstBinding = 0;
-        beardWrite.descriptorCount = 1;
-        beardWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        beardWrite.pBufferInfo = &beardInfo;
-        vkUpdateDescriptorSets(device, 1, &beardWrite, 0, nullptr);
+        DescriptorWriteBuilder writer(frame.res.beardifierDescriptor);
+        writer.addBuffer(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.beardifierSSBO);
+        writer.update(device);
       }
 
       // 分配 Biome per-frame Descriptor Set
@@ -4600,50 +4565,22 @@ namespace crust
         if (vkAllocateDescriptorSets(device, &allocInfo, &frame.biomeDescriptor) != VK_SUCCESS)
           return GpuResult::ErrorDescriptorPoolExhausted;
 
-        // Biome bindings: 0=task, 1=prefixSum, 2=columnInfo, 3=regionPool, 4=output, 5=globalConfig, 6=BVH
-        std::vector<VkWriteDescriptorSet> writes;
-        std::vector<VkDescriptorBufferInfo> infos;
-        infos.reserve(8);
-
-        auto addBiomeBinding = [&](uint32_t binding, VkDescriptorType type, const GpuBuffer &buf)
-        {
-          if (!buf.isValid())
-            return;
-          infos.push_back({buf.buffer, 0, buf.size});
-          VkWriteDescriptorSet w = {};
-          w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          w.dstSet = frame.biomeDescriptor;
-          w.dstBinding = binding;
-          w.descriptorCount = 1;
-          w.descriptorType = type;
-          w.pBufferInfo = &infos.back();
-          writes.push_back(w);
-        };
-
-        addBiomeBinding(WorldgenDescriptorBindings::Biome::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomeTaskSSBO);
-        addBiomeBinding(WorldgenDescriptorBindings::Biome::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomePrefixSumSSBO);
-        addBiomeBinding(WorldgenDescriptorBindings::Biome::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomeColumnInfoSSBO);
-        // binding 3: regionPool (shared)
+        DescriptorWriteBuilder writer(frame.biomeDescriptor);
+        writer.reserve(7);
+        writer.addBuffer(WorldgenDescriptorBindings::Biome::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomeTaskSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Biome::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomePrefixSumSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Biome::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomeColumnInfoSSBO);
         if (m_regionCache2dPool && m_regionCache2dPool->isInitialized())
         {
-          infos.push_back({m_regionCache2dPool->getBuffer(), 0,
-                           static_cast<VkDeviceSize>(m_regionCache2dPool->getBufferSize())});
-          VkWriteDescriptorSet w = {};
-          w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          w.dstSet = frame.biomeDescriptor;
-          w.dstBinding = WorldgenDescriptorBindings::Biome::REGION_POOL;
-          w.descriptorCount = 1;
-          w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-          w.pBufferInfo = &infos.back();
-          writes.push_back(w);
+          writer.addBuffer(WorldgenDescriptorBindings::Biome::REGION_POOL,
+                           VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                           m_regionCache2dPool->getBuffer(),
+                           static_cast<VkDeviceSize>(m_regionCache2dPool->getBufferSize()));
         }
-        addBiomeBinding(WorldgenDescriptorBindings::Biome::OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomeOutputSSBO);
-        addBiomeBinding(WorldgenDescriptorBindings::Biome::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame.biomeGlobalConfigUBO);
-        // binding 6: BVH (shared, use biome executor's original)
-        addBiomeBinding(WorldgenDescriptorBindings::Biome::BVH, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, m_biomeGpuExecutor->m_biomeBVHSSBO);
-
-        if (!writes.empty())
-          vkUpdateDescriptorSets(device, (uint32_t)writes.size(), writes.data(), 0, nullptr);
+        writer.addBuffer(WorldgenDescriptorBindings::Biome::OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomeOutputSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Biome::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame.biomeGlobalConfigUBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Biome::BVH, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, m_biomeGpuExecutor->m_biomeBVHSSBO);
+        writer.update(device);
       }
 
       // 分配 Aquifer per-frame Descriptor Set
@@ -4658,51 +4595,21 @@ namespace crust
         if (vkAllocateDescriptorSets(device, &allocInfo, &frame.aquiferDescriptor) != VK_SUCCESS)
           return GpuResult::ErrorDescriptorPoolExhausted;
 
-        std::vector<VkWriteDescriptorSet> writes;
-        std::vector<VkDescriptorBufferInfo> infos;
-        infos.reserve(7);
-
-        auto addAqBinding = [&](uint32_t binding, VkDescriptorType type, const GpuBuffer &buf)
-        {
-          if (!buf.isValid())
-            return;
-          infos.push_back({buf.buffer, 0, buf.size});
-          VkWriteDescriptorSet w = {};
-          w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          w.dstSet = frame.aquiferDescriptor;
-          w.dstBinding = binding;
-          w.descriptorCount = 1;
-          w.descriptorType = type;
-          w.pBufferInfo = &infos.back();
-          writes.push_back(w);
-        };
-
-        // Aquifer bindings: 0=task, 1=prefixSum, 2=output, 3=regionPool, 4=noiseData, 5=columnInfo
-        addAqBinding(WorldgenDescriptorBindings::Aquifer::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferTaskSSBO);
-        addAqBinding(WorldgenDescriptorBindings::Aquifer::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferPrefixSumSSBO);
-        addAqBinding(WorldgenDescriptorBindings::Aquifer::OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferOutputSSBO);
-        // binding 3: regionPool (shared)
+        DescriptorWriteBuilder writer(frame.aquiferDescriptor);
+        writer.reserve(6);
+        writer.addBuffer(WorldgenDescriptorBindings::Aquifer::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferTaskSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Aquifer::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferPrefixSumSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Aquifer::OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferOutputSSBO);
         if (m_regionCache2dPool && m_regionCache2dPool->isInitialized())
         {
-          infos.push_back({m_regionCache2dPool->getBuffer(), 0,
-                           static_cast<VkDeviceSize>(m_regionCache2dPool->getBufferSize())});
-          VkWriteDescriptorSet w = {};
-          w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          w.dstSet = frame.aquiferDescriptor;
-          w.dstBinding = WorldgenDescriptorBindings::Aquifer::REGION_POOL;
-          w.descriptorCount = 1;
-          w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-          w.pBufferInfo = &infos.back();
-          writes.push_back(w);
+          writer.addBuffer(WorldgenDescriptorBindings::Aquifer::REGION_POOL,
+                           VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                           m_regionCache2dPool->getBuffer(),
+                           static_cast<VkDeviceSize>(m_regionCache2dPool->getBufferSize()));
         }
-        // binding 4: noiseData (shared)
-        if (m_noiseDataSSBO.isValid())
-          addAqBinding(WorldgenDescriptorBindings::Aquifer::NOISE_DATA, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, m_noiseDataSSBO);
-        // binding 5: columnInfo (per-frame)
-        addAqBinding(WorldgenDescriptorBindings::Aquifer::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
-
-        if (!writes.empty())
-          vkUpdateDescriptorSets(device, (uint32_t)writes.size(), writes.data(), 0, nullptr);
+        writer.addBuffer(WorldgenDescriptorBindings::Aquifer::NOISE_DATA, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, m_noiseDataSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Aquifer::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
+        writer.update(device);
       }
 
       GPU_LOG_INFO("[TripleBuffer] Frame %u descriptor sets created", frameIndex);
