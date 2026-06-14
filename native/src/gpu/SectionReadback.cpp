@@ -1,16 +1,18 @@
 #include "gpu/SectionGpuExecutor.h"
+#include "gpu/SectionReadback.h"
 
 namespace crust
 {
   namespace gpu
   {
-    GpuResult SectionGpuExecutor::waitAndReadback(
+    SectionReadback::SectionReadback(SectionGpuExecutor& exec) : m_exec(exec) {}
+    GpuResult SectionReadback::waitAndReadback(
         uint32_t frameIndex, void *outputBuffer, size_t outputOffset)
     {
-      if (frameIndex >= m_frameRing.frameCount())
+      if (frameIndex >= m_exec.m_frameRing.frameCount())
         return GpuResult::ErrorInvalidParameter;
 
-      auto &frame = m_frameRing.frame(frameIndex);
+      auto &frame = m_exec.m_frameRing.frame(frameIndex);
       if (!frame.submitted)
         return GpuResult::Success; // 未提交,無需等待
 
@@ -18,13 +20,13 @@ namespace crust
       VkDevice device = core.getDevice();
 
       // 等待 GPU 完成 (Timeline Semaphore 或 Fence)
-      if (m_frameRing.useTimelineSemaphore() && frame.timelineSemaphore != VK_NULL_HANDLE)
+      if (m_exec.m_frameRing.useTimelineSemaphore() && frame.timelineSemaphore != VK_NULL_HANDLE)
       {
         GpuResult wr = core.waitSemaphoreValue(frame.timelineSemaphore, frame.timelineValue);
         if (wr != GpuResult::Success)
         {
           GPU_LOG_ERROR("[TripleBuffer] waitAndReadback timeline wait failed");
-          m_deviceLost = true;
+          m_exec.m_deviceLost = true;
           return GpuResult::ErrorDeviceLost;
         }
       }
@@ -34,7 +36,7 @@ namespace crust
         if (vr != VK_SUCCESS)
         {
           GPU_LOG_ERROR("[TripleBuffer] waitAndReadback fence failed: %d", (int)vr);
-          m_deviceLost = (vr == VK_ERROR_DEVICE_LOST);
+          m_exec.m_deviceLost = (vr == VK_ERROR_DEVICE_LOST);
           return GpuResult::ErrorDeviceLost;
         }
       }
@@ -43,7 +45,7 @@ namespace crust
       if (frame.transferFailed)
       {
         GPU_LOG_WARN("[TripleBuffer] Frame %u readback skipped (transfer submit failed)", frameIndex);
-        m_frameRing.resetFrameSubmitState(frame);
+        m_exec.m_frameRing.resetFrameSubmitState(frame);
         return GpuResult::ErrorCommandBufferFailed;
       }
 
@@ -69,19 +71,19 @@ namespace crust
 
         uint8_t *outData = static_cast<uint8_t *>(outputBuffer) + outputOffset;
 
-        const size_t sectionDataSize = m_layout.sectionOutputStride;
-        const size_t blocksOffset = m_layout.sectionBlockOffset;
-        const size_t blocksSize = m_layout.sectionBlockBytes;
+        const size_t sectionDataSize = m_exec.m_layout.sectionOutputStride;
+        const size_t blocksOffset = m_exec.m_layout.sectionBlockOffset;
+        const size_t blocksSize = m_exec.m_layout.sectionBlockBytes;
 
         uint32_t outputSectionIdx = 0;
         for (size_t col = 0; col < frame.columns.size(); col++)
         {
           uint32_t readyMask = frame.columns[col].getReadySectionMask();
-          for (uint32_t secY = 0; secY < m_layout.sectionsPerColumn; secY++)
+          for (uint32_t secY = 0; secY < m_exec.m_layout.sectionsPerColumn; secY++)
           {
             if ((readyMask & (1u << secY)) == 0)
               continue;
-            const uint16_t *src = gpuBlocks + outputSectionIdx * m_layout.blocksPerSection;
+            const uint16_t *src = gpuBlocks + outputSectionIdx * m_exec.m_layout.blocksPerSection;
             uint8_t *dst = outData + outputSectionIdx * sectionDataSize;
             std::memcpy(dst + blocksOffset, src, blocksSize);
             outputSectionIdx++;
@@ -92,9 +94,9 @@ namespace crust
         GPU_LOG_DEBUG("[TripleBuffer] Frame %u readback: %u sections", frameIndex, outputSectionIdx);
       }
 
-      m_frameRing.resetFrameSubmitState(frame);
-      if (m_frameRing.framesInFlight() > 0)
-        m_frameRing.decFramesInFlight();
+      m_exec.m_frameRing.resetFrameSubmitState(frame);
+      if (m_exec.m_frameRing.framesInFlight() > 0)
+        m_exec.m_frameRing.decFramesInFlight();
       return GpuResult::Success;
     }
 
@@ -102,11 +104,11 @@ namespace crust
     // mapBlockStagingBuffer / unmapBlockStagingBuffer: 直接映射讀回
     // 持久映射 staging buffer 优先, 回退到 vmaMapMemory
     // ========================================================================
-    const uint16_t *SectionGpuExecutor::mapBlockStagingBuffer(uint32_t frameIndex)
+    const uint16_t *SectionReadback::mapBlockStagingBuffer(uint32_t frameIndex)
     {
-      if (frameIndex >= m_frameRing.frameCount())
+      if (frameIndex >= m_exec.m_frameRing.frameCount())
         return nullptr;
-      auto &frame = m_frameRing.frame(frameIndex);
+      auto &frame = m_exec.m_frameRing.frame(frameIndex);
 
       // 從 staging buffer 讀取
       if (!frame.blockStagingBuffer.isValid())
@@ -128,11 +130,11 @@ namespace crust
       return static_cast<const uint16_t *>(mapped);
     }
 
-    void SectionGpuExecutor::unmapBlockStagingBuffer(uint32_t frameIndex)
+    void SectionReadback::unmapBlockStagingBuffer(uint32_t frameIndex)
     {
-      if (frameIndex >= m_frameRing.frameCount())
+      if (frameIndex >= m_exec.m_frameRing.frameCount())
         return;
-      auto &frame = m_frameRing.frame(frameIndex);
+      auto &frame = m_exec.m_frameRing.frame(frameIndex);
 
       if (!frame.blockStagingBuffer.isValid())
         return;
@@ -149,14 +151,14 @@ namespace crust
     // ========================================================================
     // readbackBiomeResultsForFrame: 讀回指定幀的 Biome 結果
     // ========================================================================
-    GpuResult SectionGpuExecutor::readbackBiomeResultsForFrame(
+    GpuResult SectionReadback::readbackBiomeResultsForFrame(
         uint32_t frameIndex, size_t sectionCount,
         uint16_t *outPalettes, uint8_t *outIndices, uint16_t *outPaletteSizes)
     {
-      if (frameIndex >= m_frameRing.frameCount())
+      if (frameIndex >= m_exec.m_frameRing.frameCount())
         return GpuResult::ErrorInvalidParameter;
 
-      auto &frame = m_frameRing.frame(frameIndex);
+      auto &frame = m_exec.m_frameRing.frame(frameIndex);
       if (sectionCount == 0)
         return GpuResult::Success;
 
@@ -224,31 +226,31 @@ namespace crust
     // ========================================================================
     // waitAllFrames: 等待所有在途幀完成
     // ========================================================================
-    GpuResult SectionGpuExecutor::waitAllFrames()
+    GpuResult SectionReadback::waitAllFrames()
     {
       auto &core = VulkanCore::instance();
       VkDevice device = core.getDevice();
 
-      for (uint32_t i = 0; i < m_frameRing.frameCount(); i++)
+      for (uint32_t i = 0; i < m_exec.m_frameRing.frameCount(); i++)
       {
-        if (m_frameRing.frame(i).submitted)
+        if (m_exec.m_frameRing.frame(i).submitted)
         {
-          vkWaitForFences(device, 1, &m_frameRing.frame(i).res.fence, VK_TRUE, UINT64_MAX);
-          m_frameRing.resetFrameSubmitState(m_frameRing.frame(i));
+          vkWaitForFences(device, 1, &m_exec.m_frameRing.frame(i).res.fence, VK_TRUE, UINT64_MAX);
+          m_exec.m_frameRing.resetFrameSubmitState(m_exec.m_frameRing.frame(i));
         }
       }
-      m_frameRing.setFramesInFlight(0);
+      m_exec.m_frameRing.setFramesInFlight(0);
       return GpuResult::Success;
     }
 
 
-    GpuResult SectionGpuExecutor::readbackBiomeResults(
+    GpuResult SectionReadback::readbackBiomeResults(
         size_t sectionCount,
         uint16_t *outPalettes,
         uint8_t *outIndices,
         uint16_t *outPaletteSizes)
     {
-      if (!m_phase15Initialized || !m_biomeGpuExecutor)
+      if (!m_exec.m_phase15Initialized || !m_exec.m_biomeGpuExecutor)
       {
         GPU_LOG_WARN("[SectionGpuExecutor] Phase 1.5 not initialized, cannot readback biomes");
         return GpuResult::ErrorNotInitialized;
@@ -260,8 +262,8 @@ namespace crust
       }
 
       // 分配臨時緩衝區存儲原始 biome ID
-      std::vector<uint32_t> rawBiomes(sectionCount * m_layout.biomeSamplesPerSection);
-      GpuResult result = m_biomeGpuExecutor->readbackResults(sectionCount, rawBiomes.data());
+      std::vector<uint32_t> rawBiomes(sectionCount * m_exec.m_layout.biomeSamplesPerSection);
+      GpuResult result = m_exec.m_biomeGpuExecutor->readbackResults(sectionCount, rawBiomes.data());
       if (result != GpuResult::Success)
       {
         GPU_LOG_ERROR("[SectionGpuExecutor] Failed to readback raw biome results: %d",
@@ -270,8 +272,8 @@ namespace crust
       }
 
       // 轉換為調色盤格式
-      const size_t quartsPerSection = m_layout.biomeSamplesPerSection;
-      const size_t maxPaletteSize = m_layout.biomePaletteCapacity;
+      const size_t quartsPerSection = m_exec.m_layout.biomeSamplesPerSection;
+      const size_t maxPaletteSize = m_exec.m_layout.biomePaletteCapacity;
 
       for (size_t s = 0; s < sectionCount; ++s)
       {
@@ -317,17 +319,17 @@ namespace crust
       return GpuResult::Success;
     }
 
-    GpuResult SectionGpuExecutor::readbackBiomeResultsRaw(
+    GpuResult SectionReadback::readbackBiomeResultsRaw(
         size_t sectionCount,
         uint32_t *outBiomes)
     {
-      if (!m_phase15Initialized || !m_biomeGpuExecutor)
+      if (!m_exec.m_phase15Initialized || !m_exec.m_biomeGpuExecutor)
       {
         GPU_LOG_WARN("[SectionGpuExecutor] Phase 1.5 not initialized, cannot readback biomes");
         return GpuResult::ErrorNotInitialized;
       }
 
-      return m_biomeGpuExecutor->readbackResults(sectionCount, outBiomes);
+      return m_exec.m_biomeGpuExecutor->readbackResults(sectionCount, outBiomes);
     }
 
     // ============================================================================
@@ -335,12 +337,12 @@ namespace crust
     // ============================================================================
 
 #if CRUST_GPU_DEBUG_READBACK
-    GpuResult SectionGpuExecutor::readbackDensityResults(
+    GpuResult SectionReadback::readbackDensityResults(
         size_t sectionCount,
         float *outDensity,
         size_t samplesPerSection)
     {
-      if (!m_res->densityOutputSSBO.isValid())
+      if (!m_exec.m_res->densityOutputSSBO.isValid())
       {
         GPU_LOG_ERROR("[SectionGpuExecutor] Density output SSBO invalid");
         return GpuResult::ErrorNotInitialized;
@@ -356,7 +358,7 @@ namespace crust
 
       // Map density output SSBO
       void *mappedData = nullptr;
-      vmaMapMemory(allocator, m_res->densityOutputSSBO.allocation, &mappedData);
+      vmaMapMemory(allocator, m_exec.m_res->densityOutputSSBO.allocation, &mappedData);
 
       const float *gpuDensity = static_cast<const float *>(mappedData);
 
@@ -364,7 +366,7 @@ namespace crust
       size_t totalSamples = sectionCount * samplesPerSection;
       std::memcpy(outDensity, gpuDensity, totalSamples * sizeof(float));
 
-      vmaUnmapMemory(allocator, m_res->densityOutputSSBO.allocation);
+      vmaUnmapMemory(allocator, m_exec.m_res->densityOutputSSBO.allocation);
 
       GPU_LOG_DEBUG("[SectionGpuExecutor] Density readback completed: %zu sections × %zu samples",
                     sectionCount, samplesPerSection);
@@ -387,12 +389,12 @@ namespace crust
       return info;
     }
 
-    GpuResult SectionGpuExecutor::readbackDensityAllChannels(
+    GpuResult SectionReadback::readbackDensityAllChannels(
         size_t sectionCount,
         float *outData,
         size_t samplesPerSection)
     {
-      if (!m_res->densityOutputSSBO.isValid())
+      if (!m_exec.m_res->densityOutputSSBO.isValid())
       {
         GPU_LOG_ERROR("[SectionGpuExecutor] Density output SSBO invalid");
         return GpuResult::ErrorNotInitialized;
@@ -408,16 +410,16 @@ namespace crust
 
       // Map density output SSBO
       void *mappedData = nullptr;
-      vmaMapMemory(allocator, m_res->densityOutputSSBO.allocation, &mappedData);
+      vmaMapMemory(allocator, m_exec.m_res->densityOutputSSBO.allocation, &mappedData);
 
       const float *gpuData = static_cast<const float *>(mappedData);
 
       // SSBO 佈局: [density...][veinToggle...][veinRidged...]
       // 每個通道: samplesPerSection × MAX_SECTIONS_PER_BATCH
-      size_t channelStride = m_layout.densityChannelStrideFloats();
+      size_t channelStride = m_exec.m_layout.densityChannelStrideFloats();
 
       // 為每個通道複製數據
-      for (uint32_t channel = 0; channel < m_densityOutputChannelCount; channel++)
+      for (uint32_t channel = 0; channel < m_exec.m_densityOutputChannelCount; channel++)
       {
         size_t srcOffset = channel * channelStride;
         size_t dstOffset = channel * sectionCount * samplesPerSection;
@@ -426,10 +428,10 @@ namespace crust
         std::memcpy(outData + dstOffset, gpuData + srcOffset, copySize * sizeof(float));
       }
 
-      vmaUnmapMemory(allocator, m_res->densityOutputSSBO.allocation);
+      vmaUnmapMemory(allocator, m_exec.m_res->densityOutputSSBO.allocation);
 
       GPU_LOG_DEBUG("[SectionGpuExecutor] Multi-channel density readback completed: %zu sections × %zu samples × %u channels",
-                    sectionCount, samplesPerSection, m_densityOutputChannelCount);
+                    sectionCount, samplesPerSection, m_exec.m_densityOutputChannelCount);
       return GpuResult::Success;
     }
 #endif // CRUST_GPU_DEBUG_READBACK
@@ -442,9 +444,9 @@ namespace crust
     // Phase 2 多通道輸出讀取。
 
 #if CRUST_GPU_DEBUG_READBACK
-    size_t SectionGpuExecutor::debugReadbackInterpCache(float *outData, size_t maxFloats)
+    size_t SectionReadback::debugReadbackInterpCache(float *outData, size_t maxFloats)
     {
-      if (!m_res->interpCacheSSBO.isValid())
+      if (!m_exec.m_res->interpCacheSSBO.isValid())
       {
         GPU_LOG_WARN("[SectionGpuExecutor] InterpCache SSBO invalid");
         return 0;
@@ -460,7 +462,7 @@ namespace crust
 
       // Map interp cache SSBO
       void *mappedData = nullptr;
-      VkResult mapResult = vmaMapMemory(allocator, m_res->interpCacheSSBO.allocation, &mappedData);
+      VkResult mapResult = vmaMapMemory(allocator, m_exec.m_res->interpCacheSSBO.allocation, &mappedData);
       if (mapResult != VK_SUCCESS || mappedData == nullptr)
       {
         GPU_LOG_ERROR("[SectionGpuExecutor] Failed to map InterpCache SSBO: VkResult=%d", mapResult);
@@ -468,15 +470,15 @@ namespace crust
       }
 
       const float *gpuData = static_cast<const float *>(mappedData);
-      size_t ssboFloats = m_res->interpCacheSSBO.size / sizeof(float);
+      size_t ssboFloats = m_exec.m_res->interpCacheSSBO.size / sizeof(float);
       size_t copyCount = std::min(maxFloats, ssboFloats);
 
       std::memcpy(outData, gpuData, copyCount * sizeof(float));
 
-      vmaUnmapMemory(allocator, m_res->interpCacheSSBO.allocation);
+      vmaUnmapMemory(allocator, m_exec.m_res->interpCacheSSBO.allocation);
 
       GPU_LOG_DEBUG("[SectionGpuExecutor] InterpCache readback: %zu floats (SSBO size: %zu bytes)",
-                    copyCount, m_res->interpCacheSSBO.size);
+                    copyCount, m_exec.m_res->interpCacheSSBO.size);
       return copyCount;
     }
 
@@ -489,16 +491,16 @@ namespace crust
     // [DEBUG] Phase 2.5 Aquifer Grid 讀取
     // ============================================================================
 
-    GpuResult SectionGpuExecutor::debugReadbackAquiferGrid(std::vector<AquiferGridPoint> &outData)
+    GpuResult SectionReadback::debugReadbackAquiferGrid(std::vector<AquiferGridPoint> &outData)
     {
-      if (!m_phase25Initialized || !m_aquiferGridExecutor || !m_aquiferGridExecutor->isInitialized())
+      if (!m_exec.m_phase25Initialized || !m_exec.m_aquiferGridExecutor || !m_exec.m_aquiferGridExecutor->isInitialized())
       {
         GPU_LOG_WARN("[SectionGpuExecutor] Phase 2.5 not initialized, cannot readback AquiferGrid");
         outData.clear();
         return GpuResult::ErrorNotInitialized;
       }
 
-      if (m_lastAquiferBuildResult.totalGridPoints == 0)
+      if (m_exec.m_lastAquiferBuildResult.totalGridPoints == 0)
       {
         GPU_LOG_DEBUG("[SectionGpuExecutor] No AquiferGrid points to readback");
         outData.clear();
@@ -506,7 +508,7 @@ namespace crust
       }
 
       // 使用 AquiferGridGpuExecutor 的 debugReadOutput 方法
-      GpuResult result = m_aquiferGridExecutor->debugReadOutput(m_lastAquiferBuildResult, outData);
+      GpuResult result = m_exec.m_aquiferGridExecutor->debugReadOutput(m_exec.m_lastAquiferBuildResult, outData);
       if (result != GpuResult::Success)
       {
         GPU_LOG_ERROR("[SectionGpuExecutor] Failed to readback AquiferGrid: %d", static_cast<int>(result));

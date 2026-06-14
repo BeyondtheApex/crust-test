@@ -59,6 +59,7 @@
 #include "gpu/VerticalExistenceGpuExecutor.h"
 #include "gpu/WorldgenBufferLayout.h"
 #include "gpu/SectionCommandRecorder.h"
+#include "gpu/SectionReadback.h"
 
 #ifdef CRUST_USE_VULKAN
 #include <vulkan/vulkan.h>
@@ -360,40 +361,31 @@ namespace crust
        * @return GpuResult
        */
       GpuResult waitAndReadback(uint32_t frameIndex,
-                                void *outputBuffer, size_t outputOffset);
+                                void *outputBuffer, size_t outputOffset) {
+        return m_readback.waitAndReadback(frameIndex, outputBuffer, outputOffset);
+      }
 
-      /**
-       * @brief 讀回指定幀的 Biome 結果 (在 waitAndReadback 之後呼叫)
-       *
-       * @param frameIndex 幀索引
-       * @param sectionCount Section 數量
-       * @param outPalettes 輸出調色盤
-       * @param outIndices 輸出索引
-       * @param outPaletteSizes 輸出大小
-       * @return GpuResult
-       */
       GpuResult readbackBiomeResultsForFrame(
           uint32_t frameIndex,
           size_t sectionCount,
           uint16_t *outPalettes,
           uint8_t *outIndices,
-          uint16_t *outPaletteSizes);
+          uint16_t *outPaletteSizes) {
+        return m_readback.readbackBiomeResultsForFrame(
+            frameIndex, sectionCount, outPalettes, outIndices, outPaletteSizes);
+      }
 
-      /**
-       * @brief 同步等待所有在途幀完成
-       */
-      GpuResult waitAllFrames();
+      GpuResult waitAllFrames() {
+        return m_readback.waitAllFrames();
+      }
 
-      /**
-       * @brief Map staging buffer for direct read (call after waitAndReadback)
-       * @return Pointer to packed block data (4096 uint16_t per section), nullptr on failure
-       */
-      const uint16_t *mapBlockStagingBuffer(uint32_t frameIndex);
+      const uint16_t *mapBlockStagingBuffer(uint32_t frameIndex) {
+        return m_readback.mapBlockStagingBuffer(frameIndex);
+      }
 
-      /**
-       * @brief Unmap staging buffer (must call after mapBlockStagingBuffer)
-       */
-      void unmapBlockStagingBuffer(uint32_t frameIndex);
+      void unmapBlockStagingBuffer(uint32_t frameIndex) {
+        m_readback.unmapBlockStagingBuffer(frameIndex);
+      }
 
       /**
        * @brief 獲取指定幀的元數據 (Column 數量等)
@@ -587,132 +579,60 @@ namespace crust
       BiomeGpuExecutor *getBiomeExecutor() { return m_biomeGpuExecutor.get(); }
       const BiomeGpuExecutor *getBiomeExecutor() const { return m_biomeGpuExecutor.get(); }
 
-      /**
-       * @brief 读回 Phase 1.5 Biome 结果 (调色盘格式)
-       *
-       * 将 BiomeGpuExecutor 输出的直接 biome ID 转换为调色盘格式，
-       * 兼容 Minecraft Section 的 biome 存储格式。
-       *
-       * @param sectionCount 要读取的 Section 数量
-       * @param outPalettes 输出调色盘数组 (每 Section 最多 16 个 biome ID)
-       * @param outIndices 输出索引数组 (每 Section 64 个，每个指向调色盘)
-       * @param outPaletteSizes 输出每个 Section 的调色盘大小
-       * @return GpuResult 成功或错误码
-       */
       GpuResult readbackBiomeResults(
           size_t sectionCount,
-          uint16_t *outPalettes,      // [sectionCount * 16]
-          uint8_t *outIndices,        // [sectionCount * 64]
-          uint16_t *outPaletteSizes); // [sectionCount]
+          uint16_t *outPalettes,
+          uint8_t *outIndices,
+          uint16_t *outPaletteSizes) {
+        return m_readback.readbackBiomeResults(
+            sectionCount, outPalettes, outIndices, outPaletteSizes);
+      }
 
-      /**
-       * @brief 读回 Phase 1.5 Biome 结果 (原始 ID 格式)
-       *
-       * 直接返回 BiomeGpuExecutor 输出的 biome ID 数组。
-       *
-       * @param sectionCount 要读取的 Section 数量
-       * @param outBiomes 输出 biome ID 数组 (每 Section 64 个 uint32_t)
-       * @return GpuResult 成功或错误码
-       */
       GpuResult readbackBiomeResultsRaw(
           size_t sectionCount,
-          uint32_t *outBiomes); // [sectionCount * 64]
+          uint32_t *outBiomes) {
+        return m_readback.readbackBiomeResultsRaw(sectionCount, outBiomes);
+      }
 
 #if CRUST_GPU_DEBUG_READBACK
-      /**
-       * [DEBUG] 读回 Phase 2 Density 輸出数据 (用于调试)
-       *
-       * Phase 2 對每個方塊位置 (4096 per section) 求值。
-       *
-       * @param sectionCount 要读取的 Section 数量
-       * @param outDensity 输出缓冲区，大小为 sectionCount * samplesPerSection
-       * @param samplesPerSection 每个 Section 的采样点数量 (4096)
-       * @return GpuResult 成功或错误码
-       */
       GpuResult readbackDensityResults(
           size_t sectionCount,
           float *outDensity,
-          size_t samplesPerSection = 75);
+          size_t samplesPerSection = 75) {
+        return m_readback.readbackDensityResults(
+            sectionCount, outDensity, samplesPerSection);
+      }
 
-      /**
-       * 多通道密度輸出信息結構體
-       */
       struct DensityChannelInfo
       {
-        uint32_t channelCount;      // 通道數 (1 或 3)
-        uint32_t samplesPerSection; // 每個 Section 的採樣點數
-        size_t channelStride;       // 每個通道的 float 數量 (samplesPerSection * maxSections)
-        size_t totalFloats;         // SSBO 總 float 數量
+        uint32_t channelCount;
+        uint32_t samplesPerSection;
+        size_t channelStride;
+        size_t totalFloats;
       };
 
-      /**
-       * [DEBUG] 獲取密度輸出 SSBO 的多通道信息
-       *
-       * @return DensityChannelInfo 結構，包含通道數和佈局信息
-       */
       DensityChannelInfo getDensityChannelInfo() const;
 
-      /**
-       * [DEBUG] 读回 Phase 2 所有通道的輸出数据 (density + veinToggle + veinRidged)
-       *
-       * SSBO 佈局: [density_ch0...][veinToggle_ch1...][veinRidged_ch2...]
-       * 每個通道大小 = samplesPerSection × maxSections
-       *
-       * @param sectionCount 要读取的 Section 数量
-       * @param outData 输出缓冲区，大小为 channelCount * sectionCount * samplesPerSection
-       * @param samplesPerSection 每个 Section 的采样点数量 (默认 75)
-       * @return GpuResult 成功或错误码
-       */
       GpuResult readbackDensityAllChannels(
           size_t sectionCount,
           float *outData,
-          size_t samplesPerSection = 75);
+          size_t samplesPerSection = 75) {
+        return m_readback.readbackDensityAllChannels(
+            sectionCount, outData, samplesPerSection);
+      }
 
-      /**
-       * [DEBUG] 读回 Phase 1 Interp 输出数据 (Interpolated Cache)
-       *
-       * Note: 當前架構中 Phase 3 不再使用 Phase 1 的 Interpolated Cache。
-       * Density、veinToggle、veinRidged 均從 Phase 2 多通道輸出讀取。
-       * 此函數保留供調試用途。
-       *
-       * @param outData 输出缓冲区
-       * @param maxFloats 最大读取的 float 数量
-       * @return 实际读取的 float 数量，失败返回 0
-       */
-      size_t debugReadbackInterpCache(float *outData, size_t maxFloats);
+      size_t debugReadbackInterpCache(float *outData, size_t maxFloats) {
+        return m_readback.debugReadbackInterpCache(outData, maxFloats);
+      }
 
-      /**
-       * [DEBUG] 獲取 InterpCache 的元數據信息
-       *
-       * Note: 當前架構中 Phase 3 不再使用 Phase 1 的 Interpolated Cache。
-       * 此函數保留供調試用途。
-       *
-       * 返回布局信息，用於正確解析 debugReadbackInterpCache 返回的數據。
-       *
-       * @return InterpCacheInfo 結構，如果未初始化則所有字段為 0
-       */
       InterpCacheInfo getInterpCacheInfo() const;
 
-      /**
-       * [DEBUG] 读回 Phase 2.5 Aquifer Grid 输出数据
-       *
-       * @param outData 输出 AquiferGridPoint 数据
-       * @return GpuResult 成功或错误码
-       */
-      GpuResult debugReadbackAquiferGrid(std::vector<AquiferGridPoint> &outData);
+      GpuResult debugReadbackAquiferGrid(std::vector<AquiferGridPoint> &outData) {
+        return m_readback.debugReadbackAquiferGrid(outData);
+      }
 
-      /**
-       * [DEBUG] 获取最近一次 Phase 2.5 的任务构建结果
-       *
-       * 返回构建结果用于解析 debugReadbackAquiferGrid() 返回的数据。
-       */
       const AquiferGridBuildResult &getLastAquiferBuildResult() const { return m_lastAquiferBuildResult; }
 
-      /**
-       * [DEBUG] 获取最近一次 FlatTask 构建结果
-       *
-       * 返回构建结果中包含 columnInfos，用于获取每个 Column 的 RegionSlotParams。
-       */
       const FlatTaskBuildResult &getLastFlatTaskBuildResult() const { return m_res->flatTaskResult; }
 #endif
 
@@ -976,7 +896,11 @@ namespace crust
       /// 命令錄製器 (Phase 2 Step 3: 独立类)
       SectionCommandRecorder m_commandRecorder{*this};
 
+      /// 回讀處理器 (Phase 2 Step 4: 独立类)
+      SectionReadback m_readback{*this};
+
       friend class SectionCommandRecorder;
+      friend class SectionReadback;
 
       /// 銷毀所有幀資源
       void destroyFrameContexts();
