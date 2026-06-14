@@ -66,7 +66,7 @@ namespace crust
       // ================================================================
       m_exec.m_res = &frame.res;
 
-      // Sub-executor SSBOs (via friend access)
+      // Sub-executor SSBOs (via public accessors)
       // BiomeGpuExecutor
       GpuBuffer saved_biome_taskSSBO, saved_biome_prefixSumSSBO, saved_biome_columnInfoSSBO;
       GpuBuffer saved_biome_globalConfigUBO, saved_biome_biomeOutputSSBO, saved_biome_indirectBuffer;
@@ -74,20 +74,19 @@ namespace crust
       if (m_exec.m_biomeGpuExecutor && m_exec.m_biomeGpuExecutor->isInitialized())
       {
         auto *bio = m_exec.m_biomeGpuExecutor.get();
-        saved_biome_taskSSBO = bio->m_taskSSBO;
-        bio->m_taskSSBO = frame.biomeTaskSSBO;
-        saved_biome_prefixSumSSBO = bio->m_prefixSumSSBO;
-        bio->m_prefixSumSSBO = frame.biomePrefixSumSSBO;
-        saved_biome_columnInfoSSBO = bio->m_columnInfoSSBO;
-        bio->m_columnInfoSSBO = frame.biomeColumnInfoSSBO;
-        saved_biome_globalConfigUBO = bio->m_globalConfigUBO;
-        bio->m_globalConfigUBO = frame.biomeGlobalConfigUBO;
-        saved_biome_biomeOutputSSBO = bio->m_biomeOutputSSBO;
-        bio->m_biomeOutputSSBO = frame.biomeOutputSSBO;
-        saved_biome_indirectBuffer = bio->m_indirectBuffer;
-        bio->m_indirectBuffer = frame.biomeIndirectBuffer;
-        saved_biome_descriptorSet = bio->m_descriptorSet;
-        bio->m_descriptorSet = frame.biomeDescriptor;
+        // Save current
+        saved_biome_taskSSBO = bio->getTaskSSBO();
+        saved_biome_prefixSumSSBO = bio->getPrefixSumSSBO();
+        saved_biome_columnInfoSSBO = bio->getColumnInfoSSBO();
+        saved_biome_globalConfigUBO = bio->getGlobalConfigUBO();
+        saved_biome_biomeOutputSSBO = bio->getBiomeOutputSSBO();
+        saved_biome_indirectBuffer = bio->getIndirectBuffer();
+        saved_biome_descriptorSet = bio->getDescriptorSet();
+        // Swap to per-frame
+        bio->setPerFrameBuffers(frame.biomeTaskSSBO, frame.biomePrefixSumSSBO,
+                                frame.biomeColumnInfoSSBO, frame.biomeGlobalConfigUBO,
+                                frame.biomeOutputSSBO, frame.biomeIndirectBuffer,
+                                frame.biomeDescriptor);
       }
       // AquiferGridGpuExecutor
       GpuBuffer saved_aq_taskSSBO, saved_aq_prefixSumSSBO, saved_aq_outputSSBO, saved_aq_indirectSSBO;
@@ -95,16 +94,16 @@ namespace crust
       if (m_exec.m_aquiferGridExecutor && m_exec.m_aquiferGridExecutor->isInitialized())
       {
         auto *aq = m_exec.m_aquiferGridExecutor.get();
-        saved_aq_taskSSBO = aq->m_taskSSBO;
-        aq->m_taskSSBO = frame.aquiferTaskSSBO;
-        saved_aq_prefixSumSSBO = aq->m_prefixSumSSBO;
-        aq->m_prefixSumSSBO = frame.aquiferPrefixSumSSBO;
-        saved_aq_outputSSBO = aq->m_outputSSBO;
-        aq->m_outputSSBO = frame.aquiferOutputSSBO;
-        saved_aq_indirectSSBO = aq->m_indirectSSBO;
-        aq->m_indirectSSBO = frame.aquiferIndirectSSBO;
-        saved_aq_descriptorSet = aq->m_descriptorSet;
-        aq->m_descriptorSet = frame.aquiferDescriptor;
+        // Save current
+        saved_aq_taskSSBO = aq->getTaskSSBO();
+        saved_aq_prefixSumSSBO = aq->getPrefixSumSSBO();
+        saved_aq_outputSSBO = aq->getOutputSSBO();
+        saved_aq_indirectSSBO = aq->getIndirectSSBO();
+        saved_aq_descriptorSet = aq->getDescriptorSet();
+        // Swap to per-frame
+        aq->setPerFrameBuffers(frame.aquiferTaskSSBO, frame.aquiferPrefixSumSSBO,
+                               frame.aquiferOutputSSBO, frame.aquiferIndirectSSBO,
+                               frame.aquiferDescriptor);
       }
 
       // 錄制 Phase 1/1.5/2/2.5 (復用舊邏輯)
@@ -304,7 +303,7 @@ namespace crust
       // --- vkCmdCopyBuffer: Biome Output → Staging ---
       if (!m_exec.m_frameRing.useTransferQueue() &&
           m_exec.m_biomeGpuExecutor && m_exec.m_biomeGpuExecutor->isInitialized() &&
-          m_exec.m_biomeGpuExecutor->m_biomeOutputSSBO.isValid() && frame.biomeStagingBuffer.isValid())
+          m_exec.m_biomeGpuExecutor->getBiomeOutputSSBO().isValid() && frame.biomeStagingBuffer.isValid())
       {
         VkBufferMemoryBarrier biomeBarrier = {};
         biomeBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
@@ -312,7 +311,7 @@ namespace crust
         biomeBarrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         biomeBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         biomeBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        biomeBarrier.buffer = m_exec.m_biomeGpuExecutor->m_biomeOutputSSBO.buffer;
+        biomeBarrier.buffer = m_exec.m_biomeGpuExecutor->getBiomeOutputSSBO().buffer;
         biomeBarrier.offset = 0;
         biomeBarrier.size = VK_WHOLE_SIZE;
         vkCmdPipelineBarrier(m_exec.m_res->commandBuffer,
@@ -322,9 +321,9 @@ namespace crust
         VkBufferCopy biomeRegion = {};
         biomeRegion.srcOffset = 0;
         biomeRegion.dstOffset = 0;
-        biomeRegion.size = m_exec.m_biomeGpuExecutor->m_biomeOutputSSBO.size;
+        biomeRegion.size = m_exec.m_biomeGpuExecutor->getBiomeOutputSSBO().size;
         vkCmdCopyBuffer(m_exec.m_res->commandBuffer,
-                        m_exec.m_biomeGpuExecutor->m_biomeOutputSSBO.buffer, frame.biomeStagingBuffer.buffer,
+                        m_exec.m_biomeGpuExecutor->getBiomeOutputSSBO().buffer, frame.biomeStagingBuffer.buffer,
                         1, &biomeRegion);
       }
 
@@ -349,7 +348,7 @@ namespace crust
           releaseBarriers.push_back(b);
         }
         if (m_exec.m_biomeGpuExecutor && m_exec.m_biomeGpuExecutor->isInitialized() &&
-            m_exec.m_biomeGpuExecutor->m_biomeOutputSSBO.isValid())
+            m_exec.m_biomeGpuExecutor->getBiomeOutputSSBO().isValid())
         {
           VkBufferMemoryBarrier b = {};
           b.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
@@ -357,7 +356,7 @@ namespace crust
           b.dstAccessMask = 0;
           b.srcQueueFamilyIndex = computeFamily;
           b.dstQueueFamilyIndex = transferFamily;
-          b.buffer = m_exec.m_biomeGpuExecutor->m_biomeOutputSSBO.buffer;
+          b.buffer = m_exec.m_biomeGpuExecutor->getBiomeOutputSSBO().buffer;
           b.offset = 0;
           b.size = VK_WHOLE_SIZE;
           releaseBarriers.push_back(b);
@@ -381,22 +380,17 @@ namespace crust
       if (m_exec.m_biomeGpuExecutor && m_exec.m_biomeGpuExecutor->isInitialized())
       {
         auto *bio = m_exec.m_biomeGpuExecutor.get();
-        bio->m_taskSSBO = saved_biome_taskSSBO;
-        bio->m_prefixSumSSBO = saved_biome_prefixSumSSBO;
-        bio->m_columnInfoSSBO = saved_biome_columnInfoSSBO;
-        bio->m_globalConfigUBO = saved_biome_globalConfigUBO;
-        bio->m_biomeOutputSSBO = saved_biome_biomeOutputSSBO;
-        bio->m_indirectBuffer = saved_biome_indirectBuffer;
-        bio->m_descriptorSet = saved_biome_descriptorSet;
+        bio->setPerFrameBuffers(saved_biome_taskSSBO, saved_biome_prefixSumSSBO,
+                                saved_biome_columnInfoSSBO, saved_biome_globalConfigUBO,
+                                saved_biome_biomeOutputSSBO, saved_biome_indirectBuffer,
+                                saved_biome_descriptorSet);
       }
       if (m_exec.m_aquiferGridExecutor && m_exec.m_aquiferGridExecutor->isInitialized())
       {
         auto *aq = m_exec.m_aquiferGridExecutor.get();
-        aq->m_taskSSBO = saved_aq_taskSSBO;
-        aq->m_prefixSumSSBO = saved_aq_prefixSumSSBO;
-        aq->m_outputSSBO = saved_aq_outputSSBO;
-        aq->m_indirectSSBO = saved_aq_indirectSSBO;
-        aq->m_descriptorSet = saved_aq_descriptorSet;
+        aq->setPerFrameBuffers(saved_aq_taskSSBO, saved_aq_prefixSumSSBO,
+                               saved_aq_outputSSBO, saved_aq_indirectSSBO,
+                               saved_aq_descriptorSet);
       }
 
       return GpuResult::Success;

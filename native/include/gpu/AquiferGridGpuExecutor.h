@@ -121,9 +121,6 @@ namespace crust
      */
     class AquiferGridGpuExecutor
     {
-      friend class SectionGpuExecutor; // 三重緩衝: 允許 parent swap per-frame SSBOs
-      friend class SectionFrameRing;  // 三重緩衝: 允許 frame ring 讀取預設 buffer 大小
-      friend class SectionCommandRecorder; // 三重緩衝: 允許命令錄製 swap per-frame SSBOs
     public:
       AquiferGridGpuExecutor() = default;
       ~AquiferGridGpuExecutor();
@@ -164,6 +161,13 @@ namespace crust
        */
       bool isInitialized() const { return m_initialized; }
 
+      // Size accessors (for SectionFrameRing to read during frame creation)
+      const GpuBuffer& getTaskSSBO() const { return m_taskSSBO; }
+      const GpuBuffer& getPrefixSumSSBO() const { return m_prefixSumSSBO; }
+      const GpuBuffer& getIndirectSSBO() const { return m_indirectSSBO; }
+      VkDescriptorSetLayout getDescriptorSetLayout() const { return m_descriptorSetLayout; }
+      VkDescriptorSet getDescriptorSet() const { return m_descriptorSet; }
+
       /**
        * @brief 構建 Aquifer Grid 任務
        * @param columns Column 任務組
@@ -191,6 +195,17 @@ namespace crust
        * Phase 3 需要綁定此 SSBO 來讀取預計算的 FluidStatus
        */
       const GpuBuffer &getOutputSSBO() const { return m_outputSSBO; }
+
+      // Per-frame resource swap (for SectionCommandRecorder during command recording)
+      void setPerFrameBuffers(const GpuBuffer& task, const GpuBuffer& prefixSum,
+                              const GpuBuffer& output, const GpuBuffer& indirect,
+                              VkDescriptorSet descriptorSet) {
+          m_taskSSBO = task;
+          m_prefixSumSSBO = prefixSum;
+          m_outputSSBO = output;
+          m_indirectSSBO = indirect;
+          m_descriptorSet = descriptorSet;
+      }
 
 #if CRUST_GPU_DEBUG_READBACK
       /**

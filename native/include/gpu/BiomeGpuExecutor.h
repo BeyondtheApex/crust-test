@@ -98,9 +98,6 @@ namespace crust
      */
     class BiomeGpuExecutor
     {
-      friend class SectionGpuExecutor; // 三重緩衝: 允許 parent swap per-frame SSBOs
-      friend class SectionFrameRing;  // 三重緩衝: 允許 frame ring 讀取預設 buffer 大小
-      friend class SectionCommandRecorder; // 三重緩衝: 允許命令錄製 swap per-frame SSBOs
     public:
       BiomeGpuExecutor() = default;
       ~BiomeGpuExecutor();
@@ -132,6 +129,16 @@ namespace crust
        * @brief 檢查是否已初始化
        */
       bool isInitialized() const { return m_initialized; }
+
+      // Size accessors (for SectionFrameRing to read during frame creation)
+      const GpuBuffer& getTaskSSBO() const { return m_taskSSBO; }
+      const GpuBuffer& getPrefixSumSSBO() const { return m_prefixSumSSBO; }
+      const GpuBuffer& getGlobalConfigUBO() const { return m_globalConfigUBO; }
+      const GpuBuffer& getIndirectBuffer() const { return m_indirectBuffer; }
+      VkDescriptorSetLayout getSetLayout() const { return m_setLayout; }
+      const GpuBuffer& getBiomeBVHSSBO() const { return m_biomeBVHSSBO; }
+      const GpuBuffer& getColumnInfoSSBO() const { return m_columnInfoSSBO; }
+      VkDescriptorSet getDescriptorSet() const { return m_descriptorSet; }
 
       /**
        * @brief 執行 Biome 計算 (使用 FlatTaskBuildResult)
@@ -166,6 +173,20 @@ namespace crust
        * @brief 獲取 Biome 輸出 SSBO
        */
       const GpuBuffer &getBiomeOutputSSBO() const { return m_biomeOutputSSBO; }
+
+      // Per-frame resource swap (for SectionCommandRecorder during command recording)
+      void setPerFrameBuffers(const GpuBuffer& task, const GpuBuffer& prefixSum,
+                              const GpuBuffer& columnInfo, const GpuBuffer& globalConfig,
+                              const GpuBuffer& biomeOutput, const GpuBuffer& indirect,
+                              VkDescriptorSet descriptorSet) {
+          m_taskSSBO = task;
+          m_prefixSumSSBO = prefixSum;
+          m_columnInfoSSBO = columnInfo;
+          m_globalConfigUBO = globalConfig;
+          m_biomeOutputSSBO = biomeOutput;
+          m_indirectBuffer = indirect;
+          m_descriptorSet = descriptorSet;
+      }
 
       /**
        * @brief 設置 Region Cache2D Pool 引用

@@ -329,10 +329,10 @@ namespace crust
               return fail(r);
           }
           // Aquifer Task/PrefixSum/Indirect 也需要每幀獨立
-          // 直接從 AquiferGridGpuExecutor 的已有 SSBO 讀取精確大小 (friend access)
-          size_t aqTaskSize = m_aquiferGridExecutor->m_taskSSBO.size;
-          size_t aqPrefixSize = m_aquiferGridExecutor->m_prefixSumSSBO.size;
-          size_t aqIndirectSize = m_aquiferGridExecutor->m_indirectSSBO.size;
+          // 直接從 AquiferGridGpuExecutor 的已有 SSBO 讀取精確大小
+          size_t aqTaskSize = m_aquiferGridExecutor->getTaskSSBO().size;
+          size_t aqPrefixSize = m_aquiferGridExecutor->getPrefixSumSSBO().size;
+          size_t aqIndirectSize = m_aquiferGridExecutor->getIndirectSSBO().size;
           r = resources.createBuffer(aqTaskSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.aquiferTaskSSBO);
           if (r != GpuResult::Success)
             return fail(r);
@@ -360,11 +360,11 @@ namespace crust
             if (r != GpuResult::Success)
               return fail(r);
           }
-          // Biome Task/PrefixSum/Indirect/Config — 從已有 SSBO 讀取精確大小 (friend access)
-          size_t biomeTaskSize = m_biomeGpuExecutor->m_taskSSBO.size;
-          size_t biomePrefixSize = m_biomeGpuExecutor->m_prefixSumSSBO.size;
-          size_t biomeIndirectSize = m_biomeGpuExecutor->m_indirectBuffer.size;
-          size_t biomeConfigSize = m_biomeGpuExecutor->m_globalConfigUBO.size;
+          // Biome Task/PrefixSum/Indirect/Config — 從已有 SSBO 讀取精確大小
+          size_t biomeTaskSize = m_biomeGpuExecutor->getTaskSSBO().size;
+          size_t biomePrefixSize = m_biomeGpuExecutor->getPrefixSumSSBO().size;
+          size_t biomeIndirectSize = m_biomeGpuExecutor->getIndirectBuffer().size;
+          size_t biomeConfigSize = m_biomeGpuExecutor->getGlobalConfigUBO().size;
           r = resources.createBuffer(biomeTaskSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.biomeTaskSSBO);
           if (r != GpuResult::Success)
             return fail(r);
@@ -519,13 +519,14 @@ namespace crust
 
       // 分配 Biome per-frame Descriptor Set
       if (m_biomeGpuExecutor && m_biomeGpuExecutor->isInitialized() &&
-          m_biomeGpuExecutor->m_setLayout != VK_NULL_HANDLE && frame.biomeTaskSSBO.isValid())
+          m_biomeGpuExecutor->getSetLayout() != VK_NULL_HANDLE && frame.biomeTaskSSBO.isValid())
       {
         VkDescriptorSetAllocateInfo allocInfo = {};
         allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
         allocInfo.descriptorPool = m_descriptorPool;
         allocInfo.descriptorSetCount = 1;
-        allocInfo.pSetLayouts = &m_biomeGpuExecutor->m_setLayout;
+        VkDescriptorSetLayout biomeSetLayout = m_biomeGpuExecutor->getSetLayout();
+        allocInfo.pSetLayouts = &biomeSetLayout;
         if (vkAllocateDescriptorSets(device, &allocInfo, &frame.biomeDescriptor) != VK_SUCCESS)
           return GpuResult::ErrorDescriptorPoolExhausted;
 
@@ -543,19 +544,20 @@ namespace crust
         }
         writer.addBuffer(WorldgenDescriptorBindings::Biome::OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomeOutputSSBO);
         writer.addBuffer(WorldgenDescriptorBindings::Biome::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame.biomeGlobalConfigUBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Biome::BVH, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, m_biomeGpuExecutor->m_biomeBVHSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Biome::BVH, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, m_biomeGpuExecutor->getBiomeBVHSSBO());
         writer.update(device);
       }
 
       // 分配 Aquifer per-frame Descriptor Set
       if (m_aquiferGridExecutor && m_aquiferGridExecutor->isInitialized() &&
-          m_aquiferGridExecutor->m_descriptorSetLayout != VK_NULL_HANDLE && frame.aquiferTaskSSBO.isValid())
+          m_aquiferGridExecutor->getDescriptorSetLayout() != VK_NULL_HANDLE && frame.aquiferTaskSSBO.isValid())
       {
         VkDescriptorSetAllocateInfo allocInfo = {};
         allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
         allocInfo.descriptorPool = m_descriptorPool;
         allocInfo.descriptorSetCount = 1;
-        allocInfo.pSetLayouts = &m_aquiferGridExecutor->m_descriptorSetLayout;
+        VkDescriptorSetLayout aqSetLayout = m_aquiferGridExecutor->getDescriptorSetLayout();
+        allocInfo.pSetLayouts = &aqSetLayout;
         if (vkAllocateDescriptorSets(device, &allocInfo, &frame.aquiferDescriptor) != VK_SUCCESS)
           return GpuResult::ErrorDescriptorPoolExhausted;
 
