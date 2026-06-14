@@ -495,3 +495,112 @@ Remaining issues:
   dependency injection
 - `m_res` swapping still occurs in `recordFrameCommands`
 - Aquifer/Biome SSBO swapping still uses friend access
+
+### 2026-06-14 (Phase 2 Step 4 Complete — SectionReadback class)
+
+Extracted readback methods into independent `SectionReadback` class:
+
+- Created `native/include/gpu/SectionReadback.h`
+- Moved `waitAndReadback`, `readbackBiomeResults`, `readbackBiomeResultsForFrame`,
+  `readbackBiomeResultsRaw`, `mapBlockStagingBuffer`, `unmapBlockStagingBuffer`,
+  `waitAllFrames`, and debug readbacks to `SectionReadback`
+- Added `friend class SectionReadback` to `SectionGpuExecutor`
+- Retained delegate methods in `SectionGpuExecutor.h` for backward compatibility
+  (external callers unchanged)
+
+Validation:
+- ctest: 3/3 pass
+- native-live: 4225/4225 chunks, pass
+
+### 2026-06-14 (Phase 2 Step 5 Complete — SectionPipelineResources class)
+
+Extracted static Vulkan resource creation into `SectionPipelineResources`:
+
+- Created `native/include/gpu/SectionPipelineResources.h`
+- Moved `createDescriptorSetLayouts`, `createPipelineLayouts`, `createBuffers`,
+  `uploadNoiseData`, `createTwoPhaseResources`, `createPhase3Resources`,
+  `enableBlockGeneration`
+- Added `friend class SectionPipelineResources` to `SectionGpuExecutor`
+- Fixed `DensityIR` forward declaration namespace (crust::generator, not
+  crust::gpu::generator)
+
+Validation:
+- ctest: 3/3 pass
+- native-live: 4225/4225 chunks, pass
+
+### 2026-06-14 (Phase 2 Step 6 Complete — Eliminate friend on Aquifer/Biome)
+
+Replaced all friend-based private member access with public getters/setters:
+
+- **AquiferGridGpuExecutor**: added `getTaskSSBO()`, `getPrefixSumSSBO()`,
+  `getIndirectSSBO()`, `getDescriptorSetLayout()`, `getDescriptorSet()`,
+  `getOutputSSBO()`, and `setPerFrameBuffers()`
+- **BiomeGpuExecutor**: added `getTaskSSBO()`, `getPrefixSumSSBO()`,
+  `getGlobalConfigUBO()`, `getIndirectBuffer()`, `getSetLayout()`,
+  `getBiomeBVHSSBO()`, `getColumnInfoSSBO()`, `getDescriptorSet()`,
+  `getBiomeOutputSSBO()`, and `setPerFrameBuffers()`
+- Removed ALL 6 friend declarations: `friend class SectionFrameRing`,
+  `friend class SectionCommandRecorder`, `friend class SectionGpuExecutor`
+  from both executors
+- Updated `SectionFrameRing.cpp`: `m_taskSSBO.size` → `getTaskSSBO().size`
+  with local variable workaround for `VkDescriptorSetLayout` by-value return
+- Updated `SectionCommandRecorder.cpp`: SSBO swap blocks now use
+  `get*()` + `setPerFrameBuffers()` instead of individual member assignment
+
+Validation:
+- ctest: 3/3 pass
+- native-live: 4225/4225 chunks, pass
+
+---
+
+## Consolidated Remaining Issues (after Steps 1-6)
+
+### 1. MutableGpuResources bridge (Step 7)
+
+The `m_res` pointer swap pattern remains in `recordFrameCommands()`:
+```cpp
+m_res = &frame.res;  // swap to per-frame resources
+// ... record commands ...
+m_res = &m_defaultRes;  // restore
+```
+This implicit state mutation makes the command recording path fragile.
+The fix requires passing per-frame resources explicitly through the
+phase dispatch methods.
+
+### 2. Internal friend declarations on SectionGpuExecutor
+Three modules still have `friend class` access to `SectionGpuExecutor`
+private members via `m_exec.m_xxx` pattern:
+- `SectionCommandRecorder` — accesses `m_res`, `m_regionCache2dPool`,
+  `m_veExecutor`, `m_biomeGpuExecutor`, `m_aquiferGridExecutor`,
+  `m_phase3Pipeline`, etc.
+- `SectionReadback` — accesses `m_layout`, `m_biomeGpuExecutor`,
+  `m_deviceLost`
+- `SectionPipelineResources` — accesses all static Vulkan handles and
+  IR storage
+
+These can be resolved by introducing explicit resource view structs
+passed to each module.
+
+### 3. submitBatchAsync location
+`submitBatchAsync()` remains in `SectionFrameRing.cpp` but is still a
+`SectionGpuExecutor::method()`. It orchestrates across multiple modules
+(frame ring, command recorder, task uploader) and accesses
+SectionGpuExecutor private members (`m_deviceLost`, `m_veExecutor`,
+`m_regionCache2dPool`). Should be moved to `SectionGpuExecutor` facade
+or broken into smaller pieces owned by respective modules.
+
+### 4. Per-frame resource cleanup
+`destroyFrameContexts()` is only called during rollback in
+`createFrameContexts()`. It is NOT called from `shutdown()`. Per-frame
+Vulkan resources leak on normal shutdown. This was a pre-existing issue.
+
+### 5. Old synchronous path
+`SectionSynchronousBatch.cpp` (430 lines) contains the legacy
+`executeBatch()` / `waitIdle()` path. Still compiled in the main library
+but only used by `test_world_generator.cpp` for A/B comparison.
+`SectionGpuExecutorConfig` (DTO) is still used by the legacy path.
+
+### 6. Legacy executors
+`PerlinSimplexGpuExecutor::generateShaderCode()` in `legacy/` still
+concatenates GLSL strings instead of using `ShaderBuilder`.
+`legacy/` is excluded from default build but code remains in repository.
