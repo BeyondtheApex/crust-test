@@ -2,6 +2,9 @@
 
 #include "gpu/GpuRegionCache2DPool.h"
 
+#include <cstring>
+#include <unordered_set>
+
 namespace crust
 {
   namespace gpu
@@ -730,6 +733,287 @@ namespace crust
       m_multiFrameInitialized = false;
       GPU_LOG_INFO("[TripleBuffer] Frame contexts destroyed");
     }
+    uint32_t SectionGpuExecutor::submitBatchAsync(
+        const ChunkColumnTaskGroup *columns, size_t columnCount,
+        const VEBatchData *veData,
+        bool isBeardifierBatch)
+    {
+      if (!m_multiFrameInitialized || m_deviceLost)
+        return UINT32_MAX;
+
+      uint32_t frameIdx = m_currentFrame;
+      auto &frame = m_frames[frameIdx];
+      auto &core = VulkanCore::instance();
+      VkDevice device = core.getDevice();
+
+      // 如果此幀仍在途,等待它完成 (背壓控制)
+      if (frame.submitted)
+      {
+        if (m_useTimelineSemaphore && frame.timelineSemaphore != VK_NULL_HANDLE)
+        {
+          core.waitSemaphoreValue(frame.timelineSemaphore, frame.timelineValue);
+        }
+        else
+        {
+          vkWaitForFences(device, 1, &frame.res.fence, VK_TRUE, UINT64_MAX);
+        }
+        resetFrameSubmitState(frame);
+        if (m_framesInFlight > 0)
+          m_framesInFlight--;
+      }
+
+      // Unpin 上一次此 slot 使用的 region slots (fence 已完成, GPU 不再讀取)
+      unpinFrameRegionSlots(frame, m_regionCache2dPool);
+
+      // ================================================================
+      // 填充 VE 每幀參數 (fence 已等待完畢, 可安全寫入)
+      // ================================================================
+      if (veData && veData->regionCount > 0 && frame.veParamsBuffer.isValid())
+      {
+        auto &resources = ResourceSystem::instance();
+        void *mapped = resources.mapBuffer(frame.veParamsBuffer);
+        if (mapped)
+        {
+          std::memcpy(mapped, veData->params,
+                      veData->regionCount * sizeof(VerticalScanParamsUBO));
+          resources.unmapBuffer(frame.veParamsBuffer);
+          // Flush for non-coherent host-visible memory
+          vmaFlushAllocation(core.getVmaAllocator(), frame.veParamsBuffer.allocation, 0, VK_WHOLE_SIZE);
+        }
+        frame.veRegionCount = veData->regionCount;
+        frame.needsCrossFrameVESync = veData->needsCrossFrameVESync;
+        GPU_LOG_DEBUG("[TripleBuffer] Frame %u: VE params filled (%zu regions)",
+                      frameIdx, veData->regionCount);
+      }
+      else
+      {
+        frame.veRegionCount = 0;
+        frame.needsCrossFrameVESync = (veData && veData->needsCrossFrameVESync);
+      }
+
+      // 保存 Column 元數據 (用於 readback 映射)
+      frame.columns.assign(columns, columns + columnCount);
+      frame.totalSections = 0;
+      for (size_t i = 0; i < columnCount; i++)
+        frame.totalSections += columns[i].countReadySections();
+
+      // ================================================================
+      // Pin 本幀使用的 Region Pool slots (防止被後續幀的 allocateSlot 驅逐)
+      // ================================================================
+      if (m_regionCache2dPool)
+      {
+        std::unordered_set<uint32_t> usedSlots;
+        // VE 新分配的 slots
+        if (veData && veData->regionCount > 0)
+        {
+          for (size_t i = 0; i < veData->regionCount; i++)
+          {
+            if (veData->params[i].regionSlot >= 0)
+              usedSlots.insert(static_cast<uint32_t>(veData->params[i].regionSlot));
+          }
+        }
+        // 本幀 columns 引用的 region slots (Phase 1/2/3 會讀取)
+        for (size_t i = 0; i < columnCount; i++)
+        {
+          uint32_t slot = m_regionCache2dPool->getSlotFromChunk(
+              columns[i].chunkX, columns[i].chunkZ);
+          if (slot != REGION_INVALID_SLOT)
+            usedSlots.insert(slot);
+        }
+        if (!usedSlots.empty())
+        {
+          frame.pinnedRegionSlots.assign(usedSlots.begin(), usedSlots.end());
+          m_regionCache2dPool->pinSlots(frame.pinnedRegionSlots.data(),
+                                        frame.pinnedRegionSlots.size());
+          GPU_LOG_DEBUG("[TripleBuffer] Frame %u: pinned %zu region slots",
+                        frameIdx, frame.pinnedRegionSlots.size());
+        }
+      }
+
+      // 錄制命令
+      GpuResult result = recordFrameCommands(frameIdx, columns, columnCount, isBeardifierBatch);
+      if (result != GpuResult::Success)
+      {
+        GPU_LOG_ERROR("[TripleBuffer] recordFrameCommands failed for frame %u", frameIdx);
+        abortFrameSubmit(frame, m_regionCache2dPool);
+        return UINT32_MAX;
+      }
+
+      // Transfer Queue 模式: 拷贝命令在独立 command buffer 上录制
+      if (m_useTransferQueue && frame.transferCommandPool != VK_NULL_HANDLE)
+      {
+        result = recordTransferCommands(frameIdx);
+        if (result != GpuResult::Success)
+        {
+          GPU_LOG_ERROR("[TripleBuffer] recordTransferCommands failed for frame %u", frameIdx);
+          abortFrameSubmit(frame, m_regionCache2dPool);
+          return UINT32_MAX;
+        }
+      }
+
+      // ================================================================
+      // 提交 Compute Queue
+      // ================================================================
+      if (m_useTimelineSemaphore && frame.timelineSemaphore != VK_NULL_HANDLE)
+      {
+        // Timeline Semaphore: Compute 完成后信号 value+1
+        // Transfer Queue (如果有) 等待 value+1, 完成后信号 value+2
+        uint64_t computeSignalValue = frame.timelineValue + 1;
+
+        VkTimelineSemaphoreSubmitInfo timelineInfo = {};
+        timelineInfo.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+        timelineInfo.signalSemaphoreValueCount = 1;
+        timelineInfo.pSignalSemaphoreValues = &computeSignalValue;
+
+        VkSubmitInfo submitInfo = {};
+        submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submitInfo.pNext = &timelineInfo;
+        submitInfo.commandBufferCount = 1;
+        submitInfo.pCommandBuffers = &frame.res.commandBuffer;
+        submitInfo.signalSemaphoreCount = 1;
+        submitInfo.pSignalSemaphores = &frame.timelineSemaphore;
+
+        VkResult vr = vkQueueSubmit(core.getComputeQueue(), 1, &submitInfo, VK_NULL_HANDLE);
+        if (vr != VK_SUCCESS)
+        {
+          GPU_LOG_ERROR("[TripleBuffer] vkQueueSubmit (timeline) failed: %d", (int)vr);
+          m_deviceLost = (vr == VK_ERROR_DEVICE_LOST);
+          abortFrameSubmit(frame, m_regionCache2dPool);
+          return UINT32_MAX;
+        }
+
+        if (m_useTransferQueue && frame.transferCommandBuffer != VK_NULL_HANDLE &&
+            frame.transferCommandPool != VK_NULL_HANDLE)
+        {
+          // Transfer Queue: 等待 Compute 完成 (value+1), 然后执行 copy, 完成后信号 value+2
+          uint64_t transferWaitValue = computeSignalValue;
+          uint64_t transferSignalValue = computeSignalValue + 1;
+          VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+
+          VkTimelineSemaphoreSubmitInfo transferTimelineInfo = {};
+          transferTimelineInfo.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+          transferTimelineInfo.waitSemaphoreValueCount = 1;
+          transferTimelineInfo.pWaitSemaphoreValues = &transferWaitValue;
+          transferTimelineInfo.signalSemaphoreValueCount = 1;
+          transferTimelineInfo.pSignalSemaphoreValues = &transferSignalValue;
+
+          VkSubmitInfo transferSubmit = {};
+          transferSubmit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+          transferSubmit.pNext = &transferTimelineInfo;
+          transferSubmit.waitSemaphoreCount = 1;
+          transferSubmit.pWaitSemaphores = &frame.timelineSemaphore;
+          transferSubmit.pWaitDstStageMask = &waitStage;
+          transferSubmit.commandBufferCount = 1;
+          transferSubmit.pCommandBuffers = &frame.transferCommandBuffer;
+          transferSubmit.signalSemaphoreCount = 1;
+          transferSubmit.pSignalSemaphores = &frame.timelineSemaphore;
+
+          vr = vkQueueSubmit(core.getTransferQueue(), 1, &transferSubmit, VK_NULL_HANDLE);
+          if (vr != VK_SUCCESS)
+          {
+            GPU_LOG_ERROR("[TripleBuffer] Transfer queue submit failed: %d", (int)vr);
+            // Transfer 失敗: staging buffer 不會收到 copy, 標記此幀數據不可用
+            frame.timelineValue = computeSignalValue;
+            frame.transferFailed = true;
+          }
+          else
+          {
+            frame.timelineValue = transferSignalValue;
+            frame.transferSubmitted = true;
+          }
+        }
+        else
+        {
+          // 无 Transfer Queue: value+1 就是最终值 (copy 在 compute CB 尾部)
+          frame.timelineValue = computeSignalValue;
+        }
+      }
+      else
+      {
+        // Fallback: 传统 Fence 模式
+        vkResetFences(device, 1, &frame.res.fence);
+
+        VkSubmitInfo submitInfo = {};
+        submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submitInfo.commandBufferCount = 1;
+        submitInfo.pCommandBuffers = &frame.res.commandBuffer;
+
+        VkResult vr = vkQueueSubmit(core.getComputeQueue(), 1, &submitInfo, frame.res.fence);
+        if (vr != VK_SUCCESS)
+        {
+          GPU_LOG_ERROR("[TripleBuffer] vkQueueSubmit failed: %d", (int)vr);
+          m_deviceLost = (vr == VK_ERROR_DEVICE_LOST);
+          abortFrameSubmit(frame, m_regionCache2dPool);
+          if (restoreSignaledFrameFence(frame, device) != GpuResult::Success)
+          {
+            GPU_LOG_ERROR("[TripleBuffer] Failed to restore signaled fence after submit failure");
+          }
+          return UINT32_MAX;
+        }
+      }
+
+      frame.submitted = true;
+      m_framesInFlight++;
+
+      // 推進到下一幀
+      m_currentFrame = (m_currentFrame + 1) % m_frameCount;
+
+      GPU_LOG_DEBUG("[TripleBuffer] Frame %u submitted (%zu sections), next=%u, inFlight=%u",
+                    frameIdx, frame.totalSections, m_currentFrame, m_framesInFlight);
+      return frameIdx;
+    }
+
+
+    bool SectionGpuExecutor::uploadBeardifierData(
+        uint32_t frameIndex,
+        const void *rigids, uint32_t rigidCount,
+        const void *junctions, uint32_t junctionCount)
+    {
+      if (!m_hasBeardifier || frameIndex >= MAX_FRAMES_IN_FLIGHT)
+        return false;
+
+      auto &frame = m_frames[frameIndex];
+      if (!frame.res.beardifierSSBO.isValid())
+        return false;
+
+      // SSBO 布局: Header(16B) + BeardifierRigid[rigidCount] + BeardifierJunction[junctionCount]
+      constexpr size_t HEADER_SIZE = 16;
+      size_t rigidBytes = rigidCount * sizeof(BeardifierRigid);
+      size_t junctionBytes = junctionCount * sizeof(BeardifierJunction);
+      size_t totalSize = HEADER_SIZE + rigidBytes + junctionBytes;
+
+      if (totalSize > frame.res.beardifierSSBO.size)
+      {
+        GPU_LOG_ERROR("[Beardifier] Data exceeds SSBO capacity: {} > {}", totalSize, frame.res.beardifierSSBO.size);
+        return false;
+      }
+
+      // Map & write
+      auto *mapped = static_cast<uint8_t *>(ResourceSystem::instance().mapBuffer(frame.res.beardifierSSBO));
+      if (!mapped)
+        return false;
+
+      // Header: [pieceCount, junctionCount, _pad0, _pad1]
+      auto *header = reinterpret_cast<uint32_t *>(mapped);
+      header[0] = rigidCount;
+      header[1] = junctionCount;
+      header[2] = 0;
+      header[3] = 0;
+
+      // Rigids
+      if (rigidCount > 0 && rigids)
+        memcpy(mapped + HEADER_SIZE, rigids, rigidBytes);
+
+      // Junctions
+      if (junctionCount > 0 && junctions)
+        memcpy(mapped + HEADER_SIZE + rigidBytes, junctions, junctionBytes);
+
+      ResourceSystem::instance().unmapBuffer(frame.res.beardifierSSBO);
+      return true;
+    }
+
+
+
 
   } // namespace gpu
 } // namespace crust

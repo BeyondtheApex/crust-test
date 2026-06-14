@@ -365,3 +365,18 @@ If local path names differ, use the existing generated target paths in
     3/3 pass.
   - `gpu_validation --case native/tests/gpu_validation/cases/benchmark_20260404_smoke.json --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`:
     4225/4225 chunks, pass.
+- Step 16 complete: moved frame-submit entry points into `SectionFrameRing.cpp`.
+  - Moved `submitBatchAsync()` with the frame ring helpers it already uses.
+  - Moved `uploadBeardifierData()` because it writes per-frame Beardifier SSBOs.
+  - Added explicit `<cstring>` and `<unordered_set>` includes for the moved code.
+  - Cleaned stale empty section headers left in `SectionGpuExecutor.cpp`.
+  - `SectionGpuExecutor.cpp` dropped from 1297 lines to 1019 lines in this
+    step.
+- Validation for this step:
+  - `crust_native` built with VS bundled CMake.
+  - `gpu_validation` built via
+    `native/build/tests/gpu_validation/gpu_validation.vcxproj`.
+  - `ctest --test-dir native/build -C RelWithDebInfo -R gpu_validation`:
+    3/3 pass.
+  - `gpu_validation --case native/tests/gpu_validation/cases/benchmark_20260404_smoke.json --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`:
+    4225/4225 chunks, pass.
