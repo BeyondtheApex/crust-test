@@ -393,17 +393,17 @@ namespace crust
       m_biomeSearchTree = ir.biomeSearchTree;
 
       // 1. 创建 Descriptor Set Layouts
-      GpuResult result = createDescriptorSetLayouts();
+      GpuResult result = m_pipelineResources.createDescriptorSetLayouts();
       if (result != GpuResult::Success)
         return result;
 
       // 2. 创建 Pipeline Layout
-      result = createPipelineLayouts();
+      result = m_pipelineResources.createPipelineLayouts();
       if (result != GpuResult::Success)
         return result;
 
       // 3. 创建 Buffers
-      result = createBuffers();
+      result = m_pipelineResources.createBuffers();
       if (result != GpuResult::Success)
         return result;
 
@@ -466,14 +466,14 @@ namespace crust
         GPU_LOG_ERROR("Failed to create merged noise IR");
         return GpuResult::ErrorInvalidParameter;
       }
-      result = uploadNoiseData(*m_mergedNoiseIR);
+      result = m_pipelineResources.uploadNoiseData(*m_mergedNoiseIR);
       if (result != GpuResult::Success)
         return result;
 
       // 注意: Biome BVH 和输出 SSBO 已移至 Phase 1.5 BiomeGpuExecutor
 
       // 5. 创建两阶段调度资源 (Pipeline 等资源在这里创建)
-      result = createTwoPhaseResources(ir);
+      result = m_pipelineResources.createTwoPhaseResources(ir);
       if (result != GpuResult::Success)
       {
         GPU_LOG_ERROR("Failed to create two-phase resources");
@@ -486,37 +486,10 @@ namespace crust
       return GpuResult::Success;
     }
 
-    // ============================================================================
-    // 创建 Descriptor Set Layouts
-    // ============================================================================
-
-    // ============================================================================
-    // 创建 Pipeline Layout
-    // ============================================================================
-
-    // ============================================================================
-    // 创建 Buffers
-    // ============================================================================
-
-    // ============================================================================
-    // 上传噪声数据
-    // ============================================================================
-
-    // 辅助函数：更新 Set 1 描述符
-    // ============================================================================
-    // Execute
-    // ============================================================================
-
-    // ============================================================================
-    // 两阶段调度实现
-    // ============================================================================
-
-    // ========================================================================
-    // submitBatchAsync: 非阻塞提交
-    // ========================================================================
-    // ========================================================================
-    // Beardifier 数据上传
-    // ========================================================================
+    GpuResult SectionGpuExecutor::enableBlockGeneration()
+    {
+      return m_pipelineResources.enableBlockGeneration();
+    }
 
 #endif // CRUST_USE_VULKAN
 

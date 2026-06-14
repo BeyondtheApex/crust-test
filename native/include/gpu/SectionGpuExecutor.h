@@ -60,6 +60,7 @@
 #include "gpu/WorldgenBufferLayout.h"
 #include "gpu/SectionCommandRecorder.h"
 #include "gpu/SectionReadback.h"
+#include "gpu/SectionPipelineResources.h"
 
 #ifdef CRUST_USE_VULKAN
 #include <vulkan/vulkan.h>
@@ -638,36 +639,6 @@ namespace crust
 
     private:
       // ========================================================================
-      // 初始化辅助方法
-      // ========================================================================
-
-      GpuResult createDescriptorSetLayouts();
-      GpuResult createPipelineLayouts();
-      GpuResult createBuffers();
-      GpuResult uploadNoiseData(const generator::DensityIR &ir);
-
-      // ========================================================================
-      // 两阶段调度辅助方法
-      // ========================================================================
-
-      /**
-       * 创建两阶段调度资源 (Phase 1 Pipeline, SSBO 等)
-       * @param ir 密度 IR
-       * @return GpuResult
-       */
-      GpuResult createTwoPhaseResources(const generator::DensityIR &ir);
-
-      // ========================================================================
-      // Phase 3 Block Generation 辅助方法
-      // ========================================================================
-
-      /**
-       * 创建 Phase 3 方块生成资源
-       * @return GpuResult
-       */
-      GpuResult createPhase3Resources();
-
-      // ========================================================================
       // Vulkan 资源
       // ========================================================================
 
@@ -899,8 +870,12 @@ namespace crust
       /// 回讀處理器 (Phase 2 Step 4: 独立类)
       SectionReadback m_readback{*this};
 
+      /// 管線資源創建 (Phase 2 Step 5: 独立类)
+      SectionPipelineResources m_pipelineResources{*this};
+
       friend class SectionCommandRecorder;
       friend class SectionReadback;
+      friend class SectionPipelineResources;
 
       /// 銷毀所有幀資源
       void destroyFrameContexts();
