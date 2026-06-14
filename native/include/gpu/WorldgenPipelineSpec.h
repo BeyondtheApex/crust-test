@@ -24,8 +24,8 @@ namespace crust
      */
     struct WorldgenRules
     {
-      static constexpr uint32_t CHUNK_WIDTH = 16;
-      static constexpr uint32_t SECTION_HEIGHT = 16;
+      static constexpr uint32_t CHUNK_WIDTH = static_cast<uint32_t>(SectionColumnABI::CHUNK_WIDTH);
+      static constexpr uint32_t SECTION_HEIGHT = static_cast<uint32_t>(SectionColumnABI::SECTION_HEIGHT);
       static constexpr uint32_t BLOCKS_PER_SECTION = CHUNK_WIDTH * SECTION_HEIGHT * CHUNK_WIDTH;
       static constexpr uint32_t BIOME_QUART_STEP = 4;
       static constexpr uint32_t BIOME_SAMPLES_PER_SECTION =
@@ -41,6 +41,19 @@ namespace crust
       static constexpr uint32_t DEFAULT_FRAME_COUNT = 3;
       static constexpr size_t SECTION_OUTPUT_HEADER_BYTES = 128;
     };
+
+    static_assert(WorldgenRules::MAX_BACKEND_SECTIONS_PER_COLUMN ==
+                      static_cast<uint32_t>(SectionColumnABI::SECTIONS_PER_COLUMN),
+                  "WorldgenRules must describe the current fixed column ABI");
+    static_assert(WorldgenRules::BLOCKS_PER_SECTION ==
+                      static_cast<uint32_t>(SectionColumnABI::BLOCKS_PER_SECTION),
+                  "WorldgenRules block count must match SectionColumnABI");
+    static_assert(WorldgenRules::BIOME_SAMPLES_PER_SECTION ==
+                      SectionBatchABI::BIOME_SAMPLES_PER_OUTPUT_SECTION,
+                  "WorldgenRules biome sample count must match Section output ABI");
+    static_assert(WorldgenRules::BIOME_PALETTE_CAPACITY ==
+                      SectionBatchABI::BIOME_PALETTE_CAPACITY,
+                  "WorldgenRules biome palette capacity must match Section output ABI");
 
     struct WorldgenOptions
     {

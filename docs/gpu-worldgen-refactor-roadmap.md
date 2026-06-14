@@ -665,12 +665,45 @@ initialize child executors
 
 - `SectionGpuExecutorConfig`、`VerticalExistenceExecutorConfig`、`BiomeGpuExecutorConfig`、`AquiferGrid` / block generation config 仍是子 executor 的旧配置结构。当前由 `WorldgenPipelineSpec` 填充，后续应逐个被 `spec + WorldgenBufferLayout` 或资源视图替代。
 - 关闭 Aquifer/OreVein/Biome/BlockGeneration 的组合当前不再作为支持面存在。如果未来确实需要 feature toggles，必须重新补验证 case、artifact 维度和 shader/layout hash，而不是恢复隐式 fallback。
-- 当前后端 ABI 仍固定 `SECTIONS_PER_COLUMN = 24`，`ChunkColumnTaskGroup` 使用 `uint32_t sectionMask` 和 `sections[24]`。`WorldgenPipelineSpec::validate()` 已显式拒绝超过 24 section/column 的配置，避免继续暗中依赖硬编码。
-- `SectionBatchSSBO` 仍保留 ABI struct 定义。这些是 CPU/GPU 结构布局声明，不应伪装成运行时可变；后续应继续补充 static_assert，使 `SectionBatchABI` 与 `WorldgenRules` / `SectionData` 的关系更明确。
+- 当前后端 ABI 仍固定为 `SectionColumnABI::SECTIONS_PER_COLUMN = 24`，`ChunkColumnTaskGroup` 使用 `uint32_t sectionMask` 和 `sections[24]`。`WorldgenPipelineSpec::validate()` 已显式拒绝超过 24 section/column 的配置，避免继续暗中依赖硬编码。
+- `SectionBatchSSBO` 仍保留 ABI struct 定义。这些是 CPU/GPU 结构布局声明，不应伪装成运行时可变。当前已补 `SectionColumnABI`、`SectionBatchABI`、`WorldgenRules`、`WorldgenBufferLayout` 之间的基础 static_assert；后续拆分时继续补充与 shader-side std430 layout 对齐的断言。
 - `SectionBatchQueue` / `ChunkColumnTaskGroup` 仍是 24-section 后端 ABI。要支持非 384 高度，需要先改 section mask 和 column task ABI。
 - VE executor、legacy executor、Set 1 noise data binding、Beardifier set 2 binding、Aquifer optional EndIsland binding 仍有独立 binding 常量。它们不是本轮 Phase 1/2/3/Biome/Aquifer grid 主链路的 descriptor set，后续迁移 VE/legacy 时再纳入 layout。
 - `gpu_validation` 里的 layout hash 仍是独立实现的 mirror，而不是从 native runtime 直接导出。后续可以增加 native introspection API，让 validator 对比 runtime-reported layout hash。
 - 验证 artifact 里的 `glslHash` / `spirvHash` 仍是占位，尚未接入真实 shader builder/hash 计算。
+
+### 已完成进展（2026-06-14，Shader 迁移收尾 + ABI 常量分层）
+
+世界生成 GLSL 迁移已经进入收尾状态：
+
+- `native/shaders/worldgen/` 已成为 Phase 1/2/3、Biome、Aquifer Grid、Vertical Existence 的 canonical shader source tree。
+- 主路径 shader 构建统一走 `ShaderBuilder`、嵌入模板和动态 IR 虚拟源注册。
+- 旧的主路径 GLSL string assembly 已删除或退化为 CPU 配置结构；`block_generator_glsl.h`、`region_cache2d_glsl.h` 仍保留 CPU config，但不再拥有 GLSL 文本。
+- IR node generator 注册表迁移已完成，默认 node 语义不再落在 `DensityIRCompiler::visitNode()` fallback switch 中。
+
+本轮还整理了当前固定 ABI 常量，但没有改变任何运行时数值：
+
+- 新增 `SectionColumnABI`，明确当前后端固定列 ABI：`sections[24]`、`uint32_t sectionMask`、`16x16x16` section。
+- 旧 `SECTIONS_PER_COLUMN`、`SECTION_HEIGHT`、`BLOCKS_PER_SECTION` alias 暂时保留，避免立刻触发大范围签名和调用点 churn。
+- `SectionBatchLimits::MAX_SECTIONS_PER_BATCH` 改为由 `MAX_COLUMNS_PER_BATCH * SectionColumnABI::SECTIONS_PER_COLUMN` 派生。
+- `WorldgenRules` 与 `SectionColumnABI` / `SectionBatchABI` / `WorldgenBufferLayout` 之间已补基础 static_assert，防止 rules、layout 和底层 ABI 悄悄分叉。
+
+当前数据事实来源关系应理解为：
+
+```text
+SectionColumnABI        -> 当前后端内存/bitmask ABI 限制
+WorldgenPipelineSpec    -> 运行时配置事实来源
+WorldgenBufferLayout    -> 由 spec 派生的 buffer/stride/binding/size
+子 executor config      -> 过渡 DTO，由 spec/layout 填充，不应继续扩展为新事实来源
+```
+
+因此后续清理 config 不应单独做大手术，而应与 `SectionGpuExecutor` 拆分同步进行：
+
+- 拆 `SectionFrameRing` 时，同步收敛 per-frame buffer/fence/timeline/transfer state 和 frame buffer size 来源。
+- 拆 `SectionPipelineResources` 时，同步收敛 shader module、pipeline layout、descriptor layout 和 binding 来源。
+- 拆 `SectionCommandRecorder` 时，同步显式化 VE/Phase1/Biome/Phase2/Aquifer/Phase3/copy 的 barrier 和 event 依赖。
+- 拆 `SectionReadback` 时，同步收敛 staging map、block/biome copy、palette 转换和 `SectionData` offset/stride 来源。
+- 子 executor config 最终只保留模块局部输入，例如 compiled IR、BVH、runtime handles；世界高度、batch、binding、stride、buffer size 继续从 spec/layout 读取。
 
 ### 最小 case 集
 
@@ -696,13 +729,12 @@ initialize child executors
 5. 已完成：清理 `WorldGenerator` 兼容层，删除旧 setter API、`m_legacyConfig` 和无参 `initialize()`。
 6. 已完成：新增 `WorldgenBufferLayout`，集中第一版 SSBO/staging/section output/descriptor binding 派生信息。
 7. 已完成：用 `WorldgenBufferLayout` 接管 `FlatTaskBuilder`、`SectionGpuExecutor`、Biome/Aquifer 子路径、Phase 1/2/3/Biome shader binding 和 validation layout hash。
-8. 整理 `SectionBatchSSBO` / `FlatTaskStructures` 中的 ABI 常量注释和 static_assert，将“结构布局常量”和“运行时 layout 派生值”明确分层。
-9. 迁移 Phase 3 shader 到外部模板，并让 `ShaderBuilder` 只读取 `spec + layout + blockIds`。
-10. 拆分 `SectionGpuExecutor` 的 frame ring、resources、recorder、readback。
-11. 迁移 VE shader 和 legacy-only executor，完成剩余 binding/layout 常量归档。
-12. 迁移 IR compiler 的 Phase 1 / Phase 2 shader 输出到 shader builder/template，并输出真实 shader hash。
-13. 删除或彻底 legacy 化同步路径。
-14. 在验证稳定后做性能优化。
+8. 已完成：整理 `SectionBatchSSBO` / `SectionBatchQueue` 中的 ABI 常量注释和基础 static_assert，将“结构布局常量”和“运行时 layout 派生值”明确分层。
+9. 已完成：迁移 Phase 1/2/3、Biome、Aquifer Grid、VE shader 到外部模板，并让主路径通过 `ShaderBuilder` 构建。
+10. 下一步：拆分 `SectionGpuExecutor` 的 frame ring、resources、recorder、readback；拆分时同步收敛子 executor config。
+11. 接入 native runtime introspection 或 shader build manifest，让 `gpu_validation` 写入真实 `glslHash` / `spirvHash`，并避免 validator layout mirror 长期漂移。
+12. 删除或彻底 legacy 化剩余同步路径。
+13. 在验证稳定后做性能优化。
 
 ## 完成标准
 

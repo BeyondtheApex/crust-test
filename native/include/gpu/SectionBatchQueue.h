@@ -64,17 +64,35 @@ namespace gpu {
 using ::crust::SectionTaskType;
 
 // =============================================================================
-// Section 常量
+// Section column ABI constants
 // =============================================================================
 
-/// 世界总 Section 层数 (Y: -64 to 319 = 384 blocks = 24 sections)
-constexpr int32_t SECTIONS_PER_COLUMN = 24;
+/**
+ * Current backend column ABI.
+ *
+ * These values are intentionally fixed today. ChunkColumnTaskGroup stores a
+ * uint32_t sectionMask and a sections[24] array, so supporting a different
+ * world height requires changing this ABI first.
+ */
+namespace SectionColumnABI
+{
+    constexpr int32_t SECTIONS_PER_COLUMN = 24;
+    constexpr uint32_t SECTION_MASK_BITS = 32;
+    constexpr int32_t CHUNK_WIDTH = 16;
+    constexpr int32_t SECTION_HEIGHT = 16;
+    constexpr int32_t BLOCKS_PER_SECTION = CHUNK_WIDTH * SECTION_HEIGHT * CHUNK_WIDTH;
+}
 
-/// Section 高度 (方块)
-constexpr int32_t SECTION_HEIGHT = 16;
+/// Legacy aliases kept while callers migrate toward explicit ABI/rules names.
+constexpr int32_t SECTIONS_PER_COLUMN = SectionColumnABI::SECTIONS_PER_COLUMN;
+constexpr int32_t SECTION_HEIGHT = SectionColumnABI::SECTION_HEIGHT;
+constexpr int32_t BLOCKS_PER_SECTION = SectionColumnABI::BLOCKS_PER_SECTION;
 
-/// 单个 Section 方块数
-constexpr int32_t BLOCKS_PER_SECTION = 16 * 16 * 16;
+static_assert(SectionColumnABI::SECTIONS_PER_COLUMN <=
+                  static_cast<int32_t>(SectionColumnABI::SECTION_MASK_BITS),
+              "sectionMask cannot represent all sections in the current column ABI");
+static_assert(SectionColumnABI::BLOCKS_PER_SECTION == 4096,
+              "current shaders and SectionData assume 16x16x16 sections");
 
 /// 队列默认容量 (Chunk columns)
 constexpr uint32_t BATCH_QUEUE_DEFAULT_CAPACITY = 512;

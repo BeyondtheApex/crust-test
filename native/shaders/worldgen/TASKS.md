@@ -411,6 +411,55 @@
 
 ---
 
+## 2026-06-14 迁移收尾记录
+
+### 已完成迁移状态
+
+Shader 迁移主线已经进入收尾状态：
+
+- `native/shaders/worldgen/` 已成为 Phase 1/2/3、Biome、Aquifer Grid、Vertical Existence 的 canonical GLSL 源。
+- 主路径 shader 构建统一走 `ShaderBuilder`、嵌入模板和动态虚拟源注册。
+- Phase 1/2/3、Biome、Aquifer Grid、Vertical Existence 的旧静态 GLSL string assembly 已从主路径移除。
+- IR GLSL common library、math/task_search/cache2d/aquifer/ore_vein/biome BVH 等通用片段已迁入 `common/*`。
+- 默认 IR node 语义已迁入 `NodeGeneratorRegistry` / `BuiltinIRNodeEmitters`，`visitNode()` fallback switch 已删除。
+- `WorldgenPipelineSpec` / `WorldgenBufferLayout` 已成为主入口配置和 buffer/layout 派生基座。
+- `SectionColumnABI` 已明确记录当前后端固定列 ABI：`sections[24]`、`uint32_t sectionMask`、`16x16x16` section。旧 `SECTIONS_PER_COLUMN` / `BLOCKS_PER_SECTION` alias 暂时保留，供历史调用点过渡。
+
+### 当前过渡态
+
+以下内容不是第二套事实来源，而是拆分完成前的过渡边界：
+
+- `SectionGpuExecutorConfig`
+- `VerticalExistenceExecutorConfig`
+- `BiomeGpuExecutorConfig`
+- `AquiferGridConfig`
+- `FlatTaskBuilderConfig`
+- `IRCompilerConfig`
+- `BlockGenConfig`
+- `RegionCache2DConfig`
+
+这些 config 当前由 `WorldgenPipelineSpec` / `WorldgenBufferLayout` 派生后填充。后续不要把它们继续扩展成新的配置事实来源；新增世界高度、batch、binding、stride、buffer size 等字段时，应优先进入 `WorldgenPipelineSpec` 或 `WorldgenBufferLayout`。
+
+### 下一步要同步留意
+
+后续不建议单独“大清 config”。应在拆 `SectionGpuExecutor` 时同步收敛：
+
+| 拆分目标 | 同步清理 |
+|------|------|
+| `SectionFrameRing` | 接管 `FrameContext`、per-frame buffer/fence/timeline/transfer state；frame buffer size 从 `WorldgenBufferLayout` 读取。 |
+| `SectionPipelineResources` | 接管 shader module、pipeline、pipeline layout、descriptor set layout；binding 只读 `WorldgenDescriptorBindings`。 |
+| `SectionCommandRecorder` | 接管 `recordFrameCommands()` / `recordTransferCommands()`；显式传入 frame resource view、spec/layout 和阶段 executor。 |
+| `SectionReadback` | 接管 block/biome staging map、palette 转换和 `SectionData` 写入；只读 `WorldgenBufferLayout` 的 output stride/offset。 |
+| 子 executor config 收敛 | 只保留模块局部输入，例如 compiled IR、BVH、runtime handles；移除可由 spec/layout 推导的字段。 |
+
+### 仍需验证闭环
+
+- `gpu_validation` 当前已经写入真实 `bufferLayoutHash` / `descriptorLayoutHash`，但 layout hash 仍是 validator mirror，不是 native runtime introspection。
+- `glslHash` / `spirvHash` 仍是 `pending:worldgen-shader-builder`，后续需要把真实 shader hash 接入 artifact。
+- 继续使用 archive validation 和 native-live golden 对比作为迁移 pass/fail 判定；单纯重构不应更新 golden。
+
+---
+
 ## 执行顺序建议
 
 ```

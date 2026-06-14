@@ -16,6 +16,11 @@ namespace crust
 {
   namespace gpu
   {
+    static_assert(WorldgenRules::BLOCKS_PER_SECTION == SectionBatchABI::BLOCKS_PER_OUTPUT_SECTION,
+                  "WorldgenBufferLayout block stride must match Section output ABI");
+    static_assert(WorldgenRules::BIOME_SAMPLES_PER_SECTION ==
+                      SectionBatchABI::BIOME_SAMPLES_PER_OUTPUT_SECTION,
+                  "WorldgenBufferLayout biome stride must match Section output ABI");
 
     struct WorldgenDescriptorBindings
     {

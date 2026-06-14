@@ -1,0 +1,158 @@
+# SectionGpuExecutor Refactor Plan
+
+## Goal
+
+Split `SectionGpuExecutor` into explicit resource, frame, recorder, uploader, and
+readback boundaries while preserving the current byte-exact GPU worldgen output.
+
+This work is also the cleanup pass for leftovers from the previous
+`WorldgenPipelineSpec`, `WorldgenBufferLayout`, and shader-template migration.
+The split must not introduce a new configuration source. World height, batch
+limits, descriptor bindings, buffer sizes, strides, and output layout continue to
+come from `WorldgenPipelineSpec` and `WorldgenBufferLayout`.
+
+## Current State
+
+- Shader migration for Phase 1/2/3, Biome, Aquifer Grid, and Vertical Existence
+  is complete for the main worldgen path.
+- ABI constants are now named through `SectionColumnABI`, `SectionBatchABI`,
+  `WorldgenRules`, and `WorldgenBufferLayout` static assertions.
+- `SectionGpuExecutor.cpp` still owns too many responsibilities:
+  - public facade and lifecycle;
+  - descriptor set layouts, pipeline layouts, shader modules, pipelines;
+  - default single-frame mutable resources;
+  - triple-buffered `FrameContext` resources;
+  - task upload and indirect dispatch buffer writes;
+  - command recording for VE, Phase 1, Biome, Phase 2, Aquifer Grid, Phase 3,
+    staging copies, barriers, events, transfer queue, and timeline semaphore;
+  - block/biome/debug readback.
+- Triple buffering currently switches `m_res` to a per-frame copy while command
+  recording. It also temporarily swaps Biome/Aquifer executor internals. These
+  implicit state changes are the main cleanup target.
+
+## Rules
+
+- Do not update golden files for pure refactors.
+- Keep each step buildable and reviewable.
+- Prefer helper extraction before moving large behavior.
+- Remove duplicated descriptor/buffer/map-write code when it is directly in the
+  path of the split.
+- Do not expand transitional config structs with new independent facts.
+- If the legacy synchronous API remains, make it reuse the new one-frame path
+  instead of maintaining a second command path.
+
+## Target Modules
+
+### SectionDescriptorWriter
+
+Small helper for stable `VkDescriptorBufferInfo` and `VkWriteDescriptorSet`
+storage. This replaces repeated local lambdas and avoids dangling
+`pBufferInfo` pointers when vectors reallocate.
+
+### SectionFrameRing
+
+Owns `FrameContext`, per-frame `MutableGpuResources`, frame acquisition,
+completion waits, submitted state, timeline/transfer flags, and region slot
+pin/unpin.
+
+### SectionPipelineResources
+
+Owns static Vulkan resources: shader modules, compute pipelines, pipeline
+layouts, descriptor set layouts, descriptor pool, and shared Set 1 noise
+descriptor.
+
+### SectionTaskUploader
+
+Owns CPU-to-GPU writes for Phase 1/2/3 tasks, prefix sums, indirect dispatch
+commands, phase global UBOs, VE params, and Beardifier data.
+
+### SectionCommandRecorder
+
+Owns command recording for the phase graph:
+
+```text
+VE -> RegionPool
+RegionPool -> Phase1 -> Phase2
+RegionPool -> Biome
+RegionPool -> AquiferGrid
+Phase2 + AquiferGrid + RegionPool skipSamplingAboveY -> Phase3
+Phase3/Biome -> staging copy
+```
+
+### SectionReadback
+
+Owns staging map/invalidate/unmap, block output copy into `SectionData`, biome
+palette conversion, and debug readbacks.
+
+## Review Findings To Address
+
+- Descriptor update code repeats the same local writer pattern many times.
+- Several writer lambdas store pointers to `std::vector` elements and then push
+  more elements, which can invalidate `VkWriteDescriptorSet::pBufferInfo`.
+- `recordTransferCommands()` failure currently logs that copy is already in the
+  compute command buffer, but transfer mode skips compute-buffer copies.
+- `createFrameContexts()` can return early after partial allocation; cleanup
+  needs to be explicit.
+- Triple-buffer command recording mutates `m_res` and child executor internals.
+- Comments around legacy binding compatibility and Phase 1 cache ownership need
+  to match the current layout.
+- Repeated map/memcpy/unmap blocks should become checked upload helpers.
+
+## Execution Plan
+
+1. Baseline context commit
+   - Preserve the verified ABI constant layering and this refactor plan.
+   - No behavior change.
+
+2. Descriptor writer cleanup
+   - Add a helper with stable descriptor info storage.
+   - Replace descriptor writes in default and per-frame descriptor setup.
+   - Fix stale/incorrect comments encountered in the same code.
+
+3. Frame resource creation cleanup
+   - Add small buffer creation helpers and rollback-on-failure behavior.
+   - Keep types in the existing header until behavior is stable.
+
+4. Extract `SectionFrameRing`
+   - Move `MutableGpuResources`, `FrameContext`, frame creation/destruction, and
+     wait/acquire/release bookkeeping behind a narrow API.
+   - Keep `SectionGpuExecutor` as the facade.
+
+5. Extract `SectionTaskUploader`
+   - Move task/prefix/indirect/global-config/VE/Beardifier uploads out of command
+     recording.
+
+6. Extract `SectionCommandRecorder`
+   - Record commands using explicit frame/resource views.
+   - Remove `m_res` swapping and child executor member swapping.
+
+7. Extract `SectionReadback`
+   - Move block, biome, and debug readback.
+   - Make synchronous `executeBatch()` reuse the same path or formally legacy it.
+
+8. Extract `SectionPipelineResources`
+   - Move static pipeline/descriptor/shader resources once recorder and frame
+     views are stable.
+   - Connect shader build hashes to validation manifest if practical in this
+     pass; otherwise leave a documented follow-up.
+
+## Validation Checklist
+
+Run after each behavior-affecting step:
+
+```text
+cmake --build native/build --config RelWithDebInfo --target crust_native gpu_validation
+ctest --test-dir native/build -C RelWithDebInfo -R gpu_validation --output-on-failure
+native/build/tests/gpu_validation/RelWithDebInfo/gpu_validation.exe --case benchmark_20260404_smoke --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll
+```
+
+If local path names differ, use the existing generated target paths in
+`native/build`.
+
+## Progress Log
+
+### 2026-06-14
+
+- Created this plan.
+- Current working tree contains verified staged ABI constant layering changes.
+- Next: commit the baseline context, then start descriptor writer cleanup.

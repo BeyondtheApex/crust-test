@@ -67,6 +67,12 @@ namespace crust
       constexpr uint32_t SECTION_OUTPUT_RESERVED_BYTES = 31;
     }
 
+    static_assert(SectionBatchABI::BLOCKS_PER_OUTPUT_SECTION ==
+                      static_cast<uint32_t>(SectionColumnABI::BLOCKS_PER_SECTION),
+                  "Section output block array must match the fixed section ABI");
+    static_assert(SectionBatchABI::BIOME_SAMPLES_PER_OUTPUT_SECTION == 64,
+                  "current biome output ABI stores one 4x4x4 quart grid per section");
+
     // =============================================================================
     // Binding 0: Section 批次输入
     // =============================================================================
@@ -324,11 +330,13 @@ namespace crust
 
     namespace SectionBatchLimits
     {
-      /// 单批次最大 Column (Chunk) 数量 — 所有 batch size 的唯一源头
+      /// Current backend cap for a GPU batch. This is a storage/allocation ABI,
+      /// not a promise that arbitrary larger batches are supported.
       constexpr uint32_t MAX_COLUMNS_PER_BATCH = 256;
 
-      /// 单批次最大 Section 数量 (= MAX_COLUMNS_PER_BATCH × 24 sections/column)
-      constexpr uint32_t MAX_SECTIONS_PER_BATCH = MAX_COLUMNS_PER_BATCH * 24;
+      /// Single-batch section capacity for the current fixed 24-section column ABI.
+      constexpr uint32_t MAX_SECTIONS_PER_BATCH =
+          MAX_COLUMNS_PER_BATCH * static_cast<uint32_t>(SectionColumnABI::SECTIONS_PER_COLUMN);
 
       /// 单批次最大 Beardifier Rigids
       constexpr uint32_t MAX_RIGIDS_PER_BATCH = 1024;
@@ -339,6 +347,11 @@ namespace crust
       /// 输出 Buffer 大小 (MAX_SECTIONS_PER_BATCH sections × output size)
       constexpr size_t OUTPUT_BUFFER_SIZE = MAX_SECTIONS_PER_BATCH * GPU_SECTION_OUTPUT_SIZE;
     }
+
+    static_assert(SectionBatchLimits::MAX_SECTIONS_PER_BATCH ==
+                      SectionBatchLimits::MAX_COLUMNS_PER_BATCH *
+                          static_cast<uint32_t>(SectionColumnABI::SECTIONS_PER_COLUMN),
+                  "batch section capacity must track the fixed column ABI");
 
   } // namespace gpu
 } // namespace crust

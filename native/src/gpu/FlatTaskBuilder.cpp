@@ -5,7 +5,7 @@
 
 #include "gpu/FlatTaskBuilder.h"
 #include "gpu/GpuRegionCache2DPool.h"
-#include "gpu/SectionBatchQueue.h" // for BLOCKS_PER_SECTION
+#include "gpu/SectionBatchQueue.h" // for fixed column ABI aliases
 #include <cmath>
 
 namespace crust

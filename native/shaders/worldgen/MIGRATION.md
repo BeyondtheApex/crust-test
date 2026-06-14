@@ -494,6 +494,45 @@ Delete/keep rule:
   and are bound by `BuiltinIRNodeGenerators.cpp`.
 - Do not reintroduce a default `0.0` fallback for unknown node types.
 
+## Post-Migration Handoff
+
+Shader migration is effectively complete for the current main worldgen path.
+The remaining work is no longer "move GLSL out of C++"; it is executor/resource
+boundary cleanup while preserving the verified output.
+
+Current ownership after migration:
+
+- `native/shaders/worldgen` owns static GLSL templates and common libraries.
+- C++ still owns dynamic IR-generated GLSL bodies and registers them as virtual
+  generated sources.
+- `WorldgenPipelineSpec` owns runtime configuration.
+- `WorldgenBufferLayout` owns buffer sizes, strides, descriptor binding groups,
+  and layout hashes derived from the spec.
+- `SectionColumnABI` records the current fixed backend ABI:
+  `sections[24]`, `uint32_t sectionMask`, and 16x16x16 sections.
+- Legacy aliases such as `SECTIONS_PER_COLUMN` and `BLOCKS_PER_SECTION` remain
+  temporarily for existing callers. They must not be treated as a second source
+  of truth.
+
+Important transition notes:
+
+- Sub executor config structs (`SectionGpuExecutorConfig`,
+  `VerticalExistenceExecutorConfig`, `BiomeGpuExecutorConfig`,
+  `AquiferGridConfig`, `FlatTaskBuilderConfig`, `IRCompilerConfig`,
+  `BlockGenConfig`, and `RegionCache2DConfig`) are transitional DTOs. They are
+  currently filled from `WorldgenPipelineSpec` / `WorldgenBufferLayout`.
+- Do not expand those config structs with new independent world height, batch,
+  binding, stride, or buffer-size fields. Add such data to spec/layout instead.
+- Clean those config structs while splitting `SectionGpuExecutor`, not as a
+  standalone churn pass.
+- The next structural split should introduce `SectionFrameRing`,
+  `SectionPipelineResources`, `SectionCommandRecorder`, and `SectionReadback`
+  boundaries. Each split should move the related config fields to spec/layout or
+  to a narrow resource view.
+- Validation currently has real `bufferLayoutHash` / `descriptorLayoutHash`,
+  but `glslHash` / `spirvHash` are still artifact placeholders. Connect real
+  shader hashes before treating shader/layout validation as complete.
+
 ## Migration Ledger
 
 | Current source | Target | Status | Delete when done |
