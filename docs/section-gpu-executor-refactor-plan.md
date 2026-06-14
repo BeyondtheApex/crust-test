@@ -553,54 +553,82 @@ Validation:
 
 ---
 
-## Consolidated Remaining Issues (after Steps 1-6)
+## Follow-up Review Fixes (2026-06-14)
 
-### 1. MutableGpuResources bridge (Step 7)
+The post-Step 6 review fixed several correctness and lifecycle issues found in
+the split:
 
-The `m_res` pointer swap pattern remains in `recordFrameCommands()`:
-```cpp
-m_res = &frame.res;  // swap to per-frame resources
-// ... record commands ...
-m_res = &m_defaultRes;  // restore
-```
-This implicit state mutation makes the command recording path fragile.
-The fix requires passing per-frame resources explicitly through the
-phase dispatch methods.
+- `recordFrameCommands()` now propagates failures from two-phase dispatch,
+  Biome upload/execute, and Phase 3 upload instead of submitting a partially
+  recorded command buffer.
+- `SectionTaskUploader` now returns `GpuResult`, validates upload size and
+  buffer handles, and all Phase 1/2/3 plus VE/Beardifier upload call sites
+  check the result.
+- Transfer queue mode is gated on timeline semaphore support because the
+  current transfer copy path uses timeline semaphores for compute/transfer
+  synchronization. Devices without timeline support keep readback copies in
+  the compute command buffer.
+- `waitAllFrames()` now waits on timeline semaphores when timeline mode is
+  active, matching `waitAndReadback()`.
+- `SectionGpuExecutor::shutdown()` now calls `destroyFrameContexts()` so normal
+  shutdown releases per-frame command pools, fences/events, staging buffers,
+  and per-frame SSBOs.
+- Removed confirmed dead state from `SectionGpuExecutor` and updated public API
+  comments that still referenced legacy `ComputeEngine` initialization.
+- Eliminated the `m_res = &frame.res` swap from `recordFrameCommands()` by
+  passing the active `MutableGpuResources&` explicitly through the command
+  recorder and two-phase dispatch path.
+- Eliminated Biome/Aquifer per-frame internal buffer swapping. Triple-buffered
+  command recording now passes per-frame buffers and descriptor sets directly to
+  explicit Biome/Aquifer execution helpers.
+- Removed the remaining friend declarations from `SectionGpuExecutor` for
+  `SectionCommandRecorder`, `SectionReadback`, and
+  `SectionPipelineResources`. These modules now use internal accessors as a
+  transitional access layer.
+- Moved `submitBatchAsync()` out of `SectionFrameRing.cpp` and back to the
+  `SectionGpuExecutor.cpp` facade/orchestration implementation.
 
-### 2. Internal friend declarations on SectionGpuExecutor
-Three modules still have `friend class` access to `SectionGpuExecutor`
-private members via `m_exec.m_xxx` pattern:
-- `SectionCommandRecorder` — accesses `m_res`, `m_regionCache2dPool`,
-  `m_veExecutor`, `m_biomeGpuExecutor`, `m_aquiferGridExecutor`,
-  `m_phase3Pipeline`, etc.
-- `SectionReadback` — accesses `m_layout`, `m_biomeGpuExecutor`,
-  `m_deviceLost`
-- `SectionPipelineResources` — accesses all static Vulkan handles and
-  IR storage
+## Consolidated Remaining Issues (after review fixes)
 
-These can be resolved by introducing explicit resource view structs
-passed to each module.
+### 1. Internal accessors are still a broad transitional layer
+The remaining split modules no longer use friend access or `m_exec.m_xxx`
+direct private member access. However, `SectionGpuExecutor` now exposes a broad
+set of internal accessors so `SectionCommandRecorder`, `SectionReadback`, and
+`SectionPipelineResources` can keep compiling without behavioral churn. The
+next cleanup should replace these wide accessors with narrow resource view
+structs tailored to each module.
 
-### 3. submitBatchAsync location
-`submitBatchAsync()` remains in `SectionFrameRing.cpp` but is still a
-`SectionGpuExecutor::method()`. It orchestrates across multiple modules
-(frame ring, command recorder, task uploader) and accesses
-SectionGpuExecutor private members (`m_deviceLost`, `m_veExecutor`,
-`m_regionCache2dPool`). Should be moved to `SectionGpuExecutor` facade
-or broken into smaller pieces owned by respective modules.
+### 2. MutableGpuResources name still carries bridge history
+`recordFrameCommands()` no longer swaps `m_res`, and Biome/Aquifer no longer
+swap per-frame buffers internally. `MutableGpuResources` still exists as the
+shared shape for default resources and per-frame resources. It can now be
+renamed or split into clearer default/frame resource structs.
 
-### 4. Per-frame resource cleanup
-`destroyFrameContexts()` is only called during rollback in
-`createFrameContexts()`. It is NOT called from `shutdown()`. Per-frame
-Vulkan resources leak on normal shutdown. This was a pre-existing issue.
+### 3. Frame lifecycle methods are still facade methods in SectionFrameRing.cpp
+`submitBatchAsync()` has moved back to the `SectionGpuExecutor` facade source.
+`createFrameContexts()`, `createFrameDescriptorSets()`, and
+`destroyFrameContexts()` are still `SectionGpuExecutor::method()` definitions
+living in `SectionFrameRing.cpp`. If ownership is pushed further, those should
+become real `SectionFrameRing` members that accept explicit pipeline/resource
+dependencies.
 
-### 5. Old synchronous path
+### 4. Old synchronous path
 `SectionSynchronousBatch.cpp` (430 lines) contains the legacy
-`executeBatch()` / `waitIdle()` path. Still compiled in the main library
-but only used by `test_world_generator.cpp` for A/B comparison.
-`SectionGpuExecutorConfig` (DTO) is still used by the legacy path.
+`executeBatch()` / `waitIdle()` path. Still compiled in the main library,
+and `WorldGenerator::executeSections()` still calls it for the non-pipelined
+entry point. It should either reuse a one-frame async path or be formally
+marked legacy/debug-only.
 
-### 6. Legacy executors
+### 5. Legacy executors
 `PerlinSimplexGpuExecutor::generateShaderCode()` in `legacy/` still
 concatenates GLSL strings instead of using `ShaderBuilder`.
 `legacy/` is excluded from default build but code remains in repository.
+
+### 6. Validation gaps
+The current native-live validation primarily exercises the local GPU's normal
+timeline-semaphore path. Add explicit coverage or runtime toggles for:
+- timeline semaphore disabled;
+- transfer queue disabled/enabled combinations;
+- upload failure / buffer-capacity failure paths;
+- shutdown followed by reinitialize;
+- synchronous `executeBatch()` until it is removed or delegated.

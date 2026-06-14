@@ -152,12 +152,27 @@ namespace crust
           VkCommandBuffer commandBuffer,
           GpuRegionCache2DPool *regionPool);
 
+      GpuResult executeWithResources(
+          const FlatTaskBuildResult &buildResult,
+          VkCommandBuffer commandBuffer,
+          GpuRegionCache2DPool *regionPool,
+          VkDescriptorSet descriptorSet,
+          const GpuBuffer &indirectBuffer);
+
       /**
        * @brief 上傳任務數據到 GPU
        * @param buildResult FlatTaskBuilder 構建的結果
        * @return 上傳結果
        */
       GpuResult uploadTasks(const FlatTaskBuildResult &buildResult);
+
+      GpuResult uploadTasksTo(
+          const FlatTaskBuildResult &buildResult,
+          GpuBuffer &taskSSBO,
+          GpuBuffer &prefixSumSSBO,
+          GpuBuffer &columnInfoSSBO,
+          GpuBuffer &globalConfigUBO,
+          GpuBuffer &indirectBuffer);
 
       /**
        * @brief 讀取 Biome 結果
@@ -173,20 +188,6 @@ namespace crust
        * @brief 獲取 Biome 輸出 SSBO
        */
       const GpuBuffer &getBiomeOutputSSBO() const { return m_biomeOutputSSBO; }
-
-      // Per-frame resource swap (for SectionCommandRecorder during command recording)
-      void setPerFrameBuffers(const GpuBuffer& task, const GpuBuffer& prefixSum,
-                              const GpuBuffer& columnInfo, const GpuBuffer& globalConfig,
-                              const GpuBuffer& biomeOutput, const GpuBuffer& indirect,
-                              VkDescriptorSet descriptorSet) {
-          m_taskSSBO = task;
-          m_prefixSumSSBO = prefixSum;
-          m_columnInfoSSBO = columnInfo;
-          m_globalConfigUBO = globalConfig;
-          m_biomeOutputSSBO = biomeOutput;
-          m_indirectBuffer = indirect;
-          m_descriptorSet = descriptorSet;
-      }
 
       /**
        * @brief 設置 Region Cache2D Pool 引用

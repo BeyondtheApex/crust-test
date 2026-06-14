@@ -190,22 +190,20 @@ namespace crust
           const AquiferGridBuildResult &buildResult,
           VkCommandBuffer commandBuffer);
 
+      GpuResult executeWithResources(
+          const AquiferGridBuildResult &buildResult,
+          VkCommandBuffer commandBuffer,
+          GpuBuffer &taskSSBO,
+          GpuBuffer &prefixSumSSBO,
+          GpuBuffer &outputSSBO,
+          GpuBuffer &indirectSSBO,
+          VkDescriptorSet descriptorSet);
+
       /**
        * @brief 獲取 Aquifer Grid 輸出 SSBO
        * Phase 3 需要綁定此 SSBO 來讀取預計算的 FluidStatus
        */
       const GpuBuffer &getOutputSSBO() const { return m_outputSSBO; }
-
-      // Per-frame resource swap (for SectionCommandRecorder during command recording)
-      void setPerFrameBuffers(const GpuBuffer& task, const GpuBuffer& prefixSum,
-                              const GpuBuffer& output, const GpuBuffer& indirect,
-                              VkDescriptorSet descriptorSet) {
-          m_taskSSBO = task;
-          m_prefixSumSSBO = prefixSum;
-          m_outputSSBO = output;
-          m_indirectSSBO = indirect;
-          m_descriptorSet = descriptorSet;
-      }
 
 #if CRUST_GPU_DEBUG_READBACK
       /**

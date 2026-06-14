@@ -2957,7 +2957,7 @@ extern "C"
   // ============================================================================
 
   /**
-   * 初始化 GPU 系統 (VulkanCore → ResourceSystem → PipelineSystem → ComputeEngine)
+   * 初始化 GPU 系統 (VulkanCore → ResourceSystem → PipelineSystem)
    * @return 0=成功, 非 0=失敗
    */
   CRUST_API int32_t crust_gpu_initialize();

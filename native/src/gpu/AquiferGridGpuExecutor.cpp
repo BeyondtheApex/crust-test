@@ -450,6 +450,19 @@ namespace crust
         const AquiferGridBuildResult &buildResult,
         VkCommandBuffer commandBuffer)
     {
+      return executeWithResources(buildResult, commandBuffer, m_taskSSBO, m_prefixSumSSBO,
+                                  m_outputSSBO, m_indirectSSBO, m_descriptorSet);
+    }
+
+    GpuResult AquiferGridGpuExecutor::executeWithResources(
+        const AquiferGridBuildResult &buildResult,
+        VkCommandBuffer commandBuffer,
+        GpuBuffer &taskSSBO,
+        GpuBuffer &prefixSumSSBO,
+        GpuBuffer &outputSSBO,
+        GpuBuffer &indirectSSBO,
+        VkDescriptorSet descriptorSet)
+    {
       if (!m_initialized)
       {
         GPU_LOG_ERROR("[AquiferGridGpuExecutor] Not initialized");
@@ -476,16 +489,16 @@ namespace crust
       const VkDeviceSize requiredOutputSize =
           static_cast<VkDeviceSize>(buildResult.totalGridPoints) * sizeof(AquiferGridPoint);
 
-      if (requiredTaskSize > m_taskSSBO.size ||
-          requiredPrefixSize > m_prefixSumSSBO.size ||
-          requiredOutputSize > m_outputSSBO.size)
+      if (requiredTaskSize > taskSSBO.size ||
+          requiredPrefixSize > prefixSumSSBO.size ||
+          requiredOutputSize > outputSSBO.size)
       {
         GPU_LOG_ERROR("[AquiferGridGpuExecutor] SSBO capacity exceeded: "
                       "tasks required=%zu available=%zu, prefix required=%zu available=%zu, "
                       "output required=%zu available=%zu",
-                      static_cast<size_t>(requiredTaskSize), static_cast<size_t>(m_taskSSBO.size),
-                      static_cast<size_t>(requiredPrefixSize), static_cast<size_t>(m_prefixSumSSBO.size),
-                      static_cast<size_t>(requiredOutputSize), static_cast<size_t>(m_outputSSBO.size));
+                      static_cast<size_t>(requiredTaskSize), static_cast<size_t>(taskSSBO.size),
+                      static_cast<size_t>(requiredPrefixSize), static_cast<size_t>(prefixSumSSBO.size),
+                      static_cast<size_t>(requiredOutputSize), static_cast<size_t>(outputSSBO.size));
         return GpuResult::ErrorInvalidParameter;
       }
 
@@ -493,12 +506,12 @@ namespace crust
       // 1. 上傳任務數據到 Task SSBO
       // ========================================================================
       {
-        void *mapped = resources.mapBuffer(m_taskSSBO);
+        void *mapped = resources.mapBuffer(taskSSBO);
         if (mapped)
         {
           size_t taskDataSize = buildResult.tasks.size() * sizeof(AquiferGridTask);
           std::memcpy(mapped, buildResult.tasks.data(), taskDataSize);
-          resources.unmapBuffer(m_taskSSBO);
+          resources.unmapBuffer(taskSSBO);
         }
         else
         {
@@ -511,7 +524,7 @@ namespace crust
       // 2. 上傳 PrefixSum 數據 (帶 header)
       // ========================================================================
       {
-        void *mapped = resources.mapBuffer(m_prefixSumSSBO);
+        void *mapped = resources.mapBuffer(prefixSumSSBO);
         if (mapped)
         {
           uint32_t *data = static_cast<uint32_t *>(mapped);
@@ -521,7 +534,7 @@ namespace crust
           // PrefixSum 數組 (從 offset 2 開始)
           std::memcpy(&data[2], buildResult.prefixSum.data(),
                       buildResult.prefixSum.size() * sizeof(uint32_t));
-          resources.unmapBuffer(m_prefixSumSSBO);
+          resources.unmapBuffer(prefixSumSSBO);
         }
         else
         {
@@ -534,14 +547,14 @@ namespace crust
       // 3. 上傳 Indirect Dispatch 參數
       // ========================================================================
       {
-        void *mapped = resources.mapBuffer(m_indirectSSBO);
+        void *mapped = resources.mapBuffer(indirectSSBO);
         if (mapped)
         {
           uint32_t *cmd = static_cast<uint32_t *>(mapped);
           cmd[0] = buildResult.dispatch.groupCountX;
           cmd[1] = buildResult.dispatch.groupCountY;
           cmd[2] = buildResult.dispatch.groupCountZ;
-          resources.unmapBuffer(m_indirectSSBO);
+          resources.unmapBuffer(indirectSSBO);
 
           GPU_LOG_DEBUG("[AquiferGridGpuExecutor] Indirect dispatch: %u grid points -> (%u, %u, %u) groups",
                         buildResult.totalGridPoints,
@@ -559,12 +572,12 @@ namespace crust
       // ========================================================================
       vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline);
       vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
-                              m_pipelineLayout, 0, 1, &m_descriptorSet, 0, nullptr);
+                              m_pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
 
       // ========================================================================
       // 5. Indirect Dispatch
       // ========================================================================
-      vkCmdDispatchIndirect(commandBuffer, m_indirectSSBO.buffer, 0);
+      vkCmdDispatchIndirect(commandBuffer, indirectSSBO.buffer, 0);
 
       GPU_LOG_DEBUG("[AquiferGridGpuExecutor] Phase 2.5 dispatched: %zu tasks, %u grid points",
                     buildResult.tasks.size(), buildResult.totalGridPoints);

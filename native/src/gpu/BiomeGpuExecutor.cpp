@@ -597,6 +597,18 @@ namespace crust
 
     GpuResult BiomeGpuExecutor::uploadTasks(const FlatTaskBuildResult &buildResult)
     {
+      return uploadTasksTo(buildResult, m_taskSSBO, m_prefixSumSSBO, m_columnInfoSSBO,
+                           m_globalConfigUBO, m_indirectBuffer);
+    }
+
+    GpuResult BiomeGpuExecutor::uploadTasksTo(
+        const FlatTaskBuildResult &buildResult,
+        GpuBuffer &taskSSBO,
+        GpuBuffer &prefixSumSSBO,
+        GpuBuffer &columnInfoSSBO,
+        GpuBuffer &globalConfigUBO,
+        GpuBuffer &indirectBuffer)
+    {
       if (!m_initialized)
       {
         GPU_LOG_ERROR("[BiomeGpuExecutor] Not initialized");
@@ -613,18 +625,18 @@ namespace crust
 
       // 上傳任務數據
       {
-        void *mapped = resources.mapBuffer(m_taskSSBO);
+        void *mapped = resources.mapBuffer(taskSSBO);
         if (mapped)
         {
           size_t size = buildResult.biomeTasks.size() * BIOME_SECTION_TASK_SIZE;
           std::memcpy(mapped, buildResult.biomeTasks.data(), size);
-          resources.unmapBuffer(m_taskSSBO);
+          resources.unmapBuffer(taskSSBO);
         }
       }
 
       // 上傳前綴和
       {
-        void *mapped = resources.mapBuffer(m_prefixSumSSBO);
+        void *mapped = resources.mapBuffer(prefixSumSSBO);
         if (mapped)
         {
           uint32_t *data = static_cast<uint32_t *>(mapped);
@@ -632,25 +644,25 @@ namespace crust
           data[1] = buildResult.totalBiomeQuarts;
           std::memcpy(&data[2], buildResult.biomePrefixSum.data(),
                       buildResult.biomePrefixSum.size() * sizeof(uint32_t));
-          resources.unmapBuffer(m_prefixSumSSBO);
+          resources.unmapBuffer(prefixSumSSBO);
         }
       }
 
       // 上傳 ColumnInfo (可選 - 如果與 Phase 2 共用 SSBO 則不需要)
       if (!buildResult.columnInfos.empty())
       {
-        void *mapped = resources.mapBuffer(m_columnInfoSSBO);
+        void *mapped = resources.mapBuffer(columnInfoSSBO);
         if (mapped)
         {
           std::memcpy(mapped, buildResult.columnInfos.data(),
                       buildResult.columnInfos.size() * sizeof(ColumnInfo));
-          resources.unmapBuffer(m_columnInfoSSBO);
+          resources.unmapBuffer(columnInfoSSBO);
         }
       }
 
       // 上傳全局配置
       {
-        void *mapped = resources.mapBuffer(m_globalConfigUBO);
+        void *mapped = resources.mapBuffer(globalConfigUBO);
         if (mapped)
         {
           struct GlobalConfigData
@@ -665,20 +677,20 @@ namespace crust
           cfg->maxWorldY = m_config.maxWorldY;
           cfg->seaLevel = m_config.seaLevel;
           cfg->_pad = 0;
-          resources.unmapBuffer(m_globalConfigUBO);
+          resources.unmapBuffer(globalConfigUBO);
         }
       }
 
       // 上傳 Indirect Buffer
       {
-        void *mapped = resources.mapBuffer(m_indirectBuffer);
+        void *mapped = resources.mapBuffer(indirectBuffer);
         if (mapped)
         {
           uint32_t *cmd = static_cast<uint32_t *>(mapped);
           cmd[0] = buildResult.biomeDispatch.groupCountX;
           cmd[1] = buildResult.biomeDispatch.groupCountY;
           cmd[2] = buildResult.biomeDispatch.groupCountZ;
-          resources.unmapBuffer(m_indirectBuffer);
+          resources.unmapBuffer(indirectBuffer);
         }
       }
 
@@ -695,6 +707,16 @@ namespace crust
         const FlatTaskBuildResult &buildResult,
         VkCommandBuffer commandBuffer,
         GpuRegionCache2DPool *regionPool)
+    {
+      return executeWithResources(buildResult, commandBuffer, regionPool, m_descriptorSet, m_indirectBuffer);
+    }
+
+    GpuResult BiomeGpuExecutor::executeWithResources(
+        const FlatTaskBuildResult &buildResult,
+        VkCommandBuffer commandBuffer,
+        GpuRegionCache2DPool *regionPool,
+        VkDescriptorSet descriptorSet,
+        const GpuBuffer &indirectBuffer)
     {
       if (!m_initialized)
       {
@@ -719,7 +741,7 @@ namespace crust
                                              static_cast<VkDeviceSize>(m_regionPool->getBufferSize())};
           VkWriteDescriptorSet write = {};
           write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          write.dstSet = m_descriptorSet;
+          write.dstSet = descriptorSet;
           write.dstBinding = WorldgenDescriptorBindings::Biome::REGION_POOL;
           write.dstArrayElement = 0;
           write.descriptorCount = 1;
@@ -732,10 +754,10 @@ namespace crust
       // 綁定 Pipeline 和 Descriptor Set
       vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline);
       vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
-                              m_pipelineLayout, 0, 1, &m_descriptorSet, 0, nullptr);
+                              m_pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
 
       // Indirect Dispatch
-      vkCmdDispatchIndirect(commandBuffer, m_indirectBuffer.buffer, 0);
+      vkCmdDispatchIndirect(commandBuffer, indirectBuffer.buffer, 0);
 
       GPU_LOG_DEBUG("[BiomeGpuExecutor] Dispatched: {} tasks, {} quarts",
                     buildResult.biomeTasks.size(), buildResult.totalBiomeQuarts);

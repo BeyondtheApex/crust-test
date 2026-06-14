@@ -6,6 +6,8 @@ namespace gpu {
 
 // Forward declarations
 struct ChunkColumnTaskGroup;
+struct FrameContext;
+struct MutableGpuResources;
 class SectionGpuExecutor;
 
 class SectionCommandRecorder {
@@ -23,9 +25,11 @@ public:
     GpuResult recordTransferCommands(uint32_t frameIndex);
 
     /// Execute Phase 1/2 dispatch with FlatTaskBuilder
-    GpuResult executeTwoPhaseDispatch(const ChunkColumnTaskGroup* columns,
+    GpuResult executeTwoPhaseDispatch(MutableGpuResources& res,
+                                      const ChunkColumnTaskGroup* columns,
                                       size_t columnCount,
-                                      bool isBeardifierBatch = false);
+                                      bool isBeardifierBatch = false,
+                                      FrameContext* frameContext = nullptr);
 
 private:
     SectionGpuExecutor& m_exec;

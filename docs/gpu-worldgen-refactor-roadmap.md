@@ -204,7 +204,8 @@ Phase 3 最适合先迁，因为它现在已经通过 `generateBlockGenShader()`
 |------|------|------|
 | `SectionGpuExecutor.cpp` | 524 | 门面：生命周期、IR setter |
 | `SectionPipelineResources.cpp` | 2192 | 静态 Vulkan 资源创建 |
-| `SectionFrameRing.cpp` | 1019 | 帧生命周期、submitBatchAsync |
+| `SectionFrameRing.cpp` | 786 | 帧生命周期、per-frame descriptor / upload helpers |
+| `SectionGpuExecutor.cpp` | 756 | 门面：生命周期、IR setter、submitBatchAsync |
 | `SectionCommandRecorder.cpp` | 1098 | 命令录制 |
 | `SectionReadback.cpp` | 523 | CPU 读回 |
 | `SectionSynchronousBatch.cpp` | 430 | 旧同步路径（已隔离） |
@@ -221,21 +222,33 @@ Phase 3 最适合先迁，因为它现在已经通过 `generateBlockGenShader()`
 | 4. SectionReadback → 独立类 | ✅ 已完成 | 方法移入独立类，保留 delegate 兼容 |
 | 5. SectionPipelineResources → 独立类 | ✅ 已完成 | 静态资源创建方法移入独立类 |
 | 6. 消除 friend class | ✅ 已完成 | Aquifer/Biome 全部 friend 已移除，替换为 public getter/setter |
-| 7. 消除 MutableGpuResources 桥接 | ⬜ | m_res 指针 swap 仍在 recordFrameCommands 中 |
+| 7. 消除 MutableGpuResources 桥接 | ✅ 已完成 | recordFrameCommands 显式接收 frame resources，不再 swap m_res；Biome/Aquifer per-frame 执行也改为显式资源参数 |
 
-当前遗留（Step 6 之后）：
+当前遗留（Step 6 之后，2026-06-14 复查更新）：
 
-1. **MutableGpuResources 桥接** — `m_res = &frame.res` 在 `recordFrameCommands()` 中 swap，使命令录制路径依赖隐式状态切换。消除需要将 per-frame 资源通过显式参数传入各 phase dispatch 方法。
+1. **Internal accessors 仍是过渡层** — `SectionCommandRecorder`、`SectionReadback`、`SectionPipelineResources` 已不再是 friend，也不再通过 `m_exec.m_xxx` 直接访问私有成员；当前改为 `m_exec.xxx()` internal accessors。后续应把这些访问器继续收敛为更窄的 `CommandRecorderView` / `ReadbackView` / `PipelineResourceView`。
 
-2. **内部 friend 声明** — `SectionGpuExecutor` 仍有 3 个 friend（SectionCommandRecorder/Readback/PipelineResources），各模块通过 `m_exec.m_xxx` 模式访问 executor 私有成员。后续可通过引入显式资源视图 struct 消除。
+2. **MutableGpuResources 类型仍存在** — 它现在作为默认路径和 per-frame frame resources 的数据结构使用，不再靠 `m_res` 指针 swap 进入三重缓冲 recorder。后续可以重命名/拆分为 `SectionDefaultResources` 与 `SectionFrameResources`，减少“mutable bridge”的历史语义。
 
-3. **submitBatchAsync 位置** — 仍在 `SectionFrameRing.cpp` 中且为 `SectionGpuExecutor::method()`，编排跨模块逻辑并直接访问 executor 私有成员。
+3. **SectionFrameRing 仍有部分 facade 方法实现** — `submitBatchAsync()` 已移回 `SectionGpuExecutor.cpp`，但 `createFrameContexts()` / `destroyFrameContexts()` 仍是 `SectionGpuExecutor::method()` 且位于 `SectionFrameRing.cpp`。后续如果继续拆所有权，应将它们变成真正的 `SectionFrameRing` 成员并通过参数传入所需资源。
 
-4. **Per-frame 资源清理** — `destroyFrameContexts()` 仅在 `createFrameContexts()` 失败回滚时调用，正常 shutdown 不调用，per-frame Vulkan 资源泄漏（原有问题）。
+4. **旧同步路径** — `SectionSynchronousBatch.cpp`（430 行）仍编译在主库中，且 `WorldGenerator::executeSections()` 同步入口仍会调用 `SectionGpuExecutor::executeBatch()`。它不是三重缓冲主入口，但也不只是测试 A/B 代码。后续应让同步入口复用 one-frame async path，或正式标记为 legacy/debug only。
 
-5. **旧同步路径** — `SectionSynchronousBatch.cpp`（430 行）仍编译在主库中，仅 `test_world_generator.cpp` 用于 A/B 对比。
+5. **Legacy executor** — `PerlinSimplexGpuExecutor::generateShaderCode()` 在 `legacy/` 下仍拼接 GLSL 字符串，未走 ShaderBuilder。legacy/ 默认不编译但代码仍在仓库中。
 
-6. **Legacy executor** — `PerlinSimplexGpuExecutor::generateShaderCode()` 在 `legacy/` 下仍拼接 GLSL 字符串，未走 ShaderBuilder。legacy/ 默认不编译但代码仍在仓库中。
+6. **验证覆盖缺口** — `native-live` 当前主要覆盖本机支持 timeline semaphore 的路径。transfer queue fallback、禁用 timeline semaphore、上传失败、shutdown/reinitialize 等错误路径需要补 dedicated validation 或可控运行时开关。
+
+本次复查已修复：
+
+- `recordFrameCommands()` 不再吞掉 `executeTwoPhaseDispatch()` / Biome / Phase 3 上传错误；失败会向上返回。
+- `recordFrameCommands()` 不再执行 `m_res = &frame.res` 指针切换；Phase 1/2/3 显式使用当前 `MutableGpuResources&`。
+- Biome/Aquifer 子 executor 不再通过 `setPerFrameBuffers()` 临时替换内部 SSBO；三重缓冲路径改用显式 per-frame resource 参数。
+- `SectionCommandRecorder`、`SectionReadback`、`SectionPipelineResources` 的 friend 声明已移除，改用 internal accessors 作为过渡。
+- `submitBatchAsync()` 已从 `SectionFrameRing.cpp` 移回 `SectionGpuExecutor.cpp` 门面实现。
+- `SectionTaskUploader` 改为返回 `GpuResult`，并检查 buffer 有效性、上传大小和 map 失败；Phase 1/2/3、VE、Beardifier 上传路径开始检查结果。
+- transfer queue 路径目前依赖 timeline semaphore；没有 timeline semaphore 时会禁用 transfer queue，让 readback copy 留在 compute command buffer。
+- `waitAllFrames()` 现在按 timeline/fence 两种路径等待，不再在 timeline 提交模式下等待未使用的 fence。
+- `SectionGpuExecutor::shutdown()` 会调用 `destroyFrameContexts()`，正常关闭时释放 per-frame fence/event/command pool/staging/per-frame SSBO。
 
 拆分重点：
 
@@ -778,8 +791,10 @@ WorldgenBufferLayout    -> 由 spec 派生的 buffer/stride/binding/size
 9. 已完成：迁移 Phase 1/2/3、Biome、Aquifer Grid、VE shader 到外部模板，并让主路径通过 `ShaderBuilder` 构建。
 10. 已完成：物理拆分 `SectionGpuExecutor.cpp` 从 5861 行到 524 行，按职责分为 5 个编译单元。
 11. 已完成：逻辑拆分 Steps 1-6 — 所有 5 个模块（SectionFrameRing、SectionTaskUploader、SectionCommandRecorder、SectionReadback、SectionPipelineResources）已提取为独立类；AquiferGridGpuExecutor 和 BiomeGpuExecutor 上全部 friend 声明已消除（替换为 public getter/setter）。
-12. 待完成：逻辑拆分 Step 7 — 消除 `MutableGpuResources` 桥接（`m_res` 指针 swap）。
-13. 接入 native runtime introspection 或 shader build manifest。
+12. 已完成：复查修复命令录制错误传播、上传失败检查、timeline/fence 等待、transfer queue fallback gating、per-frame shutdown 清理。
+13. 已完成：逻辑拆分 Step 7 — 消除 `recordFrameCommands()` 中的 `m_res` 指针 swap，并移除 Biome/Aquifer per-frame buffer swap。
+14. 待完成：将 internal accessors 收敛为更窄的模块资源视图，进一步减少 `SectionGpuExecutor` 对拆分模块暴露的状态面。
+15. 接入 native runtime introspection 或 shader build manifest。
 
 ## 完成标准
 
@@ -791,5 +806,5 @@ WorldgenBufferLayout    -> 由 spec 派生的 buffer/stride/binding/size
 - GLSL 不再作为大块 C++ 字符串维护。
 - SSBO size、descriptor layout、shader binding 来自同一份 layout 描述。 ✅
 - `SectionGpuExecutor` 不再是单一超大文件。 ✅ 物理拆分完成（524 行）
-- `SectionGpuExecutor` 内部模块为独立类，通过显式资源视图解耦。 🟡 5 个模块已提取为独立类，但内部仍通过 friend + m_exec 引用访问共享状态；外部 friend（Aquifer/Biome）已全部消除。剩余 MutableGpuResources 桥接（m_res swap）待消除。
+- `SectionGpuExecutor` 内部模块为独立类，通过显式资源视图解耦。 🟡 5 个模块已提取为独立类，friend 与 `m_res` swap 已消除；当前仍通过 internal accessors 暴露较宽的 executor 状态面，后续需收敛为更窄资源视图。
 - 性能优化可以独立进行，并由 validation 保证不改变输出。 ⬜

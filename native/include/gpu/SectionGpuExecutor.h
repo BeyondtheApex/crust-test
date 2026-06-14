@@ -427,6 +427,63 @@ namespace crust
        */
       bool isInitialized() const { return m_initialized; }
 
+      // Internal module accessors for the split implementation files.
+      // These keep remaining cross-module coupling explicit while the executor
+      // is migrated toward narrower resource view structs.
+      auto &aquiferGridExecutor() { return m_aquiferGridExecutor; }
+      auto &aquiferNoiseIRs() { return m_aquiferNoiseIRs; }
+      auto &beardifierSetLayout() { return m_beardifierSetLayout; }
+      auto &biomeGpuExecutor() { return m_biomeGpuExecutor; }
+      auto &biomeSearchTree() { return m_biomeSearchTree; }
+      auto &blendedNoiseSSBO() { return m_blendedNoiseSSBO; }
+      auto &blockGenConfig() { return m_blockGenConfig; }
+      auto &blockIds() { return m_blockIds; }
+      auto &cacheAnalyzer() { return m_cacheAnalyzer; }
+      auto &climateIRNoiseOffsets() { return m_climateIRNoiseOffsets; }
+      auto &climateIRs() { return m_climateIRs; }
+      auto &commandPool() { return m_commandPool; }
+      auto &config() { return m_config; }
+      auto &densityOutputChannelCount() { return m_densityOutputChannelCount; }
+      auto &descriptorPool() { return m_descriptorPool; }
+      auto &deviceLost() { return m_deviceLost; }
+      auto &enableBlockGenerationFlag() { return m_enableBlockGeneration; }
+      auto &endIslandSSBO() { return m_endIslandSSBO; }
+      auto &frameRing() { return m_frameRing; }
+      auto &hasBeardifier() { return m_hasBeardifier; }
+      auto &initializedFlag() { return m_initialized; }
+      auto &interpCacheInfo() { return m_interpCacheInfo; }
+#if CRUST_GPU_DEBUG_READBACK
+      auto &lastAquiferBuildResult() { return m_lastAquiferBuildResult; }
+#endif
+      auto &layout() { return m_layout; }
+      auto &noiseDataSSBO() { return m_noiseDataSSBO; }
+      auto &oreVeinNoiseIRs() { return m_oreVeinNoiseIRs; }
+      auto &perlinSimplexSSBO() { return m_perlinSimplexSSBO; }
+      auto &phase15Initialized() { return m_phase15Initialized; }
+      auto &phase1InterpPipeline() { return m_phase1InterpPipeline; }
+      auto &phase1InterpPipelineLayout() { return m_phase1InterpPipelineLayout; }
+      auto &phase1InterpSetLayout() { return m_phase1InterpSetLayout; }
+      auto &phase1InterpShaderModule() { return m_phase1InterpShaderModule; }
+      auto &phase25Initialized() { return m_phase25Initialized; }
+      auto &phase2BeardifierPipeline() { return m_phase2BeardifierPipeline; }
+      auto &phase2BeardifierPipelineLayout() { return m_phase2BeardifierPipelineLayout; }
+      auto &phase2BeardifierShaderModule() { return m_phase2BeardifierShaderModule; }
+      auto &phase2Pipeline() { return m_phase2Pipeline; }
+      auto &phase2PipelineLayout() { return m_phase2PipelineLayout; }
+      auto &phase2SetLayout() { return m_phase2SetLayout; }
+      auto &phase2ShaderModule() { return m_phase2ShaderModule; }
+      auto &phase3Pipeline() { return m_phase3Pipeline; }
+      auto &phase3PipelineLayout() { return m_phase3PipelineLayout; }
+      auto &phase3SetLayout() { return m_phase3SetLayout; }
+      auto &phase3ShaderModule() { return m_phase3ShaderModule; }
+      auto &regionCache2dPool() { return m_regionCache2dPool; }
+      auto &regionPool() { return m_regionPool; }
+      auto &res() { return m_res; }
+      auto &set1Descriptor() { return m_set1Descriptor; }
+      auto &set1Layout() { return m_set1Layout; }
+      auto &splineDataSSBO() { return m_splineDataSSBO; }
+      auto &veExecutor() { return m_veExecutor; }
+
       /**
        * 设置 Region Cache2D 池 (Region 模式)
        * VE 计算的 Cache2D 和表面高度存储在此池中
@@ -700,7 +757,6 @@ namespace crust
       std::unique_ptr<generator::DensityIR> m_mergedNoiseIR;
 
       /// 各 IR 在合并 noiseData 中的偏移
-      uint32_t m_mainIRNoiseOffset = 0;
       uint32_t m_aquiferIRNoiseOffsets[4] = {0};
       uint32_t m_oreVeinIRNoiseOffsets[3] = {0};
       uint32_t m_climateIRNoiseOffsets[6] = {0};
@@ -791,9 +847,6 @@ namespace crust
       /// Phase 2 扁平化 Pipeline Layout
       VkPipelineLayout m_phase2FlatPipelineLayout = VK_NULL_HANDLE;
 
-      /// Phase 2 扁平化 Descriptor Set
-      VkDescriptorSet m_phase2FlatDescriptor = VK_NULL_HANDLE;
-
       // FlatTaskBuildResult m_flatTaskResult 已移入 MutableGpuResources
 
       // ========================================================================
@@ -872,10 +925,6 @@ namespace crust
 
       /// 管線資源創建 (Phase 2 Step 5: 独立类)
       SectionPipelineResources m_pipelineResources{*this};
-
-      friend class SectionCommandRecorder;
-      friend class SectionReadback;
-      friend class SectionPipelineResources;
 
       /// 銷毀所有幀資源
       void destroyFrameContexts();
