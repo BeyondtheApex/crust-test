@@ -4644,12 +4644,7 @@ namespace crust
       VkDevice device = core.getDevice();
       auto abortFrameSubmit = [&]()
       {
-        if (m_regionCache2dPool && !frame.pinnedRegionSlots.empty())
-        {
-          m_regionCache2dPool->unpinSlots(frame.pinnedRegionSlots.data(),
-                                          frame.pinnedRegionSlots.size());
-          frame.pinnedRegionSlots.clear();
-        }
+        unpinFrameRegionSlots(frame, m_regionCache2dPool);
         frame.submitted = false;
         frame.transferSubmitted = false;
         frame.transferFailed = false;
@@ -4689,12 +4684,7 @@ namespace crust
       }
 
       // Unpin 上一次此 slot 使用的 region slots (fence 已完成, GPU 不再讀取)
-      if (m_regionCache2dPool && !frame.pinnedRegionSlots.empty())
-      {
-        m_regionCache2dPool->unpinSlots(frame.pinnedRegionSlots.data(),
-                                        frame.pinnedRegionSlots.size());
-        frame.pinnedRegionSlots.clear();
-      }
+      unpinFrameRegionSlots(frame, m_regionCache2dPool);
 
       // ================================================================
       // 填充 VE 每幀參數 (fence 已等待完畢, 可安全寫入)
@@ -5655,12 +5645,7 @@ namespace crust
         }
 
         // Unpin region slots (fence 已完成)
-        if (m_regionCache2dPool && !f.pinnedRegionSlots.empty())
-        {
-          m_regionCache2dPool->unpinSlots(f.pinnedRegionSlots.data(),
-                                          f.pinnedRegionSlots.size());
-          f.pinnedRegionSlots.clear();
-        }
+        unpinFrameRegionSlots(f, m_regionCache2dPool);
 #if !CRUST_GPU_DEBUG_READBACK
         if (f.res.phase1CompleteEvent)
         {

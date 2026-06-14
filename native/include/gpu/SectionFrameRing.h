@@ -18,6 +18,7 @@ namespace crust
 {
   namespace gpu
   {
+    class GpuRegionCache2DPool;
 
     // ============================================================================
     // Swappable GPU resources
@@ -142,6 +143,8 @@ namespace crust
       VkSemaphore timelineSemaphore = VK_NULL_HANDLE;
       uint64_t timelineValue = 0;
     };
+
+    void unpinFrameRegionSlots(FrameContext &frame, GpuRegionCache2DPool *regionPool);
 
   } // namespace gpu
 } // namespace crust
