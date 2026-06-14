@@ -183,3 +183,18 @@ If local path names differ, use the existing generated target paths in
     3/3 pass.
   - `gpu_validation --case native/tests/gpu_validation/cases/benchmark_20260404_smoke.json --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`:
     4225/4225 chunks, pass.
+- Step 4 in progress: fixed submit failure cleanup before extracting
+  `SectionFrameRing`.
+  - Transfer command recording failure now aborts the frame submit instead of
+    pretending the copy exists in the compute command buffer.
+  - Recording/submit failures unpin region slots immediately.
+  - Fence reset is delayed until fallback queue submit, and failed fallback
+    submits restore a signaled fence so later cleanup cannot block forever.
+- Validation for this step:
+  - `crust_native` built with VS bundled CMake.
+  - `gpu_validation` built via
+    `native/build/tests/gpu_validation/gpu_validation.vcxproj`.
+  - `ctest --test-dir native/build -C RelWithDebInfo -R gpu_validation`:
+    3/3 pass.
+  - `gpu_validation --case native/tests/gpu_validation/cases/benchmark_20260404_smoke.json --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`:
+    4225/4225 chunks, pass.

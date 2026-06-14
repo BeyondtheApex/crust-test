@@ -4642,6 +4642,34 @@ namespace crust
       auto &frame = m_frames[frameIdx];
       auto &core = VulkanCore::instance();
       VkDevice device = core.getDevice();
+      auto abortFrameSubmit = [&]()
+      {
+        if (m_regionCache2dPool && !frame.pinnedRegionSlots.empty())
+        {
+          m_regionCache2dPool->unpinSlots(frame.pinnedRegionSlots.data(),
+                                          frame.pinnedRegionSlots.size());
+          frame.pinnedRegionSlots.clear();
+        }
+        frame.submitted = false;
+        frame.transferSubmitted = false;
+        frame.transferFailed = false;
+      };
+      auto restoreSignaledFence = [&]()
+      {
+        if (frame.res.fence == VK_NULL_HANDLE)
+          return;
+
+        vkDestroyFence(device, frame.res.fence, nullptr);
+        frame.res.fence = VK_NULL_HANDLE;
+
+        VkFenceCreateInfo fenceInfo = {};
+        fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+        if (vkCreateFence(device, &fenceInfo, nullptr, &frame.res.fence) != VK_SUCCESS)
+        {
+          GPU_LOG_ERROR("[TripleBuffer] Failed to restore signaled fence after submit failure");
+        }
+      };
 
       // 如果此幀仍在途,等待它完成 (背壓控制)
       if (frame.submitted)
@@ -4667,8 +4695,6 @@ namespace crust
                                         frame.pinnedRegionSlots.size());
         frame.pinnedRegionSlots.clear();
       }
-      if (!m_useTimelineSemaphore)
-        vkResetFences(device, 1, &frame.res.fence);
 
       // ================================================================
       // 填充 VE 每幀參數 (fence 已等待完畢, 可安全寫入)
@@ -4740,6 +4766,7 @@ namespace crust
       if (result != GpuResult::Success)
       {
         GPU_LOG_ERROR("[TripleBuffer] recordFrameCommands failed for frame %u", frameIdx);
+        abortFrameSubmit();
         return UINT32_MAX;
       }
 
@@ -4749,7 +4776,9 @@ namespace crust
         result = recordTransferCommands(frameIdx);
         if (result != GpuResult::Success)
         {
-          GPU_LOG_WARN("[TripleBuffer] recordTransferCommands failed, copy already in compute CB");
+          GPU_LOG_ERROR("[TripleBuffer] recordTransferCommands failed for frame %u", frameIdx);
+          abortFrameSubmit();
+          return UINT32_MAX;
         }
       }
 
@@ -4780,6 +4809,7 @@ namespace crust
         {
           GPU_LOG_ERROR("[TripleBuffer] vkQueueSubmit (timeline) failed: %d", (int)vr);
           m_deviceLost = (vr == VK_ERROR_DEVICE_LOST);
+          abortFrameSubmit();
           return UINT32_MAX;
         }
 
@@ -4832,6 +4862,8 @@ namespace crust
       else
       {
         // Fallback: 传统 Fence 模式
+        vkResetFences(device, 1, &frame.res.fence);
+
         VkSubmitInfo submitInfo = {};
         submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         submitInfo.commandBufferCount = 1;
@@ -4842,6 +4874,8 @@ namespace crust
         {
           GPU_LOG_ERROR("[TripleBuffer] vkQueueSubmit failed: %d", (int)vr);
           m_deviceLost = (vr == VK_ERROR_DEVICE_LOST);
+          abortFrameSubmit();
+          restoreSignaledFence();
           return UINT32_MAX;
         }
       }
