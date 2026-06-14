@@ -504,6 +504,7 @@ if(USE_VULKAN AND Vulkan_FOUND)
         src/gpu/SectionCommandRecorder.cpp
         src/gpu/SectionFrameRing.cpp
         src/gpu/SectionGpuExecutor.cpp
+        src/gpu/SectionPipelineResources.cpp
         src/gpu/SectionReadback.cpp
         # Phase 1 Refactor: Flattened Task Architecture
         src/gpu/FlatTaskBuilder.cpp

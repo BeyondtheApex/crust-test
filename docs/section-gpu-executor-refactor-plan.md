@@ -299,3 +299,20 @@ If local path names differ, use the existing generated target paths in
     3/3 pass.
   - `gpu_validation --case native/tests/gpu_validation/cases/benchmark_20260404_smoke.json --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`:
     4225/4225 chunks, pass.
+- Step 12 complete: moved Phase 3 block-generation resource setup out of
+  `SectionGpuExecutor.cpp`.
+  - Added `native/src/gpu/SectionPipelineResources.cpp`.
+  - Moved `enableBlockGeneration()` and `createPhase3Resources()` into the new
+    pipeline/resource implementation file.
+  - Added the shader-builder, worldgen-shader-source, and IR compiler includes
+    needed by the moved implementation.
+  - `SectionGpuExecutor.cpp` dropped from 4074 lines to 3292 lines in this
+    step.
+- Validation for this step:
+  - `crust_native` built with VS bundled CMake.
+  - `gpu_validation` built via
+    `native/build/tests/gpu_validation/gpu_validation.vcxproj`.
+  - `ctest --test-dir native/build -C RelWithDebInfo -R gpu_validation`:
+    3/3 pass.
+  - `gpu_validation --case native/tests/gpu_validation/cases/benchmark_20260404_smoke.json --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`:
+    4225/4225 chunks, pass.
