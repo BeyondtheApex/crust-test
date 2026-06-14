@@ -348,3 +348,20 @@ If local path names differ, use the existing generated target paths in
     3/3 pass.
   - `gpu_validation --case native/tests/gpu_validation/cases/benchmark_20260404_smoke.json --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`:
     4225/4225 chunks, pass.
+- Step 15 complete: moved base descriptor/layout/buffer/noise-upload setup into
+  `SectionPipelineResources.cpp`.
+  - Moved `createDescriptorSetLayouts()`, `createPipelineLayouts()`,
+    `createBuffers()`, and `uploadNoiseData()`.
+  - Moved `updateSet1DescriptorsImpl()` with the noise descriptor upload code.
+  - Corrected a mechanical move mistake during the step by keeping the
+    destructor/lifecycle implementation in `SectionGpuExecutor.cpp`.
+  - `SectionGpuExecutor.cpp` dropped from 1728 lines to 1297 lines in this
+    step.
+- Validation for this step:
+  - `crust_native` built with VS bundled CMake.
+  - `gpu_validation` built via
+    `native/build/tests/gpu_validation/gpu_validation.vcxproj`.
+  - `ctest --test-dir native/build -C RelWithDebInfo -R gpu_validation`:
+    3/3 pass.
+  - `gpu_validation --case native/tests/gpu_validation/cases/benchmark_20260404_smoke.json --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`:
+    4225/4225 chunks, pass.
