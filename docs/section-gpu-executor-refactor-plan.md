@@ -173,3 +173,13 @@ If local path names differ, use the existing generated target paths in
   Phase 3 resource setup still use older local write construction. These will be
   folded into `SectionPipelineResources` cleanup unless they block the next
   split.
+- Step 3 in progress: `createFrameContexts()` now rolls back partial per-frame
+  resources on allocation/setup failure before returning the error.
+- Validation for this step:
+  - `crust_native` built with VS bundled CMake.
+  - `gpu_validation` built via
+    `native/build/tests/gpu_validation/gpu_validation.vcxproj`.
+  - `ctest --test-dir native/build -C RelWithDebInfo -R gpu_validation`:
+    3/3 pass.
+  - `gpu_validation --case native/tests/gpu_validation/cases/benchmark_20260404_smoke.json --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`:
+    4225/4225 chunks, pass.

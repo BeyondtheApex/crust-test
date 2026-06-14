@@ -4138,6 +4138,17 @@ namespace crust
       VkDevice device = core.getDevice();
 
       m_frameCount = frameCount;
+      auto fail = [&](GpuResult result) -> GpuResult
+      {
+        GPU_LOG_ERROR("[TripleBuffer] Frame context creation failed, rolling back partial resources");
+        destroyFrameContexts();
+        m_frameCount = 1;
+        m_currentFrame = 0;
+        m_framesInFlight = 0;
+        m_oldestPendingFrame = 0;
+        m_multiFrameInitialized = false;
+        return result;
+      };
 
       // 能力检测: 决定优化路径
       const auto &caps = core.getDeviceCapabilities();
@@ -4158,7 +4169,7 @@ namespace crust
         poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
         poolInfo.queueFamilyIndex = core.getQueueFamilyIndices().computeFamily.value();
         if (vkCreateCommandPool(device, &poolInfo, nullptr, &frame.commandPool) != VK_SUCCESS)
-          return GpuResult::ErrorCommandBufferFailed;
+          return fail(GpuResult::ErrorCommandBufferFailed);
 
         VkCommandBufferAllocateInfo allocInfo = {};
         allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
@@ -4166,29 +4177,29 @@ namespace crust
         allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         allocInfo.commandBufferCount = 1;
         if (vkAllocateCommandBuffers(device, &allocInfo, &frame.res.commandBuffer) != VK_SUCCESS)
-          return GpuResult::ErrorCommandBufferFailed;
+          return fail(GpuResult::ErrorCommandBufferFailed);
 
         // --- Fence (signaled 初始狀態,第一次 wait 不阻塞) ---
         VkFenceCreateInfo fenceInfo = {};
         fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
         if (vkCreateFence(device, &fenceInfo, nullptr, &frame.res.fence) != VK_SUCCESS)
-          return GpuResult::ErrorFenceSignalFailed;
+          return fail(GpuResult::ErrorFenceSignalFailed);
 
 #if !CRUST_GPU_DEBUG_READBACK
         // --- VkEvent (Phase 並行控制) ---
         VkEventCreateInfo eventInfo = {};
         eventInfo.sType = VK_STRUCTURE_TYPE_EVENT_CREATE_INFO;
         if (vkCreateEvent(device, &eventInfo, nullptr, &frame.res.phase1CompleteEvent) != VK_SUCCESS)
-          return GpuResult::ErrorFenceSignalFailed;
+          return fail(GpuResult::ErrorFenceSignalFailed);
         if (vkCreateEvent(device, &eventInfo, nullptr, &frame.res.phase2CompleteEvent) != VK_SUCCESS)
-          return GpuResult::ErrorFenceSignalFailed;
+          return fail(GpuResult::ErrorFenceSignalFailed);
         if (vkCreateEvent(device, &eventInfo, nullptr, &frame.res.phase25CompleteEvent) != VK_SUCCESS)
-          return GpuResult::ErrorFenceSignalFailed;
+          return fail(GpuResult::ErrorFenceSignalFailed);
 
         // --- VkEvent: VE → Section 同步 ---
         if (vkCreateEvent(device, &eventInfo, nullptr, &frame.veCompleteEvent) != VK_SUCCESS)
-          return GpuResult::ErrorFenceSignalFailed;
+          return fail(GpuResult::ErrorFenceSignalFailed);
 #endif
 
         // --- Transfer Queue 資源 (P1 優化) ---
@@ -4239,13 +4250,13 @@ namespace crust
           VkDeviceSize veParamsSize = sizeof(VerticalScanParamsUBO) * m_veExecutor->getMaxBatchSize();
           auto r = resources.createBuffer(veParamsSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.veParamsBuffer);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
 
           // VE Descriptor Set (per-frame, 綁定到此幀的 params buffer)
           r = m_veExecutor->createFrameVEDescriptorSet(
               frame.veParamsBuffer.buffer, frame.veClassifyDescSet);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
 
           GPU_LOG_INFO("[TripleBuffer] Frame %u: VE params buffer + descriptor set created", i);
         }
@@ -4256,34 +4267,34 @@ namespace crust
         {
           r = resources.createBuffer(m_res->phase1TaskSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase1TaskSSBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
           r = resources.createBuffer(m_res->phase1PrefixSumSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase1PrefixSumSSBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
           r = resources.createIndirectBuffer(m_res->phase1IndirectBuffer.size, &frame.res.phase1IndirectBuffer);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
           r = resources.createUniformBuffer(m_res->phase1GlobalConfigUBO.size, &frame.res.phase1GlobalConfigUBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
         }
         if (m_res->interpCacheSSBO.isValid())
         {
           r = resources.createBuffer(m_res->interpCacheSSBO.size, BufferUsage::StorageBuffer | BufferUsage::DeviceLocal, &frame.res.interpCacheSSBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
         }
         if (m_res->columnInfoSSBO.isValid())
         {
           r = resources.createBuffer(m_res->columnInfoSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.columnInfoSSBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
         }
         if (m_res->cacheAllInCellSSBO.isValid())
         {
           r = resources.createBuffer(m_res->cacheAllInCellSSBO.size, BufferUsage::StorageBuffer | BufferUsage::DeviceLocal, &frame.res.cacheAllInCellSSBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
         }
 
         // --- Phase 2 Density SSBO ---
@@ -4291,22 +4302,22 @@ namespace crust
         {
           r = resources.createBuffer(m_res->densityOutputSSBO.size, BufferUsage::StorageBuffer | BufferUsage::DeviceLocal, &frame.res.densityOutputSSBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
         }
         if (m_res->phase2TaskSSBO.isValid())
         {
           r = resources.createBuffer(m_res->phase2TaskSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase2TaskSSBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
           r = resources.createBuffer(m_res->phase2PrefixSumSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase2PrefixSumSSBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
           r = resources.createIndirectBuffer(m_res->phase2IndirectBuffer.size, &frame.res.phase2IndirectBuffer);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
           r = resources.createUniformBuffer(m_res->phase2GlobalConfigUBO.size, &frame.res.phase2GlobalConfigUBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
         }
 
         // --- Beardifier SSBO (per-frame) ---
@@ -4316,7 +4327,7 @@ namespace crust
                                      BufferUsage::StorageBuffer | BufferUsage::HostVisible,
                                      &frame.res.beardifierSSBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
         }
 
         GPU_LOG_INFO("[TripleBuffer] Frame %u: Command/Fence/Phase1/Phase2 resources created", i);
@@ -4336,22 +4347,22 @@ namespace crust
                                      BufferUsage::StorageBuffer | BufferUsage::TransferSrc | BufferUsage::TransferDst | BufferUsage::DeviceLocal,
                                      &frame.res.blockOutputSSBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
 
           r = resources.createReadbackBufferPersistent(m_res->blockOutputSSBO.size, &frame.blockStagingBuffer);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
 
           // Phase 3 Task/PrefixSum/Indirect
           r = resources.createBuffer(m_res->phase3TaskSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase3TaskSSBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
           r = resources.createBuffer(m_res->phase3PrefixSumSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase3PrefixSumSSBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
           r = resources.createIndirectBuffer(m_res->phase3IndirectBuffer.size, &frame.res.phase3IndirectBuffer);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
         }
 
         // --- Phase 2.5 Aquifer Grid ---
@@ -4362,7 +4373,7 @@ namespace crust
           {
             r = resources.createBuffer(aqOut.size, BufferUsage::StorageBuffer | BufferUsage::DeviceLocal, &frame.aquiferOutputSSBO);
             if (r != GpuResult::Success)
-              return r;
+              return fail(r);
           }
           // Aquifer Task/PrefixSum/Indirect 也需要每幀獨立
           // 直接從 AquiferGridGpuExecutor 的已有 SSBO 讀取精確大小 (friend access)
@@ -4371,13 +4382,13 @@ namespace crust
           size_t aqIndirectSize = m_aquiferGridExecutor->m_indirectSSBO.size;
           r = resources.createBuffer(aqTaskSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.aquiferTaskSSBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
           r = resources.createBuffer(aqPrefixSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.aquiferPrefixSumSSBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
           r = resources.createIndirectBuffer(aqIndirectSize, &frame.aquiferIndirectSSBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
         }
 
         // --- Phase 1.5 Biome ---
@@ -4391,10 +4402,10 @@ namespace crust
                                        BufferUsage::StorageBuffer | BufferUsage::TransferSrc | BufferUsage::DeviceLocal,
                                        &frame.biomeOutputSSBO);
             if (r != GpuResult::Success)
-              return r;
+              return fail(r);
             r = resources.createReadbackBufferPersistent(biomeOut.size, &frame.biomeStagingBuffer);
             if (r != GpuResult::Success)
-              return r;
+              return fail(r);
           }
           // Biome Task/PrefixSum/Indirect/Config — 從已有 SSBO 讀取精確大小 (friend access)
           size_t biomeTaskSize = m_biomeGpuExecutor->m_taskSSBO.size;
@@ -4403,21 +4414,21 @@ namespace crust
           size_t biomeConfigSize = m_biomeGpuExecutor->m_globalConfigUBO.size;
           r = resources.createBuffer(biomeTaskSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.biomeTaskSSBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
           r = resources.createBuffer(biomePrefixSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.biomePrefixSumSSBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
           r = resources.createIndirectBuffer(biomeIndirectSize, &frame.biomeIndirectBuffer);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
           r = resources.createUniformBuffer(biomeConfigSize, &frame.biomeGlobalConfigUBO);
           if (r != GpuResult::Success)
-            return r;
+            return fail(r);
           if (m_res->columnInfoSSBO.isValid())
           {
             r = resources.createBuffer(m_res->columnInfoSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.biomeColumnInfoSSBO);
             if (r != GpuResult::Success)
-              return r;
+              return fail(r);
           }
         }
 
@@ -4431,7 +4442,7 @@ namespace crust
         if (r != GpuResult::Success)
         {
           GPU_LOG_ERROR("[TripleBuffer] Failed to create descriptor sets for frame %u", i);
-          return r;
+          return fail(r);
         }
       }
 
