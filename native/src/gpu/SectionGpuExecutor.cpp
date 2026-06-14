@@ -736,6 +736,37 @@ namespace crust
                     frameIdx, frame.totalSections, m_frameRing.currentFrame(), m_frameRing.framesInFlight());
       return frameIdx;
     }
+    bool SectionGpuExecutor::uploadBeardifierData(
+        uint32_t frameIndex,
+        const void *rigids, uint32_t rigidCount,
+        const void *junctions, uint32_t junctionCount)
+    {
+      if (!m_hasBeardifier || frameIndex >= MAX_FRAMES_IN_FLIGHT)
+        return false;
+
+      auto &frame = m_frameRing.frame(frameIndex);
+      if (!frame.res.beardifierSSBO.isValid())
+        return false;
+
+      constexpr size_t HEADER_SIZE = 16;
+      size_t rigidBytes = rigidCount * sizeof(BeardifierRigid);
+      size_t junctionBytes = junctionCount * sizeof(BeardifierJunction);
+      size_t totalSize = HEADER_SIZE + rigidBytes + junctionBytes;
+
+      if (totalSize > frame.res.beardifierSSBO.size)
+      {
+        GPU_LOG_ERROR("[Beardifier] Data exceeds SSBO capacity: {} > {}", totalSize, frame.res.beardifierSSBO.size);
+        return false;
+      }
+
+      std::vector<uint8_t> temp(totalSize);
+      auto* hdr = reinterpret_cast<uint32_t*>(temp.data());
+      hdr[0] = rigidCount; hdr[1] = junctionCount; hdr[2] = 0; hdr[3] = 0;
+      if (rigids) std::memcpy(temp.data() + 16, rigids, rigidBytes);
+      if (junctions) std::memcpy(temp.data() + 16 + rigidBytes, junctions, junctionBytes);
+      return SectionTaskUploader::uploadBytes(frame.res.beardifierSSBO, temp.data(), totalSize) == GpuResult::Success;
+    }
+
 
 
 

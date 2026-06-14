@@ -2,14 +2,52 @@
 #include "gpu/GpuCommon.h"
 #include "gpu/FlatTaskStructures.h"
 #include <cstdint>
+#include <memory>
 
 namespace crust { namespace gpu {
 
 class SectionGpuExecutor;
+class SectionFrameRing;
+class BiomeGpuExecutor;
+class AquiferGridGpuExecutor;
+struct MutableGpuResources;
+struct WorldgenBufferLayout;
+struct AquiferGridBuildResult;
+
+/// Narrow dependency view for SectionReadback.
+/// Contains only the state the readback module actually needs,
+/// replacing the broad SectionGpuExecutor& reference.
+struct SectionReadbackView {
+    SectionFrameRing* frameRingPtr = nullptr;
+    bool* deviceLostPtr = nullptr;
+    WorldgenBufferLayout* layoutPtr = nullptr;
+    MutableGpuResources* resPtr = nullptr;
+    bool* phase15InitializedPtr = nullptr;
+    std::unique_ptr<BiomeGpuExecutor>* biomeGpuExecutorSlot = nullptr;
+#if CRUST_GPU_DEBUG_READBACK
+    uint32_t* densityOutputChannelCountPtr = nullptr;
+    std::unique_ptr<AquiferGridGpuExecutor>* aquiferGridExecutorSlot = nullptr;
+    AquiferGridBuildResult* lastAquiferBuildResultPtr = nullptr;
+    bool* phase25InitializedPtr = nullptr;
+#endif
+
+    SectionFrameRing& frameRing() const;
+    bool& deviceLost() const;
+    WorldgenBufferLayout& layout() const;
+    MutableGpuResources& res() const;
+    bool& phase15Initialized() const;
+    std::unique_ptr<BiomeGpuExecutor>& biomeGpuExecutor() const;
+#if CRUST_GPU_DEBUG_READBACK
+    uint32_t& densityOutputChannelCount() const;
+    std::unique_ptr<AquiferGridGpuExecutor>& aquiferGridExecutor() const;
+    AquiferGridBuildResult& lastAquiferBuildResult() const;
+    bool& phase25Initialized() const;
+#endif
+};
 
 class SectionReadback {
 public:
-    explicit SectionReadback(SectionGpuExecutor& exec);
+    explicit SectionReadback(SectionReadbackView view);
 
     GpuResult waitAndReadback(uint32_t frameIndex, void* outputBuffer, size_t outputOffset);
     const uint16_t* mapBlockStagingBuffer(uint32_t frameIndex);
@@ -32,7 +70,7 @@ public:
 #endif
 
 private:
-    SectionGpuExecutor& m_exec;
+    SectionReadbackView m_view;
 };
 
 }} // namespaces

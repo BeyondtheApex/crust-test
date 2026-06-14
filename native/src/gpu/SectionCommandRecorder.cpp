@@ -8,8 +8,115 @@ namespace crust
 {
   namespace gpu
   {
-    SectionCommandRecorder::SectionCommandRecorder(SectionGpuExecutor& executor)
-        : m_exec(executor)
+    SectionFrameRing& SectionCommandRecorderView::frameRing() const
+    {
+      return *frameRingPtr;
+    }
+
+    VerticalExistenceGpuExecutor* SectionCommandRecorderView::veExecutor() const
+    {
+      return *veExecutorSlot;
+    }
+
+    GpuRegionCache2DPool* SectionCommandRecorderView::regionCache2dPool() const
+    {
+      return *regionCache2dPoolSlot;
+    }
+
+    std::unique_ptr<AquiferGridGpuExecutor>& SectionCommandRecorderView::aquiferGridExecutor() const
+    {
+      return *aquiferGridExecutorSlot;
+    }
+
+    std::unique_ptr<BiomeGpuExecutor>& SectionCommandRecorderView::biomeGpuExecutor() const
+    {
+      return *biomeGpuExecutorSlot;
+    }
+
+    SectionGpuExecutorConfig& SectionCommandRecorderView::config() const
+    {
+      return *configPtr;
+    }
+
+    WorldgenBufferLayout& SectionCommandRecorderView::layout() const
+    {
+      return *layoutPtr;
+    }
+
+    bool& SectionCommandRecorderView::enableBlockGenerationFlag() const
+    {
+      return *enableBlockGenerationPtr;
+    }
+
+    bool& SectionCommandRecorderView::hasBeardifier() const
+    {
+      return *hasBeardifierPtr;
+    }
+
+    bool& SectionCommandRecorderView::phase15Initialized() const
+    {
+      return *phase15InitializedPtr;
+    }
+
+    bool& SectionCommandRecorderView::phase25Initialized() const
+    {
+      return *phase25InitializedPtr;
+    }
+
+    VkPipeline& SectionCommandRecorderView::phase1InterpPipeline() const
+    {
+      return *phase1InterpPipelinePtr;
+    }
+
+    VkPipelineLayout& SectionCommandRecorderView::phase1InterpPipelineLayout() const
+    {
+      return *phase1InterpPipelineLayoutPtr;
+    }
+
+    VkPipeline& SectionCommandRecorderView::phase2Pipeline() const
+    {
+      return *phase2PipelinePtr;
+    }
+
+    VkPipelineLayout& SectionCommandRecorderView::phase2PipelineLayout() const
+    {
+      return *phase2PipelineLayoutPtr;
+    }
+
+    VkPipeline& SectionCommandRecorderView::phase2BeardifierPipeline() const
+    {
+      return *phase2BeardifierPipelinePtr;
+    }
+
+    VkPipelineLayout& SectionCommandRecorderView::phase2BeardifierPipelineLayout() const
+    {
+      return *phase2BeardifierPipelineLayoutPtr;
+    }
+
+    VkPipeline& SectionCommandRecorderView::phase3Pipeline() const
+    {
+      return *phase3PipelinePtr;
+    }
+
+    VkPipelineLayout& SectionCommandRecorderView::phase3PipelineLayout() const
+    {
+      return *phase3PipelineLayoutPtr;
+    }
+
+    VkDescriptorSet& SectionCommandRecorderView::set1Descriptor() const
+    {
+      return *set1DescriptorPtr;
+    }
+
+#if CRUST_GPU_DEBUG_READBACK
+    AquiferGridBuildResult& SectionCommandRecorderView::lastAquiferBuildResult() const
+    {
+      return *lastAquiferBuildResultPtr;
+    }
+#endif
+
+    SectionCommandRecorder::SectionCommandRecorder(SectionCommandRecorderView view)
+        : m_exec(view)
     {
     }
 

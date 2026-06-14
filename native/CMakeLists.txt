@@ -79,7 +79,6 @@ message(STATUS "Minimum log level: ${CRUST_MIN_LOG_LEVEL}")
 # Vulkan GPU 计算支持
 # ============================================================================
 option(USE_VULKAN "Enable Vulkan GPU compute support" ON)
-option(CRUST_BUILD_GPU_LEGACY_EXECUTORS "Build legacy standalone GPU executors and their old tests" OFF)
 
 # 允许手动指定 Vulkan SDK 路径
 set(VULKAN_SDK_PATH "" CACHE PATH "Path to Vulkan SDK (e.g., D:/VulkanSDK/1.3.xxx)")
@@ -506,7 +505,6 @@ if(USE_VULKAN AND Vulkan_FOUND)
         src/gpu/SectionGpuExecutor.cpp
         src/gpu/SectionPipelineResources.cpp
         src/gpu/SectionReadback.cpp
-        src/gpu/SectionSynchronousBatch.cpp
         src/gpu/SectionTaskUploader.cpp
         # Phase 1 Refactor: Flattened Task Architecture
         src/gpu/FlatTaskBuilder.cpp
@@ -518,17 +516,6 @@ if(USE_VULKAN AND Vulkan_FOUND)
         src/api/api_gpu_runner.cpp
     )
 
-    if(CRUST_BUILD_GPU_LEGACY_EXECUTORS)
-        list(APPEND GPU_SOURCES
-            src/gpu/legacy/ComputeEngine.cpp
-            src/gpu/legacy/IRGpuExecutor.cpp
-            src/gpu/legacy/PerlinSimplexGpuExecutor.cpp
-            src/gpu/legacy/BiomeBVHGpuExecutor.cpp
-        )
-        message(STATUS "Legacy GPU executor sources added to build")
-    else()
-        message(STATUS "Legacy GPU executor sources excluded from default build")
-    endif()
 
     list(APPEND CRUST_SOURCES ${GPU_SOURCES})
     message(STATUS "GPU compute sources added to build")

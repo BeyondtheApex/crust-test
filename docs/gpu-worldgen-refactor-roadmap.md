@@ -218,15 +218,15 @@ Phase 3 最适合先迁，因为它现在已经通过 `generateBlockGenShader()`
 |------|------|------|
 | 1. SectionFrameRing → 独立类 | ✅ 已完成 | 数据所有权已提取，方法仍在 SectionGpuExecutor |
 | 2. SectionTaskUploader → 新建 | ✅ 已完成 | 静态 helper 类，消除重复 map/memcpy/unmap |
-| 3. SectionCommandRecorder → 独立类 | ✅ 已完成 | 方法移入独立类，通过 friend + m_exec 引用访问 |
+| 3. SectionCommandRecorder → 独立类 | ✅ 已完成 | 方法移入独立类，已通过 `SectionCommandRecorderView` 收窄依赖 |
 | 4. SectionReadback → 独立类 | ✅ 已完成 | 方法移入独立类，保留 delegate 兼容 |
 | 5. SectionPipelineResources → 独立类 | ✅ 已完成 | 静态资源创建方法移入独立类 |
 | 6. 消除 friend class | ✅ 已完成 | Aquifer/Biome 全部 friend 已移除，替换为 public getter/setter |
 | 7. 消除 MutableGpuResources 桥接 | ✅ 已完成 | recordFrameCommands 显式接收 frame resources，不再 swap m_res；Biome/Aquifer per-frame 执行也改为显式资源参数 |
 
-当前遗留（Step 6 之后，2026-06-14 复查更新）：
+当前遗留（2026-06-14 复查更新）：
 
-1. **Internal accessors 仍是过渡层** — `SectionCommandRecorder`、`SectionReadback`、`SectionPipelineResources` 已不再是 friend，也不再通过 `m_exec.m_xxx` 直接访问私有成员；当前改为 `m_exec.xxx()` internal accessors。后续应把这些访问器继续收敛为更窄的 `CommandRecorderView` / `ReadbackView` / `PipelineResourceView`。
+1. **Internal accessors 仍是过渡层** — `SectionCommandRecorder` 已从 `SectionGpuExecutor&` 收敛到 `SectionCommandRecorderView`，只保存命令录制实际需要的 frame ring、子 executor、config/layout、pipeline/descriptor 句柄。`SectionReadback`、`SectionPipelineResources` 仍通过 `m_exec.xxx()` internal accessors 访问 executor 状态；后续应继续收敛为 `ReadbackView` / `PipelineResourceView`，并删除不再需要的 broad accessors。
 
 2. **MutableGpuResources 类型仍存在** — 它现在作为默认路径和 per-frame frame resources 的数据结构使用，不再靠 `m_res` 指针 swap 进入三重缓冲 recorder。后续可以重命名/拆分为 `SectionDefaultResources` 与 `SectionFrameResources`，减少“mutable bridge”的历史语义。
 
@@ -243,7 +243,7 @@ Phase 3 最适合先迁，因为它现在已经通过 `generateBlockGenShader()`
 - `recordFrameCommands()` 不再吞掉 `executeTwoPhaseDispatch()` / Biome / Phase 3 上传错误；失败会向上返回。
 - `recordFrameCommands()` 不再执行 `m_res = &frame.res` 指针切换；Phase 1/2/3 显式使用当前 `MutableGpuResources&`。
 - Biome/Aquifer 子 executor 不再通过 `setPerFrameBuffers()` 临时替换内部 SSBO；三重缓冲路径改用显式 per-frame resource 参数。
-- `SectionCommandRecorder`、`SectionReadback`、`SectionPipelineResources` 的 friend 声明已移除，改用 internal accessors 作为过渡。
+- `SectionCommandRecorder`、`SectionReadback`、`SectionPipelineResources` 的 friend 声明已移除；`SectionCommandRecorder` 已改为 `SectionCommandRecorderView`，`SectionReadback` / `SectionPipelineResources` 仍使用 internal accessors 作为过渡。
 - `submitBatchAsync()` 已从 `SectionFrameRing.cpp` 移回 `SectionGpuExecutor.cpp` 门面实现。
 - `SectionTaskUploader` 改为返回 `GpuResult`，并检查 buffer 有效性、上传大小和 map 失败；Phase 1/2/3、VE、Beardifier 上传路径开始检查结果。
 - transfer queue 路径目前依赖 timeline semaphore；没有 timeline semaphore 时会禁用 transfer queue，让 readback copy 留在 compute command buffer。
@@ -763,6 +763,24 @@ WorldgenBufferLayout    -> 由 spec 派生的 buffer/stride/binding/size
 - 拆 `SectionReadback` 时，同步收敛 staging map、block/biome copy、palette 转换和 `SectionData` offset/stride 来源。
 - 子 executor config 最终只保留模块局部输入，例如 compiled IR、BVH、runtime handles；世界高度、batch、binding、stride、buffer size 继续从 spec/layout 读取。
 
+### 已完成进展（2026-06-14，Internal accessor 收敛 — SectionReadbackView + SectionPipelineResourceView）
+
+已将所有三个 split 模块从 `SectionGpuExecutor&` + internal accessor 模式收敛为显式资源视图：
+
+- `SectionCommandRecorder` → `SectionCommandRecorderView`（之前已完成）
+- `SectionReadback` → `SectionReadbackView`（本次新增）
+- `SectionPipelineResources` → `SectionPipelineResourceView`（本次新增）
+
+`SectionReadbackView` 包含：frame ring 指针、deviceLost 标志、WorldgenBufferLayout、MutableGpuResources、Biome/Aquifer executor 槽位、初始化标志、以及 `CRUST_GPU_DEBUG_READBACK` 下的调试字段。
+
+`SectionPipelineResourceView` 包含：所有 Vulkan descriptor/pipeline/shader-module 句柄指针、默认资源指针、5 个 noise SSBO 指针、config/layout 指针、4 组 IR C 数组指针（aquifer[4]/oreVein[3]/climate[6]/climateOffsets[6]）、cache analyzer 槽位、region pool 槽位、interp cache info、各类开关标志和 block generation 配置。
+
+`SectionGpuExecutor` 新增 `readbackView()` 和 `pipelineResourceView()` 工厂方法，与已有的 `commandRecorderView()` 一致。
+
+`m_readback` 和 `m_pipelineResources` 成员初始化已改为通过视图工厂。
+
+`SectionReadback.cpp` 和 `SectionPipelineResources.cpp` 中所有 `m_exec.xxx()` 调用已替换为 `m_view.xxx()`，不再依赖 internal accessors。
+
 ### 最小 case 集
 
 初始验证集不需要很大，但要覆盖关键路径。
@@ -793,18 +811,22 @@ WorldgenBufferLayout    -> 由 spec 派生的 buffer/stride/binding/size
 11. 已完成：逻辑拆分 Steps 1-6 — 所有 5 个模块（SectionFrameRing、SectionTaskUploader、SectionCommandRecorder、SectionReadback、SectionPipelineResources）已提取为独立类；AquiferGridGpuExecutor 和 BiomeGpuExecutor 上全部 friend 声明已消除（替换为 public getter/setter）。
 12. 已完成：复查修复命令录制错误传播、上传失败检查、timeline/fence 等待、transfer queue fallback gating、per-frame shutdown 清理。
 13. 已完成：逻辑拆分 Step 7 — 消除 `recordFrameCommands()` 中的 `m_res` 指针 swap，并移除 Biome/Aquifer per-frame buffer swap。
-14. 待完成：将 internal accessors 收敛为更窄的模块资源视图，进一步减少 `SectionGpuExecutor` 对拆分模块暴露的状态面。
+16. 接入 native runtime introspection 或 shader build manifest。
+
+15. 已完成：清理旧同步路径 SectionSynchronousBatch.cpp + legacy executor 全部文件。executeSections() 改为委托 executeSectionsPipelined()。executeBatch() / waitIdle() 从 SectionGpuExecutor 移除。legacy/ 目录全部删除，CRUST_BUILD_GPU_LEGACY_EXECUTORS 选项移除。
+
+14. 已完成：将 internal accessors 收敛为更窄的模块资源视图。`SectionCommandRecorder` 已改用 `SectionCommandRecorderView`；`SectionReadback` 已改用 `SectionReadbackView`；`SectionPipelineResources` 已改用 `SectionPipelineResourceView`。不再通过 `m_exec.xxx()` internal accessors 访问 executor 状态。
 15. 接入 native runtime introspection 或 shader build manifest。
 
 ## 完成标准
 
 重构完成时应满足：
 
-- 主构建只依赖三重缓冲世界生成器。
+- 主构建只依赖三重缓冲世界生成器。 ✅ 旧同步路径已删除，执行路径统一走 executeSectionsPipelined。
 - 同一 `WorldgenCase + WorldgenOptions` 能跨版本 byte-exact 复现结果。
 - 所有影响输出的新功能都通过 option 显式启用。
 - GLSL 不再作为大块 C++ 字符串维护。
 - SSBO size、descriptor layout、shader binding 来自同一份 layout 描述。 ✅
 - `SectionGpuExecutor` 不再是单一超大文件。 ✅ 物理拆分完成（524 行）
-- `SectionGpuExecutor` 内部模块为独立类，通过显式资源视图解耦。 🟡 5 个模块已提取为独立类，friend 与 `m_res` swap 已消除；当前仍通过 internal accessors 暴露较宽的 executor 状态面，后续需收敛为更窄资源视图。
+- `SectionGpuExecutor` 内部模块为独立类，通过显式资源视图解耦。 ✅ `SectionCommandRecorder` 通过 `SectionCommandRecorderView`；`SectionReadback` 通过 `SectionReadbackView`；`SectionPipelineResources` 通过 `SectionPipelineResourceView` 解耦。所有模块不再持有 `SectionGpuExecutor&` 引用。
 - 性能优化可以独立进行，并由 validation 保证不改变输出。 ⬜

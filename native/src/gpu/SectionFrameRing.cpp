@@ -1,9 +1,7 @@
 #include "gpu/SectionGpuExecutor.h"
 
 #include "gpu/GpuRegionCache2DPool.h"
-#include "gpu/SectionTaskUploader.h"
 
-#include <cstring>
 
 namespace crust
 {
@@ -74,9 +72,9 @@ namespace crust
     };
 
 
-    GpuResult SectionGpuExecutor::createFrameContexts(uint32_t frameCount)
+    GpuResult SectionFrameRing::createFrameContexts(uint32_t frameCount, const SectionFrameContextDeps& deps)
     {
-      if (!m_initialized)
+      if (!deps.initialized)
         return GpuResult::ErrorNotInitialized;
 
       if (frameCount < 1 || frameCount > MAX_FRAMES_IN_FLIGHT)
@@ -89,35 +87,35 @@ namespace crust
       auto &resources = ResourceSystem::instance();
       VkDevice device = core.getDevice();
 
-      m_frameRing.setFrameCount(frameCount);
+      setFrameCount(frameCount);
       auto fail = [&](GpuResult result) -> GpuResult
       {
         GPU_LOG_ERROR("[TripleBuffer] Frame context creation failed, rolling back partial resources");
-        destroyFrameContexts();
-        m_frameRing.setFrameCount(1);
-        m_frameRing.setCurrentFrame(0);
-        m_frameRing.setFramesInFlight(0);
-        m_frameRing.setOldestPendingFrame(0);
-        m_frameRing.setMultiFrameInitialized(false);
+        destroyFrameContexts(deps);
+        setFrameCount(1);
+        setCurrentFrame(0);
+        setFramesInFlight(0);
+        setOldestPendingFrame(0);
+        setMultiFrameInitialized(false);
         return result;
       };
 
       // 能力检测: 决定优化路径
       const auto &caps = core.getDeviceCapabilities();
-      m_frameRing.setUseTimelineSemaphore(caps.supportsTimelineSemaphores);
+      setUseTimelineSemaphore(caps.supportsTimelineSemaphores);
       // Transfer queue path currently synchronizes compute/copy with timeline semaphores.
       // Without timeline support, keep readback copies in the compute command buffer.
-      m_frameRing.setUseTransferQueue(core.hasTransferQueue() &&
+      setUseTransferQueue(core.hasTransferQueue() &&
                                       caps.hasDedicatedTransferQueue &&
                                       caps.supportsTimelineSemaphores);
 
       GPU_LOG_INFO("[TripleBuffer] Optimization: TransferQueue=%s, TimelineSem=%s",
-                   m_frameRing.useTransferQueue() ? "ON" : "OFF",
-                   m_frameRing.useTimelineSemaphore() ? "ON" : "OFF");
+                   useTransferQueue() ? "ON" : "OFF",
+                   useTimelineSemaphore() ? "ON" : "OFF");
 
       for (uint32_t i = 0; i < frameCount; i++)
       {
-        auto &frame = m_frameRing.frame(i);
+        auto &frame = this->frame(i);
 
         // --- Command Pool + Buffer ---
         VkCommandPoolCreateInfo poolInfo = {};
@@ -159,7 +157,7 @@ namespace crust
 #endif
 
         // --- Transfer Queue 資源 (P1 優化) ---
-        if (m_frameRing.useTransferQueue())
+        if (useTransferQueue())
         {
           VkCommandPoolCreateInfo transferPoolInfo = {};
           transferPoolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -168,7 +166,7 @@ namespace crust
           if (vkCreateCommandPool(device, &transferPoolInfo, nullptr, &frame.transferCommandPool) != VK_SUCCESS)
           {
             GPU_LOG_WARN("[TripleBuffer] Transfer command pool creation failed, falling back");
-            m_frameRing.setUseTransferQueue(false);
+            setUseTransferQueue(false);
           }
           else
           {
@@ -182,34 +180,34 @@ namespace crust
               GPU_LOG_WARN("[TripleBuffer] Transfer command buffer allocation failed, falling back");
               vkDestroyCommandPool(device, frame.transferCommandPool, nullptr);
               frame.transferCommandPool = VK_NULL_HANDLE;
-              m_frameRing.setUseTransferQueue(false);
+              setUseTransferQueue(false);
             }
           }
         }
 
         // --- Timeline Semaphore (P1 優化) ---
-        if (m_frameRing.useTimelineSemaphore())
+        if (useTimelineSemaphore())
         {
           GpuResult tsr = core.createTimelineSemaphore(0, &frame.timelineSemaphore);
           if (tsr != GpuResult::Success)
           {
             GPU_LOG_WARN("[TripleBuffer] Timeline semaphore creation failed, falling back to fence");
-            m_frameRing.setUseTimelineSemaphore(false);
+            setUseTimelineSemaphore(false);
           }
           frame.timelineValue = 0;
         }
 
         // --- VE per-frame 資源 ---
-        if (m_veExecutor && m_veExecutor->isInitialized())
+        if (deps.veExecutor && deps.veExecutor->isInitialized())
         {
           // VE Params Buffer (per-frame)
-          VkDeviceSize veParamsSize = sizeof(VerticalScanParamsUBO) * m_veExecutor->getMaxBatchSize();
+          VkDeviceSize veParamsSize = sizeof(VerticalScanParamsUBO) * deps.veExecutor->getMaxBatchSize();
           auto r = resources.createBuffer(veParamsSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.veParamsBuffer);
           if (r != GpuResult::Success)
             return fail(r);
 
           // VE Descriptor Set (per-frame, 綁定到此幀的 params buffer)
-          r = m_veExecutor->createFrameVEDescriptorSet(
+          r = deps.veExecutor->createFrameVEDescriptorSet(
               frame.veParamsBuffer.buffer, frame.veClassifyDescSet);
           if (r != GpuResult::Success)
             return fail(r);
@@ -219,67 +217,67 @@ namespace crust
 
         // --- Phase 1 Interp SSBO (與舊代碼相同大小) ---
         GpuResult r;
-        if (m_res->phase1TaskSSBO.isValid())
+        if (deps.defaultResources->phase1TaskSSBO.isValid())
         {
-          r = resources.createBuffer(m_res->phase1TaskSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase1TaskSSBO);
+          r = resources.createBuffer(deps.defaultResources->phase1TaskSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase1TaskSSBO);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createBuffer(m_res->phase1PrefixSumSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase1PrefixSumSSBO);
+          r = resources.createBuffer(deps.defaultResources->phase1PrefixSumSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase1PrefixSumSSBO);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createIndirectBuffer(m_res->phase1IndirectBuffer.size, &frame.res.phase1IndirectBuffer);
+          r = resources.createIndirectBuffer(deps.defaultResources->phase1IndirectBuffer.size, &frame.res.phase1IndirectBuffer);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createUniformBuffer(m_res->phase1GlobalConfigUBO.size, &frame.res.phase1GlobalConfigUBO);
+          r = resources.createUniformBuffer(deps.defaultResources->phase1GlobalConfigUBO.size, &frame.res.phase1GlobalConfigUBO);
           if (r != GpuResult::Success)
             return fail(r);
         }
-        if (m_res->interpCacheSSBO.isValid())
+        if (deps.defaultResources->interpCacheSSBO.isValid())
         {
-          r = resources.createBuffer(m_res->interpCacheSSBO.size, BufferUsage::StorageBuffer | BufferUsage::DeviceLocal, &frame.res.interpCacheSSBO);
+          r = resources.createBuffer(deps.defaultResources->interpCacheSSBO.size, BufferUsage::StorageBuffer | BufferUsage::DeviceLocal, &frame.res.interpCacheSSBO);
           if (r != GpuResult::Success)
             return fail(r);
         }
-        if (m_res->columnInfoSSBO.isValid())
+        if (deps.defaultResources->columnInfoSSBO.isValid())
         {
-          r = resources.createBuffer(m_res->columnInfoSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.columnInfoSSBO);
+          r = resources.createBuffer(deps.defaultResources->columnInfoSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.columnInfoSSBO);
           if (r != GpuResult::Success)
             return fail(r);
         }
-        if (m_res->cacheAllInCellSSBO.isValid())
+        if (deps.defaultResources->cacheAllInCellSSBO.isValid())
         {
-          r = resources.createBuffer(m_res->cacheAllInCellSSBO.size, BufferUsage::StorageBuffer | BufferUsage::DeviceLocal, &frame.res.cacheAllInCellSSBO);
+          r = resources.createBuffer(deps.defaultResources->cacheAllInCellSSBO.size, BufferUsage::StorageBuffer | BufferUsage::DeviceLocal, &frame.res.cacheAllInCellSSBO);
           if (r != GpuResult::Success)
             return fail(r);
         }
 
         // --- Phase 2 Density SSBO ---
-        if (m_res->densityOutputSSBO.isValid())
+        if (deps.defaultResources->densityOutputSSBO.isValid())
         {
-          r = resources.createBuffer(m_res->densityOutputSSBO.size, BufferUsage::StorageBuffer | BufferUsage::DeviceLocal, &frame.res.densityOutputSSBO);
+          r = resources.createBuffer(deps.defaultResources->densityOutputSSBO.size, BufferUsage::StorageBuffer | BufferUsage::DeviceLocal, &frame.res.densityOutputSSBO);
           if (r != GpuResult::Success)
             return fail(r);
         }
-        if (m_res->phase2TaskSSBO.isValid())
+        if (deps.defaultResources->phase2TaskSSBO.isValid())
         {
-          r = resources.createBuffer(m_res->phase2TaskSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase2TaskSSBO);
+          r = resources.createBuffer(deps.defaultResources->phase2TaskSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase2TaskSSBO);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createBuffer(m_res->phase2PrefixSumSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase2PrefixSumSSBO);
+          r = resources.createBuffer(deps.defaultResources->phase2PrefixSumSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase2PrefixSumSSBO);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createIndirectBuffer(m_res->phase2IndirectBuffer.size, &frame.res.phase2IndirectBuffer);
+          r = resources.createIndirectBuffer(deps.defaultResources->phase2IndirectBuffer.size, &frame.res.phase2IndirectBuffer);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createUniformBuffer(m_res->phase2GlobalConfigUBO.size, &frame.res.phase2GlobalConfigUBO);
+          r = resources.createUniformBuffer(deps.defaultResources->phase2GlobalConfigUBO.size, &frame.res.phase2GlobalConfigUBO);
           if (r != GpuResult::Success)
             return fail(r);
         }
 
         // --- Beardifier SSBO (per-frame) ---
-        if (m_hasBeardifier && m_res->beardifierSSBO.isValid())
+        if (deps.hasBeardifier && deps.defaultResources->beardifierSSBO.isValid())
         {
-          r = resources.createBuffer(m_res->beardifierSSBO.size,
+          r = resources.createBuffer(deps.defaultResources->beardifierSSBO.size,
                                      BufferUsage::StorageBuffer | BufferUsage::HostVisible,
                                      &frame.res.beardifierSSBO);
           if (r != GpuResult::Success)
@@ -292,39 +290,39 @@ namespace crust
       // Phase 3 + Aquifer + Biome 資源 (第二段)
       for (uint32_t i = 0; i < frameCount; i++)
       {
-        auto &frame = m_frameRing.frame(i);
+        auto &frame = this->frame(i);
         GpuResult r;
 
         // --- Phase 3 Block Output (DEVICE_LOCAL + Staging) ---
-        if (m_res->blockOutputSSBO.isValid())
+        if (deps.defaultResources->blockOutputSSBO.isValid())
         {
           // GPU 端 DEVICE_LOCAL + CPU 端持久映射 Staging
-          r = resources.createBuffer(m_res->blockOutputSSBO.size,
+          r = resources.createBuffer(deps.defaultResources->blockOutputSSBO.size,
                                      BufferUsage::StorageBuffer | BufferUsage::TransferSrc | BufferUsage::TransferDst | BufferUsage::DeviceLocal,
                                      &frame.res.blockOutputSSBO);
           if (r != GpuResult::Success)
             return fail(r);
 
-          r = resources.createReadbackBufferPersistent(m_res->blockOutputSSBO.size, &frame.blockStagingBuffer);
+          r = resources.createReadbackBufferPersistent(deps.defaultResources->blockOutputSSBO.size, &frame.blockStagingBuffer);
           if (r != GpuResult::Success)
             return fail(r);
 
           // Phase 3 Task/PrefixSum/Indirect
-          r = resources.createBuffer(m_res->phase3TaskSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase3TaskSSBO);
+          r = resources.createBuffer(deps.defaultResources->phase3TaskSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase3TaskSSBO);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createBuffer(m_res->phase3PrefixSumSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase3PrefixSumSSBO);
+          r = resources.createBuffer(deps.defaultResources->phase3PrefixSumSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase3PrefixSumSSBO);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createIndirectBuffer(m_res->phase3IndirectBuffer.size, &frame.res.phase3IndirectBuffer);
+          r = resources.createIndirectBuffer(deps.defaultResources->phase3IndirectBuffer.size, &frame.res.phase3IndirectBuffer);
           if (r != GpuResult::Success)
             return fail(r);
         }
 
         // --- Phase 2.5 Aquifer Grid ---
-        if (m_aquiferGridExecutor && m_aquiferGridExecutor->isInitialized())
+        if (deps.aquiferGridExecutor && deps.aquiferGridExecutor->isInitialized())
         {
-          const auto &aqOut = m_aquiferGridExecutor->getOutputSSBO();
+          const auto &aqOut = deps.aquiferGridExecutor->getOutputSSBO();
           if (aqOut.isValid())
           {
             r = resources.createBuffer(aqOut.size, BufferUsage::StorageBuffer | BufferUsage::DeviceLocal, &frame.aquiferOutputSSBO);
@@ -333,9 +331,9 @@ namespace crust
           }
           // Aquifer Task/PrefixSum/Indirect 也需要每幀獨立
           // 直接從 AquiferGridGpuExecutor 的已有 SSBO 讀取精確大小
-          size_t aqTaskSize = m_aquiferGridExecutor->getTaskSSBO().size;
-          size_t aqPrefixSize = m_aquiferGridExecutor->getPrefixSumSSBO().size;
-          size_t aqIndirectSize = m_aquiferGridExecutor->getIndirectSSBO().size;
+          size_t aqTaskSize = deps.aquiferGridExecutor->getTaskSSBO().size;
+          size_t aqPrefixSize = deps.aquiferGridExecutor->getPrefixSumSSBO().size;
+          size_t aqIndirectSize = deps.aquiferGridExecutor->getIndirectSSBO().size;
           r = resources.createBuffer(aqTaskSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.aquiferTaskSSBO);
           if (r != GpuResult::Success)
             return fail(r);
@@ -348,9 +346,9 @@ namespace crust
         }
 
         // --- Phase 1.5 Biome ---
-        if (m_biomeGpuExecutor && m_biomeGpuExecutor->isInitialized())
+        if (deps.biomeGpuExecutor && deps.biomeGpuExecutor->isInitialized())
         {
-          const auto &biomeOut = m_biomeGpuExecutor->getBiomeOutputSSBO();
+          const auto &biomeOut = deps.biomeGpuExecutor->getBiomeOutputSSBO();
           if (biomeOut.isValid())
           {
             // DeviceLocal SSBO + 持久映射 Staging
@@ -364,10 +362,10 @@ namespace crust
               return fail(r);
           }
           // Biome Task/PrefixSum/Indirect/Config — 從已有 SSBO 讀取精確大小
-          size_t biomeTaskSize = m_biomeGpuExecutor->getTaskSSBO().size;
-          size_t biomePrefixSize = m_biomeGpuExecutor->getPrefixSumSSBO().size;
-          size_t biomeIndirectSize = m_biomeGpuExecutor->getIndirectBuffer().size;
-          size_t biomeConfigSize = m_biomeGpuExecutor->getGlobalConfigUBO().size;
+          size_t biomeTaskSize = deps.biomeGpuExecutor->getTaskSSBO().size;
+          size_t biomePrefixSize = deps.biomeGpuExecutor->getPrefixSumSSBO().size;
+          size_t biomeIndirectSize = deps.biomeGpuExecutor->getIndirectBuffer().size;
+          size_t biomeConfigSize = deps.biomeGpuExecutor->getGlobalConfigUBO().size;
           r = resources.createBuffer(biomeTaskSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.biomeTaskSSBO);
           if (r != GpuResult::Success)
             return fail(r);
@@ -380,9 +378,9 @@ namespace crust
           r = resources.createUniformBuffer(biomeConfigSize, &frame.biomeGlobalConfigUBO);
           if (r != GpuResult::Success)
             return fail(r);
-          if (m_res->columnInfoSSBO.isValid())
+          if (deps.defaultResources->columnInfoSSBO.isValid())
           {
-            r = resources.createBuffer(m_res->columnInfoSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.biomeColumnInfoSSBO);
+            r = resources.createBuffer(deps.defaultResources->columnInfoSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.biomeColumnInfoSSBO);
             if (r != GpuResult::Success)
               return fail(r);
           }
@@ -394,7 +392,7 @@ namespace crust
       // --- Descriptor Sets ---
       for (uint32_t i = 0; i < frameCount; i++)
       {
-        GpuResult r = createFrameDescriptorSets(i);
+        GpuResult r = createFrameDescriptorSets(i, deps);
         if (r != GpuResult::Success)
         {
           GPU_LOG_ERROR("[TripleBuffer] Failed to create descriptor sets for frame %u", i);
@@ -402,182 +400,182 @@ namespace crust
         }
       }
 
-      m_frameRing.setMultiFrameInitialized(true);
+      setMultiFrameInitialized(true);
       ;
-      m_frameRing.setFramesInFlight(0);
-      m_frameRing.setOldestPendingFrame(0);
+      setFramesInFlight(0);
+      setOldestPendingFrame(0);
 
       GPU_LOG_INFO("[TripleBuffer] Initialized %u frames in flight", frameCount);
       return GpuResult::Success;
     }
 
-    GpuResult SectionGpuExecutor::createFrameDescriptorSets(uint32_t frameIndex)
+    GpuResult SectionFrameRing::createFrameDescriptorSets(uint32_t frameIndex, const SectionFrameContextDeps& deps)
     {
       auto &core = VulkanCore::instance();
       VkDevice device = core.getDevice();
-      auto &frame = m_frameRing.frame(frameIndex);
+      auto &fctx = frame(frameIndex);
 
       // 分配 Phase 1 Interp Descriptor Set
-      if (m_phase1InterpSetLayout != VK_NULL_HANDLE && frame.res.phase1TaskSSBO.isValid())
+      if (deps.phase1InterpSetLayout != VK_NULL_HANDLE && fctx.res.phase1TaskSSBO.isValid())
       {
         VkDescriptorSetAllocateInfo allocInfo = {};
         allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        allocInfo.descriptorPool = m_descriptorPool;
+        allocInfo.descriptorPool = deps.descriptorPool;
         allocInfo.descriptorSetCount = 1;
-        allocInfo.pSetLayouts = &m_phase1InterpSetLayout;
-        if (vkAllocateDescriptorSets(device, &allocInfo, &frame.res.phase1InterpDescriptor) != VK_SUCCESS)
+        allocInfo.pSetLayouts = &deps.phase1InterpSetLayout;
+        if (vkAllocateDescriptorSets(device, &allocInfo, &fctx.res.phase1InterpDescriptor) != VK_SUCCESS)
           return GpuResult::ErrorDescriptorPoolExhausted;
 
-        DescriptorWriteBuilder writer(frame.res.phase1InterpDescriptor);
+        DescriptorWriteBuilder writer(fctx.res.phase1InterpDescriptor);
         writer.reserve(6);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase1::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase1TaskSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase1::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase1PrefixSumSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase1::INTERP_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.interpCacheSSBO);
-        if (m_regionCache2dPool)
+        writer.addBuffer(WorldgenDescriptorBindings::Phase1::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.phase1TaskSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase1::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.phase1PrefixSumSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase1::INTERP_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.interpCacheSSBO);
+        if (deps.regionCache2dPool)
         {
           writer.addBuffer(WorldgenDescriptorBindings::Phase1::REGION_POOL,
                            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                           m_regionCache2dPool->getBuffer(),
-                           static_cast<VkDeviceSize>(m_regionCache2dPool->getBufferSize()));
+                           deps.regionCache2dPool->getBuffer(),
+                           static_cast<VkDeviceSize>(deps.regionCache2dPool->getBufferSize()));
         }
-        writer.addBuffer(WorldgenDescriptorBindings::Phase1::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame.res.phase1GlobalConfigUBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase1::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase1::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, fctx.res.phase1GlobalConfigUBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase1::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.columnInfoSSBO);
         writer.update(device);
       }
 
       // 分配 Phase 3 Descriptor Set
-      if (m_phase3SetLayout != VK_NULL_HANDLE && frame.res.blockOutputSSBO.isValid())
+      if (deps.phase3SetLayout != VK_NULL_HANDLE && fctx.res.blockOutputSSBO.isValid())
       {
         VkDescriptorSetAllocateInfo allocInfo = {};
         allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        allocInfo.descriptorPool = m_descriptorPool;
+        allocInfo.descriptorPool = deps.descriptorPool;
         allocInfo.descriptorSetCount = 1;
-        allocInfo.pSetLayouts = &m_phase3SetLayout;
-        if (vkAllocateDescriptorSets(device, &allocInfo, &frame.res.phase3Descriptor) != VK_SUCCESS)
+        allocInfo.pSetLayouts = &deps.phase3SetLayout;
+        if (vkAllocateDescriptorSets(device, &allocInfo, &fctx.res.phase3Descriptor) != VK_SUCCESS)
           return GpuResult::ErrorDescriptorPoolExhausted;
 
-        DescriptorWriteBuilder writer(frame.res.phase3Descriptor);
+        DescriptorWriteBuilder writer(fctx.res.phase3Descriptor);
         writer.reserve(7);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase3::DENSITY_INPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.densityOutputSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase3::BLOCK_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.blockOutputSSBO);
-        if (m_regionPool)
+        writer.addBuffer(WorldgenDescriptorBindings::Phase3::DENSITY_INPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.densityOutputSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase3::BLOCK_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.blockOutputSSBO);
+        if (deps.regionPool)
         {
           writer.addBuffer(WorldgenDescriptorBindings::Phase3::REGION_POOL,
                            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                           m_regionPool->getBuffer(),
-                           static_cast<VkDeviceSize>(m_regionPool->getBufferSize()));
+                           deps.regionPool->getBuffer(),
+                           static_cast<VkDeviceSize>(deps.regionPool->getBufferSize()));
         }
-        writer.addBuffer(WorldgenDescriptorBindings::Phase3::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase3TaskSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase3::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase3PrefixSumSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase3::AQUIFER_GRID, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferOutputSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase3::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase3::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.phase3TaskSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase3::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.phase3PrefixSumSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase3::AQUIFER_GRID, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.aquiferOutputSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase3::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.columnInfoSSBO);
         writer.update(device);
       }
 
       // 分配 Phase 2 Descriptor Set
-      if (m_phase2SetLayout != VK_NULL_HANDLE && frame.res.phase2TaskSSBO.isValid())
+      if (deps.phase2SetLayout != VK_NULL_HANDLE && fctx.res.phase2TaskSSBO.isValid())
       {
         VkDescriptorSetAllocateInfo allocInfo = {};
         allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        allocInfo.descriptorPool = m_descriptorPool;
+        allocInfo.descriptorPool = deps.descriptorPool;
         allocInfo.descriptorSetCount = 1;
-        allocInfo.pSetLayouts = &m_phase2SetLayout;
-        if (vkAllocateDescriptorSets(device, &allocInfo, &frame.res.phase2Descriptor) != VK_SUCCESS)
+        allocInfo.pSetLayouts = &deps.phase2SetLayout;
+        if (vkAllocateDescriptorSets(device, &allocInfo, &fctx.res.phase2Descriptor) != VK_SUCCESS)
           return GpuResult::ErrorDescriptorPoolExhausted;
 
-        DescriptorWriteBuilder writer(frame.res.phase2Descriptor);
+        DescriptorWriteBuilder writer(fctx.res.phase2Descriptor);
         writer.reserve(8);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase2::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase2TaskSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase2::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.phase2PrefixSumSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase2::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase2::INTERP_INPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.interpCacheSSBO);
-        if (m_regionCache2dPool && m_regionCache2dPool->isInitialized())
+        writer.addBuffer(WorldgenDescriptorBindings::Phase2::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.phase2TaskSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase2::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.phase2PrefixSumSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase2::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.columnInfoSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase2::INTERP_INPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.interpCacheSSBO);
+        if (deps.regionCache2dPool && deps.regionCache2dPool->isInitialized())
         {
           writer.addBuffer(WorldgenDescriptorBindings::Phase2::REGION_POOL,
                            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                           m_regionCache2dPool->getBuffer(),
-                           static_cast<VkDeviceSize>(m_regionCache2dPool->getBufferSize()));
+                           deps.regionCache2dPool->getBuffer(),
+                           static_cast<VkDeviceSize>(deps.regionCache2dPool->getBufferSize()));
         }
-        writer.addBuffer(WorldgenDescriptorBindings::Phase2::DENSITY_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.densityOutputSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase2::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame.res.phase2GlobalConfigUBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase2::CACHE_ALL_IN_CELL, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.cacheAllInCellSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase2::DENSITY_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.densityOutputSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase2::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, fctx.res.phase2GlobalConfigUBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Phase2::CACHE_ALL_IN_CELL, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.cacheAllInCellSSBO);
         writer.update(device);
       }
 
       // 分配 Beardifier (Set 2) Descriptor Set
-      if (m_hasBeardifier && m_beardifierSetLayout != VK_NULL_HANDLE && frame.res.beardifierSSBO.isValid())
+      if (deps.hasBeardifier && deps.beardifierSetLayout != VK_NULL_HANDLE && fctx.res.beardifierSSBO.isValid())
       {
         VkDescriptorSetAllocateInfo allocInfo = {};
         allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        allocInfo.descriptorPool = m_descriptorPool;
+        allocInfo.descriptorPool = deps.descriptorPool;
         allocInfo.descriptorSetCount = 1;
-        allocInfo.pSetLayouts = &m_beardifierSetLayout;
-        if (vkAllocateDescriptorSets(device, &allocInfo, &frame.res.beardifierDescriptor) != VK_SUCCESS)
+        allocInfo.pSetLayouts = &deps.beardifierSetLayout;
+        if (vkAllocateDescriptorSets(device, &allocInfo, &fctx.res.beardifierDescriptor) != VK_SUCCESS)
           return GpuResult::ErrorDescriptorPoolExhausted;
 
-        DescriptorWriteBuilder writer(frame.res.beardifierDescriptor);
-        writer.addBuffer(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.beardifierSSBO);
+        DescriptorWriteBuilder writer(fctx.res.beardifierDescriptor);
+        writer.addBuffer(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.beardifierSSBO);
         writer.update(device);
       }
 
       // 分配 Biome per-frame Descriptor Set
-      if (m_biomeGpuExecutor && m_biomeGpuExecutor->isInitialized() &&
-          m_biomeGpuExecutor->getSetLayout() != VK_NULL_HANDLE && frame.biomeTaskSSBO.isValid())
+      if (deps.biomeGpuExecutor && deps.biomeGpuExecutor->isInitialized() &&
+          deps.biomeGpuExecutor->getSetLayout() != VK_NULL_HANDLE && fctx.biomeTaskSSBO.isValid())
       {
         VkDescriptorSetAllocateInfo allocInfo = {};
         allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        allocInfo.descriptorPool = m_descriptorPool;
+        allocInfo.descriptorPool = deps.descriptorPool;
         allocInfo.descriptorSetCount = 1;
-        VkDescriptorSetLayout biomeSetLayout = m_biomeGpuExecutor->getSetLayout();
+        VkDescriptorSetLayout biomeSetLayout = deps.biomeGpuExecutor->getSetLayout();
         allocInfo.pSetLayouts = &biomeSetLayout;
-        if (vkAllocateDescriptorSets(device, &allocInfo, &frame.biomeDescriptor) != VK_SUCCESS)
+        if (vkAllocateDescriptorSets(device, &allocInfo, &fctx.biomeDescriptor) != VK_SUCCESS)
           return GpuResult::ErrorDescriptorPoolExhausted;
 
-        DescriptorWriteBuilder writer(frame.biomeDescriptor);
+        DescriptorWriteBuilder writer(fctx.biomeDescriptor);
         writer.reserve(7);
-        writer.addBuffer(WorldgenDescriptorBindings::Biome::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomeTaskSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Biome::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomePrefixSumSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Biome::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomeColumnInfoSSBO);
-        if (m_regionCache2dPool && m_regionCache2dPool->isInitialized())
+        writer.addBuffer(WorldgenDescriptorBindings::Biome::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.biomeTaskSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Biome::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.biomePrefixSumSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Biome::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.biomeColumnInfoSSBO);
+        if (deps.regionCache2dPool && deps.regionCache2dPool->isInitialized())
         {
           writer.addBuffer(WorldgenDescriptorBindings::Biome::REGION_POOL,
                            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                           m_regionCache2dPool->getBuffer(),
-                           static_cast<VkDeviceSize>(m_regionCache2dPool->getBufferSize()));
+                           deps.regionCache2dPool->getBuffer(),
+                           static_cast<VkDeviceSize>(deps.regionCache2dPool->getBufferSize()));
         }
-        writer.addBuffer(WorldgenDescriptorBindings::Biome::OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.biomeOutputSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Biome::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, frame.biomeGlobalConfigUBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Biome::BVH, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, m_biomeGpuExecutor->getBiomeBVHSSBO());
+        writer.addBuffer(WorldgenDescriptorBindings::Biome::OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.biomeOutputSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Biome::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, fctx.biomeGlobalConfigUBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Biome::BVH, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, deps.biomeGpuExecutor->getBiomeBVHSSBO());
         writer.update(device);
       }
 
       // 分配 Aquifer per-frame Descriptor Set
-      if (m_aquiferGridExecutor && m_aquiferGridExecutor->isInitialized() &&
-          m_aquiferGridExecutor->getDescriptorSetLayout() != VK_NULL_HANDLE && frame.aquiferTaskSSBO.isValid())
+      if (deps.aquiferGridExecutor && deps.aquiferGridExecutor->isInitialized() &&
+          deps.aquiferGridExecutor->getDescriptorSetLayout() != VK_NULL_HANDLE && fctx.aquiferTaskSSBO.isValid())
       {
         VkDescriptorSetAllocateInfo allocInfo = {};
         allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        allocInfo.descriptorPool = m_descriptorPool;
+        allocInfo.descriptorPool = deps.descriptorPool;
         allocInfo.descriptorSetCount = 1;
-        VkDescriptorSetLayout aqSetLayout = m_aquiferGridExecutor->getDescriptorSetLayout();
+        VkDescriptorSetLayout aqSetLayout = deps.aquiferGridExecutor->getDescriptorSetLayout();
         allocInfo.pSetLayouts = &aqSetLayout;
-        if (vkAllocateDescriptorSets(device, &allocInfo, &frame.aquiferDescriptor) != VK_SUCCESS)
+        if (vkAllocateDescriptorSets(device, &allocInfo, &fctx.aquiferDescriptor) != VK_SUCCESS)
           return GpuResult::ErrorDescriptorPoolExhausted;
 
-        DescriptorWriteBuilder writer(frame.aquiferDescriptor);
+        DescriptorWriteBuilder writer(fctx.aquiferDescriptor);
         writer.reserve(6);
-        writer.addBuffer(WorldgenDescriptorBindings::Aquifer::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferTaskSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Aquifer::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferPrefixSumSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Aquifer::OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.aquiferOutputSSBO);
-        if (m_regionCache2dPool && m_regionCache2dPool->isInitialized())
+        writer.addBuffer(WorldgenDescriptorBindings::Aquifer::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.aquiferTaskSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Aquifer::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.aquiferPrefixSumSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Aquifer::OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.aquiferOutputSSBO);
+        if (deps.regionCache2dPool && deps.regionCache2dPool->isInitialized())
         {
           writer.addBuffer(WorldgenDescriptorBindings::Aquifer::REGION_POOL,
                            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                           m_regionCache2dPool->getBuffer(),
-                           static_cast<VkDeviceSize>(m_regionCache2dPool->getBufferSize()));
+                           deps.regionCache2dPool->getBuffer(),
+                           static_cast<VkDeviceSize>(deps.regionCache2dPool->getBufferSize()));
         }
-        writer.addBuffer(WorldgenDescriptorBindings::Aquifer::NOISE_DATA, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, m_noiseDataSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Aquifer::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame.res.columnInfoSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Aquifer::NOISE_DATA, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, *deps.noiseDataSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Aquifer::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.columnInfoSSBO);
         writer.update(device);
       }
 
@@ -627,7 +625,7 @@ namespace crust
     }
 
 
-    void SectionGpuExecutor::destroyFrameContexts()
+    void SectionFrameRing::destroyFrameContexts(const SectionFrameContextDeps& deps)
     {
       auto &core = VulkanCore::instance();
       auto &resources = ResourceSystem::instance();
@@ -635,7 +633,7 @@ namespace crust
 
       for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++)
       {
-        auto &f = m_frameRing.frame(i);
+        auto &f = frame(i);
 
         if (f.res.fence != VK_NULL_HANDLE)
         {
@@ -645,7 +643,7 @@ namespace crust
         }
 
         // Unpin region slots (fence 已完成)
-        m_frameRing.unpinFrameRegionSlots(f, m_regionCache2dPool);
+        unpinFrameRegionSlots(f, deps.regionCache2dPool);
 #if !CRUST_GPU_DEBUG_READBACK
         if (f.res.phase1CompleteEvent)
         {
@@ -692,9 +690,9 @@ namespace crust
 
         // Destroy all per-frame buffers
         // Free VE per-frame descriptor sets (from VE executor's pool)
-        if (f.veClassifyDescSet != VK_NULL_HANDLE && m_veExecutor && m_veExecutor->isInitialized())
+        if (f.veClassifyDescSet != VK_NULL_HANDLE && deps.veExecutor && deps.veExecutor->isInitialized())
         {
-          VkDescriptorPool vePool = m_veExecutor->getDescriptorPool();
+          VkDescriptorPool vePool = deps.veExecutor->getDescriptorPool();
           if (vePool != VK_NULL_HANDLE)
           {
             vkFreeDescriptorSets(device, vePool, 1, &f.veClassifyDescSet);
@@ -733,42 +731,11 @@ namespace crust
         resources.destroyBuffer(f.biomeColumnInfoSSBO);
 
         // Descriptor sets are managed by the pool, no individual free needed
-        m_frameRing.resetFrameSubmitState(f);
+        resetFrameSubmitState(f);
       }
 
-      m_frameRing.setMultiFrameInitialized(false);
+      setMultiFrameInitialized(false);
       GPU_LOG_INFO("[TripleBuffer] Frame contexts destroyed");
-    }
-    bool SectionGpuExecutor::uploadBeardifierData(
-        uint32_t frameIndex,
-        const void *rigids, uint32_t rigidCount,
-        const void *junctions, uint32_t junctionCount)
-    {
-      if (!m_hasBeardifier || frameIndex >= MAX_FRAMES_IN_FLIGHT)
-        return false;
-
-      auto &frame = m_frameRing.frame(frameIndex);
-      if (!frame.res.beardifierSSBO.isValid())
-        return false;
-
-      // SSBO 布局: Header(16B) + BeardifierRigid[rigidCount] + BeardifierJunction[junctionCount]
-      constexpr size_t HEADER_SIZE = 16;
-      size_t rigidBytes = rigidCount * sizeof(BeardifierRigid);
-      size_t junctionBytes = junctionCount * sizeof(BeardifierJunction);
-      size_t totalSize = HEADER_SIZE + rigidBytes + junctionBytes;
-
-      if (totalSize > frame.res.beardifierSSBO.size)
-      {
-        GPU_LOG_ERROR("[Beardifier] Data exceeds SSBO capacity: {} > {}", totalSize, frame.res.beardifierSSBO.size);
-        return false;
-      }
-
-      std::vector<uint8_t> temp(totalSize);
-      auto* hdr = reinterpret_cast<uint32_t*>(temp.data());
-      hdr[0] = rigidCount; hdr[1] = junctionCount; hdr[2] = 0; hdr[3] = 0;
-      if (rigids) std::memcpy(temp.data() + 16, rigids, rigidBytes);
-      if (junctions) std::memcpy(temp.data() + 16 + rigidBytes, junctions, junctionBytes);
-      return SectionTaskUploader::uploadBytes(frame.res.beardifierSSBO, temp.data(), totalSize) == GpuResult::Success;
     }
 
 

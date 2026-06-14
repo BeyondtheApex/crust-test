@@ -284,48 +284,18 @@ namespace crust
       GpuResult initialize(const generator::DensityIR &ir,
                            const SectionGpuExecutorConfig &config);
 
-      /**
-       * 执行 Section 批次生成 (新接口)
-       * @param columns Column 任务组数组
-       * @param columnCount Column 数量
-       * @param chunkColumns ChunkColumn 指针数组 (用于 cache2d slot 恢复,可为 nullptr)
-       * @param outputBuffer 输出 Ring Buffer (Host Visible)
-       * @param outputOffset 输出偏移
-       * @return 成功返回 Success
-       */
-      GpuResult executeBatch(const ChunkColumnTaskGroup *columns, size_t columnCount,
-                             ChunkColumn **chunkColumns,
-                             void *outputBuffer, size_t outputOffset);
-
-      /**
-       * 执行 Section 批次生成 (向后兼容接口,不支持 slot 恢复)
-       * @param columns Column 任务组数组
-       * @param columnCount Column 数量
-       * @param outputBuffer 输出 Ring Buffer (Host Visible)
-       * @param outputOffset 输出偏移
-       * @return 成功返回 Success
-       */
-      GpuResult executeBatch(const ChunkColumnTaskGroup *columns, size_t columnCount,
-                             void *outputBuffer, size_t outputOffset)
-      {
-        return executeBatch(columns, columnCount, nullptr, outputBuffer, outputOffset);
-      }
-
-      /**
-       * 同步等待所有操作完成
-       * @return GpuResult::Success 如果成功，否则返回错误码
-       */
-      GpuResult waitIdle();
-
       // ========================================================================
-      // 三重緩衝異步 API (新增)
+      // 三重緩衝異步 API
       // ========================================================================
 
       /**
        * @brief 初始化多幀資源 (在首次使用 submitBatchAsync 前呼叫)
        * @param frameCount 幀數 (2-5,推薦 3)
        */
-      GpuResult createFrameContexts(uint32_t frameCount);
+      GpuResult createFrameContexts(uint32_t frameCount)
+      {
+        return m_frameRing.createFrameContexts(frameCount, frameContextDeps());
+      }
 
       /**
        * @brief 獲取當前幀數 (三重緩衝 = 3)
@@ -483,6 +453,126 @@ namespace crust
       auto &set1Layout() { return m_set1Layout; }
       auto &splineDataSSBO() { return m_splineDataSSBO; }
       auto &veExecutor() { return m_veExecutor; }
+
+      SectionCommandRecorderView commandRecorderView()
+      {
+        SectionCommandRecorderView view{};
+        view.frameRingPtr = &m_frameRing;
+        view.veExecutorSlot = &m_veExecutor;
+        view.regionCache2dPoolSlot = &m_regionCache2dPool;
+        view.aquiferGridExecutorSlot = &m_aquiferGridExecutor;
+        view.biomeGpuExecutorSlot = &m_biomeGpuExecutor;
+        view.configPtr = &m_config;
+        view.layoutPtr = &m_layout;
+        view.enableBlockGenerationPtr = &m_enableBlockGeneration;
+        view.hasBeardifierPtr = &m_hasBeardifier;
+        view.phase15InitializedPtr = &m_phase15Initialized;
+        view.phase25InitializedPtr = &m_phase25Initialized;
+        view.phase1InterpPipelinePtr = &m_phase1InterpPipeline;
+        view.phase1InterpPipelineLayoutPtr = &m_phase1InterpPipelineLayout;
+        view.phase2PipelinePtr = &m_phase2Pipeline;
+        view.phase2PipelineLayoutPtr = &m_phase2PipelineLayout;
+        view.phase2BeardifierPipelinePtr = &m_phase2BeardifierPipeline;
+        view.phase2BeardifierPipelineLayoutPtr = &m_phase2BeardifierPipelineLayout;
+        view.phase3PipelinePtr = &m_phase3Pipeline;
+        view.phase3PipelineLayoutPtr = &m_phase3PipelineLayout;
+        view.set1DescriptorPtr = &m_set1Descriptor;
+#if CRUST_GPU_DEBUG_READBACK
+        view.lastAquiferBuildResultPtr = &m_lastAquiferBuildResult;
+#endif
+        return view;
+      }
+
+      SectionReadbackView readbackView()
+      {
+        SectionReadbackView view{};
+        view.frameRingPtr = &m_frameRing;
+        view.deviceLostPtr = &m_deviceLost;
+        view.layoutPtr = &m_layout;
+        view.resPtr = &m_defaultRes;
+        view.phase15InitializedPtr = &m_phase15Initialized;
+        view.biomeGpuExecutorSlot = &m_biomeGpuExecutor;
+#if CRUST_GPU_DEBUG_READBACK
+        view.densityOutputChannelCountPtr = &m_densityOutputChannelCount;
+        view.aquiferGridExecutorSlot = &m_aquiferGridExecutor;
+        view.lastAquiferBuildResultPtr = &m_lastAquiferBuildResult;
+        view.phase25InitializedPtr = &m_phase25Initialized;
+#endif
+        return view;
+      }
+
+      SectionPipelineResourceView pipelineResourceView()
+      {
+        SectionPipelineResourceView view{};
+        view.set1LayoutPtr = &m_set1Layout;
+        view.phase1InterpSetLayoutPtr = &m_phase1InterpSetLayout;
+        view.phase2SetLayoutPtr = &m_phase2SetLayout;
+        view.phase3SetLayoutPtr = &m_phase3SetLayout;
+        view.beardifierSetLayoutPtr = &m_beardifierSetLayout;
+        view.phase1InterpPipelineLayoutPtr = &m_phase1InterpPipelineLayout;
+        view.phase2PipelineLayoutPtr = &m_phase2PipelineLayout;
+        view.phase2BeardifierPipelineLayoutPtr = &m_phase2BeardifierPipelineLayout;
+        view.phase3PipelineLayoutPtr = &m_phase3PipelineLayout;
+        view.phase1InterpPipelinePtr = &m_phase1InterpPipeline;
+        view.phase2PipelinePtr = &m_phase2Pipeline;
+        view.phase2BeardifierPipelinePtr = &m_phase2BeardifierPipeline;
+        view.phase3PipelinePtr = &m_phase3Pipeline;
+        view.phase1InterpShaderModulePtr = &m_phase1InterpShaderModule;
+        view.phase2ShaderModulePtr = &m_phase2ShaderModule;
+        view.phase2BeardifierShaderModulePtr = &m_phase2BeardifierShaderModule;
+        view.phase3ShaderModulePtr = &m_phase3ShaderModule;
+        view.commandPoolPtr = &m_commandPool;
+        view.descriptorPoolPtr = &m_descriptorPool;
+        view.set1DescriptorPtr = &m_set1Descriptor;
+        view.resPtr = &m_defaultRes;
+        view.noiseDataSSBOPtr = &m_noiseDataSSBO;
+        view.splineDataSSBOPtr = &m_splineDataSSBO;
+        view.blendedNoiseSSBOPtr = &m_blendedNoiseSSBO;
+        view.endIslandSSBOPtr = &m_endIslandSSBO;
+        view.perlinSimplexSSBOPtr = &m_perlinSimplexSSBO;
+        view.layoutPtr = &m_layout;
+        view.configPtr = &m_config;
+        view.aquiferNoiseIRsPtr = &m_aquiferNoiseIRs;
+        view.oreVeinNoiseIRsPtr = &m_oreVeinNoiseIRs;
+        view.climateIRsPtr = &m_climateIRs;
+        view.climateIRNoiseOffsetsPtr = &m_climateIRNoiseOffsets;
+        view.cacheAnalyzerSlot = &m_cacheAnalyzer;
+        view.regionCache2dPoolSlot = &m_regionCache2dPool;
+        view.regionPoolSlot = &m_regionPool;
+        view.aquiferGridExecutorSlot = &m_aquiferGridExecutor;
+        view.biomeGpuExecutorSlot = &m_biomeGpuExecutor;
+        view.biomeSearchTreePtr = &m_biomeSearchTree;
+        view.interpCacheInfoPtr = &m_interpCacheInfo;
+        view.hasBeardifierPtr = &m_hasBeardifier;
+        view.enableBlockGenerationFlagPtr = &m_enableBlockGeneration;
+        view.initializedFlagPtr = &m_initialized;
+        view.phase15InitializedPtr = &m_phase15Initialized;
+        view.phase25InitializedPtr = &m_phase25Initialized;
+        view.densityOutputChannelCountPtr = &m_densityOutputChannelCount;
+        view.blockGenConfigPtr = &m_blockGenConfig;
+        view.blockIdsPtr = &m_blockIds;
+        return view;
+      }
+
+      SectionFrameContextDeps frameContextDeps()
+      {
+        SectionFrameContextDeps deps{};
+        deps.initialized = m_initialized;
+        deps.veExecutor = m_veExecutor;
+        deps.defaultResources = &m_defaultRes;
+        deps.hasBeardifier = m_hasBeardifier;
+        deps.aquiferGridExecutor = m_aquiferGridExecutor.get();
+        deps.biomeGpuExecutor = m_biomeGpuExecutor.get();
+        deps.regionCache2dPool = m_regionCache2dPool;
+        deps.regionPool = m_regionPool;
+        deps.descriptorPool = m_descriptorPool;
+        deps.phase1InterpSetLayout = m_phase1InterpSetLayout;
+        deps.phase2SetLayout = m_phase2SetLayout;
+        deps.phase3SetLayout = m_phase3SetLayout;
+        deps.beardifierSetLayout = m_beardifierSetLayout;
+        deps.noiseDataSSBO = &m_noiseDataSSBO;
+        return deps;
+      }
 
       /**
        * 设置 Region Cache2D 池 (Region 模式)
@@ -918,19 +1008,19 @@ namespace crust
       SectionFrameRing m_frameRing;
 
       /// 命令錄製器 (Phase 2 Step 3: 独立类)
-      SectionCommandRecorder m_commandRecorder{*this};
+      SectionCommandRecorder m_commandRecorder{commandRecorderView()};
 
       /// 回讀處理器 (Phase 2 Step 4: 独立类)
-      SectionReadback m_readback{*this};
+      SectionReadback m_readback{readbackView()};
 
       /// 管線資源創建 (Phase 2 Step 5: 独立类)
-      SectionPipelineResources m_pipelineResources{*this};
+      SectionPipelineResources m_pipelineResources{pipelineResourceView()};
 
       /// 銷毀所有幀資源
-      void destroyFrameContexts();
-
-      /// 為指定幀創建 Descriptor Sets 並綁定 SSBO
-      GpuResult createFrameDescriptorSets(uint32_t frameIndex);
+      void destroyFrameContexts()
+      {
+        m_frameRing.destroyFrameContexts(frameContextDeps());
+      }
 #endif
     };
 

@@ -19,6 +19,30 @@ namespace crust
   namespace gpu
   {
     class GpuRegionCache2DPool;
+    class VerticalExistenceGpuExecutor;
+    class AquiferGridGpuExecutor;
+    class BiomeGpuExecutor;
+    struct MutableGpuResources;
+
+    /// Dependencies needed by SectionFrameRing to create/destroy per-frame resources.
+    /// Passed explicitly instead of reaching back into SectionGpuExecutor state.
+    struct SectionFrameContextDeps
+    {
+      bool initialized = false;
+      VerticalExistenceGpuExecutor* veExecutor = nullptr;
+      const MutableGpuResources* defaultResources = nullptr;
+      bool hasBeardifier = false;
+      AquiferGridGpuExecutor* aquiferGridExecutor = nullptr;
+      BiomeGpuExecutor* biomeGpuExecutor = nullptr;
+      GpuRegionCache2DPool* regionCache2dPool = nullptr;
+      GpuRegionCache2DPool* regionPool = nullptr;
+      VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
+      VkDescriptorSetLayout phase1InterpSetLayout = VK_NULL_HANDLE;
+      VkDescriptorSetLayout phase2SetLayout = VK_NULL_HANDLE;
+      VkDescriptorSetLayout phase3SetLayout = VK_NULL_HANDLE;
+      VkDescriptorSetLayout beardifierSetLayout = VK_NULL_HANDLE;
+      const GpuBuffer* noiseDataSSBO = nullptr;
+    };
 
     // ============================================================================
     // Swappable GPU resources
@@ -173,6 +197,12 @@ namespace crust
       void abortFrameSubmit(FrameContext& f, GpuRegionCache2DPool* pool);
       GpuResult restoreSignaledFrameFence(FrameContext& f, VkDevice device);
 
+      /// Create per-frame resources for all frames.
+      GpuResult createFrameContexts(uint32_t frameCount, const SectionFrameContextDeps& deps);
+
+      /// Destroy all per-frame resources.
+      void destroyFrameContexts(const SectionFrameContextDeps& deps);
+
     private:
       FrameContext m_frames[MAX_FRAMES_IN_FLIGHT];
       uint32_t m_frameCount = 1;
@@ -182,6 +212,7 @@ namespace crust
       bool m_multiFrameInitialized = false;
       bool m_useTransferQueue = false;
       bool m_useTimelineSemaphore = false;
+      GpuResult createFrameDescriptorSets(uint32_t frameIndex, const SectionFrameContextDeps& deps);
     };
 
   } // namespace gpu

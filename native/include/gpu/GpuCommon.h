@@ -265,7 +265,6 @@ namespace crust
     class VulkanCore;
     class ResourceSystem;
     class PipelineSystem;
-    class ComputeEngine;
     class SyncBridge;
 
 // ============================================================================

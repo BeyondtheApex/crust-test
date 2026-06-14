@@ -587,16 +587,58 @@ the split:
   transitional access layer.
 - Moved `submitBatchAsync()` out of `SectionFrameRing.cpp` and back to the
   `SectionGpuExecutor.cpp` facade/orchestration implementation.
+- Narrowed `SectionCommandRecorder` from a full `SectionGpuExecutor&` to
+  `SectionCommandRecorderView`. The recorder now receives only the frame ring,
+  child executors, config/layout, and pipeline/descriptor handles needed for
+  command recording.
+- Validation for the recorder view step:
+  - `crust_native` Release built with VS bundled CMake.
+  - `gpu_validation` Release built via
+    `native/build/tests/gpu_validation/gpu_validation.vcxproj`.
+  - `ctest --test-dir native/build -C Release -R gpu_validation`:
+    3/3 pass.
+  - `gpu_validation --case native/tests/gpu_validation/cases/benchmark_20260404_smoke.json --producer native-live --native-lib run/native/crust_native.dll`:
+    4225/4225 chunks, pass.
+  - `gpu_validation --case native/tests/gpu_validation/cases/benchmark_20260408_smoke.json --producer native-live --native-lib run/native/crust_native.dll`:
+    16641/16641 chunks, pass.
+  - Debug `crust_native` compile completed, but Debug link still fails against
+    the Release Vulkan SDK `shaderc_combined.lib` (`/MDd` vs `/MD` runtime
+    mismatch), which is an existing local toolchain configuration issue.
+
+### 2026-06-14 (Internal accessor convergence — SectionReadbackView + SectionPipelineResourceView)
+
+Converged the two remaining split modules from `SectionGpuExecutor&` + internal
+accessors to narrow resource view structs:
+
+- **SectionReadbackView**: Contains `SectionFrameRing*`, `bool*` deviceLost,
+  `WorldgenBufferLayout*`, `MutableGpuResources*`, phase/biome/aquifer
+  initialization flags and unique_ptr slots, plus debug-only fields.
+  `SectionReadback` constructor now takes `SectionReadbackView`.
+- **SectionPipelineResourceView**: Contains all Vulkan descriptor/pipeline/
+  shader-module handle pointers, `MutableGpuResources*` for default resource
+  creation, noise SSBO pointers, `WorldgenBufferLayout*`,
+  `SectionGpuExecutorConfig*`, C-array pointers for aquifer/oreVein/climate IRs
+  and noise offsets, cache analyzer slot, region pool slots, interp cache info,
+  flags, and block generation config.
+  `SectionPipelineResources` constructor now takes `SectionPipelineResourceView`.
+- Added `readbackView()` and `pipelineResourceView()` factory methods on
+  `SectionGpuExecutor` that populate the views from member pointers.
+- Updated member initialization of `m_readback` and `m_pipelineResources` to use
+  the view factories (consistent with `m_commandRecorder{commandRecorderView()}`).
+- `SectionReadback.cpp` and `SectionPipelineResources.cpp` no longer use any
+  `m_exec.xxx()` internal accessor — all state access goes through
+  `m_view.xxx()` with deref-through-pointer accessors.
 
 ## Consolidated Remaining Issues (after review fixes)
 
-### 1. Internal accessors are still a broad transitional layer
-The remaining split modules no longer use friend access or `m_exec.m_xxx`
-direct private member access. However, `SectionGpuExecutor` now exposes a broad
-set of internal accessors so `SectionCommandRecorder`, `SectionReadback`, and
-`SectionPipelineResources` can keep compiling without behavioral churn. The
-next cleanup should replace these wide accessors with narrow resource view
-structs tailored to each module.
+### 1. Internal accessors are still a broad transitional layer ✅ RESOLVED
+`SectionCommandRecorder` uses `SectionCommandRecorderView`.
+`SectionReadback` now uses `SectionReadbackView` (converged 2026-06-14).
+`SectionPipelineResources` now uses `SectionPipelineResourceView` (converged 2026-06-14).
+No split module still depends on `SectionGpuExecutor&` or the broad internal
+accessor layer. The internal accessors remain on `SectionGpuExecutor` for
+backward-compatible delegate methods until all callers migrate to direct
+module usage, but the split modules themselves no longer use them.
 
 ### 2. MutableGpuResources name still carries bridge history
 `recordFrameCommands()` no longer swaps `m_res`, and Biome/Aquifer no longer
@@ -604,24 +646,18 @@ swap per-frame buffers internally. `MutableGpuResources` still exists as the
 shared shape for default resources and per-frame resources. It can now be
 renamed or split into clearer default/frame resource structs.
 
-### 3. Frame lifecycle methods are still facade methods in SectionFrameRing.cpp
-`submitBatchAsync()` has moved back to the `SectionGpuExecutor` facade source.
-`createFrameContexts()`, `createFrameDescriptorSets()`, and
-`destroyFrameContexts()` are still `SectionGpuExecutor::method()` definitions
-living in `SectionFrameRing.cpp`. If ownership is pushed further, those should
-become real `SectionFrameRing` members that accept explicit pipeline/resource
-dependencies.
+### 3. Frame lifecycle methods are now real SectionFrameRing members ✅ RESOLVED
+`createFrameContexts()`, `createFrameDescriptorSets()`, and `destroyFrameContexts()`
+are now `SectionFrameRing::method(const SectionFrameContextDeps&)` instead of
+`SectionGpuExecutor::method()`. They accept explicit dependencies via
+`SectionFrameContextDeps` struct. `SectionGpuExecutor` keeps inline wrappers that
+call through `frameContextDeps()` factory, consistent with the view pattern.
 
-### 4. Old synchronous path
-`SectionSynchronousBatch.cpp` (430 lines) contains the legacy
-`executeBatch()` / `waitIdle()` path. Still compiled in the main library,
-and `WorldGenerator::executeSections()` still calls it for the non-pipelined
-entry point. It should either reuse a one-frame async path or be formally
-marked legacy/debug-only.
+### 4. Old synchronous path ✅ REMOVED
+`SectionSynchronousBatch.cpp` deleted. `executeSections()` now delegates to
+`executeSectionsPipelined()`. `executeBatch()` and `waitIdle()` removed from
+`SectionGpuExecutor`. All callers use triple-buffered async path.
 
-### 5. Legacy executors
-`PerlinSimplexGpuExecutor::generateShaderCode()` in `legacy/` still
-concatenates GLSL strings instead of using `ShaderBuilder`.
 `legacy/` is excluded from default build but code remains in repository.
 
 ### 6. Validation gaps
