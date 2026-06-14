@@ -145,6 +145,9 @@ namespace crust
     };
 
     void unpinFrameRegionSlots(FrameContext &frame, GpuRegionCache2DPool *regionPool);
+    void resetFrameSubmitState(FrameContext &frame);
+    void abortFrameSubmit(FrameContext &frame, GpuRegionCache2DPool *regionPool);
+    GpuResult restoreSignaledFrameFence(FrameContext &frame, VkDevice device);
 
   } // namespace gpu
 } // namespace crust

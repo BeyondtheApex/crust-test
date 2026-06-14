@@ -4642,29 +4642,6 @@ namespace crust
       auto &frame = m_frames[frameIdx];
       auto &core = VulkanCore::instance();
       VkDevice device = core.getDevice();
-      auto abortFrameSubmit = [&]()
-      {
-        unpinFrameRegionSlots(frame, m_regionCache2dPool);
-        frame.submitted = false;
-        frame.transferSubmitted = false;
-        frame.transferFailed = false;
-      };
-      auto restoreSignaledFence = [&]()
-      {
-        if (frame.res.fence == VK_NULL_HANDLE)
-          return;
-
-        vkDestroyFence(device, frame.res.fence, nullptr);
-        frame.res.fence = VK_NULL_HANDLE;
-
-        VkFenceCreateInfo fenceInfo = {};
-        fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-        if (vkCreateFence(device, &fenceInfo, nullptr, &frame.res.fence) != VK_SUCCESS)
-        {
-          GPU_LOG_ERROR("[TripleBuffer] Failed to restore signaled fence after submit failure");
-        }
-      };
 
       // 如果此幀仍在途,等待它完成 (背壓控制)
       if (frame.submitted)
@@ -4677,8 +4654,7 @@ namespace crust
         {
           vkWaitForFences(device, 1, &frame.res.fence, VK_TRUE, UINT64_MAX);
         }
-        frame.submitted = false;
-        frame.transferSubmitted = false;
+        resetFrameSubmitState(frame);
         if (m_framesInFlight > 0)
           m_framesInFlight--;
       }
@@ -4756,7 +4732,7 @@ namespace crust
       if (result != GpuResult::Success)
       {
         GPU_LOG_ERROR("[TripleBuffer] recordFrameCommands failed for frame %u", frameIdx);
-        abortFrameSubmit();
+        abortFrameSubmit(frame, m_regionCache2dPool);
         return UINT32_MAX;
       }
 
@@ -4767,7 +4743,7 @@ namespace crust
         if (result != GpuResult::Success)
         {
           GPU_LOG_ERROR("[TripleBuffer] recordTransferCommands failed for frame %u", frameIdx);
-          abortFrameSubmit();
+          abortFrameSubmit(frame, m_regionCache2dPool);
           return UINT32_MAX;
         }
       }
@@ -4799,7 +4775,7 @@ namespace crust
         {
           GPU_LOG_ERROR("[TripleBuffer] vkQueueSubmit (timeline) failed: %d", (int)vr);
           m_deviceLost = (vr == VK_ERROR_DEVICE_LOST);
-          abortFrameSubmit();
+          abortFrameSubmit(frame, m_regionCache2dPool);
           return UINT32_MAX;
         }
 
@@ -4864,8 +4840,11 @@ namespace crust
         {
           GPU_LOG_ERROR("[TripleBuffer] vkQueueSubmit failed: %d", (int)vr);
           m_deviceLost = (vr == VK_ERROR_DEVICE_LOST);
-          abortFrameSubmit();
-          restoreSignaledFence();
+          abortFrameSubmit(frame, m_regionCache2dPool);
+          if (restoreSignaledFrameFence(frame, device) != GpuResult::Success)
+          {
+            GPU_LOG_ERROR("[TripleBuffer] Failed to restore signaled fence after submit failure");
+          }
           return UINT32_MAX;
         }
       }
@@ -4923,8 +4902,7 @@ namespace crust
       if (frame.transferFailed)
       {
         GPU_LOG_WARN("[TripleBuffer] Frame %u readback skipped (transfer submit failed)", frameIndex);
-        frame.submitted = false;
-        frame.transferFailed = false;
+        resetFrameSubmitState(frame);
         return GpuResult::ErrorCommandBufferFailed;
       }
 
@@ -4973,7 +4951,7 @@ namespace crust
         GPU_LOG_DEBUG("[TripleBuffer] Frame %u readback: %u sections", frameIndex, outputSectionIdx);
       }
 
-      frame.submitted = false;
+      resetFrameSubmitState(frame);
       if (m_framesInFlight > 0)
         m_framesInFlight--;
       return GpuResult::Success;
@@ -5115,7 +5093,7 @@ namespace crust
         if (m_frames[i].submitted)
         {
           vkWaitForFences(device, 1, &m_frames[i].res.fence, VK_TRUE, UINT64_MAX);
-          m_frames[i].submitted = false;
+          resetFrameSubmitState(m_frames[i]);
         }
       }
       m_framesInFlight = 0;
@@ -5733,7 +5711,7 @@ namespace crust
         resources.destroyBuffer(f.biomeColumnInfoSSBO);
 
         // Descriptor sets are managed by the pool, no individual free needed
-        f.submitted = false;
+        resetFrameSubmitState(f);
       }
 
       m_multiFrameInitialized = false;
