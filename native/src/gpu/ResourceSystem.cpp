@@ -415,12 +415,13 @@ namespace crust
 
       auto &core = VulkanCore::instance();
 
-      if (buffer.isMapped())
+      if (buffer.isMapped() && buffer.allocation != VK_NULL_HANDLE)
       {
         vmaUnmapMemory(core.getVmaAllocator(), buffer.allocation);
       }
 
-      vmaDestroyBuffer(core.getVmaAllocator(), buffer.buffer, buffer.allocation);
+      if (buffer.allocation != VK_NULL_HANDLE)
+        vmaDestroyBuffer(core.getVmaAllocator(), buffer.buffer, buffer.allocation);
 
       buffer.buffer = VK_NULL_HANDLE;
       buffer.allocation = VK_NULL_HANDLE;
@@ -450,6 +451,10 @@ namespace crust
     void ResourceSystem::unmapBuffer(GpuBuffer &buffer)
     {
       if (!buffer.isValid() || !buffer.isMapped())
+        return;
+
+      // Persistent-mapped or heap sub-buffer: keep mappedPtr alive.
+      if (hasFlag(buffer.usage, BufferUsage::PersistentMapped) || buffer.allocation == VK_NULL_HANDLE)
         return;
 
       auto &core = VulkanCore::instance();

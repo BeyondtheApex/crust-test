@@ -577,7 +577,7 @@ namespace crust
       // ========================================================================
       // 5. Indirect Dispatch
       // ========================================================================
-      vkCmdDispatchIndirect(commandBuffer, indirectSSBO.buffer, 0);
+      vkCmdDispatchIndirect(commandBuffer, indirectSSBO.buffer, indirectSSBO.offset);
 
       GPU_LOG_DEBUG("[AquiferGridGpuExecutor] Phase 2.5 dispatched: %zu tasks, %u grid points",
                     buildResult.tasks.size(), buildResult.totalGridPoints);

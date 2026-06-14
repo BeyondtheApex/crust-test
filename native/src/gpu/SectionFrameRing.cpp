@@ -27,14 +27,15 @@ namespace crust
         addBuffer(binding, type, buffer.buffer, buffer.size);
       }
 
-      void addBuffer(uint32_t binding, VkDescriptorType type, VkBuffer buffer, VkDeviceSize size)
+      void addBuffer(uint32_t binding, VkDescriptorType type, VkBuffer buffer, VkDeviceSize size,
+                     VkDeviceSize offset = 0)
       {
         if (buffer == VK_NULL_HANDLE || size == 0)
           return;
         Entry entry = {};
         entry.binding = binding;
         entry.type = type;
-        entry.info = {buffer, 0, size};
+        entry.info = {buffer, offset, size};
         m_entries.push_back(entry);
       }
 
@@ -133,6 +134,26 @@ namespace crust
         if (vkAllocateCommandBuffers(device, &allocInfo, &frame.res.commandBuffer) != VK_SUCCESS)
           return fail(GpuResult::ErrorCommandBufferFailed);
 
+        // --- Aux Command Buffer (Phase 2.5 + 1.5, 并行 queue 提交) ---
+        if (core.hasComputeQueue2())
+        {
+          VkCommandBufferAllocateInfo auxAllocInfo = {};
+          auxAllocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+          auxAllocInfo.commandPool = frame.commandPool;
+          auxAllocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+          auxAllocInfo.commandBufferCount = 1;
+          if (vkAllocateCommandBuffers(device, &auxAllocInfo, &frame.res.commandBufferAux) != VK_SUCCESS)
+            return fail(GpuResult::ErrorCommandBufferFailed);
+
+          // Phase 3 CB (waits for main + aux timeline signals before executing)
+          if (vkAllocateCommandBuffers(device, &auxAllocInfo, &frame.commandBufferPhase3) != VK_SUCCESS)
+            return fail(GpuResult::ErrorCommandBufferFailed);
+
+          // VE CB (runs before main & aux, signals timeline value 1)
+          if (vkAllocateCommandBuffers(device, &auxAllocInfo, &frame.commandBufferVE) != VK_SUCCESS)
+            return fail(GpuResult::ErrorCommandBufferFailed);
+        }
+
         // --- Fence (signaled 初始狀態,第一次 wait 不阻塞) ---
         VkFenceCreateInfo fenceInfo = {};
         fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
@@ -195,6 +216,21 @@ namespace crust
             setUseTimelineSemaphore(false);
           }
           frame.timelineValue = 0;
+
+          // Aux timeline semaphore (Phase 2.5+1.5 completion signal)
+          if (core.hasComputeQueue2())
+          {
+            GpuResult tsr2 = core.createTimelineSemaphore(0, &frame.semAuxDone);
+            if (tsr2 != GpuResult::Success)
+            {
+              GPU_LOG_WARN("[TripleBuffer] Aux timeline semaphore creation failed");
+              frame.semAuxDone = VK_NULL_HANDLE;
+            }
+            else
+            {
+              frame.auxTimelineValue = 0;
+            }
+          }
         }
 
         // --- VE per-frame 資源 ---
@@ -202,7 +238,7 @@ namespace crust
         {
           // VE Params Buffer (per-frame)
           VkDeviceSize veParamsSize = sizeof(VerticalScanParamsUBO) * deps.veExecutor->getMaxBatchSize();
-          auto r = resources.createBuffer(veParamsSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.veParamsBuffer);
+          auto r = resources.createBuffer(veParamsSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.veParamsBuffer);
           if (r != GpuResult::Success)
             return fail(r);
 
@@ -219,16 +255,16 @@ namespace crust
         GpuResult r;
         if (deps.defaultResources->phase1TaskSSBO.isValid())
         {
-          r = resources.createBuffer(deps.defaultResources->phase1TaskSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase1TaskSSBO);
+          r = resources.createBuffer(deps.defaultResources->phase1TaskSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.res.phase1TaskSSBO);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createBuffer(deps.defaultResources->phase1PrefixSumSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase1PrefixSumSSBO);
+          r = resources.createBuffer(deps.defaultResources->phase1PrefixSumSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.res.phase1PrefixSumSSBO);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createIndirectBuffer(deps.defaultResources->phase1IndirectBuffer.size, &frame.res.phase1IndirectBuffer);
+          r = resources.createBuffer(deps.defaultResources->phase1IndirectBuffer.size, BufferUsage::IndirectBuffer | BufferUsage::TransferDst | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.res.phase1IndirectBuffer);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createUniformBuffer(deps.defaultResources->phase1GlobalConfigUBO.size, &frame.res.phase1GlobalConfigUBO);
+          r = resources.createBuffer(deps.defaultResources->phase1GlobalConfigUBO.size, BufferUsage::UniformBuffer | BufferUsage::TransferDst | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.res.phase1GlobalConfigUBO);
           if (r != GpuResult::Success)
             return fail(r);
         }
@@ -240,7 +276,7 @@ namespace crust
         }
         if (deps.defaultResources->columnInfoSSBO.isValid())
         {
-          r = resources.createBuffer(deps.defaultResources->columnInfoSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.columnInfoSSBO);
+          r = resources.createBuffer(deps.defaultResources->columnInfoSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.res.columnInfoSSBO);
           if (r != GpuResult::Success)
             return fail(r);
         }
@@ -260,16 +296,16 @@ namespace crust
         }
         if (deps.defaultResources->phase2TaskSSBO.isValid())
         {
-          r = resources.createBuffer(deps.defaultResources->phase2TaskSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase2TaskSSBO);
+          r = resources.createBuffer(deps.defaultResources->phase2TaskSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.res.phase2TaskSSBO);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createBuffer(deps.defaultResources->phase2PrefixSumSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase2PrefixSumSSBO);
+          r = resources.createBuffer(deps.defaultResources->phase2PrefixSumSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.res.phase2PrefixSumSSBO);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createIndirectBuffer(deps.defaultResources->phase2IndirectBuffer.size, &frame.res.phase2IndirectBuffer);
+          r = resources.createBuffer(deps.defaultResources->phase2IndirectBuffer.size, BufferUsage::IndirectBuffer | BufferUsage::TransferDst | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.res.phase2IndirectBuffer);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createUniformBuffer(deps.defaultResources->phase2GlobalConfigUBO.size, &frame.res.phase2GlobalConfigUBO);
+          r = resources.createBuffer(deps.defaultResources->phase2GlobalConfigUBO.size, BufferUsage::UniformBuffer | BufferUsage::TransferDst | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.res.phase2GlobalConfigUBO);
           if (r != GpuResult::Success)
             return fail(r);
         }
@@ -278,7 +314,7 @@ namespace crust
         if (deps.hasBeardifier && deps.defaultResources->beardifierSSBO.isValid())
         {
           r = resources.createBuffer(deps.defaultResources->beardifierSSBO.size,
-                                     BufferUsage::StorageBuffer | BufferUsage::HostVisible,
+                                     BufferUsage::StorageBuffer | BufferUsage::HostVisible | BufferUsage::PersistentMapped,
                                      &frame.res.beardifierSSBO);
           if (r != GpuResult::Success)
             return fail(r);
@@ -308,13 +344,13 @@ namespace crust
             return fail(r);
 
           // Phase 3 Task/PrefixSum/Indirect
-          r = resources.createBuffer(deps.defaultResources->phase3TaskSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase3TaskSSBO);
+          r = resources.createBuffer(deps.defaultResources->phase3TaskSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.res.phase3TaskSSBO);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createBuffer(deps.defaultResources->phase3PrefixSumSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.res.phase3PrefixSumSSBO);
+          r = resources.createBuffer(deps.defaultResources->phase3PrefixSumSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.res.phase3PrefixSumSSBO);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createIndirectBuffer(deps.defaultResources->phase3IndirectBuffer.size, &frame.res.phase3IndirectBuffer);
+          r = resources.createBuffer(deps.defaultResources->phase3IndirectBuffer.size, BufferUsage::IndirectBuffer | BufferUsage::TransferDst | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.res.phase3IndirectBuffer);
           if (r != GpuResult::Success)
             return fail(r);
         }
@@ -334,13 +370,13 @@ namespace crust
           size_t aqTaskSize = deps.aquiferGridExecutor->getTaskSSBO().size;
           size_t aqPrefixSize = deps.aquiferGridExecutor->getPrefixSumSSBO().size;
           size_t aqIndirectSize = deps.aquiferGridExecutor->getIndirectSSBO().size;
-          r = resources.createBuffer(aqTaskSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.aquiferTaskSSBO);
+          r = resources.createBuffer(aqTaskSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.aquiferTaskSSBO);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createBuffer(aqPrefixSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.aquiferPrefixSumSSBO);
+          r = resources.createBuffer(aqPrefixSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.aquiferPrefixSumSSBO);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createIndirectBuffer(aqIndirectSize, &frame.aquiferIndirectSSBO);
+          r = resources.createBuffer(aqIndirectSize, BufferUsage::IndirectBuffer | BufferUsage::TransferDst | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.aquiferIndirectSSBO);
           if (r != GpuResult::Success)
             return fail(r);
         }
@@ -366,27 +402,190 @@ namespace crust
           size_t biomePrefixSize = deps.biomeGpuExecutor->getPrefixSumSSBO().size;
           size_t biomeIndirectSize = deps.biomeGpuExecutor->getIndirectBuffer().size;
           size_t biomeConfigSize = deps.biomeGpuExecutor->getGlobalConfigUBO().size;
-          r = resources.createBuffer(biomeTaskSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.biomeTaskSSBO);
+          r = resources.createBuffer(biomeTaskSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.biomeTaskSSBO);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createBuffer(biomePrefixSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.biomePrefixSumSSBO);
+          r = resources.createBuffer(biomePrefixSize, BufferUsage::StorageBuffer | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.biomePrefixSumSSBO);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createIndirectBuffer(biomeIndirectSize, &frame.biomeIndirectBuffer);
+          r = resources.createBuffer(biomeIndirectSize, BufferUsage::IndirectBuffer | BufferUsage::TransferDst | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.biomeIndirectBuffer);
           if (r != GpuResult::Success)
             return fail(r);
-          r = resources.createUniformBuffer(biomeConfigSize, &frame.biomeGlobalConfigUBO);
+          r = resources.createBuffer(biomeConfigSize, BufferUsage::UniformBuffer | BufferUsage::TransferDst | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.biomeGlobalConfigUBO);
           if (r != GpuResult::Success)
             return fail(r);
           if (deps.defaultResources->columnInfoSSBO.isValid())
           {
-            r = resources.createBuffer(deps.defaultResources->columnInfoSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible, &frame.biomeColumnInfoSSBO);
+            r = resources.createBuffer(deps.defaultResources->columnInfoSSBO.size, BufferUsage::StorageBuffer | BufferUsage::HostVisible | BufferUsage::PersistentMapped, &frame.biomeColumnInfoSSBO);
             if (r != GpuResult::Success)
               return fail(r);
           }
         }
 
         GPU_LOG_INFO("[TripleBuffer] Frame %u: Phase3/Aquifer/Biome resources created", i);
+      }
+
+      // --- Upload Heap (P1: merge Phase 1/2/3 upload buffers) ---
+      {
+        static constexpr VkDeviceSize UPLOAD_ALIGN = 256;
+        auto alignUp = [](VkDeviceSize v) { return (v + UPLOAD_ALIGN - 1) & ~(UPLOAD_ALIGN - 1); };
+        for (uint32_t i = 0; i < frameCount; i++)
+        {
+          auto &frame = this->frame(i);
+          const auto &def = *deps.defaultResources;
+
+          VkDeviceSize p1TaskSz = alignUp(def.phase1TaskSSBO.size);
+          VkDeviceSize p1PrefixSz = alignUp(def.phase1PrefixSumSSBO.size);
+          VkDeviceSize p1IndirectSz = alignUp(def.phase1IndirectBuffer.size);
+          VkDeviceSize p1ConfigSz = alignUp(def.phase1GlobalConfigUBO.size);
+          VkDeviceSize p1Total = p1TaskSz + p1PrefixSz + p1IndirectSz + p1ConfigSz;
+
+          VkDeviceSize p2TaskSz = alignUp(def.phase2TaskSSBO.size);
+          VkDeviceSize p2PrefixSz = alignUp(def.phase2PrefixSumSSBO.size);
+          VkDeviceSize p2IndirectSz = alignUp(def.phase2IndirectBuffer.size);
+          VkDeviceSize p2ConfigSz = alignUp(def.phase2GlobalConfigUBO.size);
+          VkDeviceSize p2Total = p2TaskSz + p2PrefixSz + p2IndirectSz + p2ConfigSz;
+
+          VkDeviceSize p3TaskSz = alignUp(def.phase3TaskSSBO.size);
+          VkDeviceSize p3PrefixSz = alignUp(def.phase3PrefixSumSSBO.size);
+          VkDeviceSize p3IndirectSz = alignUp(def.phase3IndirectBuffer.size);
+          VkDeviceSize p3Total = p3TaskSz + p3PrefixSz + p3IndirectSz;
+
+          // Aquifer (if initialized): task + prefix + indirect
+          VkDeviceSize aqTotal = 0;
+          VkDeviceSize aqTaskSz = 0, aqPrefixSz = 0, aqIndirectSz = 0;
+          if (deps.aquiferGridExecutor && deps.aquiferGridExecutor->isInitialized())
+          {
+            aqTaskSz = alignUp(deps.aquiferGridExecutor->getTaskSSBO().size);
+            aqPrefixSz = alignUp(deps.aquiferGridExecutor->getPrefixSumSSBO().size);
+            aqIndirectSz = alignUp(deps.aquiferGridExecutor->getIndirectSSBO().size);
+            aqTotal = aqTaskSz + aqPrefixSz + aqIndirectSz;
+          }
+
+          // Biome (if initialized): task + prefix + indirect + config
+          VkDeviceSize bioTotal = 0;
+          VkDeviceSize bioTaskSz = 0, bioPrefixSz = 0, bioIndirectSz = 0, bioConfigSz = 0;
+          if (deps.biomeGpuExecutor && deps.biomeGpuExecutor->isInitialized())
+          {
+            bioTaskSz = alignUp(deps.biomeGpuExecutor->getTaskSSBO().size);
+            bioPrefixSz = alignUp(deps.biomeGpuExecutor->getPrefixSumSSBO().size);
+            bioIndirectSz = alignUp(deps.biomeGpuExecutor->getIndirectBuffer().size);
+            bioConfigSz = alignUp(deps.biomeGpuExecutor->getGlobalConfigUBO().size);
+            bioTotal = bioTaskSz + bioPrefixSz + bioIndirectSz + bioConfigSz;
+          }
+
+          VkDeviceSize heapTotal = alignUp(p1Total) + alignUp(p2Total) + alignUp(p3Total)
+                                   + alignUp(aqTotal) + alignUp(bioTotal);
+
+          GpuResult r = resources.createBuffer(heapTotal,
+              BufferUsage::StorageBuffer | BufferUsage::UniformBuffer | BufferUsage::IndirectBuffer |
+              BufferUsage::HostVisible | BufferUsage::PersistentMapped,
+              &frame.uploadHeap);
+          if (r != GpuResult::Success)
+            return fail(r);
+
+          VkDeviceSize cur = 0;
+          frame.phase1UploadOffset = cur;
+          frame.phase1TaskOff    = cur; cur += p1TaskSz;
+          frame.phase1PrefixOff  = cur; cur += p1PrefixSz;
+          frame.phase1IndirectOff = cur; cur += p1IndirectSz;
+          frame.phase1ConfigOff  = cur; cur += p1ConfigSz;
+          cur = alignUp(frame.phase1UploadOffset + p1Total);
+
+          frame.phase2UploadOffset = cur;
+          frame.phase2TaskOff    = cur; cur += p2TaskSz;
+          frame.phase2PrefixOff  = cur; cur += p2PrefixSz;
+          frame.phase2IndirectOff = cur; cur += p2IndirectSz;
+          frame.phase2ConfigOff  = cur; cur += p2ConfigSz;
+          cur = alignUp(frame.phase2UploadOffset + p2Total);
+
+          frame.phase3UploadOffset = cur;
+          frame.phase3TaskOff    = cur; cur += p3TaskSz;
+          frame.phase3PrefixOff  = cur; cur += p3PrefixSz;
+          frame.phase3IndirectOff = cur; cur += p3IndirectSz;
+          cur = alignUp(frame.phase3UploadOffset + p3Total);
+
+          // Aquifer offsets
+          if (aqTotal > 0)
+          {
+            frame.hasAquiferHeap = true;
+            frame.aqTaskOff    = cur; cur += aqTaskSz;
+            frame.aqPrefixOff  = cur; cur += aqPrefixSz;
+            frame.aqIndirectOff = cur; cur += aqIndirectSz;
+            cur = alignUp(cur);
+          }
+
+          // Biome offsets
+          if (bioTotal > 0)
+          {
+            frame.hasBiomeHeap = true;
+            frame.biomeTaskOff    = cur; cur += bioTaskSz;
+            frame.biomePrefixOff  = cur; cur += bioPrefixSz;
+            frame.biomeIndirectOff = cur; cur += bioIndirectSz;
+            frame.biomeConfigOff  = cur; cur += bioConfigSz;
+            cur = alignUp(cur);
+          }
+
+          // Destroy the individual buffers that were created in loops above (replaced by upload heap).
+          resources.destroyBuffer(frame.res.phase1TaskSSBO);
+          resources.destroyBuffer(frame.res.phase1PrefixSumSSBO);
+          resources.destroyBuffer(frame.res.phase1IndirectBuffer);
+          resources.destroyBuffer(frame.res.phase1GlobalConfigUBO);
+          resources.destroyBuffer(frame.res.phase2TaskSSBO);
+          resources.destroyBuffer(frame.res.phase2PrefixSumSSBO);
+          resources.destroyBuffer(frame.res.phase2IndirectBuffer);
+          resources.destroyBuffer(frame.res.phase2GlobalConfigUBO);
+          resources.destroyBuffer(frame.res.phase3TaskSSBO);
+          resources.destroyBuffer(frame.res.phase3PrefixSumSSBO);
+          resources.destroyBuffer(frame.res.phase3IndirectBuffer);
+          if (frame.hasAquiferHeap)
+          {
+            resources.destroyBuffer(frame.aquiferTaskSSBO);
+            resources.destroyBuffer(frame.aquiferPrefixSumSSBO);
+            resources.destroyBuffer(frame.aquiferIndirectSSBO);
+          }
+          if (frame.hasBiomeHeap)
+          {
+            resources.destroyBuffer(frame.biomeTaskSSBO);
+            resources.destroyBuffer(frame.biomePrefixSumSSBO);
+            resources.destroyBuffer(frame.biomeIndirectBuffer);
+            resources.destroyBuffer(frame.biomeGlobalConfigUBO);
+          }
+
+          auto setSubBuf = [&](GpuBuffer& buf, VkDeviceSize off, VkDeviceSize sz) {
+            buf.buffer = frame.uploadHeap.buffer;
+            buf.allocation = VK_NULL_HANDLE;
+            buf.size = sz;
+            buf.offset = off;
+            buf.mappedPtr = static_cast<uint8_t*>(frame.uploadHeap.mappedPtr) + off;
+          };
+          setSubBuf(frame.res.phase1TaskSSBO,        frame.phase1TaskOff,    def.phase1TaskSSBO.size);
+          setSubBuf(frame.res.phase1PrefixSumSSBO,   frame.phase1PrefixOff,  def.phase1PrefixSumSSBO.size);
+          setSubBuf(frame.res.phase1IndirectBuffer,  frame.phase1IndirectOff, def.phase1IndirectBuffer.size);
+          setSubBuf(frame.res.phase1GlobalConfigUBO, frame.phase1ConfigOff,  def.phase1GlobalConfigUBO.size);
+          setSubBuf(frame.res.phase2TaskSSBO,        frame.phase2TaskOff,    def.phase2TaskSSBO.size);
+          setSubBuf(frame.res.phase2PrefixSumSSBO,   frame.phase2PrefixOff,  def.phase2PrefixSumSSBO.size);
+          setSubBuf(frame.res.phase2IndirectBuffer,  frame.phase2IndirectOff, def.phase2IndirectBuffer.size);
+          setSubBuf(frame.res.phase2GlobalConfigUBO, frame.phase2ConfigOff,  def.phase2GlobalConfigUBO.size);
+          setSubBuf(frame.res.phase3TaskSSBO,        frame.phase3TaskOff,    def.phase3TaskSSBO.size);
+          setSubBuf(frame.res.phase3PrefixSumSSBO,   frame.phase3PrefixOff,  def.phase3PrefixSumSSBO.size);
+          setSubBuf(frame.res.phase3IndirectBuffer,  frame.phase3IndirectOff, def.phase3IndirectBuffer.size);
+          if (frame.hasAquiferHeap)
+          {
+            setSubBuf(frame.aquiferTaskSSBO,      frame.aqTaskOff,    aqTaskSz);
+            setSubBuf(frame.aquiferPrefixSumSSBO, frame.aqPrefixOff,  aqPrefixSz);
+            setSubBuf(frame.aquiferIndirectSSBO,  frame.aqIndirectOff, aqIndirectSz);
+          }
+          if (frame.hasBiomeHeap)
+          {
+            setSubBuf(frame.biomeTaskSSBO,      frame.biomeTaskOff,    bioTaskSz);
+            setSubBuf(frame.biomePrefixSumSSBO, frame.biomePrefixOff,  bioPrefixSz);
+            setSubBuf(frame.biomeIndirectBuffer, frame.biomeIndirectOff, bioIndirectSz);
+            setSubBuf(frame.biomeGlobalConfigUBO, frame.biomeConfigOff, bioConfigSz);
+          }
+
+          GPU_LOG_INFO("[TripleBuffer] Frame %u: upload heap %zu bytes", i, (size_t)heapTotal);
+        }
       }
 
       // --- Descriptor Sets ---
@@ -416,7 +615,7 @@ namespace crust
       auto &fctx = frame(frameIndex);
 
       // 分配 Phase 1 Interp Descriptor Set
-      if (deps.phase1InterpSetLayout != VK_NULL_HANDLE && fctx.res.phase1TaskSSBO.isValid())
+      if (deps.phase1InterpSetLayout != VK_NULL_HANDLE)
       {
         VkDescriptorSetAllocateInfo allocInfo = {};
         allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -428,8 +627,22 @@ namespace crust
 
         DescriptorWriteBuilder writer(fctx.res.phase1InterpDescriptor);
         writer.reserve(6);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase1::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.phase1TaskSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase1::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.phase1PrefixSumSSBO);
+        if (fctx.uploadHeap.isValid())
+        {
+          VkBuffer heapBuf = fctx.uploadHeap.buffer;
+          writer.addBuffer(WorldgenDescriptorBindings::Phase1::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                          heapBuf, deps.defaultResources->phase1TaskSSBO.size, fctx.phase1TaskOff);
+          writer.addBuffer(WorldgenDescriptorBindings::Phase1::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                          heapBuf, deps.defaultResources->phase1PrefixSumSSBO.size, fctx.phase1PrefixOff);
+          writer.addBuffer(WorldgenDescriptorBindings::Phase1::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                          heapBuf, deps.defaultResources->phase1GlobalConfigUBO.size, fctx.phase1ConfigOff);
+        }
+        else
+        {
+          writer.addBuffer(WorldgenDescriptorBindings::Phase1::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.phase1TaskSSBO);
+          writer.addBuffer(WorldgenDescriptorBindings::Phase1::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.phase1PrefixSumSSBO);
+          writer.addBuffer(WorldgenDescriptorBindings::Phase1::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, fctx.res.phase1GlobalConfigUBO);
+        }
         writer.addBuffer(WorldgenDescriptorBindings::Phase1::INTERP_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.interpCacheSSBO);
         if (deps.regionCache2dPool)
         {
@@ -438,7 +651,6 @@ namespace crust
                            deps.regionCache2dPool->getBuffer(),
                            static_cast<VkDeviceSize>(deps.regionCache2dPool->getBufferSize()));
         }
-        writer.addBuffer(WorldgenDescriptorBindings::Phase1::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, fctx.res.phase1GlobalConfigUBO);
         writer.addBuffer(WorldgenDescriptorBindings::Phase1::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.columnInfoSSBO);
         writer.update(device);
       }
@@ -465,15 +677,26 @@ namespace crust
                            deps.regionPool->getBuffer(),
                            static_cast<VkDeviceSize>(deps.regionPool->getBufferSize()));
         }
-        writer.addBuffer(WorldgenDescriptorBindings::Phase3::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.phase3TaskSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase3::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.phase3PrefixSumSSBO);
+        if (fctx.uploadHeap.isValid())
+        {
+          VkBuffer heapBuf = fctx.uploadHeap.buffer;
+          writer.addBuffer(WorldgenDescriptorBindings::Phase3::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                          heapBuf, deps.defaultResources->phase3TaskSSBO.size, fctx.phase3TaskOff);
+          writer.addBuffer(WorldgenDescriptorBindings::Phase3::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                          heapBuf, deps.defaultResources->phase3PrefixSumSSBO.size, fctx.phase3PrefixOff);
+        }
+        else
+        {
+          writer.addBuffer(WorldgenDescriptorBindings::Phase3::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.phase3TaskSSBO);
+          writer.addBuffer(WorldgenDescriptorBindings::Phase3::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.phase3PrefixSumSSBO);
+        }
         writer.addBuffer(WorldgenDescriptorBindings::Phase3::AQUIFER_GRID, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.aquiferOutputSSBO);
         writer.addBuffer(WorldgenDescriptorBindings::Phase3::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.columnInfoSSBO);
         writer.update(device);
       }
 
       // 分配 Phase 2 Descriptor Set
-      if (deps.phase2SetLayout != VK_NULL_HANDLE && fctx.res.phase2TaskSSBO.isValid())
+      if (deps.phase2SetLayout != VK_NULL_HANDLE)
       {
         VkDescriptorSetAllocateInfo allocInfo = {};
         allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -485,8 +708,22 @@ namespace crust
 
         DescriptorWriteBuilder writer(fctx.res.phase2Descriptor);
         writer.reserve(8);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase2::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.phase2TaskSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase2::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.phase2PrefixSumSSBO);
+        if (fctx.uploadHeap.isValid())
+        {
+          VkBuffer heapBuf = fctx.uploadHeap.buffer;
+          writer.addBuffer(WorldgenDescriptorBindings::Phase2::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                          heapBuf, deps.defaultResources->phase2TaskSSBO.size, fctx.phase2TaskOff);
+          writer.addBuffer(WorldgenDescriptorBindings::Phase2::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                          heapBuf, deps.defaultResources->phase2PrefixSumSSBO.size, fctx.phase2PrefixOff);
+          writer.addBuffer(WorldgenDescriptorBindings::Phase2::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                          heapBuf, deps.defaultResources->phase2GlobalConfigUBO.size, fctx.phase2ConfigOff);
+        }
+        else
+        {
+          writer.addBuffer(WorldgenDescriptorBindings::Phase2::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.phase2TaskSSBO);
+          writer.addBuffer(WorldgenDescriptorBindings::Phase2::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.phase2PrefixSumSSBO);
+          writer.addBuffer(WorldgenDescriptorBindings::Phase2::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, fctx.res.phase2GlobalConfigUBO);
+        }
         writer.addBuffer(WorldgenDescriptorBindings::Phase2::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.columnInfoSSBO);
         writer.addBuffer(WorldgenDescriptorBindings::Phase2::INTERP_INPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.interpCacheSSBO);
         if (deps.regionCache2dPool && deps.regionCache2dPool->isInitialized())
@@ -497,7 +734,6 @@ namespace crust
                            static_cast<VkDeviceSize>(deps.regionCache2dPool->getBufferSize()));
         }
         writer.addBuffer(WorldgenDescriptorBindings::Phase2::DENSITY_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.densityOutputSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Phase2::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, fctx.res.phase2GlobalConfigUBO);
         writer.addBuffer(WorldgenDescriptorBindings::Phase2::CACHE_ALL_IN_CELL, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.cacheAllInCellSSBO);
         writer.update(device);
       }
@@ -533,8 +769,22 @@ namespace crust
 
         DescriptorWriteBuilder writer(fctx.biomeDescriptor);
         writer.reserve(7);
-        writer.addBuffer(WorldgenDescriptorBindings::Biome::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.biomeTaskSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Biome::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.biomePrefixSumSSBO);
+        if (fctx.hasBiomeHeap && fctx.uploadHeap.isValid())
+        {
+          VkBuffer heapBuf = fctx.uploadHeap.buffer;
+          writer.addBuffer(WorldgenDescriptorBindings::Biome::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                          heapBuf, fctx.biomeTaskSSBO.size, fctx.biomeTaskOff);
+          writer.addBuffer(WorldgenDescriptorBindings::Biome::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                          heapBuf, fctx.biomePrefixSumSSBO.size, fctx.biomePrefixOff);
+          writer.addBuffer(WorldgenDescriptorBindings::Biome::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                          heapBuf, fctx.biomeGlobalConfigUBO.size, fctx.biomeConfigOff);
+        }
+        else
+        {
+          writer.addBuffer(WorldgenDescriptorBindings::Biome::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.biomeTaskSSBO);
+          writer.addBuffer(WorldgenDescriptorBindings::Biome::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.biomePrefixSumSSBO);
+          writer.addBuffer(WorldgenDescriptorBindings::Biome::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, fctx.biomeGlobalConfigUBO);
+        }
         writer.addBuffer(WorldgenDescriptorBindings::Biome::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.biomeColumnInfoSSBO);
         if (deps.regionCache2dPool && deps.regionCache2dPool->isInitialized())
         {
@@ -544,7 +794,6 @@ namespace crust
                            static_cast<VkDeviceSize>(deps.regionCache2dPool->getBufferSize()));
         }
         writer.addBuffer(WorldgenDescriptorBindings::Biome::OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.biomeOutputSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Biome::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, fctx.biomeGlobalConfigUBO);
         writer.addBuffer(WorldgenDescriptorBindings::Biome::BVH, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, deps.biomeGpuExecutor->getBiomeBVHSSBO());
         writer.update(device);
       }
@@ -564,8 +813,19 @@ namespace crust
 
         DescriptorWriteBuilder writer(fctx.aquiferDescriptor);
         writer.reserve(6);
-        writer.addBuffer(WorldgenDescriptorBindings::Aquifer::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.aquiferTaskSSBO);
-        writer.addBuffer(WorldgenDescriptorBindings::Aquifer::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.aquiferPrefixSumSSBO);
+        if (fctx.hasAquiferHeap && fctx.uploadHeap.isValid())
+        {
+          VkBuffer heapBuf = fctx.uploadHeap.buffer;
+          writer.addBuffer(WorldgenDescriptorBindings::Aquifer::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                          heapBuf, fctx.aquiferTaskSSBO.size, fctx.aqTaskOff);
+          writer.addBuffer(WorldgenDescriptorBindings::Aquifer::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                          heapBuf, fctx.aquiferPrefixSumSSBO.size, fctx.aqPrefixOff);
+        }
+        else
+        {
+          writer.addBuffer(WorldgenDescriptorBindings::Aquifer::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.aquiferTaskSSBO);
+          writer.addBuffer(WorldgenDescriptorBindings::Aquifer::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.aquiferPrefixSumSSBO);
+        }
         writer.addBuffer(WorldgenDescriptorBindings::Aquifer::OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.aquiferOutputSSBO);
         if (deps.regionCache2dPool && deps.regionCache2dPool->isInitialized())
         {
@@ -688,6 +948,14 @@ namespace crust
           f.timelineValue = 0;
         }
 
+        // Aux timeline semaphore 清理
+        if (f.semAuxDone != VK_NULL_HANDLE)
+        {
+          core.destroySemaphore(f.semAuxDone);
+          f.semAuxDone = VK_NULL_HANDLE;
+          f.auxTimelineValue = 0;
+        }
+
         // Destroy all per-frame buffers
         // Free VE per-frame descriptor sets (from VE executor's pool)
         if (f.veClassifyDescSet != VK_NULL_HANDLE && deps.veExecutor && deps.veExecutor->isInitialized())
@@ -729,6 +997,7 @@ namespace crust
         resources.destroyBuffer(f.biomeIndirectBuffer);
         resources.destroyBuffer(f.biomeGlobalConfigUBO);
         resources.destroyBuffer(f.biomeColumnInfoSSBO);
+        resources.destroyBuffer(f.uploadHeap);
 
         // Descriptor sets are managed by the pool, no individual free needed
         resetFrameSubmitState(f);

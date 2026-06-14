@@ -1,0 +1,39 @@
+{
+  "id": "debug_radius7",
+  "version": 1,
+  "benchmarkDir": "../data/benchmark_20260408_smoke",
+  "irDir": "../data/benchmark_20260408_smoke/ir",
+  "config": {
+    "minY": -64,
+    "maxY": 320,
+    "height": 384,
+    "seaLevel": 63,
+    "lavaLevel": -54,
+    "noiseSizeHorizontal": 1,
+    "noiseSizeVertical": 2,
+    "worldSeed": 57164774498781031
+  },
+  "options": {
+    "enableAquifer": true,
+    "enableOreVein": true,
+    "enableBiomeOutput": true,
+    "enableBlockGeneration": true,
+    "enableBeardifier": false,
+    "enableTransferQueue": false,
+    "enableTimelineSemaphore": false,
+    "enableShaderCache": false,
+    "phase3Variant": "current",
+    "workgroupSize": 64,
+    "maxColumnsPerBatch": 64,
+    "regionPoolCapacity": 384
+  },
+  "chunkColumns": [
+    {"x":-3,"z":-3},{"x":-3,"z":-2},{"x":-3,"z":-1},{"x":-3,"z":0},{"x":-3,"z":1},{"x":-3,"z":2},{"x":-3,"z":3},
+    {"x":-2,"z":-3},{"x":-2,"z":-2},{"x":-2,"z":-1},{"x":-2,"z":0},{"x":-2,"z":1},{"x":-2,"z":2},{"x":-2,"z":3},
+    {"x":-1,"z":-3},{"x":-1,"z":-2},{"x":-1,"z":-1},{"x":-1,"z":0},{"x":-1,"z":1},{"x":-1,"z":2},{"x":-1,"z":3},
+    {"x": 0,"z":-3},{"x": 0,"z":-2},{"x": 0,"z":-1},{"x": 0,"z":0},{"x": 0,"z":1},{"x": 0,"z":2},{"x": 0,"z":3},
+    {"x": 1,"z":-3},{"x": 1,"z":-2},{"x": 1,"z":-1},{"x": 1,"z":0},{"x": 1,"z":1},{"x": 1,"z":2},{"x": 1,"z":3},
+    {"x": 2,"z":-3},{"x": 2,"z":-2},{"x": 2,"z":-1},{"x": 2,"z":0},{"x": 2,"z":1},{"x": 2,"z":2},{"x": 2,"z":3},
+    {"x": 3,"z":-3},{"x": 3,"z":-2},{"x": 3,"z":-1},{"x": 3,"z":0},{"x": 3,"z":1},{"x": 3,"z":2},{"x": 3,"z":3}
+  ]
+}

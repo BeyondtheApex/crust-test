@@ -757,7 +757,7 @@ namespace crust
                               m_pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
 
       // Indirect Dispatch
-      vkCmdDispatchIndirect(commandBuffer, indirectBuffer.buffer, 0);
+      vkCmdDispatchIndirect(commandBuffer, indirectBuffer.buffer, indirectBuffer.offset);
 
       GPU_LOG_DEBUG("[BiomeGpuExecutor] Dispatched: {} tasks, {} quarts",
                     buildResult.biomeTasks.size(), buildResult.totalBiomeQuarts);

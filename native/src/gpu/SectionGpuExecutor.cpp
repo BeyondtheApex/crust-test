@@ -626,9 +626,203 @@ namespace crust
       }
 
       // ================================================================
-      // 提交 Compute Queue
+      // 提交: 并行多 queue 模式 (timeline semaphore + 双 compute queue)
       // ================================================================
-      if (m_frameRing.useTimelineSemaphore() && frame.timelineSemaphore != VK_NULL_HANDLE)
+      bool useParallel = core.hasComputeQueue2()
+                         && frame.res.commandBufferAux != VK_NULL_HANDLE
+                         && frame.commandBufferPhase3 != VK_NULL_HANDLE
+                         && frame.commandBufferVE != VK_NULL_HANDLE
+                         && frame.semAuxDone != VK_NULL_HANDLE
+                         && m_frameRing.useTimelineSemaphore()
+                         && frame.timelineSemaphore != VK_NULL_HANDLE;
+
+      if (useParallel)
+      {
+        VkResult vr;
+
+        // Submit 0: VE CB → computeQueue, signal timelineSemaphore value 1
+        uint64_t veSignalValue = frame.timelineValue + 1;
+        {
+          VkTimelineSemaphoreSubmitInfo veTimelineInfo = {};
+          veTimelineInfo.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+          veTimelineInfo.signalSemaphoreValueCount = 1;
+          veTimelineInfo.pSignalSemaphoreValues = &veSignalValue;
+
+          VkSubmitInfo veSubmit = {};
+          veSubmit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+          veSubmit.pNext = &veTimelineInfo;
+          veSubmit.commandBufferCount = 1;
+          veSubmit.pCommandBuffers = &frame.commandBufferVE;
+          veSubmit.signalSemaphoreCount = 1;
+          veSubmit.pSignalSemaphores = &frame.timelineSemaphore;
+
+          vr = vkQueueSubmit(core.getComputeQueue(), 1, &veSubmit, VK_NULL_HANDLE);
+          if (vr != VK_SUCCESS)
+          {
+            GPU_LOG_ERROR("[TripleBuffer] VE queue submit failed: %d", (int)vr);
+            m_deviceLost = (vr == VK_ERROR_DEVICE_LOST);
+            m_frameRing.abortFrameSubmit(frame, m_regionCache2dPool);
+            return UINT32_MAX;
+          }
+          GPU_LOG_DEBUG("[TripleBuffer] VE CB submitted, timelineSemaphore → %llu", (unsigned long long)veSignalValue);
+        }
+
+        // Submit 1: aux CB (Phase 2.5+1.5) → computeQueue2, wait timelineSemaphore >= veSignalValue, signal semAuxDone
+        uint64_t auxSignalValue = frame.auxTimelineValue + 1;
+        {
+          uint64_t auxWaitValue = veSignalValue;
+          VkPipelineStageFlags auxWaitStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+
+          VkTimelineSemaphoreSubmitInfo auxTimelineInfo = {};
+          auxTimelineInfo.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+          auxTimelineInfo.waitSemaphoreValueCount = 1;
+          auxTimelineInfo.pWaitSemaphoreValues = &auxWaitValue;
+          auxTimelineInfo.signalSemaphoreValueCount = 1;
+          auxTimelineInfo.pSignalSemaphoreValues = &auxSignalValue;
+
+          VkSubmitInfo auxSubmit = {};
+          auxSubmit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+          auxSubmit.pNext = &auxTimelineInfo;
+          auxSubmit.waitSemaphoreCount = 1;
+          auxSubmit.pWaitSemaphores = &frame.timelineSemaphore;
+          auxSubmit.pWaitDstStageMask = &auxWaitStage;
+          auxSubmit.commandBufferCount = 1;
+          auxSubmit.pCommandBuffers = &frame.res.commandBufferAux;
+          auxSubmit.signalSemaphoreCount = 1;
+          auxSubmit.pSignalSemaphores = &frame.semAuxDone;
+
+          vr = vkQueueSubmit(core.getComputeQueue2(), 1, &auxSubmit, VK_NULL_HANDLE);
+          if (vr != VK_SUCCESS)
+          {
+            GPU_LOG_ERROR("[TripleBuffer] Aux queue submit failed: %d", (int)vr);
+            m_deviceLost = (vr == VK_ERROR_DEVICE_LOST);
+            m_frameRing.abortFrameSubmit(frame, m_regionCache2dPool);
+            return UINT32_MAX;
+          }
+          frame.auxTimelineValue = auxSignalValue;
+          GPU_LOG_DEBUG("[TripleBuffer] Aux CB submitted to queue2 (waits VE ≥ %llu), semAuxDone → %llu",
+                        (unsigned long long)veSignalValue, (unsigned long long)auxSignalValue);
+        }
+
+        // Submit 2: main CB (Phase 1+2) → computeQueue, wait timelineSemaphore >= veSignalValue, signal timelineSemaphore
+        uint64_t mainSignalValue = veSignalValue + 1;
+        {
+          uint64_t mainWaitValue = veSignalValue;
+          VkPipelineStageFlags mainWaitStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+
+          VkTimelineSemaphoreSubmitInfo mainTimelineInfo = {};
+          mainTimelineInfo.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+          mainTimelineInfo.waitSemaphoreValueCount = 1;
+          mainTimelineInfo.pWaitSemaphoreValues = &mainWaitValue;
+          mainTimelineInfo.signalSemaphoreValueCount = 1;
+          mainTimelineInfo.pSignalSemaphoreValues = &mainSignalValue;
+
+          VkSubmitInfo mainSubmit = {};
+          mainSubmit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+          mainSubmit.pNext = &mainTimelineInfo;
+          mainSubmit.waitSemaphoreCount = 1;
+          mainSubmit.pWaitSemaphores = &frame.timelineSemaphore;
+          mainSubmit.pWaitDstStageMask = &mainWaitStage;
+          mainSubmit.commandBufferCount = 1;
+          mainSubmit.pCommandBuffers = &frame.res.commandBuffer;
+          mainSubmit.signalSemaphoreCount = 1;
+          mainSubmit.pSignalSemaphores = &frame.timelineSemaphore;
+
+          vr = vkQueueSubmit(core.getComputeQueue(), 1, &mainSubmit, VK_NULL_HANDLE);
+          if (vr != VK_SUCCESS)
+          {
+            GPU_LOG_ERROR("[TripleBuffer] Main queue submit failed: %d", (int)vr);
+            m_deviceLost = (vr == VK_ERROR_DEVICE_LOST);
+            m_frameRing.abortFrameSubmit(frame, m_regionCache2dPool);
+            return UINT32_MAX;
+          }
+          GPU_LOG_DEBUG("[TripleBuffer] Main CB submitted (waits VE ≥ %llu), timelineSemaphore → %llu",
+                        (unsigned long long)veSignalValue, (unsigned long long)mainSignalValue);
+        }
+
+        // Submit 3: phase3 CB → computeQueue, wait timelineSemaphore >= mainSignalValue AND semAuxDone >= auxSignalValue
+        uint64_t phase3SignalValue = mainSignalValue + 1;
+        {
+          uint64_t waitValues[2] = { mainSignalValue, auxSignalValue };
+          VkSemaphore waitSemas[2] = { frame.timelineSemaphore, frame.semAuxDone };
+          VkPipelineStageFlags waitStages[2] = { VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT };
+
+          VkTimelineSemaphoreSubmitInfo p3TimelineInfo = {};
+          p3TimelineInfo.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+          p3TimelineInfo.waitSemaphoreValueCount = 2;
+          p3TimelineInfo.pWaitSemaphoreValues = waitValues;
+          p3TimelineInfo.signalSemaphoreValueCount = 1;
+          p3TimelineInfo.pSignalSemaphoreValues = &phase3SignalValue;
+
+          VkSubmitInfo p3Submit = {};
+          p3Submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+          p3Submit.pNext = &p3TimelineInfo;
+          p3Submit.waitSemaphoreCount = 2;
+          p3Submit.pWaitSemaphores = waitSemas;
+          p3Submit.pWaitDstStageMask = waitStages;
+          p3Submit.commandBufferCount = 1;
+          p3Submit.pCommandBuffers = &frame.commandBufferPhase3;
+          p3Submit.signalSemaphoreCount = 1;
+          p3Submit.pSignalSemaphores = &frame.timelineSemaphore;
+
+          vr = vkQueueSubmit(core.getComputeQueue(), 1, &p3Submit, VK_NULL_HANDLE);
+          if (vr != VK_SUCCESS)
+          {
+            GPU_LOG_ERROR("[TripleBuffer] Phase3 queue submit failed: %d", (int)vr);
+            m_deviceLost = (vr == VK_ERROR_DEVICE_LOST);
+            m_frameRing.abortFrameSubmit(frame, m_regionCache2dPool);
+            return UINT32_MAX;
+          }
+          GPU_LOG_DEBUG("[TripleBuffer] Phase3 CB submitted, waits timelineSemaphore ≥ %llu && semAuxDone ≥ %llu",
+                        (unsigned long long)mainSignalValue, (unsigned long long)auxSignalValue);
+        }
+
+        // Transfer Queue (if needed): waits for timelineSemaphore >= phase3SignalValue
+        uint64_t computeDoneValue = phase3SignalValue;
+
+        if (m_frameRing.useTransferQueue() && frame.transferCommandBuffer != VK_NULL_HANDLE &&
+            frame.transferCommandPool != VK_NULL_HANDLE)
+        {
+          uint64_t transferSignalValue = phase3SignalValue + 1;
+          VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+
+          VkTimelineSemaphoreSubmitInfo transferTimelineInfo = {};
+          transferTimelineInfo.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+          transferTimelineInfo.waitSemaphoreValueCount = 1;
+          transferTimelineInfo.pWaitSemaphoreValues = &computeDoneValue;
+          transferTimelineInfo.signalSemaphoreValueCount = 1;
+          transferTimelineInfo.pSignalSemaphoreValues = &transferSignalValue;
+
+          VkSubmitInfo transferSubmit = {};
+          transferSubmit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+          transferSubmit.pNext = &transferTimelineInfo;
+          transferSubmit.waitSemaphoreCount = 1;
+          transferSubmit.pWaitSemaphores = &frame.timelineSemaphore;
+          transferSubmit.pWaitDstStageMask = &waitStage;
+          transferSubmit.commandBufferCount = 1;
+          transferSubmit.pCommandBuffers = &frame.transferCommandBuffer;
+          transferSubmit.signalSemaphoreCount = 1;
+          transferSubmit.pSignalSemaphores = &frame.timelineSemaphore;
+
+          VkResult tvr = vkQueueSubmit(core.getTransferQueue(), 1, &transferSubmit, VK_NULL_HANDLE);
+          if (tvr != VK_SUCCESS)
+          {
+            GPU_LOG_ERROR("[TripleBuffer] Transfer queue submit failed: %d", (int)tvr);
+            frame.timelineValue = computeDoneValue;
+            frame.transferFailed = true;
+          }
+          else
+          {
+            frame.timelineValue = transferSignalValue;
+            frame.transferSubmitted = true;
+          }
+        }
+        else
+        {
+          frame.timelineValue = computeDoneValue;
+        }
+      }
+      else if (m_frameRing.useTimelineSemaphore() && frame.timelineSemaphore != VK_NULL_HANDLE)
       {
         // Timeline Semaphore: Compute 完成后信号 value+1
         // Transfer Queue (如果有) 等待 value+1, 完成后信号 value+2

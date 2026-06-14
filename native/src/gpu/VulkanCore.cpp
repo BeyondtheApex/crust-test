@@ -160,6 +160,7 @@ namespace crust
 
       m_physicalDevice = VK_NULL_HANDLE;
       m_computeQueue = VK_NULL_HANDLE;
+      m_computeQueue2 = VK_NULL_HANDLE;
       m_transferQueue = VK_NULL_HANDLE;
 
       m_initialized.store(false, std::memory_order_release);
@@ -546,14 +547,42 @@ namespace crust
         uniqueQueueFamilies.insert(m_queueFamilyIndices.transferFamily.value());
       }
 
+      // 查询 compute family 的支持队列数量
+      uint32_t computeQueueCount = 1;
+      {
+        uint32_t qfCount = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(m_physicalDevice, &qfCount, nullptr);
+        std::vector<VkQueueFamilyProperties> qfProps(qfCount);
+        vkGetPhysicalDeviceQueueFamilyProperties(m_physicalDevice, &qfCount, qfProps.data());
+        uint32_t cf = m_queueFamilyIndices.computeFamily.value();
+        if (cf < qfCount && qfProps[cf].queueCount >= 2)
+        {
+          computeQueueCount = 2;
+          GPU_LOG_INFO("[VulkanCore] Compute 队列家族支持 %u 个队列, 请求 2 个", qfProps[cf].queueCount);
+        }
+        else
+        {
+          GPU_LOG_INFO("[VulkanCore] Compute 队列家族仅支持 1 个队列, 并行 dispatch 不可用");
+        }
+      }
+
       float queuePriority = 1.0f;
+      std::vector<float> computePriorities(computeQueueCount, 1.0f);
       for (uint32_t queueFamily : uniqueQueueFamilies)
       {
         VkDeviceQueueCreateInfo queueCreateInfo{};
         queueCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
         queueCreateInfo.queueFamilyIndex = queueFamily;
-        queueCreateInfo.queueCount = 1;
-        queueCreateInfo.pQueuePriorities = &queuePriority;
+        if (queueFamily == m_queueFamilyIndices.computeFamily.value())
+        {
+          queueCreateInfo.queueCount = computeQueueCount;
+          queueCreateInfo.pQueuePriorities = computePriorities.data();
+        }
+        else
+        {
+          queueCreateInfo.queueCount = 1;
+          queueCreateInfo.pQueuePriorities = &queuePriority;
+        }
         queueCreateInfos.push_back(queueCreateInfo);
       }
 
@@ -607,6 +636,12 @@ namespace crust
 
       // 获取队列句柄
       vkGetDeviceQueue(m_device, m_queueFamilyIndices.computeFamily.value(), 0, &m_computeQueue);
+
+      if (computeQueueCount >= 2)
+      {
+        vkGetDeviceQueue(m_device, m_queueFamilyIndices.computeFamily.value(), 1, &m_computeQueue2);
+        GPU_LOG_INFO("[VulkanCore] 已获取 Compute Queue 2 (并行 dispatch 可用)");
+      }
 
       if (m_queueFamilyIndices.transferFamily.has_value())
       {

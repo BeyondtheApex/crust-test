@@ -154,6 +154,17 @@ public:
     VkQueue getComputeQueue() const { return m_computeQueue; }
     
     /**
+     * @brief 获取第二个 Compute 队列 (用于并行 dispatch)
+     * @return Compute Queue 2, 单队列时返回 VK_NULL_HANDLE
+     */
+    VkQueue getComputeQueue2() const { return m_computeQueue2; }
+    
+    /**
+     * @brief 是否有第二个 Compute 队列可用
+     */
+    bool hasComputeQueue2() const { return m_computeQueue2 != VK_NULL_HANDLE; }
+    
+    /**
      * @brief 获取 Transfer 队列 (可选, 用于异步 DMA 拷贝)
      * @return Transfer Queue, 不支持时返回 VK_NULL_HANDLE
      */
@@ -335,6 +346,7 @@ private:
     VkPhysicalDevice m_physicalDevice = VK_NULL_HANDLE;
     VkDevice m_device = VK_NULL_HANDLE;
     VkQueue m_computeQueue = VK_NULL_HANDLE;
+    VkQueue m_computeQueue2 = VK_NULL_HANDLE;   // 可选: 并行 dispatch
     VkQueue m_transferQueue = VK_NULL_HANDLE;   // 可选
     VkDebugUtilsMessengerEXT m_debugMessenger = VK_NULL_HANDLE;
     

@@ -60,6 +60,7 @@ namespace crust
     {
       // ====== Command / Sync ======
       VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+      VkCommandBuffer commandBufferAux = VK_NULL_HANDLE; // 并行 aux CB (Phase 2.5 + 1.5)
       VkFence fence = VK_NULL_HANDLE;
 
 #if !CRUST_GPU_DEBUG_READBACK
@@ -120,6 +121,12 @@ namespace crust
       // ====== Swappable resources ======
       MutableGpuResources res;
 
+      // ====== Phase 3 separate CB (waits for main + aux semaphores) ======
+      VkCommandBuffer commandBufferPhase3 = VK_NULL_HANDLE;
+
+      // ====== VE dispatch CB (parallel path: VE runs first, signals timeline) ======
+      VkCommandBuffer commandBufferVE = VK_NULL_HANDLE;
+
       // ====== Phase 3 Block Staging ======
       GpuBuffer blockStagingBuffer;
 
@@ -166,6 +173,24 @@ namespace crust
       // ====== Timeline semaphore ======
       VkSemaphore timelineSemaphore = VK_NULL_HANDLE;
       uint64_t timelineValue = 0;
+
+      // ====== Aux timeline semaphore (signals Phase 2.5+1.5 completion) ======
+      VkSemaphore semAuxDone = VK_NULL_HANDLE;
+      uint64_t auxTimelineValue = 0;
+
+      // ====== Merged upload heap (P1: Phase 1/2/3 task+prefix+indirect+config in one buffer) ======
+      GpuBuffer uploadHeap;
+      VkDeviceSize phase1UploadOffset = 0;
+      VkDeviceSize phase2UploadOffset = 0;
+      VkDeviceSize phase3UploadOffset = 0;
+      // sub-offsets within each phase's region:
+      VkDeviceSize phase1TaskOff = 0, phase1PrefixOff = 0, phase1IndirectOff = 0, phase1ConfigOff = 0;
+      VkDeviceSize phase2TaskOff = 0, phase2PrefixOff = 0, phase2IndirectOff = 0, phase2ConfigOff = 0;
+      VkDeviceSize phase3TaskOff = 0, phase3PrefixOff = 0, phase3IndirectOff = 0;
+      // Aquifer + Biome offsets (populated if executors are initialized)
+      VkDeviceSize aqTaskOff = 0, aqPrefixOff = 0, aqIndirectOff = 0;
+      VkDeviceSize biomeTaskOff = 0, biomePrefixOff = 0, biomeIndirectOff = 0, biomeConfigOff = 0;
+      bool hasAquiferHeap = false, hasBiomeHeap = false;
     };
 
     class SectionFrameRing

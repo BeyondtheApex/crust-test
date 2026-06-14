@@ -74,6 +74,7 @@ namespace crust
       VkDeviceSize size = 0;                     // Buffer 大小
       BufferUsage usage = BufferUsage::StorageBuffer;
       void *mappedPtr = nullptr; // 映射指针（如果已映射）
+      VkDeviceSize offset = 0;   // 在父 buffer 中的偏移（0 = 独立 buffer）
 
       bool isValid() const { return buffer != VK_NULL_HANDLE; }
       bool isMapped() const { return mappedPtr != nullptr; }

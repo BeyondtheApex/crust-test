@@ -87,7 +87,18 @@ public:
                                       const ChunkColumnTaskGroup* columns,
                                       size_t columnCount,
                                       bool isBeardifierBatch = false,
-                                      FrameContext* frameContext = nullptr);
+                                      FrameContext* frameContext = nullptr,
+                                      bool skipAuxPhases = false);
+
+    /// Record Phase 2.5 + Phase 1.5 in aux CB (parallel queue path)
+    GpuResult recordAuxDispatch(MutableGpuResources& res,
+                                const ChunkColumnTaskGroup* columns, size_t columnCount,
+                                FrameContext* frameContext);
+
+    /// Record Phase 3 block generation + copy + release barriers into the given CB
+    GpuResult recordPhase3AndCopy(VkCommandBuffer cb,
+                                  FrameContext& frame,
+                                  MutableGpuResources& res);
 
 private:
     SectionCommandRecorderView m_exec;
