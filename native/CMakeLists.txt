@@ -507,6 +507,7 @@ if(USE_VULKAN AND Vulkan_FOUND)
         src/gpu/SectionPipelineResources.cpp
         src/gpu/SectionReadback.cpp
         src/gpu/SectionSynchronousBatch.cpp
+        src/gpu/SectionTaskUploader.cpp
         # Phase 1 Refactor: Flattened Task Architecture
         src/gpu/FlatTaskBuilder.cpp
 

@@ -442,3 +442,32 @@ Remaining issues:
 - Per-frame resource cleanup (`destroyFrameContexts`) not called from
   `shutdown()`; per-frame resources freed only during rollback or explicit
   external calls
+
+### 2026-06-14 (Phase 2 Step 2 Complete — SectionTaskUploader helper)
+
+Created `SectionTaskUploader` class with static upload helpers that consolidate
+repeated map/memcpy/unmap patterns:
+
+New files:
+- `native/include/gpu/SectionTaskUploader.h` — static methods:
+  `uploadBytes`, `uploadVector<T>`, `uploadPrefixSum`,
+  `uploadIndirectDispatch`, `uploadVEParams`
+- `native/src/gpu/SectionTaskUploader.cpp` — implementations
+
+Replaced call sites:
+- `SectionFrameRing.cpp`: VE params upload, Beardifier data upload
+- `SectionCommandRecorder.cpp`: Phase 1/2/3 task/prefix/indirect uploads
+  (9 upload blocks reduced to single-line calls)
+
+Kept unchanged:
+- Phase 1/2 GlobalConfig UBO uploads (tightly coupled to shader struct layout)
+- All control flow and variable declarations
+
+Validation:
+- `crust_native` built
+- ctest: 3/3 pass
+- native-live: 4225/4225 chunks, pass
+
+Remaining issues:
+- Same as Step 1 — methods still on SectionGpuExecutor, friend declarations,
+  MutableGpuResources bridge

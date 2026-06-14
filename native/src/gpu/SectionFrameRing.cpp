@@ -1,6 +1,7 @@
 #include "gpu/SectionGpuExecutor.h"
 
 #include "gpu/GpuRegionCache2DPool.h"
+#include "gpu/SectionTaskUploader.h"
 
 #include <cstring>
 #include <unordered_set>
@@ -770,16 +771,9 @@ namespace crust
       // ================================================================
       if (veData && veData->regionCount > 0 && frame.veParamsBuffer.isValid())
       {
-        auto &resources = ResourceSystem::instance();
-        void *mapped = resources.mapBuffer(frame.veParamsBuffer);
-        if (mapped)
-        {
-          std::memcpy(mapped, veData->params,
-                      veData->regionCount * sizeof(VerticalScanParamsUBO));
-          resources.unmapBuffer(frame.veParamsBuffer);
-          // Flush for non-coherent host-visible memory
-          vmaFlushAllocation(core.getVmaAllocator(), frame.veParamsBuffer.allocation, 0, VK_WHOLE_SIZE);
-        }
+        SectionTaskUploader::uploadVEParams(frame.veParamsBuffer, veData->params,
+                                            veData->regionCount * sizeof(VerticalScanParamsUBO),
+                                            core.getVmaAllocator());
         frame.veRegionCount = veData->regionCount;
         frame.needsCrossFrameVESync = veData->needsCrossFrameVESync;
         GPU_LOG_DEBUG("[TripleBuffer] Frame %u: VE params filled (%zu regions)",
@@ -988,28 +982,12 @@ namespace crust
         return false;
       }
 
-      // Map & write
-      auto *mapped = static_cast<uint8_t *>(ResourceSystem::instance().mapBuffer(frame.res.beardifierSSBO));
-      if (!mapped)
-        return false;
-
-      // Header: [pieceCount, junctionCount, _pad0, _pad1]
-      auto *header = reinterpret_cast<uint32_t *>(mapped);
-      header[0] = rigidCount;
-      header[1] = junctionCount;
-      header[2] = 0;
-      header[3] = 0;
-
-      // Rigids
-      if (rigidCount > 0 && rigids)
-        memcpy(mapped + HEADER_SIZE, rigids, rigidBytes);
-
-      // Junctions
-      if (junctionCount > 0 && junctions)
-        memcpy(mapped + HEADER_SIZE + rigidBytes, junctions, junctionBytes);
-
-      ResourceSystem::instance().unmapBuffer(frame.res.beardifierSSBO);
-      return true;
+      std::vector<uint8_t> temp(totalSize);
+      auto* hdr = reinterpret_cast<uint32_t*>(temp.data());
+      hdr[0] = rigidCount; hdr[1] = junctionCount; hdr[2] = 0; hdr[3] = 0;
+      if (rigids) std::memcpy(temp.data() + 16, rigids, rigidBytes);
+      if (junctions) std::memcpy(temp.data() + 16 + rigidBytes, junctions, junctionBytes);
+      return SectionTaskUploader::uploadBytes(frame.res.beardifierSSBO, temp.data(), totalSize);
     }
 
 

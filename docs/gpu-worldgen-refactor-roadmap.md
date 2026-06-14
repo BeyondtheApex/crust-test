@@ -216,7 +216,7 @@ Phase 3 最适合先迁，因为它现在已经通过 `generateBlockGenShader()`
 | 步骤 | 状态 | 内容 |
 |------|------|------|
 | 1. SectionFrameRing → 独立类 | ✅ 已完成 | 数据所有权已提取，方法仍在 SectionGpuExecutor |
-| 2. SectionTaskUploader → 新建 | ⬜ | |
+| 2. SectionTaskUploader → 新建 | ✅ 已完成 | 静态 helper 类，消除重复 map/memcpy/unmap |
 | 3. SectionCommandRecorder → 独立类 | ⬜ | |
 | 4. SectionReadback → 独立类 | ⬜ | |
 | 5. SectionPipelineResources → 独立类 | ⬜ | |

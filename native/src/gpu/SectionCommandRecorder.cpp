@@ -1,4 +1,5 @@
 #include "gpu/SectionGpuExecutor.h"
+#include "gpu/SectionTaskUploader.h"
 
 #include <chrono>
 
@@ -13,7 +14,6 @@ namespace crust
     {
       auto &core = VulkanCore::instance();
       auto &frame = m_frameRing.frame(frameIndex);
-      auto &resources = ResourceSystem::instance();
 
       // --- 錄制 Command Buffer ---
       vkResetCommandBuffer(frame.res.commandBuffer, 0);
@@ -168,36 +168,16 @@ namespace crust
         // 上傳 Phase 3 任務 (使用 m_res->flatTaskResult,因為 executeTwoPhaseDispatch 已更新它)
         if (!m_res->flatTaskResult.blockGenTasks.empty())
         {
-          // Task SSBO
-          void *mapped = resources.mapBuffer(m_res->phase3TaskSSBO);
-          if (mapped)
-          {
-            std::memcpy(mapped, m_res->flatTaskResult.blockGenTasks.data(),
-                        m_res->flatTaskResult.blockGenTasks.size() * sizeof(SectionBlockTask));
-            resources.unmapBuffer(m_res->phase3TaskSSBO);
-          }
-          // PrefixSum SSBO
-          mapped = resources.mapBuffer(m_res->phase3PrefixSumSSBO);
-          if (mapped)
-          {
-            auto *data = static_cast<uint32_t *>(mapped);
-            data[0] = (uint32_t)m_res->flatTaskResult.blockGenTasks.size();
-            data[1] = m_res->flatTaskResult.totalBlockGenBlocks;
-            std::memcpy(&data[2], m_res->flatTaskResult.blockGenPrefixSum.data(),
-                        m_res->flatTaskResult.blockGenPrefixSum.size() * sizeof(uint32_t));
-            resources.unmapBuffer(m_res->phase3PrefixSumSSBO);
-          }
-          // Indirect
-          mapped = resources.mapBuffer(m_res->phase3IndirectBuffer);
-          if (mapped)
-          {
-            VkDispatchIndirectCommand cmd;
-            cmd.x = m_res->flatTaskResult.blockGenDispatch.groupCountX;
-            cmd.y = m_res->flatTaskResult.blockGenDispatch.groupCountY;
-            cmd.z = m_res->flatTaskResult.blockGenDispatch.groupCountZ;
-            std::memcpy(mapped, &cmd, sizeof(cmd));
-            resources.unmapBuffer(m_res->phase3IndirectBuffer);
-          }
+          SectionTaskUploader::uploadVector(m_res->phase3TaskSSBO, m_res->flatTaskResult.blockGenTasks);
+          SectionTaskUploader::uploadPrefixSum(m_res->phase3PrefixSumSSBO,
+                                               (uint32_t)m_res->flatTaskResult.blockGenTasks.size(),
+                                               m_res->flatTaskResult.totalBlockGenBlocks,
+                                               m_res->flatTaskResult.blockGenPrefixSum.data(),
+                                               m_res->flatTaskResult.blockGenPrefixSum.size());
+          SectionTaskUploader::uploadIndirectDispatch(m_res->phase3IndirectBuffer,
+                                                       m_res->flatTaskResult.blockGenDispatch.groupCountX,
+                                                       m_res->flatTaskResult.blockGenDispatch.groupCountY,
+                                                       m_res->flatTaskResult.blockGenDispatch.groupCountZ);
 
           // Clear + Barrier + Dispatch (與舊邏輯相同)
           vkCmdFillBuffer(m_res->commandBuffer, m_res->blockOutputSSBO.buffer, 0,
@@ -548,50 +528,28 @@ namespace crust
           // 上传任务数据到 GPU
           // 1. Task SSBO
           {
-            void *mapped = ResourceSystem::instance().mapBuffer(m_res->phase1TaskSSBO);
-            if (mapped)
-            {
-              size_t taskDataSize = buildResult.interpTasks.size() * COLUMN_INTERP_TASK_SIZE;
-              std::memcpy(mapped, buildResult.interpTasks.data(), taskDataSize);
-              ResourceSystem::instance().unmapBuffer(m_res->phase1TaskSSBO);
-            }
+            size_t taskDataSize = buildResult.interpTasks.size() * COLUMN_INTERP_TASK_SIZE;
+            SectionTaskUploader::uploadBytes(m_res->phase1TaskSSBO, buildResult.interpTasks.data(), taskDataSize);
           }
 
           // 2. PrefixSum SSBO (含 header: taskCount, totalItems, prefixSum[])
           {
-            void *mapped = ResourceSystem::instance().mapBuffer(m_res->phase1PrefixSumSSBO);
-            if (mapped)
-            {
-              // SSBO 結構: { uint taskCount; uint totalItems; uint prefixSum[]; }
-              // Point-First 架構: totalItems = 總空間點數 (不含 interpNodeCount)
-              uint32_t *data = static_cast<uint32_t *>(mapped);
-
-              // Header
-              data[0] = buildResult.columnCount;        // taskCount
-              data[1] = buildResult.totalSpatialPoints; // totalItems (總空間點數，用於 dispatch 邊界檢查)
-
-              // PrefixSum 數組 (從 offset 2 開始)
-              size_t prefixSumCount = buildResult.interpPrefixSum.size();
-              std::memcpy(&data[2], buildResult.interpPrefixSum.data(), prefixSumCount * sizeof(uint32_t));
-
-              ResourceSystem::instance().unmapBuffer(m_res->phase1PrefixSumSSBO);
-            }
+            SectionTaskUploader::uploadPrefixSum(m_res->phase1PrefixSumSSBO,
+                                                 buildResult.columnCount,
+                                                 buildResult.totalSpatialPoints,
+                                                 buildResult.interpPrefixSum.data(),
+                                                 buildResult.interpPrefixSum.size());
           }
 
           // 3. Indirect Dispatch 缓冲
           {
-            void *mapped = ResourceSystem::instance().mapBuffer(m_res->phase1IndirectBuffer);
-            if (mapped)
-            {
-              uint32_t *cmd = static_cast<uint32_t *>(mapped);
-              cmd[0] = buildResult.interpDispatch.groupCountX;
-              cmd[1] = buildResult.interpDispatch.groupCountY;
-              cmd[2] = buildResult.interpDispatch.groupCountZ;
-              ResourceSystem::instance().unmapBuffer(m_res->phase1IndirectBuffer);
+            SectionTaskUploader::uploadIndirectDispatch(m_res->phase1IndirectBuffer,
+                                                         buildResult.interpDispatch.groupCountX,
+                                                         buildResult.interpDispatch.groupCountY,
+                                                         buildResult.interpDispatch.groupCountZ);
 
-              GPU_LOG_DEBUG("[Phase1Interp] Indirect dispatch: {} spatial points -> {} groups",
-                            buildResult.totalSpatialPoints, buildResult.interpDispatch.groupCountX);
-            }
+            GPU_LOG_DEBUG("[Phase1Interp] Indirect dispatch: {} spatial points -> {} groups",
+                          buildResult.totalSpatialPoints, buildResult.interpDispatch.groupCountX);
           }
 
           // 4. GlobalConfig UBO (與 shader 中的 GlobalConfig UBO 一致)
@@ -641,29 +599,23 @@ namespace crust
 
           // 5. ColumnInfo SSBO (供 Phase 2 使用)
           {
-            void *mapped = ResourceSystem::instance().mapBuffer(m_res->columnInfoSSBO);
-            if (mapped)
-            {
-              size_t columnInfoSize = buildResult.columnInfos.size() * COLUMN_INFO_SIZE;
-              std::memcpy(mapped, buildResult.columnInfos.data(), columnInfoSize);
+            size_t columnInfoSize = buildResult.columnInfos.size() * COLUMN_INFO_SIZE;
+            SectionTaskUploader::uploadBytes(m_res->columnInfoSSBO, buildResult.columnInfos.data(), columnInfoSize);
 
 #if CRUST_GPU_DEBUG_READBACK
-              // 驗證上傳的數據
-              if (!buildResult.columnInfos.empty())
-              {
-                const auto &firstCol = buildResult.columnInfos[0];
-                GPU_LOG_INFO("[SectionGpuExecutor] ColumnInfo[0] uploaded: "
-                             "currentChunkX={}, currentChunkZ={}, "
-                             "regionSlots[0]={}, regionSlots[4]={}",
-                             firstCol.regionParams.currentChunkX,
-                             firstCol.regionParams.currentChunkZ,
-                             firstCol.regionParams.regionSlots[0],
-                             firstCol.regionParams.regionSlots[4]);
-              }
-#endif
-
-              ResourceSystem::instance().unmapBuffer(m_res->columnInfoSSBO);
+            // 驗證上傳的數據
+            if (!buildResult.columnInfos.empty())
+            {
+              const auto &firstCol = buildResult.columnInfos[0];
+              GPU_LOG_INFO("[SectionGpuExecutor] ColumnInfo[0] uploaded: "
+                           "currentChunkX={}, currentChunkZ={}, "
+                           "regionSlots[0]={}, regionSlots[4]={}",
+                           firstCol.regionParams.currentChunkX,
+                           firstCol.regionParams.currentChunkZ,
+                           firstCol.regionParams.regionSlots[0],
+                           firstCol.regionParams.regionSlots[4]);
             }
+#endif
           }
 
           // 绑定 Phase 1 Interp Pipeline 和 Descriptor Sets
@@ -947,49 +899,28 @@ namespace crust
         // 上传 Phase 2 任务数据到 GPU
         // 1. Task SSBO (SectionDensityTask[])
         {
-          void *mapped = ResourceSystem::instance().mapBuffer(m_res->phase2TaskSSBO);
-          if (mapped)
-          {
-            size_t taskDataSize = m_res->flatTaskResult.densityTasks.size() * SECTION_DENSITY_TASK_SIZE;
-            std::memcpy(mapped, m_res->flatTaskResult.densityTasks.data(), taskDataSize);
-            ResourceSystem::instance().unmapBuffer(m_res->phase2TaskSSBO);
-          }
+          size_t taskDataSize = m_res->flatTaskResult.densityTasks.size() * SECTION_DENSITY_TASK_SIZE;
+          SectionTaskUploader::uploadBytes(m_res->phase2TaskSSBO, m_res->flatTaskResult.densityTasks.data(), taskDataSize);
         }
 
         // 2. PrefixSum SSBO (含 header: taskCount, totalItems, prefixSum[])
         {
-          void *mapped = ResourceSystem::instance().mapBuffer(m_res->phase2PrefixSumSSBO);
-          if (mapped)
-          {
-            // SSBO 結構: { uint taskCount; uint totalItems; uint prefixSum[]; }
-            uint32_t *data = static_cast<uint32_t *>(mapped);
-
-            // Header
-            data[0] = static_cast<uint32_t>(m_res->flatTaskResult.densityTasks.size()); // taskCount
-            data[1] = m_res->flatTaskResult.totalBlocks;                                // totalItems (總 block 數)
-
-            // PrefixSum 數組 (從 offset 2 開始)
-            size_t prefixSumCount = m_res->flatTaskResult.densityPrefixSum.size();
-            std::memcpy(&data[2], m_res->flatTaskResult.densityPrefixSum.data(), prefixSumCount * sizeof(uint32_t));
-
-            ResourceSystem::instance().unmapBuffer(m_res->phase2PrefixSumSSBO);
-          }
+          SectionTaskUploader::uploadPrefixSum(m_res->phase2PrefixSumSSBO,
+                                               static_cast<uint32_t>(m_res->flatTaskResult.densityTasks.size()),
+                                               m_res->flatTaskResult.totalBlocks,
+                                               m_res->flatTaskResult.densityPrefixSum.data(),
+                                               m_res->flatTaskResult.densityPrefixSum.size());
         }
 
         // 3. Indirect Dispatch 缓冲
         {
-          void *mapped = ResourceSystem::instance().mapBuffer(m_res->phase2IndirectBuffer);
-          if (mapped)
-          {
-            uint32_t *cmd = static_cast<uint32_t *>(mapped);
-            cmd[0] = m_res->flatTaskResult.densityDispatch.groupCountX;
-            cmd[1] = m_res->flatTaskResult.densityDispatch.groupCountY;
-            cmd[2] = m_res->flatTaskResult.densityDispatch.groupCountZ;
-            ResourceSystem::instance().unmapBuffer(m_res->phase2IndirectBuffer);
+          SectionTaskUploader::uploadIndirectDispatch(m_res->phase2IndirectBuffer,
+                                                       m_res->flatTaskResult.densityDispatch.groupCountX,
+                                                       m_res->flatTaskResult.densityDispatch.groupCountY,
+                                                       m_res->flatTaskResult.densityDispatch.groupCountZ);
 
-            GPU_LOG_DEBUG("[Phase2] Indirect dispatch: {} blocks -> {} groups",
-                          m_res->flatTaskResult.totalBlocks, m_res->flatTaskResult.densityDispatch.groupCountX);
-          }
+          GPU_LOG_DEBUG("[Phase2] Indirect dispatch: {} blocks -> {} groups",
+                        m_res->flatTaskResult.totalBlocks, m_res->flatTaskResult.densityDispatch.groupCountX);
         }
 
         // 4. GlobalConfig UBO (Phase 2 专用配置)
