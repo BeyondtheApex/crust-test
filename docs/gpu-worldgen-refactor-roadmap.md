@@ -219,8 +219,8 @@ Phase 3 最适合先迁，因为它现在已经通过 `generateBlockGenShader()`
 | 2. SectionTaskUploader → 新建 | ✅ 已完成 | 静态 helper 类，消除重复 map/memcpy/unmap |
 | 3. SectionCommandRecorder → 独立类 | ✅ 已完成 | 方法移入独立类，通过 friend + m_exec 引用访问 |
 | 4. SectionReadback → 独立类 | ✅ 已完成 | 方法移入独立类，保留 delegate 兼容 |
-| 5. SectionPipelineResources → 独立类 | ⬜ | |
-| 6. 消除 friend class SectionGpuExecutor | ⬜ | 当前 Aquifer/Biome 各有 2 个 friend |
+| 5. SectionPipelineResources → 独立类 | ✅ 已完成 | 静态资源创建方法移入独立类 |
+| 6. 消除 friend class SectionGpuExecutor | ⬜ | 当前 Aquifer/Biome 各有 3 个 friend |
 | 7. 消除 MutableGpuResources 桥接 | ⬜ | |
 
 当前遗留（Step 1 之后）：
