@@ -331,3 +331,20 @@ If local path names differ, use the existing generated target paths in
     3/3 pass.
   - `gpu_validation --case native/tests/gpu_validation/cases/benchmark_20260404_smoke.json --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`:
     4225/4225 chunks, pass.
+- Step 14 complete: moved legacy two-phase dispatch execution into
+  `SectionCommandRecorder.cpp`.
+  - Moved `executeTwoPhaseDispatch()` next to the other command recording and
+    dispatch-recording implementation.
+  - Added the explicit `<chrono>` include required by the moved timing code.
+  - Kept this step behavior-preserving; no dispatch ordering or barriers were
+    changed.
+  - `SectionGpuExecutor.cpp` dropped from 2319 lines to 1728 lines in this
+    step.
+- Validation for this step:
+  - `crust_native` built with VS bundled CMake.
+  - `gpu_validation` built via
+    `native/build/tests/gpu_validation/gpu_validation.vcxproj`.
+  - `ctest --test-dir native/build -C RelWithDebInfo -R gpu_validation`:
+    3/3 pass.
+  - `gpu_validation --case native/tests/gpu_validation/cases/benchmark_20260404_smoke.json --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`:
+    4225/4225 chunks, pass.
