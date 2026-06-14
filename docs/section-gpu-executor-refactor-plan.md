@@ -316,3 +316,18 @@ If local path names differ, use the existing generated target paths in
     3/3 pass.
   - `gpu_validation --case native/tests/gpu_validation/cases/benchmark_20260404_smoke.json --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`:
     4225/4225 chunks, pass.
+- Step 13 complete: moved two-phase pipeline/resource setup into
+  `SectionPipelineResources.cpp`.
+  - Moved `createTwoPhaseResources()` next to the Phase 3 resource setup.
+  - Kept this step behavior-preserving; no descriptor or shader logic was
+    changed.
+  - `SectionGpuExecutor.cpp` dropped from 3292 lines to 2319 lines in this
+    step.
+- Validation for this step:
+  - `crust_native` built with VS bundled CMake.
+  - `gpu_validation` built via
+    `native/build/tests/gpu_validation/gpu_validation.vcxproj`.
+  - `ctest --test-dir native/build -C RelWithDebInfo -R gpu_validation`:
+    3/3 pass.
+  - `gpu_validation --case native/tests/gpu_validation/cases/benchmark_20260404_smoke.json --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`:
+    4225/4225 chunks, pass.

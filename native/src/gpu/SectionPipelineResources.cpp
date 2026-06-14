@@ -10,6 +10,981 @@ namespace crust
   {
     using namespace generator;
 
+    GpuResult SectionGpuExecutor::createTwoPhaseResources(const generator::DensityIR &ir)
+    {
+      GPU_LOG_INFO("[SectionGpuExecutor] Creating two-phase dispatch resources...");
+
+      auto &core = VulkanCore::instance();
+      VkDevice device = core.getDevice();
+
+      // 编译 IR 获取 Phase 1 Shader 代码
+      DensityIRCompiler compiler;
+      IRCompilerConfig compilerConfig;
+
+      // 设置 NoiseSettings 配置
+      compilerConfig.noiseSettings.noiseSizeHorizontal = m_config.noiseSizeHorizontal;
+      compilerConfig.noiseSettings.noiseSizeVertical = m_config.noiseSizeVertical;
+      compilerConfig.noiseSettings.height = m_config.worldHeight;
+      compilerConfig.noiseSettings.minY = m_config.minWorldY;
+      compilerConfig.maxSectionsPerBatch = m_layout.maxSectionsPerBatch;
+
+      // DEBUG: InterpCache 原始值调试输出 (已禁用)
+      compilerConfig.debugOutputInterpCacheRaw = false;
+      // GPU_LOG_INFO("[SectionGpuExecutor] DEBUG: debugOutputInterpCacheRaw = true");
+
+      // 检查是否有 Aquifer/OreVein/Climate IR，启用对应的噪声输出
+      bool hasAquiferIR = false;
+      bool hasOreVeinIR = false;
+      bool hasClimateIR = false;
+      for (int i = 0; i < 4; i++)
+      {
+        if (m_aquiferNoiseIRs[i])
+          hasAquiferIR = true;
+      }
+      for (int i = 0; i < 3; i++)
+      {
+        if (m_oreVeinNoiseIRs[i])
+          hasOreVeinIR = true;
+      }
+      for (int i = 0; i < 6; i++)
+      {
+        if (m_climateIRs[i])
+          hasClimateIR = true;
+      }
+      compilerConfig.enableAquiferNoiseOutput = hasAquiferIR;
+      compilerConfig.enableOreVeinNoiseOutput = hasOreVeinIR;
+
+      // ========================================================================
+      // Phase 2 多通道輸出配置 (veinToggle/veinRidged)
+      // 當 veinToggle 或 veinRidged IR 存在時，Phase 2 會同時輸出這些 per-block 值
+      // Phase 3 直接讀取 per-block 值
+      // ========================================================================
+      bool hasVeinToggleIR = (m_oreVeinNoiseIRs[0] != nullptr);
+      bool hasVeinRidgedIR = (m_oreVeinNoiseIRs[1] != nullptr);
+      if (hasVeinToggleIR || hasVeinRidgedIR)
+      {
+        compilerConfig.enableVeinOutputChannels = true;
+        compilerConfig.veinToggleIR = m_oreVeinNoiseIRs[0]; // veinToggle
+        compilerConfig.veinRidgedIR = m_oreVeinNoiseIRs[1]; // veinRidged
+        GPU_LOG_INFO("[SectionGpuExecutor] Phase 2 vein output enabled: veinToggle={}, veinRidged={}",
+                     hasVeinToggleIR, hasVeinRidgedIR);
+      }
+
+      // 注意: Biome 計算已移至獨立的 Phase 1.5 BiomeGpuExecutor
+      // Phase 2 不再處理群系
+      compilerConfig.enableBiomeOutput = false;
+
+      compiler.setConfig(compilerConfig);
+
+      // 设置 Aquifer/OreVein IR (如果有)
+      if (hasAquiferIR || hasOreVeinIR)
+      {
+        compiler.setAquiferOreVeinIRs(m_aquiferNoiseIRs, m_oreVeinNoiseIRs);
+        GPU_LOG_INFO("[SectionGpuExecutor] Aquifer/OreVein noise enabled: Aquifer={}, OreVein={}",
+                     hasAquiferIR, hasOreVeinIR);
+      }
+
+      // 设置 Climate IR 和噪声偏移量 (如果有)
+      if (hasClimateIR)
+      {
+        compiler.setClimateIRs(m_climateIRs);
+        compiler.setClimateNoiseOffsets(m_climateIRNoiseOffsets);
+        GPU_LOG_INFO("[SectionGpuExecutor] Climate IR enabled (depth nodes={})",
+                     m_climateIRs[4] ? m_climateIRs[4]->nodes.size() : 0);
+      }
+
+      // 设置全局缓存分析 (如果有)
+      if (m_cacheAnalyzer)
+      {
+        compiler.setCacheAnalysis(&m_cacheAnalyzer->getCache2DResult(),
+                                  &m_cacheAnalyzer->getCache3DResult(),
+                                  &m_cacheAnalyzer->getIRSet(),
+                                  IRType::FinalDensity);
+        GPU_LOG_INFO("[SectionGpuExecutor] Cache analysis enabled: %u custom Cache2D, %zu interp, %zu cacheAll",
+                     m_cacheAnalyzer->getCustomCache2DCount(),
+                     m_cacheAnalyzer->getCache3DResult().interpEntries.size(),
+                     m_cacheAnalyzer->getCache3DResult().cacheAllEntries.size());
+      }
+
+      auto compileResult = compiler.compile(ir);
+      if (!compileResult.success)
+      {
+        GPU_LOG_ERROR("[SectionGpuExecutor] Failed to compile IR: {}",
+                      compileResult.errorMessage.c_str());
+        return GpuResult::ErrorShaderCompileFailed;
+      }
+
+      // 更新配置
+      m_config.customCache2dCount = compileResult.cache2dLayout.customNoiseCount;
+      m_config.interpolatedNodeCount = compileResult.interpLayout.interpNodeCount;
+      m_config.cacheAllInCellNodeCount = compileResult.cacheAllLayout.cacheAllNodeCount;
+
+      GPU_LOG_INFO("[SectionGpuExecutor] Cache analysis: 2D custom={}, Interp={}, CacheAll={}",
+                   m_config.customCache2dCount, m_config.interpolatedNodeCount,
+                   m_config.cacheAllInCellNodeCount);
+
+      // ========================================================================
+      // NOTE: Phase 1 Cache2D 已移至 VE 阶段 (VerticalExistenceGpuExecutor)
+      //       Cache2D 数据直接从 GpuCache2DPool 读取
+      // ========================================================================
+
+      // ========================================================================
+      // Phase 1 Interpolated Shader (如果有 Interpolated 节点)
+      // ========================================================================
+
+      if (!compileResult.phase1InterpGlslCode.empty() && compileResult.hasInterpolatedCache)
+      {
+        if (compileResult.phase1InterpSpirvCode.empty())
+        {
+          GPU_LOG_ERROR("[SectionGpuExecutor] Phase 1 (Interp) SPIR-V missing from IR compiler result");
+          return GpuResult::ErrorShaderCompileFailed;
+        }
+
+        VkShaderModuleCreateInfo moduleInfo = {};
+        moduleInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        moduleInfo.codeSize = compileResult.phase1InterpSpirvCode.size() * sizeof(uint32_t);
+        moduleInfo.pCode = compileResult.phase1InterpSpirvCode.data();
+
+        if (vkCreateShaderModule(device, &moduleInfo, nullptr, &m_phase1InterpShaderModule) != VK_SUCCESS)
+        {
+          GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Phase 1 (Interp) shader module");
+          return GpuResult::ErrorShaderCompileFailed;
+        }
+
+        GPU_LOG_INFO("[SectionGpuExecutor] Phase 1 Interp shader ready: glslHash={}, spirvHash={}, spirvBytes={}",
+                     compileResult.phase1InterpGlslHash.c_str(),
+                     compileResult.phase1InterpSpirvHash.c_str(),
+                     compileResult.phase1InterpSpirvCode.size() * sizeof(uint32_t));
+
+        VkComputePipelineCreateInfo pipelineInfo = {};
+        pipelineInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+        pipelineInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        pipelineInfo.stage.module = m_phase1InterpShaderModule;
+        pipelineInfo.stage.pName = "main";
+        pipelineInfo.layout = m_phase1InterpPipelineLayout; // 使用 Phase 1 Interp 独立的 Pipeline Layout
+
+        if (vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo,
+                                     nullptr, &m_phase1InterpPipeline) != VK_SUCCESS)
+        {
+          GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Phase 1 (Interp) pipeline");
+          return GpuResult::ErrorPipelineCreateFailed;
+        }
+
+        // 创建 Interpolated SSBO (扁平化架构)
+        // 大小: 估算最大角点数 * interpNodeCount * sizeof(float)
+        // 最大角点数 = MAX_COLUMNS_PER_BATCH * (cellCountXZ+1)^2 * (maxCellCountY+1)
+        const auto &interpLayout = compileResult.interpLayout;
+        size_t interpFloatsPerNode = interpLayout.getFloatsPerNode();
+
+        // 估算最大角点数 (单节点)
+        // cellCountXZ = 16 / cellWidth = 4 (默认)
+        // maxCellCountY = worldHeight / cellHeight = 384 / 8 = 48 (默认)
+        // 每 Column 最大角点数 = (4+1)^2 * (48+1) = 25 * 49 = 1225
+        uint32_t maxCornersPerColumn = (interpLayout.cellCountXZ + 1) *
+                                       (interpLayout.cellCountXZ + 1) *
+                                       (interpLayout.activeCellCountY + 1);
+        size_t maxTotalCorners = maxCornersPerColumn * m_layout.maxColumnsPerBatch;
+        size_t interpSsboSize = m_layout.phase1InterpBytes(
+            interpLayout.cellCountXZ,
+            interpLayout.activeCellCountY,
+            interpLayout.interpNodeCount);
+
+        if (interpSsboSize > 0)
+        {
+          // 中間數據 SSBO: Debug 模式使用 HostCached (可讀回)，Production 使用 DeviceLocal (性能最優)
+#if CRUST_GPU_DEBUG_READBACK
+          BufferUsage interpCacheUsage = BufferUsage::StorageBuffer | BufferUsage::HostCached;
+#else
+          BufferUsage interpCacheUsage = BufferUsage::StorageBuffer | BufferUsage::DeviceLocal;
+#endif
+          GpuResult bufferResult = ResourceSystem::instance().createBuffer(
+              interpSsboSize,
+              interpCacheUsage,
+              &m_res->interpCacheSSBO);
+
+          if (bufferResult != GpuResult::Success)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Interpolated SSBO");
+            return GpuResult::ErrorBufferAllocationFailed;
+          }
+
+          GPU_LOG_INFO("[SectionGpuExecutor] Interpolated SSBO (flat): {} KB ({} max corners × {} nodes)",
+                       interpSsboSize / 1024, maxTotalCorners, interpLayout.interpNodeCount);
+
+          // 保存布局信息供調試讀回使用
+          m_interpCacheInfo.cellCountXZ = interpLayout.cellCountXZ;
+          m_interpCacheInfo.cellWidth = interpLayout.cellWidth;
+          m_interpCacheInfo.cellHeight = interpLayout.cellHeight;
+          m_interpCacheInfo.minCellY = interpLayout.minCellY;
+          m_interpCacheInfo.activeCellCountY = interpLayout.activeCellCountY;
+          m_interpCacheInfo.totalSlices = interpLayout.totalSlices;
+          m_interpCacheInfo.sliceSize = interpLayout.sliceSize;
+          m_interpCacheInfo.floatsPerNode = static_cast<uint32_t>(interpFloatsPerNode);
+          m_interpCacheInfo.interpNodeCount = interpLayout.interpNodeCount;
+          m_interpCacheInfo.ssboSize = interpSsboSize;
+          m_interpCacheInfo.maxColumns = m_layout.maxColumnsPerBatch;
+        }
+
+        // ====================================================================
+        // 创建扁平化架构所需的 SSBO 和 UBO
+        // ====================================================================
+
+        // Task SSBO: 存储 ColumnInterpTask[]
+        // 每个任务 80 字节 (COLUMN_INTERP_TASK_SIZE)
+        {
+          size_t taskSsboSize = m_layout.phase1TaskBytes;
+          GpuResult bufferResult = ResourceSystem::instance().createBuffer(
+              taskSsboSize,
+              BufferUsage::StorageBuffer | BufferUsage::HostVisible,
+              &m_res->phase1TaskSSBO);
+          if (bufferResult != GpuResult::Success)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Phase 1 Task SSBO");
+            return GpuResult::ErrorBufferAllocationFailed;
+          }
+          GPU_LOG_INFO("[SectionGpuExecutor] Phase 1 Task SSBO: {} KB", taskSsboSize / 1024);
+        }
+
+        // PrefixSum SSBO: { uint taskCount; uint totalItems; uint prefixSum[taskCount + 1]; }
+        {
+          // Header (2 uints) + prefixSum array (MAX_COLUMNS + 1 uints)
+          size_t prefixSumSize = m_layout.phase1PrefixSumBytes;
+          GpuResult bufferResult = ResourceSystem::instance().createBuffer(
+              prefixSumSize,
+              BufferUsage::StorageBuffer | BufferUsage::HostVisible,
+              &m_res->phase1PrefixSumSSBO);
+          if (bufferResult != GpuResult::Success)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Phase 1 PrefixSum SSBO");
+            return GpuResult::ErrorBufferAllocationFailed;
+          }
+          GPU_LOG_INFO("[SectionGpuExecutor] Phase 1 PrefixSum SSBO: {} bytes (header + array)", prefixSumSize);
+        }
+
+        // Indirect Dispatch 缓冲: VkDispatchIndirectCommand (12 bytes)
+        {
+          size_t indirectSize = sizeof(uint32_t) * 3; // groupCountX, groupCountY, groupCountZ
+          GpuResult bufferResult = ResourceSystem::instance().createBuffer(
+              indirectSize,
+              BufferUsage::IndirectBuffer | BufferUsage::HostVisible,
+              &m_res->phase1IndirectBuffer);
+          if (bufferResult != GpuResult::Success)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Phase 1 Indirect buffer");
+            return GpuResult::ErrorBufferAllocationFailed;
+          }
+          GPU_LOG_INFO("[SectionGpuExecutor] Phase 1 Indirect buffer: {} bytes", indirectSize);
+        }
+
+        // GlobalConfig UBO: 存储 cellWidth, cellHeight, cellCountXZ, interpNodeCount, ...
+        {
+          // 結構: { cellWidth, cellHeight, cellCountXZ, interpNodeCount, totalFloatsPerSlot, fixedNoiseCount, pad0, pad1 }
+          size_t configSize = 64; // 足够存储配置数据 (std140 對齊)
+          GpuResult bufferResult = ResourceSystem::instance().createBuffer(
+              configSize,
+              BufferUsage::UniformBuffer | BufferUsage::HostVisible,
+              &m_res->phase1GlobalConfigUBO);
+          if (bufferResult != GpuResult::Success)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Phase 1 GlobalConfig UBO");
+            return GpuResult::ErrorBufferAllocationFailed;
+          }
+          GPU_LOG_INFO("[SectionGpuExecutor] Phase 1 GlobalConfig UBO: {} bytes", configSize);
+        }
+
+        // ColumnInfo SSBO: 供 Phase 2 查找 Interp 数据
+        {
+          size_t columnInfoSize = m_layout.columnInfoBytes;
+          GpuResult bufferResult = ResourceSystem::instance().createBuffer(
+              columnInfoSize,
+              BufferUsage::StorageBuffer | BufferUsage::HostVisible,
+              &m_res->columnInfoSSBO);
+          if (bufferResult != GpuResult::Success)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create ColumnInfo SSBO");
+            return GpuResult::ErrorBufferAllocationFailed;
+          }
+          GPU_LOG_INFO("[SectionGpuExecutor] ColumnInfo SSBO: {} bytes", columnInfoSize);
+        }
+      }
+
+      // ========================================================================
+      // CacheAllInCell SSBO (如果有 CacheAllInCell 节点)
+      // ========================================================================
+
+      if (compileResult.hasCacheAllInCell)
+      {
+        const auto &cacheAllLayout = compileResult.cacheAllLayout;
+        size_t cacheAllFloatsPerNode = cacheAllLayout.getFloatsPerNode();
+        size_t cacheAllSsboSize = m_layout.cacheAllInCellBytes(
+            cacheAllLayout.cacheAllNodeCount,
+            cacheAllFloatsPerNode);
+
+        if (cacheAllSsboSize > 0)
+        {
+          // 中間緩存 SSBO: 使用 DeviceLocal (純 GPU 內部數據)
+          GpuResult bufferResult = ResourceSystem::instance().createBuffer(
+              cacheAllSsboSize,
+              BufferUsage::StorageBuffer | BufferUsage::DeviceLocal,
+              &m_res->cacheAllInCellSSBO);
+
+          if (bufferResult != GpuResult::Success)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create CacheAllInCell SSBO");
+            return GpuResult::ErrorBufferAllocationFailed;
+          }
+
+          GPU_LOG_INFO("[SectionGpuExecutor] CacheAllInCell SSBO: {} KB ({} nodes × {} floats/node)",
+                       cacheAllSsboSize / 1024, cacheAllLayout.cacheAllNodeCount, cacheAllFloatsPerNode);
+        }
+      }
+
+      // ========================================================================
+      // Phase 3 直接讀取 Phase 2 的 per-block 輸出，不再需要三線性插值
+      // ========================================================================
+
+      // Phase 2 per-block 模式: 每個 Section 輸出 4096 個值
+      uint32_t totalPoints = m_layout.blocksPerSection; // 16×16×16 per-block evaluation
+
+      // ========================================================================
+      // Density 输出 SSBO (Phase 2 → Phase 3)
+      // ========================================================================
+
+      // Density SSBO: 4096 × maxSections × channels × sizeof(float)
+      // Phase 2 输出 per-block 密度值，Phase 3 直接读取
+      // 通道布局: [density...][veinToggle...][veinRidged...] (如果啟用多通道)
+      {
+        // 計算通道數: 基本 density + 可選的 veinToggle + veinRidged
+        uint32_t channelCount = 1; // density
+        if (compilerConfig.enableVeinOutputChannels)
+        {
+          channelCount = 3; // density + veinToggle + veinRidged
+        }
+
+        size_t densitySsboSize = m_layout.densityOutputBytesFor(channelCount);
+
+        // 中間數據 SSBO: Debug 模式使用 ReadbackBuffer (可讀回)，Production 使用 DeviceLocal (性能最優)
+#if CRUST_GPU_DEBUG_READBACK
+        GpuResult bufferResult = ResourceSystem::instance().createReadbackBuffer(
+            densitySsboSize,
+            &m_res->densityOutputSSBO);
+#else
+        GpuResult bufferResult = ResourceSystem::instance().createBuffer(
+            densitySsboSize,
+            BufferUsage::StorageBuffer | BufferUsage::DeviceLocal,
+            &m_res->densityOutputSSBO);
+#endif
+
+        if (bufferResult != GpuResult::Success)
+        {
+          GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Density output SSBO");
+          return GpuResult::ErrorBufferAllocationFailed;
+        }
+
+        GPU_LOG_INFO("[SectionGpuExecutor] Density output SSBO: {} KB ({} points × {} sections × {} channels)",
+                     densitySsboSize / 1024, totalPoints, m_layout.maxSectionsPerBatch, channelCount);
+
+        // 記錄多通道配置供 Phase 3 使用
+        m_densityOutputChannelCount = channelCount;
+      }
+
+      // ========================================================================
+      // Phase 2: Density Shader (使用 Cache2D 计算密度)
+      // ========================================================================
+
+      if (!compileResult.glslCode.empty())
+      {
+        if (compileResult.spirvCode.empty())
+        {
+          GPU_LOG_ERROR("[SectionGpuExecutor] Phase 2 SPIR-V missing from IR compiler result");
+          return GpuResult::ErrorShaderCompileFailed;
+        }
+
+        VkShaderModuleCreateInfo moduleInfo = {};
+        moduleInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        moduleInfo.codeSize = compileResult.spirvCode.size() * sizeof(uint32_t);
+        moduleInfo.pCode = compileResult.spirvCode.data();
+
+        if (vkCreateShaderModule(device, &moduleInfo, nullptr, &m_phase2ShaderModule) != VK_SUCCESS)
+        {
+          GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Phase 2 shader module");
+          return GpuResult::ErrorShaderCompileFailed;
+        }
+
+        GPU_LOG_INFO("[SectionGpuExecutor] Phase 2 shader ready: glslHash={}, spirvHash={}, spirvBytes={}",
+                     compileResult.glslHash.c_str(),
+                     compileResult.spirvHash.c_str(),
+                     compileResult.spirvCode.size() * sizeof(uint32_t));
+
+        // ====================================================================
+        // Phase 2 扁平化架构 Descriptor Set Layout
+        // 与 worldgen/common/phase2/bindings.glsl.in 中的 Shader 绑定一致:
+        //   binding 0: SectionTaskBuffer SSBO (SectionDensityTask[])
+        //   binding 1: PrefixSumBuffer SSBO ({taskCount, totalItems, prefixSum[]})
+        //   binding 2: ColumnInfoBuffer SSBO (ColumnInfo[])
+        //   binding 3: InterpCache SSBO (来自 Phase 1)
+        //   binding 4: Cache2DData SSBO (来自 VE 预计算)
+        //   binding 5: DensityOutput SSBO
+        //   binding 6: GlobalConfig UBO
+        //   binding 7: CacheAllInCell SSBO (可选)
+        //   binding 8: BiomeOutput SSBO (可选, 启用群系输出时)
+        // ====================================================================
+        std::vector<VkDescriptorSetLayoutBinding> phase2Bindings = {
+            // binding 0: SectionTaskBuffer SSBO
+            {WorldgenDescriptorBindings::Phase2::TASKS, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            // binding 1: PrefixSumBuffer SSBO
+            {WorldgenDescriptorBindings::Phase2::PREFIX_SUM, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            // binding 2: ColumnInfoBuffer SSBO
+            {WorldgenDescriptorBindings::Phase2::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            // binding 3: InterpCache SSBO
+            {WorldgenDescriptorBindings::Phase2::INTERP_INPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            // binding 4: Cache2DData SSBO
+            {WorldgenDescriptorBindings::Phase2::REGION_POOL, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            // binding 5: DensityOutput SSBO
+            {WorldgenDescriptorBindings::Phase2::DENSITY_OUTPUT, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            // binding 6: GlobalConfig UBO
+            {WorldgenDescriptorBindings::Phase2::GLOBAL_CONFIG, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        };
+
+        // 可选: CacheAllInCell (binding 7)
+        if (m_res->cacheAllInCellSSBO.isValid())
+        {
+          phase2Bindings.push_back({WorldgenDescriptorBindings::Phase2::CACHE_ALL_IN_CELL, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+        }
+
+        // 注意: BiomeOutput 已移至 Phase 1.5 BiomeGpuExecutor
+
+        VkDescriptorSetLayoutCreateInfo layoutInfo = {};
+        layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        layoutInfo.bindingCount = static_cast<uint32_t>(phase2Bindings.size());
+        layoutInfo.pBindings = phase2Bindings.data();
+
+        if (vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &m_phase2SetLayout) != VK_SUCCESS)
+        {
+          GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Phase 2 descriptor set layout");
+          return GpuResult::ErrorPipelineCreateFailed;
+        }
+
+        // Phase 2 扁平化 Pipeline Layout (不需要 Push Constants)
+        // - Set 0: Phase 2 扁平化任务资源
+        // - Set 1: 静态噪声数据
+        VkDescriptorSetLayout phase2Layouts[] = {m_phase2SetLayout, m_set1Layout};
+
+        VkPipelineLayoutCreateInfo pipelineLayoutInfo = {};
+        pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        pipelineLayoutInfo.setLayoutCount = 2; // Set 0 + Set 1
+        pipelineLayoutInfo.pSetLayouts = phase2Layouts;
+        pipelineLayoutInfo.pushConstantRangeCount = 0; // 扁平化架构不需要 Push Constants
+        pipelineLayoutInfo.pPushConstantRanges = nullptr;
+
+        if (vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &m_phase2PipelineLayout) != VK_SUCCESS)
+        {
+          GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Phase 2 pipeline layout");
+          return GpuResult::ErrorPipelineCreateFailed;
+        }
+
+        // 创建 Phase 2 Pipeline
+        VkComputePipelineCreateInfo pipelineInfo = {};
+        pipelineInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+        pipelineInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        pipelineInfo.stage.module = m_phase2ShaderModule;
+        pipelineInfo.stage.pName = "main";
+        pipelineInfo.layout = m_phase2PipelineLayout;
+
+        if (vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo,
+                                     nullptr, &m_phase2Pipeline) != VK_SUCCESS)
+        {
+          GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Phase 2 pipeline");
+          return GpuResult::ErrorPipelineCreateFailed;
+        }
+
+        GPU_LOG_INFO("[SectionGpuExecutor] Phase 2 Pipeline created (bindings: {})", phase2Bindings.size());
+
+        // ====================================================================
+        // Beardifier 变体 (Phase 2 + Set 2 结构数据)
+        // ====================================================================
+        m_hasBeardifier = compileResult.hasBeardifier;
+
+        if (m_hasBeardifier && !compileResult.phase2BeardifierCode.empty())
+        {
+          if (compileResult.phase2BeardifierSpirvCode.empty())
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Beardifier SPIR-V missing from IR compiler result");
+            return GpuResult::ErrorShaderCompileFailed;
+          }
+
+          VkShaderModuleCreateInfo beardModuleInfo = {};
+          beardModuleInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+          beardModuleInfo.codeSize = compileResult.phase2BeardifierSpirvCode.size() * sizeof(uint32_t);
+          beardModuleInfo.pCode = compileResult.phase2BeardifierSpirvCode.data();
+
+          if (vkCreateShaderModule(device, &beardModuleInfo, nullptr, &m_phase2BeardifierShaderModule) != VK_SUCCESS)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Beardifier shader module");
+            return GpuResult::ErrorShaderCompileFailed;
+          }
+
+          // Set 2 Layout: binding 0 = Beardifier SSBO
+          VkDescriptorSetLayoutBinding beardBinding = {};
+          beardBinding.binding = 0;
+          beardBinding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+          beardBinding.descriptorCount = 1;
+          beardBinding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+          VkDescriptorSetLayoutCreateInfo beardLayoutInfo = {};
+          beardLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+          beardLayoutInfo.bindingCount = 1;
+          beardLayoutInfo.pBindings = &beardBinding;
+
+          if (vkCreateDescriptorSetLayout(device, &beardLayoutInfo, nullptr, &m_beardifierSetLayout) != VK_SUCCESS)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Beardifier set layout");
+            return GpuResult::ErrorPipelineCreateFailed;
+          }
+
+          // Beardifier Pipeline Layout: Set 0 (phase2) + Set 1 (noise) + Set 2 (beardifier)
+          VkDescriptorSetLayout beardPipelineLayouts[] = {m_phase2SetLayout, m_set1Layout, m_beardifierSetLayout};
+
+          VkPipelineLayoutCreateInfo beardPLInfo = {};
+          beardPLInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+          beardPLInfo.setLayoutCount = 3;
+          beardPLInfo.pSetLayouts = beardPipelineLayouts;
+
+          if (vkCreatePipelineLayout(device, &beardPLInfo, nullptr, &m_phase2BeardifierPipelineLayout) != VK_SUCCESS)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Beardifier pipeline layout");
+            return GpuResult::ErrorPipelineCreateFailed;
+          }
+
+          // Beardifier Pipeline
+          VkComputePipelineCreateInfo beardPipelineInfo = {};
+          beardPipelineInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+          beardPipelineInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+          beardPipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+          beardPipelineInfo.stage.module = m_phase2BeardifierShaderModule;
+          beardPipelineInfo.stage.pName = "main";
+          beardPipelineInfo.layout = m_phase2BeardifierPipelineLayout;
+
+          if (vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &beardPipelineInfo,
+                                       nullptr, &m_phase2BeardifierPipeline) != VK_SUCCESS)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Beardifier pipeline");
+            return GpuResult::ErrorPipelineCreateFailed;
+          }
+
+          // 分配 Beardifier SSBO (最大容量: header + MAX_RIGIDS * 32 + MAX_JUNCTIONS * 12)
+          constexpr size_t BEARD_HEADER_SIZE = 16; // 4 × uint32
+          constexpr size_t BEARD_SSBO_MAX_SIZE = BEARD_HEADER_SIZE
+              + SectionBatchLimits::MAX_RIGIDS_PER_BATCH * sizeof(BeardifierRigid)
+              + SectionBatchLimits::MAX_JUNCTIONS_PER_BATCH * sizeof(BeardifierJunction);
+
+          GpuResult bufResult = ResourceSystem::instance().createBuffer(
+              BEARD_SSBO_MAX_SIZE,
+              BufferUsage::StorageBuffer | BufferUsage::HostVisible,
+              &m_res->beardifierSSBO);
+          if (bufResult != GpuResult::Success)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Beardifier SSBO");
+            return GpuResult::ErrorBufferAllocationFailed;
+          }
+
+          GPU_LOG_INFO("[SectionGpuExecutor] Beardifier variant created: glslHash={}, spirvHash={}, spirvBytes={}, SSBO {} bytes",
+                       compileResult.phase2BeardifierGlslHash.c_str(),
+                       compileResult.phase2BeardifierSpirvHash.c_str(),
+                       compileResult.phase2BeardifierSpirvCode.size() * sizeof(uint32_t),
+                       BEARD_SSBO_MAX_SIZE);
+        }
+
+        // ====================================================================
+        // 创建 Phase 2 扁平化架构所需的 SSBO 和 UBO
+        // ====================================================================
+
+        // Task SSBO: 存储 SectionDensityTask[]
+        // 每个任务 32 字节 (SECTION_DENSITY_TASK_SIZE)
+        {
+          size_t taskSsboSize = m_layout.phase2TaskBytes;
+          GpuResult bufferResult = ResourceSystem::instance().createBuffer(
+              taskSsboSize,
+              BufferUsage::StorageBuffer | BufferUsage::HostVisible,
+              &m_res->phase2TaskSSBO);
+          if (bufferResult != GpuResult::Success)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Phase 2 Task SSBO");
+            return GpuResult::ErrorBufferAllocationFailed;
+          }
+          GPU_LOG_INFO("[SectionGpuExecutor] Phase 2 Task SSBO: {} KB ({} tasks × {} bytes)",
+                       taskSsboSize / 1024, m_layout.maxSectionsPerBatch, SECTION_DENSITY_TASK_SIZE);
+        }
+
+        // PrefixSum SSBO: { uint taskCount; uint totalItems; uint prefixSum[taskCount + 1]; }
+        {
+          // Header (2 uints) + prefixSum array (MAX_SECTIONS + 1 uints)
+          size_t prefixSumSize = m_layout.phase2PrefixSumBytes;
+          GpuResult bufferResult = ResourceSystem::instance().createBuffer(
+              prefixSumSize,
+              BufferUsage::StorageBuffer | BufferUsage::HostVisible,
+              &m_res->phase2PrefixSumSSBO);
+          if (bufferResult != GpuResult::Success)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Phase 2 PrefixSum SSBO");
+            return GpuResult::ErrorBufferAllocationFailed;
+          }
+          GPU_LOG_INFO("[SectionGpuExecutor] Phase 2 PrefixSum SSBO: {} bytes (header + array)", prefixSumSize);
+        }
+
+        // Indirect Dispatch 缓冲: VkDispatchIndirectCommand (12 bytes)
+        {
+          size_t indirectSize = sizeof(uint32_t) * 3; // groupCountX, groupCountY, groupCountZ
+          GpuResult bufferResult = ResourceSystem::instance().createBuffer(
+              indirectSize,
+              BufferUsage::IndirectBuffer | BufferUsage::HostVisible,
+              &m_res->phase2IndirectBuffer);
+          if (bufferResult != GpuResult::Success)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Phase 2 Indirect buffer");
+            return GpuResult::ErrorBufferAllocationFailed;
+          }
+          GPU_LOG_INFO("[SectionGpuExecutor] Phase 2 Indirect buffer: {} bytes", indirectSize);
+        }
+
+        // GlobalConfig UBO: 存储 Phase 2 全局配置
+        {
+          // 結構与 worldgen/common/phase2/bindings.glsl.in 中的 GlobalConfig 定義一致:
+          // layout(std140, set = 0, binding = 6) uniform GlobalConfig {
+          //     uint cellWidth;          // Cell 宽度 (4, 8, 12, 16)
+          //     uint cellHeight;         // Cell 高度 (4, 8, 12, 16)
+          //     uint cellCountXZ;        // 16 / cellWidth
+          //     uint interpNodeCount;    // Interpolated 节点数量
+          //     uint pointsX;            // 16 (per-block 模式, 保留用於佈局對齊)
+          //     uint pointsY;            // 16
+          //     uint pointsZ;            // 16
+          //     uint totalPoints;        // 4096
+          //     uint totalFloatsPerSlot; // Cache2D: (fixedCount + customCount) * 16
+          //     uint fixedNoiseCount;    // Cache2D 固定噪声数量 (11)
+          //     uint _pad0, _pad1;
+          // } uGlobalConfig;
+          size_t configSize = 64; // 足够存储配置数据 (std140 對齊)
+          GpuResult bufferResult = ResourceSystem::instance().createBuffer(
+              configSize,
+              BufferUsage::UniformBuffer | BufferUsage::HostVisible,
+              &m_res->phase2GlobalConfigUBO);
+          if (bufferResult != GpuResult::Success)
+          {
+            GPU_LOG_ERROR("[SectionGpuExecutor] Failed to create Phase 2 GlobalConfig UBO");
+            return GpuResult::ErrorBufferAllocationFailed;
+          }
+          GPU_LOG_INFO("[SectionGpuExecutor] Phase 2 GlobalConfig UBO: {} bytes", configSize);
+        }
+      }
+
+      // ========================================================================
+      // Phase 2 扁平化架构 Descriptor Set 分配和更新
+      // 与 worldgen/common/phase2/bindings.glsl.in 中的 Shader 绑定一致:
+      //   binding 0: SectionTaskBuffer SSBO (SectionDensityTask[])
+      //   binding 1: PrefixSumBuffer SSBO ({taskCount, totalItems, prefixSum[]})
+      //   binding 2: ColumnInfoBuffer SSBO (ColumnInfo[])
+      //   binding 3: InterpCache SSBO (来自 Phase 1)
+      //   binding 4: Cache2DData SSBO (来自 VE 预计算)
+      //   binding 5: DensityOutput SSBO
+      //   binding 6: GlobalConfig UBO
+      //   binding 7: CacheAllInCell SSBO (可选)
+      //   binding 8: BiomeOutput SSBO (可选, 启用群系输出时)
+      // ========================================================================
+
+      if (m_phase2SetLayout != VK_NULL_HANDLE)
+      {
+        // 分配 Phase 2 Descriptor Set
+        VkDescriptorSetAllocateInfo allocInfo = {};
+        allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        allocInfo.descriptorPool = m_descriptorPool;
+        allocInfo.descriptorSetCount = 1;
+        allocInfo.pSetLayouts = &m_phase2SetLayout;
+
+        if (vkAllocateDescriptorSets(device, &allocInfo, &m_res->phase2Descriptor) != VK_SUCCESS)
+        {
+          GPU_LOG_ERROR("[SectionGpuExecutor] Failed to allocate Phase 2 descriptor set");
+          return GpuResult::ErrorDescriptorPoolExhausted;
+        }
+
+        // 更新 Phase 2 扁平化 Descriptor Set 绑定
+        std::vector<VkWriteDescriptorSet> writes;
+        std::vector<VkDescriptorBufferInfo> bufferInfos;
+        bufferInfos.reserve(12); // 预分配空间
+
+        // binding 0: SectionTaskBuffer SSBO
+        if (m_res->phase2TaskSSBO.isValid())
+        {
+          VkDescriptorBufferInfo info = {m_res->phase2TaskSSBO.buffer, 0, m_res->phase2TaskSSBO.size};
+          bufferInfos.push_back(info);
+          VkWriteDescriptorSet write = {};
+          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+          write.dstSet = m_res->phase2Descriptor;
+          write.dstBinding = WorldgenDescriptorBindings::Phase2::TASKS;
+          write.dstArrayElement = 0;
+          write.descriptorCount = 1;
+          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+          write.pBufferInfo = &bufferInfos.back();
+          writes.push_back(write);
+        }
+
+        // binding 1: PrefixSumBuffer SSBO
+        if (m_res->phase2PrefixSumSSBO.isValid())
+        {
+          VkDescriptorBufferInfo info = {m_res->phase2PrefixSumSSBO.buffer, 0, m_res->phase2PrefixSumSSBO.size};
+          bufferInfos.push_back(info);
+          VkWriteDescriptorSet write = {};
+          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+          write.dstSet = m_res->phase2Descriptor;
+          write.dstBinding = WorldgenDescriptorBindings::Phase2::PREFIX_SUM;
+          write.dstArrayElement = 0;
+          write.descriptorCount = 1;
+          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+          write.pBufferInfo = &bufferInfos.back();
+          writes.push_back(write);
+        }
+
+        // binding 2: ColumnInfoBuffer SSBO (来自 Phase 1 构建)
+        if (m_res->columnInfoSSBO.isValid())
+        {
+          VkDescriptorBufferInfo info = {m_res->columnInfoSSBO.buffer, 0, m_res->columnInfoSSBO.size};
+          bufferInfos.push_back(info);
+          VkWriteDescriptorSet write = {};
+          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+          write.dstSet = m_res->phase2Descriptor;
+          write.dstBinding = WorldgenDescriptorBindings::Phase2::COLUMN_INFO;
+          write.dstArrayElement = 0;
+          write.descriptorCount = 1;
+          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+          write.pBufferInfo = &bufferInfos.back();
+          writes.push_back(write);
+        }
+
+        // binding 3: InterpCache SSBO (来自 Phase 1)
+        if (m_res->interpCacheSSBO.isValid())
+        {
+          VkDescriptorBufferInfo info = {m_res->interpCacheSSBO.buffer, 0, m_res->interpCacheSSBO.size};
+          bufferInfos.push_back(info);
+          VkWriteDescriptorSet write = {};
+          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+          write.dstSet = m_res->phase2Descriptor;
+          write.dstBinding = WorldgenDescriptorBindings::Phase2::INTERP_INPUT;
+          write.dstArrayElement = 0;
+          write.descriptorCount = 1;
+          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+          write.pBufferInfo = &bufferInfos.back();
+          writes.push_back(write);
+        }
+
+        // binding 4: Cache2DData SSBO (来自 VE 阶段预计算的 RegionCache2DPool)
+        if (m_regionCache2dPool && m_regionCache2dPool->isInitialized())
+        {
+          VkDescriptorBufferInfo info = {m_regionCache2dPool->getBuffer(), 0,
+                                         static_cast<VkDeviceSize>(m_regionCache2dPool->getBufferSize())};
+          bufferInfos.push_back(info);
+          VkWriteDescriptorSet write = {};
+          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+          write.dstSet = m_res->phase2Descriptor;
+          write.dstBinding = WorldgenDescriptorBindings::Phase2::REGION_POOL;
+          write.dstArrayElement = 0;
+          write.descriptorCount = 1;
+          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+          write.pBufferInfo = &bufferInfos.back();
+          writes.push_back(write);
+        }
+
+        // binding 5: DensityOutput SSBO
+        if (m_res->densityOutputSSBO.isValid())
+        {
+          VkDescriptorBufferInfo info = {m_res->densityOutputSSBO.buffer, 0, m_res->densityOutputSSBO.size};
+          bufferInfos.push_back(info);
+          VkWriteDescriptorSet write = {};
+          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+          write.dstSet = m_res->phase2Descriptor;
+          write.dstBinding = WorldgenDescriptorBindings::Phase2::DENSITY_OUTPUT;
+          write.dstArrayElement = 0;
+          write.descriptorCount = 1;
+          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+          write.pBufferInfo = &bufferInfos.back();
+          writes.push_back(write);
+        }
+
+        // binding 6: GlobalConfig UBO
+        if (m_res->phase2GlobalConfigUBO.isValid())
+        {
+          VkDescriptorBufferInfo info = {m_res->phase2GlobalConfigUBO.buffer, 0, m_res->phase2GlobalConfigUBO.size};
+          bufferInfos.push_back(info);
+          VkWriteDescriptorSet write = {};
+          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+          write.dstSet = m_res->phase2Descriptor;
+          write.dstBinding = WorldgenDescriptorBindings::Phase2::GLOBAL_CONFIG;
+          write.dstArrayElement = 0;
+          write.descriptorCount = 1;
+          write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+          write.pBufferInfo = &bufferInfos.back();
+          writes.push_back(write);
+        }
+
+        // binding 7: CacheAllInCell SSBO (可选)
+        if (m_res->cacheAllInCellSSBO.isValid())
+        {
+          VkDescriptorBufferInfo info = {m_res->cacheAllInCellSSBO.buffer, 0, m_res->cacheAllInCellSSBO.size};
+          bufferInfos.push_back(info);
+          VkWriteDescriptorSet write = {};
+          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+          write.dstSet = m_res->phase2Descriptor;
+          write.dstBinding = WorldgenDescriptorBindings::Phase2::CACHE_ALL_IN_CELL;
+          write.dstArrayElement = 0;
+          write.descriptorCount = 1;
+          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+          write.pBufferInfo = &bufferInfos.back();
+          writes.push_back(write);
+        }
+
+        // 注意: BiomeOutput 已移至 Phase 1.5 BiomeGpuExecutor
+
+        if (!writes.empty())
+        {
+          vkUpdateDescriptorSets(device, static_cast<uint32_t>(writes.size()),
+                                 writes.data(), 0, nullptr);
+        }
+
+        GPU_LOG_INFO("[SectionGpuExecutor] Phase 2 扁平化 Descriptor Set 更新 ({} bindings)", writes.size());
+      }
+
+      // ========================================================================
+      // Phase 1 Interp 扁平化架构 Descriptor Set 更新
+      // ========================================================================
+
+      if (m_phase1InterpPipeline != VK_NULL_HANDLE && m_res->interpCacheSSBO.isValid())
+      {
+        VkDevice device = VulkanCore::instance().getDevice();
+
+        std::vector<VkDescriptorBufferInfo> bufferInfos;
+        std::vector<VkWriteDescriptorSet> writes;
+        bufferInfos.reserve(6); // 6 bindings: Task, PrefixSum, InterpOutput, Cache2D, GlobalConfig, ColumnInfo
+        writes.reserve(6);
+
+        // binding 0: TaskBuffer SSBO (ColumnInterpTask[])
+        if (m_res->phase1TaskSSBO.isValid())
+        {
+          VkDescriptorBufferInfo info = {m_res->phase1TaskSSBO.buffer, 0, m_res->phase1TaskSSBO.size};
+          bufferInfos.push_back(info);
+          VkWriteDescriptorSet write = {};
+          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+          write.dstSet = m_res->phase1InterpDescriptor;
+          write.dstBinding = WorldgenDescriptorBindings::Phase1::TASKS;
+          write.dstArrayElement = 0;
+          write.descriptorCount = 1;
+          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+          write.pBufferInfo = &bufferInfos.back();
+          writes.push_back(write);
+        }
+
+        // binding 1: PrefixSumBuffer SSBO (uint32_t[])
+        if (m_res->phase1PrefixSumSSBO.isValid())
+        {
+          VkDescriptorBufferInfo info = {m_res->phase1PrefixSumSSBO.buffer, 0, m_res->phase1PrefixSumSSBO.size};
+          bufferInfos.push_back(info);
+          VkWriteDescriptorSet write = {};
+          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+          write.dstSet = m_res->phase1InterpDescriptor;
+          write.dstBinding = WorldgenDescriptorBindings::Phase1::PREFIX_SUM;
+          write.dstArrayElement = 0;
+          write.descriptorCount = 1;
+          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+          write.pBufferInfo = &bufferInfos.back();
+          writes.push_back(write);
+        }
+
+        // binding 2: InterpOutput SSBO (float[] 输出)
+        if (m_res->interpCacheSSBO.isValid())
+        {
+          VkDescriptorBufferInfo info = {m_res->interpCacheSSBO.buffer, 0, m_res->interpCacheSSBO.size};
+          bufferInfos.push_back(info);
+          VkWriteDescriptorSet write = {};
+          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+          write.dstSet = m_res->phase1InterpDescriptor;
+          write.dstBinding = WorldgenDescriptorBindings::Phase1::INTERP_OUTPUT;
+          write.dstArrayElement = 0;
+          write.descriptorCount = 1;
+          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+          write.pBufferInfo = &bufferInfos.back();
+          writes.push_back(write);
+        }
+
+        // binding 3: Cache2D Pool SSBO (来自 VE 阶段预计算)
+        if (m_regionCache2dPool && m_regionCache2dPool->isInitialized())
+        {
+          VkDescriptorBufferInfo info = {m_regionCache2dPool->getBuffer(), 0,
+                                         static_cast<VkDeviceSize>(m_regionCache2dPool->getBufferSize())};
+          bufferInfos.push_back(info);
+          VkWriteDescriptorSet write = {};
+          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+          write.dstSet = m_res->phase1InterpDescriptor;
+          write.dstBinding = WorldgenDescriptorBindings::Phase1::REGION_POOL;
+          write.dstArrayElement = 0;
+          write.descriptorCount = 1;
+          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+          write.pBufferInfo = &bufferInfos.back();
+          writes.push_back(write);
+          GPU_LOG_INFO("[Phase1Interp] Cache2D binding: RegionCache2DPool (size={})",
+                       m_regionCache2dPool->getBufferSize());
+        }
+        else
+        {
+          GPU_LOG_ERROR("[Phase1Interp] WARNING: No Cache2D Pool available!");
+        }
+
+        // binding 4: GlobalConfig UBO
+        if (m_res->phase1GlobalConfigUBO.isValid())
+        {
+          VkDescriptorBufferInfo info = {m_res->phase1GlobalConfigUBO.buffer, 0, m_res->phase1GlobalConfigUBO.size};
+          bufferInfos.push_back(info);
+          VkWriteDescriptorSet write = {};
+          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+          write.dstSet = m_res->phase1InterpDescriptor;
+          write.dstBinding = WorldgenDescriptorBindings::Phase1::GLOBAL_CONFIG;
+          write.dstArrayElement = 0;
+          write.descriptorCount = 1;
+          write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+          write.pBufferInfo = &bufferInfos.back();
+          writes.push_back(write);
+        }
+
+        // binding 5: ColumnInfoBuffer SSBO (用于访问 regionParams)
+        if (m_res->columnInfoSSBO.isValid())
+        {
+          VkDescriptorBufferInfo info = {m_res->columnInfoSSBO.buffer, 0, m_res->columnInfoSSBO.size};
+          bufferInfos.push_back(info);
+          VkWriteDescriptorSet write = {};
+          write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+          write.dstSet = m_res->phase1InterpDescriptor;
+          write.dstBinding = WorldgenDescriptorBindings::Phase1::COLUMN_INFO;
+          write.dstArrayElement = 0;
+          write.descriptorCount = 1;
+          write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+          write.pBufferInfo = &bufferInfos.back();
+          writes.push_back(write);
+          GPU_LOG_INFO("[Phase1Interp] ColumnInfo binding: size={}", m_res->columnInfoSSBO.size);
+        }
+
+        if (!writes.empty())
+        {
+          vkUpdateDescriptorSets(device, static_cast<uint32_t>(writes.size()),
+                                 writes.data(), 0, nullptr);
+        }
+
+        GPU_LOG_INFO("[SectionGpuExecutor] Phase 1 Interp Descriptor Set (flat) updated ({} bindings)", writes.size());
+      }
+
+      GPU_LOG_INFO("[SectionGpuExecutor] Two-phase resources created successfully");
+      return GpuResult::Success;
+    }
+
+
+
     GpuResult SectionGpuExecutor::enableBlockGeneration()
     {
       if (!m_initialized)
