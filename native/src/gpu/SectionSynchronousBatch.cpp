@@ -83,7 +83,7 @@ namespace crust
       // NOTE: Phase 1 Cache2D 已移至 VE 阶段
       GPU_LOG_DEBUG("[SectionGpuExecutor] ===== BATCH START: %zu columns, %zu sections =====", columnCount, totalSections);
       {
-        auto result = executeTwoPhaseDispatch(columns, columnCount);
+        auto result = m_commandRecorder.executeTwoPhaseDispatch(columns, columnCount);
         if (result != GpuResult::Success)
         {
           vkEndCommandBuffer(m_res->commandBuffer);

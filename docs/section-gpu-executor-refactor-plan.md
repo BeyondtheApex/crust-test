@@ -471,3 +471,27 @@ Validation:
 Remaining issues:
 - Same as Step 1 — methods still on SectionGpuExecutor, friend declarations,
   MutableGpuResources bridge
+
+### 2026-06-14 (Phase 2 Step 3 Complete — SectionCommandRecorder class)
+
+Extracted command recording methods into independent `SectionCommandRecorder` class:
+
+- Created `native/include/gpu/SectionCommandRecorder.h` with constructor taking
+  `SectionGpuExecutor&` reference
+- Moved `recordFrameCommands`, `recordTransferCommands`, `executeTwoPhaseDispatch`
+  from `SectionGpuExecutor` to `SectionCommandRecorder`
+- Added `friend class SectionCommandRecorder` to `SectionGpuExecutor`,
+  `BiomeGpuExecutor`, and `AquiferGridGpuExecutor`
+- Updated call sites in `SectionFrameRing.cpp` and `SectionSynchronousBatch.cpp`
+  to use `m_commandRecorder.xxx()`
+
+Validation:
+- `crust_native` built
+- ctest: 3/3 pass
+- native-live: 4225/4225 chunks, pass
+
+Remaining issues:
+- Still uses `m_exec.m_xxx` pattern (friend-based access) — not true
+  dependency injection
+- `m_res` swapping still occurs in `recordFrameCommands`
+- Aquifer/Biome SSBO swapping still uses friend access

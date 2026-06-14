@@ -825,7 +825,7 @@ namespace crust
       }
 
       // 錄制命令
-      GpuResult result = recordFrameCommands(frameIdx, columns, columnCount, isBeardifierBatch);
+      GpuResult result = m_commandRecorder.recordFrameCommands(frameIdx, columns, columnCount, isBeardifierBatch);
       if (result != GpuResult::Success)
       {
         GPU_LOG_ERROR("[TripleBuffer] recordFrameCommands failed for frame %u", frameIdx);
@@ -836,7 +836,7 @@ namespace crust
       // Transfer Queue 模式: 拷贝命令在独立 command buffer 上录制
       if (m_frameRing.useTransferQueue() && frame.transferCommandPool != VK_NULL_HANDLE)
       {
-        result = recordTransferCommands(frameIdx);
+        result = m_commandRecorder.recordTransferCommands(frameIdx);
         if (result != GpuResult::Success)
         {
           GPU_LOG_ERROR("[TripleBuffer] recordTransferCommands failed for frame %u", frameIdx);

@@ -123,6 +123,7 @@ namespace crust
     {
       friend class SectionGpuExecutor; // 三重緩衝: 允許 parent swap per-frame SSBOs
       friend class SectionFrameRing;  // 三重緩衝: 允許 frame ring 讀取預設 buffer 大小
+      friend class SectionCommandRecorder; // 三重緩衝: 允許命令錄製 swap per-frame SSBOs
     public:
       AquiferGridGpuExecutor() = default;
       ~AquiferGridGpuExecutor();

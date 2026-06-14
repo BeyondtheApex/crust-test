@@ -58,6 +58,7 @@
 #include "gpu/BiomeGpuExecutor.h"
 #include "gpu/VerticalExistenceGpuExecutor.h"
 #include "gpu/WorldgenBufferLayout.h"
+#include "gpu/SectionCommandRecorder.h"
 
 #ifdef CRUST_USE_VULKAN
 #include <vulkan/vulkan.h>
@@ -736,15 +737,6 @@ namespace crust
        */
       GpuResult createTwoPhaseResources(const generator::DensityIR &ir);
 
-      /**
-       * 执行两阶段调度
-       * @param columns Column 任务组数组
-       * @param columnCount Column 数量
-       * @return GpuResult
-       */
-      GpuResult executeTwoPhaseDispatch(const ChunkColumnTaskGroup *columns, size_t columnCount,
-                                       bool isBeardifierBatch = false);
-
       // ========================================================================
       // Phase 3 Block Generation 辅助方法
       // ========================================================================
@@ -981,20 +973,16 @@ namespace crust
 
       SectionFrameRing m_frameRing;
 
+      /// 命令錄製器 (Phase 2 Step 3: 独立类)
+      SectionCommandRecorder m_commandRecorder{*this};
+
+      friend class SectionCommandRecorder;
+
       /// 銷毀所有幀資源
       void destroyFrameContexts();
 
       /// 為指定幀創建 Descriptor Sets 並綁定 SSBO
       GpuResult createFrameDescriptorSets(uint32_t frameIndex);
-
-      /// 錄制命令到指定幀 (Phase 1→1.5→2→2.5→3 + Copy to Staging)
-      GpuResult recordFrameCommands(uint32_t frameIndex,
-                                    const ChunkColumnTaskGroup *columns,
-                                    size_t columnCount,
-                                    bool isBeardifierBatch = false);
-
-      /// 錄制 Transfer Queue 拷貝命令 (P1 優化, 與 compute 分離)
-      GpuResult recordTransferCommands(uint32_t frameIndex);
 #endif
     };
 
