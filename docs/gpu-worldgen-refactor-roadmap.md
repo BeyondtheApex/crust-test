@@ -194,12 +194,50 @@ Phase 3 最适合先迁，因为它现在已经通过 `generateBlockGenShader()`
 - `SectionCommandRecorder`
 - `SectionReadback`
 
+拆分分两个阶段：
+
+### 第一阶段：物理拆分 ✅ 已完成
+
+将方法按职责移入独立编译单元，但方法仍为 `SectionGpuExecutor::method()` 成员函数。
+
+| 文件 | 行数 | 职责 |
+|------|------|------|
+| `SectionGpuExecutor.cpp` | 524 | 门面：生命周期、IR setter |
+| `SectionPipelineResources.cpp` | 2192 | 静态 Vulkan 资源创建 |
+| `SectionFrameRing.cpp` | 1019 | 帧生命周期、submitBatchAsync |
+| `SectionCommandRecorder.cpp` | 1098 | 命令录制 |
+| `SectionReadback.cpp` | 523 | CPU 读回 |
+| `SectionSynchronousBatch.cpp` | 430 | 旧同步路径（已隔离） |
+
+### 第二阶段：逻辑拆分 🟡 进行中
+
+将每个编译单元提升为独立类，通过显式资源视图传递依赖。
+
+| 步骤 | 状态 | 内容 |
+|------|------|------|
+| 1. SectionFrameRing → 独立类 | ✅ 已完成 | 数据所有权已提取，方法仍在 SectionGpuExecutor |
+| 2. SectionTaskUploader → 新建 | ⬜ | |
+| 3. SectionCommandRecorder → 独立类 | ⬜ | |
+| 4. SectionReadback → 独立类 | ⬜ | |
+| 5. SectionPipelineResources → 独立类 | ⬜ | |
+| 6. 消除 friend class SectionGpuExecutor | ⬜ | 当前 Aquifer/Biome 各有 2 个 friend |
+| 7. 消除 MutableGpuResources 桥接 | ⬜ | |
+
+当前遗留（Step 1 之后）：
+
+- `AquiferGridGpuExecutor` / `BiomeGpuExecutor` 仍有 `friend class SectionFrameRing`
+- 方法仍在 SectionGpuExecutor 上，直接访问 m_res、m_regionCache2dPool 等 private 成员
+- `submitBatchAsync` 直接耦合 SectionGpuExecutor 成员
+- per-frame 资源清理未整合到 `shutdown()`
+
 拆分重点：
 
 - 不再通过替换子 executor 内部 SSBO 来实现 per-frame 资源。
 - Biome、Aquifer、VE recorder 应接受当前 frame 的资源视图。
 - `recordFrameCommands()` 最终只负责阶段编排，不负责创建资源、计算 layout、上传所有数据和读回。
 - buffer 大小和 descriptor layout 均来自 `WorldgenBufferLayout`。
+
+详细执行计划见 [section-gpu-executor-refactor-plan.md](section-gpu-executor-refactor-plan.md)。
 
 ## FlatTaskBuilder 边界
 
@@ -731,10 +769,9 @@ WorldgenBufferLayout    -> 由 spec 派生的 buffer/stride/binding/size
 7. 已完成：用 `WorldgenBufferLayout` 接管 `FlatTaskBuilder`、`SectionGpuExecutor`、Biome/Aquifer 子路径、Phase 1/2/3/Biome shader binding 和 validation layout hash。
 8. 已完成：整理 `SectionBatchSSBO` / `SectionBatchQueue` 中的 ABI 常量注释和基础 static_assert，将“结构布局常量”和“运行时 layout 派生值”明确分层。
 9. 已完成：迁移 Phase 1/2/3、Biome、Aquifer Grid、VE shader 到外部模板，并让主路径通过 `ShaderBuilder` 构建。
-10. 下一步：拆分 `SectionGpuExecutor` 的 frame ring、resources、recorder、readback；拆分时同步收敛子 executor config。
-11. 接入 native runtime introspection 或 shader build manifest，让 `gpu_validation` 写入真实 `glslHash` / `spirvHash`，并避免 validator layout mirror 长期漂移。
-12. 删除或彻底 legacy 化剩余同步路径。
-13. 在验证稳定后做性能优化。
+10. 已完成：物理拆分 `SectionGpuExecutor.cpp` 从 5861 行到 524 行，按职责分为 `SectionPipelineResources.cpp` / `SectionFrameRing.cpp` / `SectionCommandRecorder.cpp` / `SectionReadback.cpp` / `SectionSynchronousBatch.cpp`。
+11. 进行中：逻辑拆分 — `SectionFrameRing` 类已提取，拥有全部帧状态数据（m_frames[]、m_frameCount 等），但方法仍在 SectionGpuExecutor 上。待继续提取 SectionTaskUploader、SectionCommandRecorder、SectionReadback、SectionPipelineResources 为独立类。
+12. 接入 native runtime introspection 或 shader build manifest。
 
 ## 完成标准
 
@@ -744,6 +781,7 @@ WorldgenBufferLayout    -> 由 spec 派生的 buffer/stride/binding/size
 - 同一 `WorldgenCase + WorldgenOptions` 能跨版本 byte-exact 复现结果。
 - 所有影响输出的新功能都通过 option 显式启用。
 - GLSL 不再作为大块 C++ 字符串维护。
-- SSBO size、descriptor layout、shader binding 来自同一份 layout 描述。
-- `SectionGpuExecutor` 不再是单一超大文件。
-- 性能优化可以独立进行，并由 validation 保证不改变输出。
+- SSBO size、descriptor layout、shader binding 来自同一份 layout 描述。 ✅
+- `SectionGpuExecutor` 不再是单一超大文件。 ✅ 物理拆分完成（524 行），逻辑拆分进行中
+- `SectionGpuExecutor` 内部模块为独立类，通过显式资源视图解耦。 🟡 部分完成：SectionFrameRing 类已提取，仍缺 TaskUploader/CommandRecorder/Readback/PipelineResources
+- 性能优化可以独立进行，并由 validation 保证不改变输出。 ⬜
