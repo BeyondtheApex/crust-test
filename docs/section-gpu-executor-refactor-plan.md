@@ -380,3 +380,17 @@ If local path names differ, use the existing generated target paths in
     3/3 pass.
   - `gpu_validation --case native/tests/gpu_validation/cases/benchmark_20260404_smoke.json --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`:
     4225/4225 chunks, pass.
+- Step 17 complete: moved the legacy synchronous batch path into its own file.
+  - Added `native/src/gpu/SectionSynchronousBatch.cpp`.
+  - Moved `executeBatch()` and `waitIdle()` out of `SectionGpuExecutor.cpp`.
+  - Added the new source file to `native/CMakeLists.txt`.
+  - `SectionGpuExecutor.cpp` dropped from 1019 lines to 602 lines in this
+    step.
+- Validation for this step:
+  - `crust_native` built with VS bundled CMake.
+  - `gpu_validation` built via
+    `native/build/tests/gpu_validation/gpu_validation.vcxproj`.
+  - `ctest --test-dir native/build -C RelWithDebInfo -R gpu_validation`:
+    3/3 pass.
+  - `gpu_validation --case native/tests/gpu_validation/cases/benchmark_20260404_smoke.json --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`:
+    4225/4225 chunks, pass.
