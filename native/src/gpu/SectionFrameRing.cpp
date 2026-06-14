@@ -89,31 +89,31 @@ namespace crust
       auto &resources = ResourceSystem::instance();
       VkDevice device = core.getDevice();
 
-      m_frameCount = frameCount;
+      m_frameRing.setFrameCount(frameCount);
       auto fail = [&](GpuResult result) -> GpuResult
       {
         GPU_LOG_ERROR("[TripleBuffer] Frame context creation failed, rolling back partial resources");
         destroyFrameContexts();
-        m_frameCount = 1;
-        m_currentFrame = 0;
-        m_framesInFlight = 0;
-        m_oldestPendingFrame = 0;
-        m_multiFrameInitialized = false;
+        m_frameRing.setFrameCount(1);
+        m_frameRing.setCurrentFrame(0);
+        m_frameRing.setFramesInFlight(0);
+        m_frameRing.setOldestPendingFrame(0);
+        m_frameRing.setMultiFrameInitialized(false);
         return result;
       };
 
       // 能力检测: 决定优化路径
       const auto &caps = core.getDeviceCapabilities();
-      m_useTransferQueue = core.hasTransferQueue() && caps.hasDedicatedTransferQueue;
-      m_useTimelineSemaphore = caps.supportsTimelineSemaphores;
+      m_frameRing.setUseTransferQueue(core.hasTransferQueue() && caps.hasDedicatedTransferQueue);
+      m_frameRing.setUseTimelineSemaphore(caps.supportsTimelineSemaphores);
 
       GPU_LOG_INFO("[TripleBuffer] Optimization: TransferQueue=%s, TimelineSem=%s",
-                   m_useTransferQueue ? "ON" : "OFF",
-                   m_useTimelineSemaphore ? "ON" : "OFF");
+                   m_frameRing.useTransferQueue() ? "ON" : "OFF",
+                   m_frameRing.useTimelineSemaphore() ? "ON" : "OFF");
 
       for (uint32_t i = 0; i < frameCount; i++)
       {
-        auto &frame = m_frames[i];
+        auto &frame = m_frameRing.frame(i);
 
         // --- Command Pool + Buffer ---
         VkCommandPoolCreateInfo poolInfo = {};
@@ -155,7 +155,7 @@ namespace crust
 #endif
 
         // --- Transfer Queue 資源 (P1 優化) ---
-        if (m_useTransferQueue)
+        if (m_frameRing.useTransferQueue())
         {
           VkCommandPoolCreateInfo transferPoolInfo = {};
           transferPoolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -164,7 +164,7 @@ namespace crust
           if (vkCreateCommandPool(device, &transferPoolInfo, nullptr, &frame.transferCommandPool) != VK_SUCCESS)
           {
             GPU_LOG_WARN("[TripleBuffer] Transfer command pool creation failed, falling back");
-            m_useTransferQueue = false;
+            m_frameRing.setUseTransferQueue(false);
           }
           else
           {
@@ -178,19 +178,19 @@ namespace crust
               GPU_LOG_WARN("[TripleBuffer] Transfer command buffer allocation failed, falling back");
               vkDestroyCommandPool(device, frame.transferCommandPool, nullptr);
               frame.transferCommandPool = VK_NULL_HANDLE;
-              m_useTransferQueue = false;
+              m_frameRing.setUseTransferQueue(false);
             }
           }
         }
 
         // --- Timeline Semaphore (P1 優化) ---
-        if (m_useTimelineSemaphore)
+        if (m_frameRing.useTimelineSemaphore())
         {
           GpuResult tsr = core.createTimelineSemaphore(0, &frame.timelineSemaphore);
           if (tsr != GpuResult::Success)
           {
             GPU_LOG_WARN("[TripleBuffer] Timeline semaphore creation failed, falling back to fence");
-            m_useTimelineSemaphore = false;
+            m_frameRing.setUseTimelineSemaphore(false);
           }
           frame.timelineValue = 0;
         }
@@ -288,7 +288,7 @@ namespace crust
       // Phase 3 + Aquifer + Biome 資源 (第二段)
       for (uint32_t i = 0; i < frameCount; i++)
       {
-        auto &frame = m_frames[i];
+        auto &frame = m_frameRing.frame(i);
         GpuResult r;
 
         // --- Phase 3 Block Output (DEVICE_LOCAL + Staging) ---
@@ -398,10 +398,10 @@ namespace crust
         }
       }
 
-      m_multiFrameInitialized = true;
-      m_currentFrame = 0;
-      m_framesInFlight = 0;
-      m_oldestPendingFrame = 0;
+      m_frameRing.setMultiFrameInitialized(true);
+      ;
+      m_frameRing.setFramesInFlight(0);
+      m_frameRing.setOldestPendingFrame(0);
 
       GPU_LOG_INFO("[TripleBuffer] Initialized %u frames in flight", frameCount);
       return GpuResult::Success;
@@ -411,7 +411,7 @@ namespace crust
     {
       auto &core = VulkanCore::instance();
       VkDevice device = core.getDevice();
-      auto &frame = m_frames[frameIndex];
+      auto &frame = m_frameRing.frame(frameIndex);
 
       // 分配 Phase 1 Interp Descriptor Set
       if (m_phase1InterpSetLayout != VK_NULL_HANDLE && frame.res.phase1TaskSSBO.isValid())
@@ -580,7 +580,7 @@ namespace crust
     }
 
 
-    void unpinFrameRegionSlots(FrameContext &frame, GpuRegionCache2DPool *regionPool)
+    void SectionFrameRing::unpinFrameRegionSlots(FrameContext &frame, GpuRegionCache2DPool *regionPool)
     {
       if (!regionPool || frame.pinnedRegionSlots.empty())
         return;
@@ -589,20 +589,20 @@ namespace crust
       frame.pinnedRegionSlots.clear();
     }
 
-    void resetFrameSubmitState(FrameContext &frame)
+    void SectionFrameRing::resetFrameSubmitState(FrameContext &frame)
     {
       frame.submitted = false;
       frame.transferSubmitted = false;
       frame.transferFailed = false;
     }
 
-    void abortFrameSubmit(FrameContext &frame, GpuRegionCache2DPool *regionPool)
+    void SectionFrameRing::abortFrameSubmit(FrameContext &frame, GpuRegionCache2DPool *regionPool)
     {
       unpinFrameRegionSlots(frame, regionPool);
       resetFrameSubmitState(frame);
     }
 
-    GpuResult restoreSignaledFrameFence(FrameContext &frame, VkDevice device)
+    GpuResult SectionFrameRing::restoreSignaledFrameFence(FrameContext &frame, VkDevice device)
     {
       if (frame.res.fence == VK_NULL_HANDLE)
         return GpuResult::Success;
@@ -629,7 +629,7 @@ namespace crust
 
       for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++)
       {
-        auto &f = m_frames[i];
+        auto &f = m_frameRing.frame(i);
 
         if (f.res.fence != VK_NULL_HANDLE)
         {
@@ -639,7 +639,7 @@ namespace crust
         }
 
         // Unpin region slots (fence 已完成)
-        unpinFrameRegionSlots(f, m_regionCache2dPool);
+        m_frameRing.unpinFrameRegionSlots(f, m_regionCache2dPool);
 #if !CRUST_GPU_DEBUG_READBACK
         if (f.res.phase1CompleteEvent)
         {
@@ -727,10 +727,10 @@ namespace crust
         resources.destroyBuffer(f.biomeColumnInfoSSBO);
 
         // Descriptor sets are managed by the pool, no individual free needed
-        resetFrameSubmitState(f);
+        m_frameRing.resetFrameSubmitState(f);
       }
 
-      m_multiFrameInitialized = false;
+      m_frameRing.setMultiFrameInitialized(false);
       GPU_LOG_INFO("[TripleBuffer] Frame contexts destroyed");
     }
     uint32_t SectionGpuExecutor::submitBatchAsync(
@@ -738,18 +738,18 @@ namespace crust
         const VEBatchData *veData,
         bool isBeardifierBatch)
     {
-      if (!m_multiFrameInitialized || m_deviceLost)
+      if (!m_frameRing.isMultiFrameInitialized() || m_deviceLost)
         return UINT32_MAX;
 
-      uint32_t frameIdx = m_currentFrame;
-      auto &frame = m_frames[frameIdx];
+      uint32_t frameIdx = m_frameRing.currentFrame();
+      auto &frame = m_frameRing.frame(frameIdx);
       auto &core = VulkanCore::instance();
       VkDevice device = core.getDevice();
 
       // 如果此幀仍在途,等待它完成 (背壓控制)
       if (frame.submitted)
       {
-        if (m_useTimelineSemaphore && frame.timelineSemaphore != VK_NULL_HANDLE)
+        if (m_frameRing.useTimelineSemaphore() && frame.timelineSemaphore != VK_NULL_HANDLE)
         {
           core.waitSemaphoreValue(frame.timelineSemaphore, frame.timelineValue);
         }
@@ -757,13 +757,13 @@ namespace crust
         {
           vkWaitForFences(device, 1, &frame.res.fence, VK_TRUE, UINT64_MAX);
         }
-        resetFrameSubmitState(frame);
-        if (m_framesInFlight > 0)
-          m_framesInFlight--;
+        m_frameRing.resetFrameSubmitState(frame);
+        if (m_frameRing.framesInFlight() > 0)
+          m_frameRing.decFramesInFlight();
       }
 
       // Unpin 上一次此 slot 使用的 region slots (fence 已完成, GPU 不再讀取)
-      unpinFrameRegionSlots(frame, m_regionCache2dPool);
+      m_frameRing.unpinFrameRegionSlots(frame, m_regionCache2dPool);
 
       // ================================================================
       // 填充 VE 每幀參數 (fence 已等待完畢, 可安全寫入)
@@ -835,18 +835,18 @@ namespace crust
       if (result != GpuResult::Success)
       {
         GPU_LOG_ERROR("[TripleBuffer] recordFrameCommands failed for frame %u", frameIdx);
-        abortFrameSubmit(frame, m_regionCache2dPool);
+        m_frameRing.abortFrameSubmit(frame, m_regionCache2dPool);
         return UINT32_MAX;
       }
 
       // Transfer Queue 模式: 拷贝命令在独立 command buffer 上录制
-      if (m_useTransferQueue && frame.transferCommandPool != VK_NULL_HANDLE)
+      if (m_frameRing.useTransferQueue() && frame.transferCommandPool != VK_NULL_HANDLE)
       {
         result = recordTransferCommands(frameIdx);
         if (result != GpuResult::Success)
         {
           GPU_LOG_ERROR("[TripleBuffer] recordTransferCommands failed for frame %u", frameIdx);
-          abortFrameSubmit(frame, m_regionCache2dPool);
+          m_frameRing.abortFrameSubmit(frame, m_regionCache2dPool);
           return UINT32_MAX;
         }
       }
@@ -854,7 +854,7 @@ namespace crust
       // ================================================================
       // 提交 Compute Queue
       // ================================================================
-      if (m_useTimelineSemaphore && frame.timelineSemaphore != VK_NULL_HANDLE)
+      if (m_frameRing.useTimelineSemaphore() && frame.timelineSemaphore != VK_NULL_HANDLE)
       {
         // Timeline Semaphore: Compute 完成后信号 value+1
         // Transfer Queue (如果有) 等待 value+1, 完成后信号 value+2
@@ -878,11 +878,11 @@ namespace crust
         {
           GPU_LOG_ERROR("[TripleBuffer] vkQueueSubmit (timeline) failed: %d", (int)vr);
           m_deviceLost = (vr == VK_ERROR_DEVICE_LOST);
-          abortFrameSubmit(frame, m_regionCache2dPool);
+          m_frameRing.abortFrameSubmit(frame, m_regionCache2dPool);
           return UINT32_MAX;
         }
 
-        if (m_useTransferQueue && frame.transferCommandBuffer != VK_NULL_HANDLE &&
+        if (m_frameRing.useTransferQueue() && frame.transferCommandBuffer != VK_NULL_HANDLE &&
             frame.transferCommandPool != VK_NULL_HANDLE)
         {
           // Transfer Queue: 等待 Compute 完成 (value+1), 然后执行 copy, 完成后信号 value+2
@@ -943,8 +943,8 @@ namespace crust
         {
           GPU_LOG_ERROR("[TripleBuffer] vkQueueSubmit failed: %d", (int)vr);
           m_deviceLost = (vr == VK_ERROR_DEVICE_LOST);
-          abortFrameSubmit(frame, m_regionCache2dPool);
-          if (restoreSignaledFrameFence(frame, device) != GpuResult::Success)
+          m_frameRing.abortFrameSubmit(frame, m_regionCache2dPool);
+          if (m_frameRing.restoreSignaledFrameFence(frame, device) != GpuResult::Success)
           {
             GPU_LOG_ERROR("[TripleBuffer] Failed to restore signaled fence after submit failure");
           }
@@ -953,13 +953,13 @@ namespace crust
       }
 
       frame.submitted = true;
-      m_framesInFlight++;
+      m_frameRing.incFramesInFlight();
 
       // 推進到下一幀
-      m_currentFrame = (m_currentFrame + 1) % m_frameCount;
+      m_frameRing.setCurrentFrame((m_frameRing.currentFrame() + 1) % m_frameRing.frameCount());
 
       GPU_LOG_DEBUG("[TripleBuffer] Frame %u submitted (%zu sections), next=%u, inFlight=%u",
-                    frameIdx, frame.totalSections, m_currentFrame, m_framesInFlight);
+                    frameIdx, frame.totalSections, m_frameRing.currentFrame(), m_frameRing.framesInFlight());
       return frameIdx;
     }
 
@@ -972,7 +972,7 @@ namespace crust
       if (!m_hasBeardifier || frameIndex >= MAX_FRAMES_IN_FLIGHT)
         return false;
 
-      auto &frame = m_frames[frameIndex];
+      auto &frame = m_frameRing.frame(frameIndex);
       if (!frame.res.beardifierSSBO.isValid())
         return false;
 

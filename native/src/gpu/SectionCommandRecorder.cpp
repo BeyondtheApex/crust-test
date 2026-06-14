@@ -12,7 +12,7 @@ namespace crust
         bool isBeardifierBatch)
     {
       auto &core = VulkanCore::instance();
-      auto &frame = m_frames[frameIndex];
+      auto &frame = m_frameRing.frame(frameIndex);
       auto &resources = ResourceSystem::instance();
 
       // --- 錄制 Command Buffer ---
@@ -290,7 +290,7 @@ namespace crust
 
       // --- vkCmdCopyBuffer: Block Output → Staging ---
       // Transfer Queue 模式下跳过 (copy 在独立 transfer CB 中执行)
-      if (!m_useTransferQueue &&
+      if (!m_frameRing.useTransferQueue() &&
           m_enableBlockGeneration && m_res->blockOutputSSBO.isValid() && frame.blockStagingBuffer.isValid())
       {
         VkBufferMemoryBarrier copyBarrier = {};
@@ -316,7 +316,7 @@ namespace crust
       }
 
       // --- vkCmdCopyBuffer: Biome Output → Staging ---
-      if (!m_useTransferQueue &&
+      if (!m_frameRing.useTransferQueue() &&
           m_biomeGpuExecutor && m_biomeGpuExecutor->isInitialized() &&
           m_biomeGpuExecutor->m_biomeOutputSSBO.isValid() && frame.biomeStagingBuffer.isValid())
       {
@@ -343,7 +343,7 @@ namespace crust
       }
 
       // Transfer Queue 模式: 插入 queue ownership release barrier
-      if (m_useTransferQueue)
+      if (m_frameRing.useTransferQueue())
       {
         uint32_t computeFamily = core.getQueueFamilyIndices().computeFamily.value();
         uint32_t transferFamily = core.getQueueFamilyIndices().transferFamily.value();
@@ -421,10 +421,10 @@ namespace crust
     // ========================================================================
     GpuResult SectionGpuExecutor::recordTransferCommands(uint32_t frameIndex)
     {
-      if (frameIndex >= m_frameCount)
+      if (frameIndex >= m_frameRing.frameCount())
         return GpuResult::ErrorInvalidParameter;
 
-      auto &frame = m_frames[frameIndex];
+      auto &frame = m_frameRing.frame(frameIndex);
       auto &core = VulkanCore::instance();
 
       if (frame.transferCommandBuffer == VK_NULL_HANDLE)

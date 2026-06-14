@@ -327,7 +327,7 @@ namespace crust
       /**
        * @brief 獲取當前幀數 (三重緩衝 = 3)
        */
-      uint32_t getFrameCount() const { return m_frameCount; }
+      uint32_t getFrameCount() const { return m_frameRing.frameCount(); }
 
       /**
        * @brief 異步提交一個批次到 GPU (非阻塞)
@@ -397,7 +397,8 @@ namespace crust
       /**
        * @brief 獲取指定幀的元數據 (Column 數量等)
        */
-      const FrameContext &getFrame(uint32_t index) const { return m_frames[index]; }
+      FrameContext &getFrame(uint32_t index) { return m_frameRing.frame(index); }
+      const FrameContext &getFrame(uint32_t index) const { return m_frameRing.frame(index); }
 
       /**
        * 检查设备是否丢失
@@ -978,29 +979,7 @@ namespace crust
       // 三重緩衝 (Triple Buffering) 資源
       // ========================================================================
 
-      /// 幀上下文池
-      FrameContext m_frames[MAX_FRAMES_IN_FLIGHT];
-
-      /// 啟用的幀數量 (1=舊模式, 2=雙緩衝, 3=三重緩衝)
-      uint32_t m_frameCount = 1;
-
-      /// 當前提交幀索引 (模 m_frameCount 循環)
-      uint32_t m_currentFrame = 0;
-
-      /// 已提交但未讀回的幀數
-      uint32_t m_framesInFlight = 0;
-
-      /// 最舊的待讀回幀索引
-      uint32_t m_oldestPendingFrame = 0;
-
-      /// 多幀模式是否已初始化
-      bool m_multiFrameInitialized = false;
-
-      /// Transfer Queue 優化是否啟用 (P1)
-      bool m_useTransferQueue = false;
-
-      /// Timeline Semaphore 優化是否啟用 (P1)
-      bool m_useTimelineSemaphore = false;
+      SectionFrameRing m_frameRing;
 
       /// 銷毀所有幀資源
       void destroyFrameContexts();

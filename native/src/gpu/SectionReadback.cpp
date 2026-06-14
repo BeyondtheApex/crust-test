@@ -7,10 +7,10 @@ namespace crust
     GpuResult SectionGpuExecutor::waitAndReadback(
         uint32_t frameIndex, void *outputBuffer, size_t outputOffset)
     {
-      if (frameIndex >= m_frameCount)
+      if (frameIndex >= m_frameRing.frameCount())
         return GpuResult::ErrorInvalidParameter;
 
-      auto &frame = m_frames[frameIndex];
+      auto &frame = m_frameRing.frame(frameIndex);
       if (!frame.submitted)
         return GpuResult::Success; // 未提交,無需等待
 
@@ -18,7 +18,7 @@ namespace crust
       VkDevice device = core.getDevice();
 
       // 等待 GPU 完成 (Timeline Semaphore 或 Fence)
-      if (m_useTimelineSemaphore && frame.timelineSemaphore != VK_NULL_HANDLE)
+      if (m_frameRing.useTimelineSemaphore() && frame.timelineSemaphore != VK_NULL_HANDLE)
       {
         GpuResult wr = core.waitSemaphoreValue(frame.timelineSemaphore, frame.timelineValue);
         if (wr != GpuResult::Success)
@@ -43,7 +43,7 @@ namespace crust
       if (frame.transferFailed)
       {
         GPU_LOG_WARN("[TripleBuffer] Frame %u readback skipped (transfer submit failed)", frameIndex);
-        resetFrameSubmitState(frame);
+        m_frameRing.resetFrameSubmitState(frame);
         return GpuResult::ErrorCommandBufferFailed;
       }
 
@@ -92,9 +92,9 @@ namespace crust
         GPU_LOG_DEBUG("[TripleBuffer] Frame %u readback: %u sections", frameIndex, outputSectionIdx);
       }
 
-      resetFrameSubmitState(frame);
-      if (m_framesInFlight > 0)
-        m_framesInFlight--;
+      m_frameRing.resetFrameSubmitState(frame);
+      if (m_frameRing.framesInFlight() > 0)
+        m_frameRing.decFramesInFlight();
       return GpuResult::Success;
     }
 
@@ -104,9 +104,9 @@ namespace crust
     // ========================================================================
     const uint16_t *SectionGpuExecutor::mapBlockStagingBuffer(uint32_t frameIndex)
     {
-      if (frameIndex >= m_frameCount)
+      if (frameIndex >= m_frameRing.frameCount())
         return nullptr;
-      auto &frame = m_frames[frameIndex];
+      auto &frame = m_frameRing.frame(frameIndex);
 
       // 從 staging buffer 讀取
       if (!frame.blockStagingBuffer.isValid())
@@ -130,9 +130,9 @@ namespace crust
 
     void SectionGpuExecutor::unmapBlockStagingBuffer(uint32_t frameIndex)
     {
-      if (frameIndex >= m_frameCount)
+      if (frameIndex >= m_frameRing.frameCount())
         return;
-      auto &frame = m_frames[frameIndex];
+      auto &frame = m_frameRing.frame(frameIndex);
 
       if (!frame.blockStagingBuffer.isValid())
         return;
@@ -153,10 +153,10 @@ namespace crust
         uint32_t frameIndex, size_t sectionCount,
         uint16_t *outPalettes, uint8_t *outIndices, uint16_t *outPaletteSizes)
     {
-      if (frameIndex >= m_frameCount)
+      if (frameIndex >= m_frameRing.frameCount())
         return GpuResult::ErrorInvalidParameter;
 
-      auto &frame = m_frames[frameIndex];
+      auto &frame = m_frameRing.frame(frameIndex);
       if (sectionCount == 0)
         return GpuResult::Success;
 
@@ -229,15 +229,15 @@ namespace crust
       auto &core = VulkanCore::instance();
       VkDevice device = core.getDevice();
 
-      for (uint32_t i = 0; i < m_frameCount; i++)
+      for (uint32_t i = 0; i < m_frameRing.frameCount(); i++)
       {
-        if (m_frames[i].submitted)
+        if (m_frameRing.frame(i).submitted)
         {
-          vkWaitForFences(device, 1, &m_frames[i].res.fence, VK_TRUE, UINT64_MAX);
-          resetFrameSubmitState(m_frames[i]);
+          vkWaitForFences(device, 1, &m_frameRing.frame(i).res.fence, VK_TRUE, UINT64_MAX);
+          m_frameRing.resetFrameSubmitState(m_frameRing.frame(i));
         }
       }
-      m_framesInFlight = 0;
+      m_frameRing.setFramesInFlight(0);
       return GpuResult::Success;
     }
 

@@ -144,10 +144,45 @@ namespace crust
       uint64_t timelineValue = 0;
     };
 
-    void unpinFrameRegionSlots(FrameContext &frame, GpuRegionCache2DPool *regionPool);
-    void resetFrameSubmitState(FrameContext &frame);
-    void abortFrameSubmit(FrameContext &frame, GpuRegionCache2DPool *regionPool);
-    GpuResult restoreSignaledFrameFence(FrameContext &frame, VkDevice device);
+    class SectionFrameRing
+    {
+    public:
+      FrameContext& frame(uint32_t i) { return m_frames[i]; }
+      const FrameContext& frame(uint32_t i) const { return m_frames[i]; }
+      FrameContext* frames() { return m_frames; }
+      const FrameContext* frames() const { return m_frames; }
+      uint32_t frameCount() const { return m_frameCount; }
+      void setFrameCount(uint32_t v) { m_frameCount = v; }
+      uint32_t currentFrame() const { return m_currentFrame; }
+      void setCurrentFrame(uint32_t v) { m_currentFrame = v; }
+      uint32_t framesInFlight() const { return m_framesInFlight; }
+      void incFramesInFlight() { m_framesInFlight++; }
+      void decFramesInFlight() { if (m_framesInFlight > 0) m_framesInFlight--; }
+      void setFramesInFlight(uint32_t v) { m_framesInFlight = v; }
+      uint32_t oldestPendingFrame() const { return m_oldestPendingFrame; }
+      void setOldestPendingFrame(uint32_t v) { m_oldestPendingFrame = v; }
+      bool isMultiFrameInitialized() const { return m_multiFrameInitialized; }
+      void setMultiFrameInitialized(bool v) { m_multiFrameInitialized = v; }
+      bool useTransferQueue() const { return m_useTransferQueue; }
+      void setUseTransferQueue(bool v) { m_useTransferQueue = v; }
+      bool useTimelineSemaphore() const { return m_useTimelineSemaphore; }
+      void setUseTimelineSemaphore(bool v) { m_useTimelineSemaphore = v; }
+
+      void unpinFrameRegionSlots(FrameContext& f, GpuRegionCache2DPool* pool);
+      void resetFrameSubmitState(FrameContext& f);
+      void abortFrameSubmit(FrameContext& f, GpuRegionCache2DPool* pool);
+      GpuResult restoreSignaledFrameFence(FrameContext& f, VkDevice device);
+
+    private:
+      FrameContext m_frames[MAX_FRAMES_IN_FLIGHT];
+      uint32_t m_frameCount = 1;
+      uint32_t m_currentFrame = 0;
+      uint32_t m_framesInFlight = 0;
+      uint32_t m_oldestPendingFrame = 0;
+      bool m_multiFrameInitialized = false;
+      bool m_useTransferQueue = false;
+      bool m_useTimelineSemaphore = false;
+    };
 
   } // namespace gpu
 } // namespace crust

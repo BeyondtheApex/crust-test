@@ -407,3 +407,38 @@ If local path names differ, use the existing generated target paths in
     3/3 pass.
   - `gpu_validation --case native/tests/gpu_validation/cases/benchmark_20260404_smoke.json --producer native-live --native-lib run/native/RelWithDebInfo/crust_native.dll`:
     4225/4225 chunks, pass.
+
+### 2026-06-14 (Phase 2 Step 1 Complete — SectionFrameRing class extraction)
+
+Extracted `SectionFrameRing` as an independent class that owns all frame state:
+
+- Added `SectionFrameRing` class to `SectionFrameRing.h` with:
+  - `FrameContext m_frames[MAX_FRAMES_IN_FLIGHT]` and all frame state members
+  - Public accessors: `frame(i)`, `frameCount()`, `currentFrame()`,
+    `framesInFlight()`, etc.
+  - Public setters: `setFrameCount()`, `setCurrentFrame()`,
+    `setFramesInFlight()`, etc.
+  - Private methods: `unpinFrameRegionSlots()`, `resetFrameSubmitState()`,
+    `abortFrameSubmit()`, `restoreSignaledFrameFence()` (converted from free
+    functions)
+- Removed 8 frame-related private members from `SectionGpuExecutor`,
+  replaced with single `SectionFrameRing m_frameRing`
+- Added `friend class SectionFrameRing` to `AquiferGridGpuExecutor` and
+  `BiomeGpuExecutor` for per-frame SSBO size access
+- Updated all frame state references in `SectionFrameRing.cpp`,
+  `SectionCommandRecorder.cpp`, and `SectionReadback.cpp` to use
+  `m_frameRing.xxx()` accessors
+- Methods remain as `SectionGpuExecutor::method()` — only data ownership moved
+
+Validation:
+- `crust_native` built
+- ctest: 3/3 pass
+- native-live: 4225/4225 chunks, pass
+
+Remaining issues:
+- `submitBatchAsync` still accesses SectionGpuExecutor members directly
+  (`m_deviceLost`, `m_veExecutor`, `m_regionCache2dPool`, `m_res`, etc.)
+- `MutableGpuResources` bridge still in use
+- Per-frame resource cleanup (`destroyFrameContexts`) not called from
+  `shutdown()`; per-frame resources freed only during rollback or explicit
+  external calls
