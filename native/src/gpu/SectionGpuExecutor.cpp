@@ -14,30 +14,13 @@
 #include "gpu/SectionGpuExecutor.h"
 #include "gpu/VerticalExistenceGpuExecutor.h"
 
-// [DEBUG] 启用此宏导出 Density Shader 代码
-#define DEBUG_DUMP_DENSITY_SHADER
-
 #ifdef CRUST_USE_VULKAN
 
 #include "gpu/VulkanCore.h"
 #include "gpu/ResourceSystem.h"
-#include "gpu/PipelineSystem.h"
-#include "gpu/ShaderBuilder.h"
-#include "gpu/WorldgenShaderSources.h"
-#include "gpu/ir_compiler.h"
-#include "gpu/gpu_data_layout.h"
-#include "gpu/biome_bvh.h"
-#include "gpu/SectionSchedulingHelper.h"
 #include "generator/density_ir.h"
-#include "world/ChunkColumn.h"
-#include <sstream>
-#include <cstring>
-#include <unordered_map>
-#include <unordered_set>
-#include <vector>
-#include <fstream>
-#include <chrono>
-#include <algorithm>
+
+#include <utility>
 
 namespace crust
 {
@@ -46,67 +29,6 @@ namespace crust
 
     using namespace generator;
 
-    // ============================================================================
-    // 高精度坐标分割 (匹配 Java PerlinNoise.wrap)
-    // ============================================================================
-
-    /**
-     * @brief Perlin 噪声的坐标环绕常量
-     *
-     * 与 Java PerlinNoise.ROUND_OFF = 33554432 一致。
-     * 用于防止大坐标时的浮点精度问题。
-     */
-    constexpr double PERLIN_ROUND_OFF = 33554432.0;
-
-    /**
-     * @brief 将世界坐标分割为整数部分和小数部分
-     *
-     * 高精度坐标分割策略：
-     * 1. CPU 使用 double 精度计算
-     * 2. 将坐标分割为 absInt（整数部分）和 absFrac（小数部分）
-     * 3. GPU 使用 float 分别处理，避免精度损失
-     *
-     * 分割规则：
-     * - absInt = floor(coord / PERLIN_ROUND_OFF) * PERLIN_ROUND_OFF
-     * - absFrac = coord - absInt
-     * - absFrac 始终在 [-PERLIN_ROUND_OFF/2, PERLIN_ROUND_OFF/2] 范围内
-     *
-     * @param coord 输入坐标（double 精度）
-     * @param outAbsInt 输出整数部分（可安全转为 float）
-     * @param outAbsFrac 输出小数部分（可安全转为 float）
-     */
-    inline void splitCoordForGpu(double coord, int32_t &outAbsInt, float &outAbsFrac)
-    {
-      // 匹配 Java: value - floor(value / ROUND_OFF + 0.5) * ROUND_OFF
-      // 这会将坐标环绕到 [-ROUND_OFF/2, ROUND_OFF/2] 范围
-      double wrapped = coord - std::floor(coord / PERLIN_ROUND_OFF + 0.5) * PERLIN_ROUND_OFF;
-
-      // 进一步分割：整数部分用于 permutation 索引，小数部分用于插值
-      // 由于 wrapped 已经在安全范围内，可以直接使用
-      int32_t intPart = static_cast<int32_t>(std::floor(wrapped));
-      double fracPart = wrapped - intPart;
-
-      outAbsInt = intPart;
-      outAbsFrac = static_cast<float>(fracPart);
-    }
-
-    /**
-     * @brief 批量分割 XYZ 坐标
-     */
-    struct SplitCoord
-    {
-      int32_t absIntX, absIntY, absIntZ;
-      float absFracX, absFracY, absFracZ;
-
-      void split(double worldX, double worldY, double worldZ)
-      {
-        splitCoordForGpu(worldX, absIntX, absFracX);
-        splitCoordForGpu(worldY, absIntY, absFracY);
-        splitCoordForGpu(worldZ, absIntZ, absFracZ);
-      }
-    };
-
-    // 前向声明
     SectionGpuExecutor::~SectionGpuExecutor()
     {
       if (m_initialized)
