@@ -81,6 +81,32 @@ namespace crust
     };
 
     // ============================================================================
+    // 噪声 SSBO 包
+    // ============================================================================
+
+    /**
+     * @brief 只读噪声数据 SSBO 集合
+     *
+     * 将这 5 个 read-only SSBO 打包，一次传递代替 5 个参数。
+     * 所有权由 SectionGpuExecutor 持有，子系统通过 const& 只读引用。
+     */
+    struct NoiseSSBOBundle
+    {
+      GpuBuffer noiseData;
+      GpuBuffer splineData;
+      GpuBuffer blendedNoise;
+      GpuBuffer endIsland;
+      GpuBuffer perlinSimplex;
+
+      bool isValid() const
+      {
+        return noiseData.isValid() || splineData.isValid() ||
+               blendedNoise.isValid() || endIsland.isValid() ||
+               perlinSimplex.isValid();
+      }
+    };
+
+    // ============================================================================
     // 描述符分配器
     // ============================================================================
 

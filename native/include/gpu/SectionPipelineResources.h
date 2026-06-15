@@ -16,6 +16,7 @@ struct InterpCacheInfo;
 struct BlockGenConfig;
 struct BlockGenBlockIds;
 struct GpuBuffer;
+struct NoiseSSBOBundle;
 class IRCacheAnalyzer;
 
 /// Narrow dependency view for SectionPipelineResources.
@@ -47,12 +48,8 @@ struct SectionPipelineResourceView {
     // Default resource storage (output)
     MutableGpuResources* resPtr = nullptr;
 
-    // Noise SSBOs to create/update (output)
-    GpuBuffer* noiseDataSSBOPtr = nullptr;
-    GpuBuffer* splineDataSSBOPtr = nullptr;
-    GpuBuffer* blendedNoiseSSBOPtr = nullptr;
-    GpuBuffer* endIslandSSBOPtr = nullptr;
-    GpuBuffer* perlinSimplexSSBOPtr = nullptr;
+    // Noise SSBO bundle to create/update (output)
+    NoiseSSBOBundle* noiseBundlePtr = nullptr;
 
     // Layout / config (input, read)
     WorldgenBufferLayout* layoutPtr = nullptr;
@@ -111,11 +108,7 @@ struct SectionPipelineResourceView {
     VkDescriptorPool& descriptorPool() const;
     VkDescriptorSet& set1Descriptor() const;
     MutableGpuResources& res() const;
-    GpuBuffer& noiseDataSSBO() const;
-    GpuBuffer& splineDataSSBO() const;
-    GpuBuffer& blendedNoiseSSBO() const;
-    GpuBuffer& endIslandSSBO() const;
-    GpuBuffer& perlinSimplexSSBO() const;
+    NoiseSSBOBundle& noiseBundle() const;
     WorldgenBufferLayout& layout() const;
     SectionGpuExecutorConfig& config() const;
     auto& aquiferNoiseIRs() const { return *aquiferNoiseIRsPtr; }

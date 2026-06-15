@@ -402,12 +402,8 @@ namespace crust
       size_t m_regionSlotSizeBytes = 0;
       GpuRegionCache2DPool *m_regionCache2dPool = nullptr; // 高级接口指针
 
-      // Set 1 Buffers (噪声数据 - 使用 GpuBuffer 结构)
-      GpuBuffer m_noiseDataSSBO;     // Binding 0 - NormalNoise 数据
-      GpuBuffer m_splineDataSSBO;    // Binding 1 - 样条数据
-      GpuBuffer m_blendedNoiseSSBO;  // Binding 2 - BlendedNoise 数据
-      GpuBuffer m_endIslandSSBO;     // Binding 3 - EndIsland 数据
-      GpuBuffer m_perlinSimplexSSBO; // Binding 4 - PerlinSimplex 数据
+      // 噪声 SSBO bundle (只读, VE 自己创建和拥有)
+      NoiseSSBOBundle m_noiseBundle;
 
       // VMA allocations
       VmaAllocation m_paramsAlloc = VK_NULL_HANDLE;

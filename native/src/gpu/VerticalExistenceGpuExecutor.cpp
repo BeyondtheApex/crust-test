@@ -95,13 +95,13 @@ namespace crust
         m_stagingBuffer = VK_NULL_HANDLE;
       }
 
-      // 释放噪声 Buffers (使用 ResourceSystem)
+      // 释放噪声 SSBO bundle
       auto &resourceSystem = ResourceSystem::instance();
-      resourceSystem.destroyBuffer(m_noiseDataSSBO);
-      resourceSystem.destroyBuffer(m_splineDataSSBO);
-      resourceSystem.destroyBuffer(m_blendedNoiseSSBO);
-      resourceSystem.destroyBuffer(m_endIslandSSBO);
-      resourceSystem.destroyBuffer(m_perlinSimplexSSBO);
+      resourceSystem.destroyBuffer(m_noiseBundle.noiseData);
+      resourceSystem.destroyBuffer(m_noiseBundle.splineData);
+      resourceSystem.destroyBuffer(m_noiseBundle.blendedNoise);
+      resourceSystem.destroyBuffer(m_noiseBundle.endIsland);
+      resourceSystem.destroyBuffer(m_noiseBundle.perlinSimplex);
 
       // 释放 Pipelines
       if (m_classifyPipeline != VK_NULL_HANDLE)
@@ -555,27 +555,28 @@ namespace crust
 
       // 创建 Buffers
       GpuResult result;
+      auto &bundle = m_noiseBundle;
 
-      result = resources.createStorageBuffer(noiseData.size(), &m_noiseDataSSBO);
+      result = resources.createStorageBuffer(noiseData.size(), &bundle.noiseData);
       if (result != GpuResult::Success)
       {
         GPU_LOG_ERROR("[VerticalExistenceGpuExecutor] 创建 NoiseData Buffer 失败");
         return result;
       }
 
-      result = resources.createStorageBuffer(splineData.size(), &m_splineDataSSBO);
+      result = resources.createStorageBuffer(splineData.size(), &bundle.splineData);
       if (result != GpuResult::Success)
         return result;
 
-      result = resources.createStorageBuffer(blendedData.size(), &m_blendedNoiseSSBO);
+      result = resources.createStorageBuffer(blendedData.size(), &bundle.blendedNoise);
       if (result != GpuResult::Success)
         return result;
 
-      result = resources.createStorageBuffer(endIslandData.size(), &m_endIslandSSBO);
+      result = resources.createStorageBuffer(endIslandData.size(), &bundle.endIsland);
       if (result != GpuResult::Success)
         return result;
 
-      result = resources.createStorageBuffer(perlinData.size(), &m_perlinSimplexSSBO);
+      result = resources.createStorageBuffer(perlinData.size(), &bundle.perlinSimplex);
       if (result != GpuResult::Success)
         return result;
 
@@ -608,7 +609,7 @@ namespace crust
 
       // 使用 staging buffer 上传所有数据
       result = resources.uploadToBuffer(cmdBuffer, noiseData.data(), noiseData.size(),
-                                        m_noiseDataSSBO.buffer, 0);
+                                        bundle.noiseData.buffer, 0);
       if (result != GpuResult::Success)
       {
         vkDestroyCommandPool(core.getDevice(), tempPool, nullptr);
@@ -616,7 +617,7 @@ namespace crust
       }
 
       result = resources.uploadToBuffer(cmdBuffer, splineData.data(), splineData.size(),
-                                        m_splineDataSSBO.buffer, 0);
+                                        bundle.splineData.buffer, 0);
       if (result != GpuResult::Success)
       {
         vkDestroyCommandPool(core.getDevice(), tempPool, nullptr);
@@ -624,7 +625,7 @@ namespace crust
       }
 
       result = resources.uploadToBuffer(cmdBuffer, blendedData.data(), blendedData.size(),
-                                        m_blendedNoiseSSBO.buffer, 0);
+                                        bundle.blendedNoise.buffer, 0);
       if (result != GpuResult::Success)
       {
         vkDestroyCommandPool(core.getDevice(), tempPool, nullptr);
@@ -632,7 +633,7 @@ namespace crust
       }
 
       result = resources.uploadToBuffer(cmdBuffer, endIslandData.data(), endIslandData.size(),
-                                        m_endIslandSSBO.buffer, 0);
+                                        bundle.endIsland.buffer, 0);
       if (result != GpuResult::Success)
       {
         vkDestroyCommandPool(core.getDevice(), tempPool, nullptr);
@@ -640,7 +641,7 @@ namespace crust
       }
 
       result = resources.uploadToBuffer(cmdBuffer, perlinData.data(), perlinData.size(),
-                                        m_perlinSimplexSSBO.buffer, 0);
+                                        bundle.perlinSimplex.buffer, 0);
       if (result != GpuResult::Success)
       {
         vkDestroyCommandPool(core.getDevice(), tempPool, nullptr);
@@ -673,8 +674,8 @@ namespace crust
 
       // 验证所有 Buffer 都已正确创建
       GpuBuffer *buffers[] = {
-          &m_noiseDataSSBO, &m_splineDataSSBO, &m_blendedNoiseSSBO,
-          &m_endIslandSSBO, &m_perlinSimplexSSBO};
+          &bundle.noiseData, &bundle.splineData, &bundle.blendedNoise,
+          &bundle.endIsland, &bundle.perlinSimplex};
 
       for (auto *buf : buffers)
       {
@@ -773,12 +774,13 @@ namespace crust
       vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
 
       // 更新 Noise Descriptor Set (占位)
+      auto &bundle = m_noiseBundle;
       VkDescriptorBufferInfo noiseInfos[5] = {
-          {m_noiseDataSSBO.buffer, 0, VK_WHOLE_SIZE},
-          {m_splineDataSSBO.buffer, 0, VK_WHOLE_SIZE},
-          {m_blendedNoiseSSBO.buffer, 0, VK_WHOLE_SIZE},
-          {m_endIslandSSBO.buffer, 0, VK_WHOLE_SIZE},
-          {m_perlinSimplexSSBO.buffer, 0, VK_WHOLE_SIZE}};
+          {bundle.noiseData.buffer, 0, VK_WHOLE_SIZE},
+          {bundle.splineData.buffer, 0, VK_WHOLE_SIZE},
+          {bundle.blendedNoise.buffer, 0, VK_WHOLE_SIZE},
+          {bundle.endIsland.buffer, 0, VK_WHOLE_SIZE},
+          {bundle.perlinSimplex.buffer, 0, VK_WHOLE_SIZE}};
 
       VkWriteDescriptorSet noiseWrites[5] = {};
       for (int i = 0; i < 5; i++)

@@ -94,13 +94,13 @@ namespace crust
         m_descriptorPool = VK_NULL_HANDLE;
       }
 
-      // 释放 Buffers
+      // 释放噪声 SSBO
       auto &resources = ResourceSystem::instance();
-      resources.destroyBuffer(m_noiseDataSSBO);
-      resources.destroyBuffer(m_splineDataSSBO);
-      resources.destroyBuffer(m_blendedNoiseSSBO);
-      resources.destroyBuffer(m_endIslandSSBO);
-      resources.destroyBuffer(m_perlinSimplexSSBO);
+      resources.destroyBuffer(m_noiseBundle.noiseData);
+      resources.destroyBuffer(m_noiseBundle.splineData);
+      resources.destroyBuffer(m_noiseBundle.blendedNoise);
+      resources.destroyBuffer(m_noiseBundle.endIsland);
+      resources.destroyBuffer(m_noiseBundle.perlinSimplex);
 
       // 释放 Descriptor Set Layouts
       if (m_set1Layout != VK_NULL_HANDLE)

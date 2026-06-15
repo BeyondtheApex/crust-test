@@ -143,9 +143,8 @@ namespace crust
     GpuResult AquiferGridGpuExecutor::initialize(
         const AquiferGridConfig &config,
         const IRCacheAnalyzer &analyzer,
-        const GpuBuffer &noiseDataSSBO,
+        const NoiseSSBOBundle &noiseBundle,
         const GpuBuffer &columnInfoSSBO,
-        const GpuBuffer &endIslandSSBO,
         GpuRegionCache2DPool *regionPool)
     {
       if (m_initialized)
@@ -228,7 +227,7 @@ namespace crust
         if (m_needsEndIsland)
         {
           GPU_LOG_INFO("[AquiferGridGpuExecutor] EndIsland SSBO required (End dimension detected)");
-          m_endIslandSSBORef = endIslandSSBO;
+          m_endIslandSSBORef = noiseBundle.endIsland;
         }
         if (m_needsBlended)
           GPU_LOG_INFO("[AquiferGridGpuExecutor] BlendedNoise required (detected in IR)");
@@ -241,7 +240,7 @@ namespace crust
       if (result != GpuResult::Success)
         return result;
 
-      result = createDescriptors(noiseDataSSBO, columnInfoSSBO, endIslandSSBO);
+      result = createDescriptors(noiseBundle, columnInfoSSBO);
       if (result != GpuResult::Success)
         return result;
 
@@ -848,7 +847,7 @@ namespace crust
       return GpuResult::Success;
     }
 
-    GpuResult AquiferGridGpuExecutor::createDescriptors(const GpuBuffer &noiseDataSSBO, const GpuBuffer &columnInfoSSBO, const GpuBuffer &endIslandSSBO)
+    GpuResult AquiferGridGpuExecutor::createDescriptors(const NoiseSSBOBundle &noiseBundle, const GpuBuffer &columnInfoSSBO)
     {
       auto &core = VulkanCore::instance();
       VkDevice device = core.getDevice();
@@ -982,16 +981,16 @@ namespace crust
       }
 
       // NoiseData SSBO
-      VkDescriptorBufferInfo noiseInfo = {noiseDataSSBO.buffer, 0, noiseDataSSBO.size};
+      VkDescriptorBufferInfo noiseInfo = {noiseBundle.noiseData.buffer, 0, noiseBundle.noiseData.size};
 
       // ColumnInfo SSBO
       VkDescriptorBufferInfo columnInfo = {columnInfoSSBO.buffer, 0, columnInfoSSBO.size};
 
       // EndIsland SSBO (optional)
       VkDescriptorBufferInfo endIslandInfo = {};
-      if (m_needsEndIsland && endIslandSSBO.isValid())
+      if (m_needsEndIsland && noiseBundle.endIsland.isValid())
       {
-        endIslandInfo = {endIslandSSBO.buffer, 0, endIslandSSBO.size};
+        endIslandInfo = {noiseBundle.endIsland.buffer, 0, noiseBundle.endIsland.size};
       }
 
       VkWriteDescriptorSet writes[7] = {};

@@ -35,11 +35,7 @@ namespace crust
     VkDescriptorPool& SectionPipelineResourceView::descriptorPool() const { return *descriptorPoolPtr; }
     VkDescriptorSet& SectionPipelineResourceView::set1Descriptor() const { return *set1DescriptorPtr; }
     MutableGpuResources& SectionPipelineResourceView::res() const { return *resPtr; }
-    GpuBuffer& SectionPipelineResourceView::noiseDataSSBO() const { return *noiseDataSSBOPtr; }
-    GpuBuffer& SectionPipelineResourceView::splineDataSSBO() const { return *splineDataSSBOPtr; }
-    GpuBuffer& SectionPipelineResourceView::blendedNoiseSSBO() const { return *blendedNoiseSSBOPtr; }
-    GpuBuffer& SectionPipelineResourceView::endIslandSSBO() const { return *endIslandSSBOPtr; }
-    GpuBuffer& SectionPipelineResourceView::perlinSimplexSSBO() const { return *perlinSimplexSSBOPtr; }
+    NoiseSSBOBundle& SectionPipelineResourceView::noiseBundle() const { return *noiseBundlePtr; }
     WorldgenBufferLayout& SectionPipelineResourceView::layout() const { return *layoutPtr; }
     SectionGpuExecutorConfig& SectionPipelineResourceView::config() const { return *configPtr; }
     const IRCacheAnalyzer*& SectionPipelineResourceView::cacheAnalyzer() const { return *cacheAnalyzerSlot; }
@@ -64,9 +60,7 @@ namespace crust
         : m_view(view) {}
 
     static void updateSet1DescriptorsImpl(VkDevice device, VkDescriptorSet set1,
-                                          const GpuBuffer &noise, const GpuBuffer &spline,
-                                          const GpuBuffer &blended, const GpuBuffer &endIsland,
-                                          const GpuBuffer &perlin)
+                                          const NoiseSSBOBundle &bundle)
     {
       VkDescriptorBufferInfo bufferInfos[5] = {};
       VkWriteDescriptorSet writes[5] = {};
@@ -87,11 +81,11 @@ namespace crust
         }
       };
 
-      addWrite(0, noise);
-      addWrite(1, spline);
-      addWrite(2, blended);
-      addWrite(3, endIsland);
-      addWrite(4, perlin);
+      addWrite(0, bundle.noiseData);
+      addWrite(1, bundle.splineData);
+      addWrite(2, bundle.blendedNoise);
+      addWrite(3, bundle.endIsland);
+      addWrite(4, bundle.perlinSimplex);
 
       if (writeCount > 0)
       {
@@ -322,38 +316,40 @@ namespace crust
       auto endIslandData = GpuDataPacker::packEndIslandNoiseData(ir);
       auto perlinData = GpuDataPacker::packPerlinSimplexNoiseData(ir);
 
+      auto &bundle = m_view.noiseBundle();
+
       // 创建所有需要的 SSBO
       if (!noiseData.empty())
       {
-        GpuResult result = resources.createStorageBuffer(noiseData.size(), &m_view.noiseDataSSBO());
+        GpuResult result = resources.createStorageBuffer(noiseData.size(), &bundle.noiseData);
         if (result != GpuResult::Success)
           return result;
       }
 
       if (!splineData.empty())
       {
-        GpuResult result = resources.createStorageBuffer(splineData.size(), &m_view.splineDataSSBO());
+        GpuResult result = resources.createStorageBuffer(splineData.size(), &bundle.splineData);
         if (result != GpuResult::Success)
           return result;
       }
 
       if (!blendedData.empty())
       {
-        GpuResult result = resources.createStorageBuffer(blendedData.size(), &m_view.blendedNoiseSSBO());
+        GpuResult result = resources.createStorageBuffer(blendedData.size(), &bundle.blendedNoise);
         if (result != GpuResult::Success)
           return result;
       }
 
       if (!endIslandData.empty())
       {
-        GpuResult result = resources.createStorageBuffer(endIslandData.size(), &m_view.endIslandSSBO());
+        GpuResult result = resources.createStorageBuffer(endIslandData.size(), &bundle.endIsland);
         if (result != GpuResult::Success)
           return result;
       }
 
       if (!perlinData.empty())
       {
-        GpuResult result = resources.createStorageBuffer(perlinData.size(), &m_view.perlinSimplexSSBO());
+        GpuResult result = resources.createStorageBuffer(perlinData.size(), &bundle.perlinSimplex);
         if (result != GpuResult::Success)
           return result;
       }
@@ -383,10 +379,10 @@ namespace crust
         // 上传每种噪声数据
         GpuResult uploadResult = GpuResult::Success;
 
-        if (!noiseData.empty() && m_view.noiseDataSSBO().isValid())
+        if (!noiseData.empty() && bundle.noiseData.isValid())
         {
           uploadResult = resources.uploadToBuffer(m_view.res().commandBuffer,
-                                                  noiseData.data(), noiseData.size(), m_view.noiseDataSSBO().buffer, 0);
+                                                  noiseData.data(), noiseData.size(), bundle.noiseData.buffer, 0);
           if (uploadResult != GpuResult::Success)
           {
             GPU_LOG_ERROR("Failed to upload noise data");
@@ -394,10 +390,10 @@ namespace crust
           }
         }
 
-        if (!splineData.empty() && m_view.splineDataSSBO().isValid())
+        if (!splineData.empty() && bundle.splineData.isValid())
         {
           uploadResult = resources.uploadToBuffer(m_view.res().commandBuffer,
-                                                  splineData.data(), splineData.size(), m_view.splineDataSSBO().buffer, 0);
+                                                  splineData.data(), splineData.size(), bundle.splineData.buffer, 0);
           if (uploadResult != GpuResult::Success)
           {
             GPU_LOG_ERROR("Failed to upload spline data");
@@ -405,10 +401,10 @@ namespace crust
           }
         }
 
-        if (!blendedData.empty() && m_view.blendedNoiseSSBO().isValid())
+        if (!blendedData.empty() && bundle.blendedNoise.isValid())
         {
           uploadResult = resources.uploadToBuffer(m_view.res().commandBuffer,
-                                                  blendedData.data(), blendedData.size(), m_view.blendedNoiseSSBO().buffer, 0);
+                                                  blendedData.data(), blendedData.size(), bundle.blendedNoise.buffer, 0);
           if (uploadResult != GpuResult::Success)
           {
             GPU_LOG_ERROR("Failed to upload blended noise data");
@@ -416,10 +412,10 @@ namespace crust
           }
         }
 
-        if (!endIslandData.empty() && m_view.endIslandSSBO().isValid())
+        if (!endIslandData.empty() && bundle.endIsland.isValid())
         {
           uploadResult = resources.uploadToBuffer(m_view.res().commandBuffer,
-                                                  endIslandData.data(), endIslandData.size(), m_view.endIslandSSBO().buffer, 0);
+                                                  endIslandData.data(), endIslandData.size(), bundle.endIsland.buffer, 0);
           if (uploadResult != GpuResult::Success)
           {
             GPU_LOG_ERROR("Failed to upload end island data");
@@ -427,10 +423,10 @@ namespace crust
           }
         }
 
-        if (!perlinData.empty() && m_view.perlinSimplexSSBO().isValid())
+        if (!perlinData.empty() && bundle.perlinSimplex.isValid())
         {
           uploadResult = resources.uploadToBuffer(m_view.res().commandBuffer,
-                                                  perlinData.data(), perlinData.size(), m_view.perlinSimplexSSBO().buffer, 0);
+                                                  perlinData.data(), perlinData.size(), bundle.perlinSimplex.buffer, 0);
           if (uploadResult != GpuResult::Success)
           {
             GPU_LOG_ERROR("Failed to upload perlin/simplex data");
@@ -478,9 +474,7 @@ namespace crust
       }
 
       // 更新 Set 1 Descriptor (绑定噪声数据)
-      updateSet1DescriptorsImpl(core.getDevice(), m_view.set1Descriptor(),
-                                m_view.noiseDataSSBO(), m_view.splineDataSSBO(), m_view.blendedNoiseSSBO(),
-                                m_view.endIslandSSBO(), m_view.perlinSimplexSSBO());
+      updateSet1DescriptorsImpl(core.getDevice(), m_view.set1Descriptor(), bundle);
 
       // ==========================================================================
       // Biome 初始化已移至 initialize() 函数，使用原始 ir 参数
@@ -1691,7 +1685,7 @@ namespace crust
         aquiferConfig.factorySeedHiY = m_view.blockIds().factorySeedHiY;
 
         GpuResult phase25Result = m_view.aquiferGridExecutor()->initialize(
-            aquiferConfig, *m_view.cacheAnalyzer(), m_view.noiseDataSSBO(), m_view.res().columnInfoSSBO, m_view.endIslandSSBO(), m_view.regionPool());
+            aquiferConfig, *m_view.cacheAnalyzer(), m_view.noiseBundle(), m_view.res().columnInfoSSBO, m_view.regionPool());
 
         if (phase25Result != GpuResult::Success)
         {

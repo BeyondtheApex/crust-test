@@ -133,7 +133,8 @@ namespace crust
        * @brief 初始化執行器
        * @param config 配置
        * @param analyzer IR 緩存分析器（用於獲取 IR 和噪聲偏移量）
-       * @param noiseDataSSBO 合併後的噪聲數據 SSBO (Set 1, binding 0)
+       * @param noiseBundle 只读噪声 SSBO 集合 (noiseData + endIsland)
+       * @param columnInfoSSBO Column 元数据 SSBO
        * @param regionPool Region Cache2D Pool (用於讀取表面高度)
        * @return 是否成功
        *
@@ -146,9 +147,8 @@ namespace crust
       GpuResult initialize(
           const AquiferGridConfig &config,
           const IRCacheAnalyzer &analyzer,
-          const GpuBuffer &noiseDataSSBO,
+          const NoiseSSBOBundle &noiseBundle,
           const GpuBuffer &columnInfoSSBO,
-          const GpuBuffer &endIslandSSBO,
           GpuRegionCache2DPool *regionPool);
 
       /**
@@ -267,7 +267,7 @@ namespace crust
       // 私有方法
       GpuResult createShader();
       GpuResult createPipeline();
-      GpuResult createDescriptors(const GpuBuffer &noiseDataSSBO, const GpuBuffer &columnInfoSSBO, const GpuBuffer &endIslandSSBO);
+      GpuResult createDescriptors(const NoiseSSBOBundle &noiseBundle, const GpuBuffer &columnInfoSSBO);
       GpuResult createSSBOs();
 
       /**

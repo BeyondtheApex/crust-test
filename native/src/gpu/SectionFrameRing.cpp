@@ -834,7 +834,7 @@ namespace crust
                            deps.regionCache2dPool->getBuffer(),
                            static_cast<VkDeviceSize>(deps.regionCache2dPool->getBufferSize()));
         }
-        writer.addBuffer(WorldgenDescriptorBindings::Aquifer::NOISE_DATA, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, *deps.noiseDataSSBO);
+        writer.addBuffer(WorldgenDescriptorBindings::Aquifer::NOISE_DATA, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, deps.noiseBundle->noiseData);
         writer.addBuffer(WorldgenDescriptorBindings::Aquifer::COLUMN_INFO, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, fctx.res.columnInfoSSBO);
         writer.update(device);
       }

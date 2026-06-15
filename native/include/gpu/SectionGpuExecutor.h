@@ -405,7 +405,7 @@ namespace crust
       auto &beardifierSetLayout() { return m_beardifierSetLayout; }
       auto &biomeGpuExecutor() { return m_biomeGpuExecutor; }
       auto &biomeSearchTree() { return m_biomeSearchTree; }
-      auto &blendedNoiseSSBO() { return m_blendedNoiseSSBO; }
+      auto &noiseBundle() { return m_noiseBundle; }
       auto &blockGenConfig() { return m_blockGenConfig; }
       auto &blockIds() { return m_blockIds; }
       auto &cacheAnalyzer() { return m_cacheAnalyzer; }
@@ -417,7 +417,6 @@ namespace crust
       auto &descriptorPool() { return m_descriptorPool; }
       auto &deviceLost() { return m_deviceLost; }
       auto &enableBlockGenerationFlag() { return m_enableBlockGeneration; }
-      auto &endIslandSSBO() { return m_endIslandSSBO; }
       auto &frameRing() { return m_frameRing; }
       auto &hasBeardifier() { return m_hasBeardifier; }
       auto &initializedFlag() { return m_initialized; }
@@ -426,9 +425,7 @@ namespace crust
       auto &lastAquiferBuildResult() { return m_lastAquiferBuildResult; }
 #endif
       auto &layout() { return m_layout; }
-      auto &noiseDataSSBO() { return m_noiseDataSSBO; }
       auto &oreVeinNoiseIRs() { return m_oreVeinNoiseIRs; }
-      auto &perlinSimplexSSBO() { return m_perlinSimplexSSBO; }
       auto &phase15Initialized() { return m_phase15Initialized; }
       auto &phase1InterpPipeline() { return m_phase1InterpPipeline; }
       auto &phase1InterpPipelineLayout() { return m_phase1InterpPipelineLayout; }
@@ -451,7 +448,6 @@ namespace crust
       auto &res() { return m_res; }
       auto &set1Descriptor() { return m_set1Descriptor; }
       auto &set1Layout() { return m_set1Layout; }
-      auto &splineDataSSBO() { return m_splineDataSSBO; }
       auto &veExecutor() { return m_veExecutor; }
 
       SectionCommandRecorderView commandRecorderView()
@@ -525,11 +521,7 @@ namespace crust
         view.descriptorPoolPtr = &m_descriptorPool;
         view.set1DescriptorPtr = &m_set1Descriptor;
         view.resPtr = &m_defaultRes;
-        view.noiseDataSSBOPtr = &m_noiseDataSSBO;
-        view.splineDataSSBOPtr = &m_splineDataSSBO;
-        view.blendedNoiseSSBOPtr = &m_blendedNoiseSSBO;
-        view.endIslandSSBOPtr = &m_endIslandSSBO;
-        view.perlinSimplexSSBOPtr = &m_perlinSimplexSSBO;
+        view.noiseBundlePtr = &m_noiseBundle;
         view.layoutPtr = &m_layout;
         view.configPtr = &m_config;
         view.aquiferNoiseIRsPtr = &m_aquiferNoiseIRs;
@@ -570,7 +562,7 @@ namespace crust
         deps.phase2SetLayout = m_phase2SetLayout;
         deps.phase3SetLayout = m_phase3SetLayout;
         deps.beardifierSetLayout = m_beardifierSetLayout;
-        deps.noiseDataSSBO = &m_noiseDataSSBO;
+        deps.noiseBundle = &m_noiseBundle;
         return deps;
       }
 
@@ -809,12 +801,8 @@ namespace crust
       MutableGpuResources m_defaultRes;
       MutableGpuResources *m_res = &m_defaultRes;
 
-      // 噪声数据 SSBO (与 VEGpuExecutor 共享格式)
-      GpuBuffer m_noiseDataSSBO;
-      GpuBuffer m_splineDataSSBO;
-      GpuBuffer m_blendedNoiseSSBO;
-      GpuBuffer m_endIslandSSBO;
-      GpuBuffer m_perlinSimplexSSBO;
+      // 噪声数据 SSBO (只读，与 VE/Aquifer/Biome 共享)
+      NoiseSSBOBundle m_noiseBundle;
 
       // Region Cache2D 池 - VE 阶段预计算的 Region 数据
       // 包含 Cache2D 和表面高度，支持邻居查询

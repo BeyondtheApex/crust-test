@@ -41,7 +41,7 @@ namespace crust
       VkDescriptorSetLayout phase2SetLayout = VK_NULL_HANDLE;
       VkDescriptorSetLayout phase3SetLayout = VK_NULL_HANDLE;
       VkDescriptorSetLayout beardifierSetLayout = VK_NULL_HANDLE;
-      const GpuBuffer* noiseDataSSBO = nullptr;
+      const NoiseSSBOBundle* noiseBundle = nullptr;
     };
 
     // ============================================================================
